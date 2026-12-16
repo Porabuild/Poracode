@@ -2,18 +2,21 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, assert, describe, expect, it } from "vitest";
+import { tryResolveHostdBinary } from "./native/hostdBinary";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "./remote/protocol";
 import { SSH_FIXTURE_SERVER_SOURCE } from "@/main/ssh-host/sshBootstrapFixtureServer";
 import {
@@ -22,7 +25,13 @@ import {
   FIXTURE_REGISTRATION_DIR,
   waitForFixtureExit as waitForExit,
 } from "@/main/ssh-host/sshFixtureLifecycle.testFixtures";
-import { INSTALL_REMOTE_RUNTIME_SCRIPT, LAUNCH_REMOTE_SERVER_SCRIPT } from "./sshRemoteScripts";
+import { parsePairingCredential } from "./ssh";
+import {
+  INSTALL_REMOTE_RUNTIME_SCRIPT,
+  LAUNCH_REMOTE_SERVER_SCRIPT,
+  PAIR_REMOTE_SERVER_SCRIPT,
+  PROBE_REMOTE_RUNTIME_SCRIPT,
+} from "./sshRemoteScripts";
 import { REMOTE_OWNER_SHELL_LIBRARY } from "./sshRemoteShell";
 import {
   parseRemoteLaunchOutcome,
@@ -1658,3 +1667,266 @@ describe("waitForRemoteEndpoint cancellation", () => {
     expect(calls).toBe(1);
   });
 });
+
+function createZeroNodeHome(): { home: string; env: NodeJS.ProcessEnv } {
+  const home = mkdtempSync(join(tmpdir(), "poracode-ssh-zero-node-test-"));
+  lifecycle.registerHome(home);
+  mkdirSync(join(home, FIXTURE_REGISTRATION_DIR), { recursive: true });
+  const binDir = join(home, "zero-node-bin");
+  mkdirSync(binDir, { recursive: true });
+  const blocked = new Set(["node", "npm", "npx", "bun"]);
+  for (const sysDir of ["/bin", "/usr/bin"]) {
+    if (!existsSync(sysDir)) continue;
+    for (const entry of readdirSync(sysDir)) {
+      if (blocked.has(entry)) continue;
+      const target = join(binDir, entry);
+      if (existsSync(target)) continue;
+      try {
+        symlinkSync(join(sysDir, entry), target);
+      } catch {
+        // Ignore entries we cannot link.
+      }
+    }
+  }
+  return {
+    home,
+    env: {
+      HOME: home,
+      PATH: binDir,
+      TMPDIR: process.env.TMPDIR ?? tmpdir(),
+    },
+  };
+}
+
+async function runPosixShell(
+  script: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+): Promise<{ stdout: string; stderr: string; code: number | null }> {
+  return new Promise((resolve) => {
+    const child = spawn("/bin/sh", ["-s", "--", ...args], {
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.once("error", () => resolve({ stdout, stderr, code: -1 }));
+    child.once("close", (code) => resolve({ stdout, stderr, code }));
+    child.stdin.end(script);
+  });
+}
+
+function hostdArchiveSubpath(): string {
+  if (process.platform === "darwin") return join("hostd", "darwin-universal", "poracode-hostd");
+  return join("hostd", `${process.platform}-${process.arch}`, "poracode-hostd");
+}
+
+function writeTarArchiveFromStage(home: string, stage: string, archiveName: string): void {
+  const uploads = join(home, ".poracode", "ssh", "uploads");
+  mkdirSync(uploads, { recursive: true });
+  execFileSync("tar", ["-czf", join(uploads, archiveName), "-C", stage, "."]);
+}
+
+async function waitForPidExit(pid: number, timeoutMs = 10_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+      throw error;
+    }
+    await delay(50);
+  }
+  return false;
+}
+
+const resolvedHostdBinary = tryResolveHostdBinary();
+
+describe.runIf(process.platform !== "win32")("SSH zero-Node runtime scripts", () => {
+  it("probes, installs with chmod +x without npm, and pairs via bin/poracode-hostd without node or npm", async () => {
+    const { home, env } = createZeroNodeHome();
+    const coldProbe = await runPosixShell(PROBE_REMOTE_RUNTIME_SCRIPT, [NEW_HASH], env);
+    expect(coldProbe.code).toBe(0);
+    expect(coldProbe.stdout.trim()).toBe("install");
+
+    const stage = join(home, "stage-stub");
+    mkdirSync(join(stage, "bin"), { recursive: true });
+    const stubPath = join(stage, "bin", "poracode-hostd");
+    writeFileSync(
+      stubPath,
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "--ssh-pair" ] && [ "$2" = "--root" ] && [ -n "$3" ]; then',
+        '  printf \'{"pairingUrl":"http://127.0.0.1:49152/#token=zero_node_stub_token"}\\n\'',
+        "  exit 0",
+        "fi",
+        "exit 1",
+        "",
+      ].join("\n"),
+    );
+    // Deliberately strip +x before tarring to prove INSTALL_REMOTE_RUNTIME_SCRIPT restores it.
+    chmodSync(stubPath, 0o644);
+    writeTarArchiveFromStage(home, stage, "zero-node-stub.tar.gz");
+
+    const install = await runPosixShell(
+      INSTALL_REMOTE_RUNTIME_SCRIPT,
+      installArgs(NEW_HASH, "zero-node-stub.tar.gz"),
+      env,
+    );
+    assert.strictEqual(install.code, 0, install.stderr);
+    expect(install.stdout.trim()).toBe("ready");
+    expect(existsSync(runtimeReadyPath(home, NEW_HASH))).toBe(true);
+    const installedHostd = join(
+      home,
+      ".poracode",
+      "ssh",
+      "runtime",
+      NEW_HASH,
+      "bin",
+      "poracode-hostd",
+    );
+    expect((statSync(installedHostd).mode & 0o111) !== 0).toBe(true);
+
+    const warmProbe = await runPosixShell(PROBE_REMOTE_RUNTIME_SCRIPT, [NEW_HASH], env);
+    expect(warmProbe.code).toBe(0);
+    expect(warmProbe.stdout.trim()).toBe("ready");
+
+    const pair = await runPosixShell(PAIR_REMOTE_SERVER_SCRIPT, [CONNECTION_ID, NEW_HASH], env);
+    assert.strictEqual(pair.code, 0, pair.stderr);
+    expect(parsePairingCredential(pair.stdout)).toBe("zero_node_stub_token");
+  }, 30_000);
+
+  it("refuses a legacy Node archive with exit 41 when node is absent after probe returns install", async () => {
+    const { home, env } = createZeroNodeHome();
+    const probe = await runPosixShell(PROBE_REMOTE_RUNTIME_SCRIPT, [OLD_HASH], env);
+    expect(probe.code).toBe(0);
+    expect(probe.stdout.trim()).toBe("install");
+
+    // Shadow system node/npm directories so ensure_poracode_node sees no usable Node 24.10+.
+    const binDir = env.PATH!;
+    writeFileSync(join(binDir, "node"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(binDir, "node"), 0o755);
+    const legacyEnv = {
+      ...env,
+      PATH: `${binDir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`,
+    };
+    writeFixtureArchive(home, "legacy-node.tar.gz");
+    const install = await runPosixShell(
+      INSTALL_REMOTE_RUNTIME_SCRIPT,
+      installArgs(OLD_HASH, "legacy-node.tar.gz"),
+      legacyEnv,
+    );
+    expect(install.code).toBe(41);
+    expect(install.stderr).toContain("Node 24.10");
+    expect(existsSync(runtimeReadyPath(home, OLD_HASH))).toBe(false);
+  }, 30_000);
+});
+
+describe.runIf(process.platform !== "win32" && Boolean(resolvedHostdBinary))(
+  "SSH zero-Node static Rust hostd qualification",
+  () => {
+    it("cold-installs, launches poracode-hostd --serve, reuses on reconnect, pairs, and drains on SIGTERM without node or npm", async () => {
+      const { home, env } = createZeroNodeHome();
+      const stage = join(home, "stage-hostd");
+      const stagedRelative = hostdArchiveSubpath();
+      const stagedBinary = join(stage, stagedRelative);
+      mkdirSync(dirname(stagedBinary), { recursive: true });
+      copyFileSync(resolvedHostdBinary!, stagedBinary);
+      // Deliberately remove +x before tarring to verify INSTALL_REMOTE_RUNTIME_SCRIPT sets it.
+      chmodSync(stagedBinary, 0o644);
+      writeFileSync(
+        join(stage, "package.json"),
+        `${JSON.stringify({ name: "poracode-ssh-runtime", version: "2.0.0-zero-node" })}\n`,
+      );
+      writeTarArchiveFromStage(home, stage, "zero-node-hostd.tar.gz");
+
+      let spawnedPid: number | undefined;
+      try {
+        const coldProbe = await runPosixShell(PROBE_REMOTE_RUNTIME_SCRIPT, [NEW_HASH], env);
+        assert.strictEqual(coldProbe.code, 0, coldProbe.stderr);
+        expect(coldProbe.stdout.trim()).toBe("install");
+
+        const install = await runPosixShell(
+          INSTALL_REMOTE_RUNTIME_SCRIPT,
+          installArgs(NEW_HASH, "zero-node-hostd.tar.gz"),
+          env,
+        );
+        assert.strictEqual(install.code, 0, install.stderr);
+        expect(install.stdout.trim()).toBe("ready");
+        expect(existsSync(runtimeReadyPath(home, NEW_HASH))).toBe(true);
+        expect(
+          existsSync(join(home, ".poracode", "ssh", "runtime", NEW_HASH, "node_modules")),
+        ).toBe(false);
+
+        const warmProbe = await runPosixShell(PROBE_REMOTE_RUNTIME_SCRIPT, [NEW_HASH], env);
+        assert.strictEqual(warmProbe.code, 0, warmProbe.stderr);
+        expect(warmProbe.stdout.trim()).toBe("ready");
+
+        const firstLaunch = await runPosixShell(
+          LAUNCH_REMOTE_SERVER_SCRIPT,
+          launchArgs(NEW_HASH, "connect", 5_000),
+          env,
+        );
+        assert.strictEqual(firstLaunch.code, 0, firstLaunch.stderr);
+        const firstResult = parseRemoteLaunchOutcome(firstLaunch.stdout);
+        expect(firstResult).toMatchObject({
+          reusedOwner: false,
+          ownerRuntimeHash: NEW_HASH,
+          ownerAppVersion: "2.0.0-zero-node",
+        });
+
+        const identity = readIdentity(home);
+        spawnedPid = Number(identity.pid);
+        expect(Number.isSafeInteger(spawnedPid) && spawnedPid > 0).toBe(true);
+        expect(identity.port).toBe(String(firstResult.remotePort));
+
+        const descriptor = await waitForRemoteEndpoint(
+          fetch,
+          `http://127.0.0.1:${firstResult.remotePort}/`,
+          5_000,
+        );
+        expect(descriptor.hostMode).toBe("helper");
+        expect(descriptor.protocolVersion).toBe(PORACODE_REMOTE_PROTOCOL_VERSION);
+
+        const secondLaunch = await runPosixShell(
+          LAUNCH_REMOTE_SERVER_SCRIPT,
+          launchArgs(NEW_HASH, "connect", 5_000),
+          env,
+        );
+        assert.strictEqual(secondLaunch.code, 0, secondLaunch.stderr);
+        const secondResult = parseRemoteLaunchOutcome(secondLaunch.stdout);
+        expect(secondResult).toMatchObject({
+          reusedOwner: true,
+          remotePort: firstResult.remotePort,
+          ownerRuntimeHash: NEW_HASH,
+        });
+        expect(readIdentity(home).pid).toBe(String(spawnedPid));
+
+        const pair = await runPosixShell(PAIR_REMOTE_SERVER_SCRIPT, [CONNECTION_ID, NEW_HASH], env);
+        assert.strictEqual(pair.code, 0, pair.stderr);
+        expect(parsePairingCredential(pair.stdout).length).toBeGreaterThan(0);
+
+        process.kill(spawnedPid, "SIGTERM");
+        const exitedCleanly = await waitForPidExit(spawnedPid, 10_000);
+        expect(exitedCleanly).toBe(true);
+        spawnedPid = undefined;
+      } finally {
+        if (spawnedPid !== undefined) {
+          try {
+            process.kill(spawnedPid, "SIGKILL");
+          } catch {
+            // Already exited.
+          }
+          await waitForPidExit(spawnedPid, 2_000).catch(() => undefined);
+        }
+      }
+    }, 60_000);
+  },
+);

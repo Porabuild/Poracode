@@ -602,6 +602,7 @@ void describe("--hello handshake and manifest verify", () => {
     "wsl-staging-v1",
     "remote-http-bridge-v1",
     "local-image-thumb-v1",
+    "ssh-environment-v1",
   ]) {
     void it("rejects hostd binaries without " + capability, () => {
       const version = hostdSpec.expectedVersion();
@@ -649,6 +650,7 @@ void describe("--hello handshake and manifest verify", () => {
           "wsl-staging-v1",
           "remote-http-bridge-v1",
           "local-image-thumb-v1",
+          "ssh-environment-v1",
         ],
       };
       assert.doesNotThrow(() => hostdSpec.validateHello(hello, "poracode-hostd", version));

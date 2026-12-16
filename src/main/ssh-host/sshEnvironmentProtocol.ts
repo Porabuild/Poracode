@@ -22,6 +22,14 @@ import {
  */
 export const SSH_ENVIRONMENT_PROTOCOL_VERSION = 1;
 
+export const sshEnvironmentRemoteScriptsSchema = z.strictObject({
+  probeScript: z.string(),
+  prepareScript: z.string(),
+  installScript: z.string(),
+  launchScript: z.string(),
+  pairScript: z.string(),
+});
+
 export const sshEnvironmentWorkerConfigSchema = z.strictObject({
   mainBundleDir: z.string().min(1),
   agentPluginsDir: z.string().min(1),
@@ -34,6 +42,7 @@ export const sshEnvironmentWorkerConfigSchema = z.strictObject({
   sshConfigFile: z.string().min(1).optional(),
   /** Immutable release archive directory (manifest.json + archive), when shipped. */
   preassembledArchiveDir: z.string().min(1).optional(),
+  scripts: sshEnvironmentRemoteScriptsSchema.optional(),
 });
 export type SshEnvironmentWorkerConfig = z.infer<typeof sshEnvironmentWorkerConfigSchema>;
 

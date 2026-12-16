@@ -730,7 +730,7 @@ impl HostAdminService {
             .clone()
             .unwrap_or_else(|| "http://127.0.0.1".to_owned());
         let pairing_url = format!(
-            "{}/#/pair?token={}",
+            "{}/#token={}",
             base_url.trim_end_matches('/'),
             url_encode_component(&credential)
         );
@@ -5476,7 +5476,7 @@ mod tests {
         );
         let pairing_id = created["id"].as_str().expect("id").to_owned();
         let pairing_url = created["pairingUrl"].as_str().expect("url").to_owned();
-        assert!(pairing_url.starts_with("http://127.0.0.1:43123/#/pair?token="));
+        assert!(pairing_url.starts_with("http://127.0.0.1:43123/#token="));
 
         let listed = exec_ok(&fix.service, 1, json!({ "action": "pairings-list" }));
         assert_eq!(listed["pairings"].as_array().expect("arr").len(), 1);

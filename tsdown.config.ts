@@ -104,14 +104,6 @@ export default defineConfig(
       ...shared,
     },
     {
-      // Device-local SSH environment utility (C3/A5): owns SSH discovery,
-      // runtime archive staging, remote bootstrap subprocesses and tunnels
-      // outside Electron main. Main only forks it and forwards versioned frames.
-      entry: { sshEnvironmentWorker: "src/main/ssh/sshEnvironmentWorkerHost.ts" },
-      clean: false,
-      ...shared,
-    },
-    {
       entry: { preload: "src/main/preload.ts" },
       clean: false,
       ...shared,
@@ -140,14 +132,6 @@ export default defineConfig(
       entry: { relay: "src/server/relay/cli.ts" },
       clean: false,
       ...loggedShared,
-    },
-    {
-      // Build-time helper used to embed the exact desktop SSH runtime in native
-      // mobile packages. It is never loaded by either application at runtime.
-      entry: { sshRuntimeBundle: "src/main/ssh/runtimeBundle.ts" },
-      plugins: [runtimeDeclaration("src/main/ssh/runtimeBundle.ts")],
-      clean: false,
-      ...shared,
     },
     {
       entry: { claudeSdkProbeWorker: "src/supervisor/agents/claude/sdkProbeWorker.ts" },

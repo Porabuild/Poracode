@@ -738,7 +738,7 @@ await test("test configuration, runtime entries, and test infrastructure force t
     "src/build/flakyTestReporter.ts",
     "src/main/main.ts",
     "src/server/cli.ts",
-    "src/main/ssh/sshEnvironmentWorkerHost.ts",
+    "src/supervisor/sidecar/main.ts",
   ];
   for (const path of full) write(root, path, "// configuration\n");
   for (const path of full) assert.equal(plan(root, [path]).mode, "full", path);

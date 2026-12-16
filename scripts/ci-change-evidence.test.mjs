@@ -261,7 +261,7 @@ void test("packaging PRs exercise the release recipe without starting unrelated 
     nativeIos: false,
   });
   for (const path of [
-    "src/supervisor/pty/execdWindowsPty.test.ts",
+    "native/execd/tests/windows.rs",
     "native/execd/src/lib.rs",
     "package.json",
     "scripts/install-server-prefix.mjs",

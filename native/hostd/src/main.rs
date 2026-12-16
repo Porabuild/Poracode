@@ -2179,6 +2179,12 @@ fn run() -> Result<(), String> {
             "--ssh-transport" => {
                 return poracode_hostd::managed_ssh::serve().map_err(|e| e.to_string());
             }
+            "--ssh-environment-v1" => {
+                return poracode_hostd::managed_ssh::serve_environment();
+            }
+            "--ssh-pick-port" => {
+                return poracode_hostd::managed_ssh::run_ssh_pick_port();
+            }
             "--wsl-staging-v1" => {
                 return poracode_hostd::native_supervisor::wsl::serve_wsl_staging();
             }
@@ -2246,6 +2252,18 @@ fn run() -> Result<(), String> {
             }
             _ => {}
         }
+    }
+    if let [mode, flag, root] = args.as_slice()
+        && mode == "--ssh-pair"
+        && flag == "--root"
+    {
+        return poracode_hostd::managed_ssh::run_ssh_pair(std::path::Path::new(root));
+    }
+    if let [mode, flag, root] = args.as_slice()
+        && mode == "--ssh-owner-status"
+        && flag == "--root"
+    {
+        return poracode_hostd::managed_ssh::run_ssh_owner_status(std::path::Path::new(root));
     }
     if args
         .first()
@@ -2660,6 +2678,18 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [mode, flag, raw_port] = args.as_slice()
+        && mode == "--ssh-probe"
+        && flag == "--port"
+    {
+        let Ok(port) = raw_port.parse::<u16>() else {
+            eprintln!("poracode-hostd: invalid --port for --ssh-probe: {raw_port}");
+            return ExitCode::from(1);
+        };
+        let code = poracode_hostd::managed_ssh::run_ssh_probe(port);
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

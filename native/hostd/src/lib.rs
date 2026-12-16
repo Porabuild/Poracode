@@ -146,6 +146,7 @@ pub const CAPABILITIES: &[&str] = &[
     "wsl-staging-v1",
     "remote-http-bridge-v1",
     "local-image-thumb-v1",
+    "ssh-environment-v1",
 ];
 
 /// Node-style platform name (`darwin` | `linux` | `win32`).

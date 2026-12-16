@@ -1756,7 +1756,7 @@ fn dispatch_control_operation(
             ) {
                 Ok((token, _expires_at, _)) => {
                     let pairing_url = format!(
-                        "{}/#/pair?token={}",
+                        "{}/#token={}",
                         base_url.trim_end_matches('/'),
                         encode_pairing_token_component(&token)
                     );
@@ -2450,7 +2450,7 @@ mod tests {
             p1["result"]["pairingUrl"]
                 .as_str()
                 .expect("pairingUrl")
-                .starts_with("http://127.0.0.1:8080/#/pair?token=")
+                .starts_with("http://127.0.0.1:8080/#token=")
         );
         // Retry with same requestId returns cached receipt
         let (code, p2) = send_control_http(addr, &secret, &pairing_req);

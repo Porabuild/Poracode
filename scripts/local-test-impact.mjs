@@ -127,8 +127,6 @@ const RUNTIME_ENTRIES = new Set([
   "src/supervisor/sidecar/main.ts",
   "src/server/cli.ts",
   "src/server/relay/cli.ts",
-  "src/main/ssh/sshEnvironmentWorkerHost.ts",
-  "src/main/ssh/runtimeBundle.ts",
   "src/supervisor/agents/commandcode/mcpMod.ts",
   "src/supervisor/agents/pi/mcpExtension.ts",
 ]);

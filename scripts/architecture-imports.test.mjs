@@ -372,8 +372,6 @@ void test("real repository resolves the E1 tooling inputs structurally", () => {
     "relay",
     "server",
     "sidecarEntry",
-    "sshEnvironmentWorker",
-    "sshRuntimeBundle",
   ]);
   assert.ok(entries.manifestNames.includes("sidecarEntry"));
   assert.ok(entries.manifestNames.includes("server"));

@@ -664,16 +664,17 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
     execdIntegration.env.PORACODE_EXECD_TEST_EXECUTABLE,
     "${{ github.workspace }}/resources/execd/win32-x64/execd-v1.exe",
   );
-  assert.match(execdIntegration.run, /execdWindowsPty\.test\.ts/u);
-  assert.match(execdIntegration.run, /-t "real Windows"/u);
+  assert.match(
+    execdIntegration.run,
+    /cargo test --manifest-path native\/Cargo\.toml --locked -p poracode-execd --test windows/u,
+  );
+  assert.match(execdIntegration.run, /pty_bridge_reports_exit_when_the_shell_exits/u);
   const execdIntegrationTest = await readFile(
-    new URL("../src/supervisor/pty/execdWindowsPty.test.ts", import.meta.url),
+    new URL("../native/execd/tests/windows.rs", import.meta.url),
     "utf8",
   );
-  assert.match(
-    execdIntegrationTest,
-    /it\.runIf\(realExecutor !== undefined\)\(\s*"runs a real Windows executor and retires its ConPTY"/u,
-  );
+  assert.match(execdIntegrationTest, /PORACODE_EXECD_TEST_EXECUTABLE/u);
+  assert.match(execdIntegrationTest, /fn pty_bridge_reports_exit_when_the_shell_exits\s*\(/u);
 
   // One node script installs without a toolchain on every OS; the POSIX-only
   // bash symlink recipe is gone.
@@ -966,10 +967,15 @@ void test("desktop packaging ships the SSH worker and the preassembled archive",
     new URL("../scripts/build-desktop-artifact.mjs", import.meta.url),
     "utf8",
   );
-  assert.match(
+  assert.doesNotMatch(
     desktop,
     /- dist\/main\/sshEnvironmentWorker\.cjs/u,
-    "the SSH utility child must be asar-unpacked",
+    "the retired Node SSH utility child must not be shipped",
+  );
+  assert.match(
+    desktop,
+    /- from: resources\/hostd/u,
+    "poracode-hostd must ship as an extra resource for SSH and host services",
   );
   assert.match(
     desktop,

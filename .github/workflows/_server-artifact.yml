@@ -313,7 +313,7 @@ jobs:
         if: ${{ runner.os == 'Windows' }}
         env:
           PORACODE_EXECD_TEST_EXECUTABLE: ${{ github.workspace }}/resources/execd/win32-x64/execd-v1.exe
-        run: node scripts/setup-bun.mjs --run run vitest run --configLoader runner src/supervisor/pty/execdWindowsPty.test.ts -t "real Windows"
+        run: cargo test --manifest-path native/Cargo.toml --locked -p poracode-execd --test windows pty_bridge_reports_exit_when_the_shell_exits
 
       - name: Verify CLI provisioning on Windows
         if: ${{ runner.os == 'Windows' }}

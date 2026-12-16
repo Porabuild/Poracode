@@ -258,12 +258,15 @@ void test("preserves supported Electron locales on Windows/Linux and macOS", () 
   assert.ok(config.asarUnpack.includes("dist/renderer/**/*"));
   assert.ok(!config.asarUnpack.includes("dist/main/wslStagingWorker.cjs"));
   assert.ok(!config.asarUnpack.includes("dist/main/remoteHttpBridge.cjs"));
+  assert.ok(!config.asarUnpack.includes("dist/main/sshEnvironmentWorker.cjs"));
   for (const platform of ["win", "mac", "linux"]) {
     const platformConfig = parse(buildElectronBuilderConfig("branded", platform));
     assert.ok(!platformConfig.asarUnpack.includes("dist/main/wslStagingWorker.cjs"));
     assert.ok(!platformConfig.asarUnpack.includes("dist/cli-runtime/lib/wslStagingWorker.cjs"));
     assert.ok(!platformConfig.asarUnpack.includes("dist/main/remoteHttpBridge.cjs"));
     assert.ok(!platformConfig.asarUnpack.includes("dist/cli-runtime/lib/remoteHttpBridge.cjs"));
+    assert.ok(!platformConfig.asarUnpack.includes("dist/main/sshEnvironmentWorker.cjs"));
+    assert.ok(!platformConfig.asarUnpack.includes("dist/cli-runtime/lib/sshEnvironmentWorker.cjs"));
   }
 });
 

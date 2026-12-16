@@ -226,7 +226,8 @@ fn hello_reports_exact_contract() {
                 "loopback-proxy-v1",
                 "wsl-staging-v1",
                 "remote-http-bridge-v1",
-                "local-image-thumb-v1"
+                "local-image-thumb-v1",
+                "ssh-environment-v1"
             ],
         })
     );

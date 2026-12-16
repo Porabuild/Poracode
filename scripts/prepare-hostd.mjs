@@ -48,6 +48,7 @@ const expectedCapabilities = [
   "wsl-staging-v1",
   "remote-http-bridge-v1",
   "local-image-thumb-v1",
+  "ssh-environment-v1",
 ];
 
 export const spec = {

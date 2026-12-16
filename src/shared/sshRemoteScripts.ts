@@ -7,19 +7,56 @@ export {
   SSH_OWNER_IDENTITY_VERSION,
 } from "./sshRemoteShell";
 
+const REMOTE_HOSTD_ENV_SCRIPT = String.raw`
+poracode_resolve_native_hostd() {
+  _pc_rt="$1"
+  [ -n "$_pc_rt" ] || return 1
+  if [ -x "$_pc_rt/bin/poracode-hostd" ]; then
+    printf '%s\n' "$_pc_rt/bin/poracode-hostd"
+    return 0
+  fi
+  _pc_os=""
+  case "$(uname -s 2>/dev/null || true)" in
+    Linux) _pc_os="linux" ;;
+    Darwin) _pc_os="darwin" ;;
+    *) return 1 ;;
+  esac
+  if [ "$_pc_os" = "darwin" ] && [ -x "$_pc_rt/hostd/darwin-universal/poracode-hostd" ]; then
+    printf '%s\n' "$_pc_rt/hostd/darwin-universal/poracode-hostd"
+    return 0
+  fi
+  _pc_arch=""
+  case "$(uname -m 2>/dev/null || true)" in
+    x86_64|amd64) _pc_arch="x64" ;;
+    arm64|aarch64) _pc_arch="arm64" ;;
+    *) return 1 ;;
+  esac
+  _pc_bin="$_pc_rt/hostd/$_pc_os-$_pc_arch/poracode-hostd"
+  [ -x "$_pc_bin" ] || return 1
+  printf '%s\n' "$_pc_bin"
+}
+`;
+
 export const PROBE_REMOTE_RUNTIME_SCRIPT = String.raw`set -eu
 ${REMOTE_NODE_ENV_SCRIPT}
+${REMOTE_HOSTD_ENV_SCRIPT}
 HASH="$1"
 RUNTIME="$HOME/.poracode/ssh/runtime/$HASH"
-ensure_poracode_node || {
-  printf 'Poracode SSH requires Node 24.10 or newer on the remote host.\n' >&2
-  exit 41
-}
-if [ -f "$RUNTIME/.ready" ] && [ "$(cat "$RUNTIME/.ready")" = "$HASH" ] && [ -f "$RUNTIME/server.cjs" ] && [ -f "$RUNTIME/sidecarEntry.cjs" ]; then
-  printf 'ready\n'
-else
-  printf 'install\n'
+if [ -f "$RUNTIME/.ready" ] && [ "$(cat "$RUNTIME/.ready")" = "$HASH" ]; then
+  if poracode_resolve_native_hostd "$RUNTIME" >/dev/null 2>&1; then
+    printf 'ready\n'
+    exit 0
+  fi
+  if [ -f "$RUNTIME/server.cjs" ] && [ -f "$RUNTIME/sidecarEntry.cjs" ]; then
+    ensure_poracode_node || {
+      printf 'Poracode SSH requires Node 24.10 or newer on the remote host.\n' >&2
+      exit 41
+    }
+    printf 'ready\n'
+    exit 0
+  fi
 fi
+printf 'install\n'
 `;
 
 export const PREPARE_REMOTE_UPLOAD_SCRIPT = String.raw`set -eu
@@ -29,12 +66,14 @@ mkdir -p "$HOME/.poracode/ssh/uploads" "$HOME/.poracode/ssh/runtime" "$HOME/.por
 /**
  * Idempotent, lock-guarded content-addressed install. The runtime archive has
  * a per-attempt name so concurrent clients never write the same upload file;
- * the per-hash install lock serializes extraction + `npm install`, and a
- * second client that acquires the lock after the first sees the ready marker
- * and skips the work.
+ * the per-hash install lock serializes extraction + `npm install` (for legacy
+ * Node runtimes), and a second client that acquires the lock after the first
+ * sees the ready marker and skips the work. Static Rust `poracode-hostd`
+ * runtimes require neither `node` nor `npm`.
  */
 export const INSTALL_REMOTE_RUNTIME_SCRIPT = String.raw`set -eu
 ${REMOTE_NODE_ENV_SCRIPT}
+${REMOTE_HOSTD_ENV_SCRIPT}
 ${REMOTE_OWNER_SHELL_LIBRARY}
 HASH="$1"
 ARCHIVE_NAME="$2"
@@ -53,14 +92,6 @@ esac
 case "$ARCHIVE_NAME" in
   */*|'') printf 'Invalid Poracode runtime archive name.\n' >&2; exit 2 ;;
 esac
-ensure_poracode_node || {
-  printf 'Poracode SSH requires Node 24.10 or newer on the remote host.\n' >&2
-  exit 41
-}
-command -v npm >/dev/null 2>&1 || {
-  printf 'Poracode SSH requires npm on the remote host.\n' >&2
-  exit 42
-}
 BASE="$HOME/.poracode/ssh"
 ARCHIVE="$BASE/uploads/$ARCHIVE_NAME"
 FINAL="$BASE/runtime/$HASH"
@@ -86,9 +117,19 @@ trap 'exit 143' HUP INT TERM
 # Only staging paths are protected by the install lock. Other clients may
 # have uploaded the same hash before attempting to acquire it.
 rm -rf "$BASE/runtime/.staging-$HASH-"* "$BASE/runtime/.previous-$HASH-"*
-if [ -f "$FINAL/.ready" ] && [ "$(cat "$FINAL/.ready")" = "$HASH" ] && [ -f "$FINAL/server.cjs" ] && [ -f "$FINAL/sidecarEntry.cjs" ]; then
-  printf 'ready\n'
-  exit 0
+if [ -f "$FINAL/.ready" ] && [ "$(cat "$FINAL/.ready")" = "$HASH" ]; then
+  if poracode_resolve_native_hostd "$FINAL" >/dev/null 2>&1; then
+    printf 'ready\n'
+    exit 0
+  fi
+  if [ -f "$FINAL/server.cjs" ] && [ -f "$FINAL/sidecarEntry.cjs" ]; then
+    ensure_poracode_node || {
+      printf 'Poracode SSH requires Node 24.10 or newer on the remote host.\n' >&2
+      exit 41
+    }
+    printf 'ready\n'
+    exit 0
+  fi
 fi
 rm -rf "$STAGE" "$PREVIOUS"
 mkdir -p "$STAGE"
@@ -97,10 +138,25 @@ mkdir -p "$STAGE"
 mv "$ARCHIVE" "$STAGE.tar.gz"
 tar -xzf "$STAGE.tar.gz" -C "$STAGE"
 rm -f "$STAGE.tar.gz"
-(
-  cd "$STAGE"
-  npm install --omit=dev --no-audit --no-fund --loglevel=error
-)
+for _pc_bin in "$STAGE"/bin/poracode-hostd "$STAGE"/hostd/*/* "$STAGE"/wsl-helpers/*/*/* "$STAGE"/execd/*/*; do
+  if [ -f "$_pc_bin" ]; then
+    chmod +x "$_pc_bin" 2>/dev/null || true
+  fi
+done
+if ! poracode_resolve_native_hostd "$STAGE" >/dev/null 2>&1; then
+  ensure_poracode_node || {
+    printf 'Poracode SSH requires Node 24.10 or newer on the remote host.\n' >&2
+    exit 41
+  }
+  command -v npm >/dev/null 2>&1 || {
+    printf 'Poracode SSH requires npm on the remote host.\n' >&2
+    exit 42
+  }
+  (
+    cd "$STAGE"
+    npm install --omit=dev --no-audit --no-fund --loglevel=error
+  )
+fi
 mkdir -p "$HOME/.poracode/agent-plugins"
 if [ -d "$STAGE/agent-plugins" ]; then
   cp -R "$STAGE/agent-plugins/." "$HOME/.poracode/agent-plugins/"
@@ -146,6 +202,7 @@ printf 'ready\n'
  */
 export const LAUNCH_REMOTE_SERVER_SCRIPT = String.raw`set -eu
 ${REMOTE_NODE_ENV_SCRIPT}
+${REMOTE_HOSTD_ENV_SCRIPT}
 ${REMOTE_OWNER_SHELL_LIBRARY}
 MODE="$1"
 CONNECTION_ID="$2"
@@ -177,11 +234,6 @@ esac
 case "$RUNTIME_HASH" in
   *[!0-9a-f]*|'') printf 'Invalid Poracode runtime hash.\n' >&2; exit 2 ;;
 esac
-ensure_poracode_node || {
-  printf 'Poracode SSH requires Node 24.10 or newer on the remote host.\n' >&2
-  exit 41
-}
-NODE="$(command -v node)"
 BASE="$HOME/.poracode/ssh"
 RUNTIME="$BASE/runtime/$RUNTIME_HASH"
 STATE="$BASE/hosts/$CONNECTION_ID"
@@ -195,7 +247,24 @@ mkdir -p "$STATE" "$DATA_DIR" "$BASE/locks"
 # record, which is preserved untouched when it is not this version.
 rm -f "$STATE/pid" "$STATE/port" "$STATE/runtime"
 test -f "$RUNTIME/.ready" || { printf 'Poracode remote runtime is not installed.\n' >&2; exit 45; }
-APP_VERSION="$("$NODE" -p 'require(process.argv[1]).version' "$RUNTIME/package.json")"
+NODE=""
+NATIVE_HOSTD="$(poracode_resolve_native_hostd "$RUNTIME" 2>/dev/null || true)"
+if [ -z "$NATIVE_HOSTD" ]; then
+  ensure_poracode_node || {
+    printf 'Poracode SSH requires Node 24.10 or newer on the remote host.\n' >&2
+    exit 41
+  }
+  NODE="$(command -v node)"
+fi
+APP_VERSION=""
+if [ -n "$NODE" ] && [ -f "$RUNTIME/package.json" ]; then
+  APP_VERSION="$("$NODE" -p 'require(process.argv[1]).version' "$RUNTIME/package.json")"
+elif [ -f "$RUNTIME/package.json" ]; then
+  APP_VERSION="$(tr '{},' '\n' <"$RUNTIME/package.json" | sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 | tr -cd '0-9A-Za-z.+-')"
+fi
+if [ -z "$APP_VERSION" ]; then
+  APP_VERSION="$(printf '%s' "${"$"}{PORACODE_APP_VERSION:-}" | tr -cd '0-9A-Za-z.+-')"
+fi
 
 PC_LOCK_HELD=0
 poracode_require_lock() {
@@ -250,8 +319,10 @@ poracode_refresh_identity() {
 
 poracode_refresh_status_runtime() {
   PC_STATUS_RUNTIME_HASH="$RUNTIME_HASH"
-  if [ -n "$PC_ID_RUNTIME" ] && [ -f "$BASE/runtime/$PC_ID_RUNTIME/server.cjs" ]; then
-    PC_STATUS_RUNTIME_HASH="$PC_ID_RUNTIME"
+  if [ -n "$PC_ID_RUNTIME" ]; then
+    if poracode_resolve_native_hostd "$BASE/runtime/$PC_ID_RUNTIME" >/dev/null 2>&1 || [ -f "$BASE/runtime/$PC_ID_RUNTIME/server.cjs" ]; then
+      PC_STATUS_RUNTIME_HASH="$PC_ID_RUNTIME"
+    fi
   fi
 }
 
@@ -263,7 +334,25 @@ poracode_query_owner() {
   PC_PORT=""
   PC_ID_MATCH=0
   _pc_owner_fields="$STATE/.owner-status.$$"
-  if poracode_owner_status_fields "$NODE" "$BASE/runtime/$PC_STATUS_RUNTIME_HASH" "$DATA_DIR" "$_pc_owner_fields"; then
+  _pc_status_dir="$BASE/runtime/$PC_STATUS_RUNTIME_HASH"
+  _pc_status_hostd="$(poracode_resolve_native_hostd "$_pc_status_dir" 2>/dev/null || true)"
+  _pc_status_ok=0
+  if [ -n "$_pc_status_hostd" ]; then
+    rm -f "$_pc_owner_fields" 2>/dev/null || true
+    if poracode_run_bounded "" "$PC_OWNER_STATUS_TIMEOUT_SECONDS" \
+      "$_pc_status_hostd" --ssh-owner-status --root "$DATA_DIR" \
+      >"$_pc_owner_fields" 2>/dev/null && grep -q '^ok=1$' "$_pc_owner_fields"; then
+      _pc_status_ok=1
+    fi
+  elif [ -f "$_pc_status_dir/server.cjs" ]; then
+    if [ -z "$NODE" ] && ensure_poracode_node >/dev/null 2>&1; then
+      NODE="$(command -v node)"
+    fi
+    if [ -n "$NODE" ] && poracode_owner_status_fields "$NODE" "$_pc_status_dir" "$DATA_DIR" "$_pc_owner_fields"; then
+      _pc_status_ok=1
+    fi
+  fi
+  if [ "$_pc_status_ok" -eq 1 ]; then
     PC_AUTH=1
     PC_GENERATION="$(sed -n 's/^generation=//p' "$_pc_owner_fields" | head -n 1)"
     PC_PROFILE="$(sed -n 's/^profile=//p' "$_pc_owner_fields" | head -n 1)"
@@ -276,13 +365,25 @@ poracode_query_owner() {
   rm -f "$_pc_owner_fields"
 }
 
+poracode_probe_port() {
+  if [ -n "$NATIVE_HOSTD" ]; then
+    poracode_run_bounded "" "$PC_PROBE_TIMEOUT_SECONDS" "$NATIVE_HOSTD" --ssh-probe --port "$1"
+    return $?
+  fi
+  if [ -z "$NODE" ] && ensure_poracode_node >/dev/null 2>&1; then
+    NODE="$(command -v node)"
+  fi
+  [ -n "$NODE" ] || return 1
+  poracode_probe_helper_bounded "$NODE" "$1"
+}
+
 poracode_probe_owner() {
   PC_PROBE_RC=1
   PC_OWNER_APP=""
   PC_OWNER_PROTOCOL=""
   _pc_probe_out="$STATE/.owner-probe.$$"
   _pc_probe_rc=0
-  poracode_probe_helper_bounded "$NODE" "$1" >"$_pc_probe_out" 2>/dev/null || _pc_probe_rc=$?
+  poracode_probe_port "$1" >"$_pc_probe_out" 2>/dev/null || _pc_probe_rc=$?
   PC_PROBE_RC="$_pc_probe_rc"
   if [ -s "$_pc_probe_out" ]; then
     PC_OWNER_PROTOCOL="$(sed -n 's/^ownerProtocolVersion=//p' "$_pc_probe_out" | head -n 1)"
@@ -358,22 +459,54 @@ poracode_start_new_owner() {
   if [ -f "$LOG_FILE" ]; then
     LOG_OFFSET="$(wc -c <"$LOG_FILE" 2>/dev/null || printf '0')"
   fi
-  nohup env \
-    PORACODE_BASE_DIR="$DATA_DIR" \
-    PORACODE_REMOTE_ACCESS_HOST=127.0.0.1 \
-    PORACODE_REMOTE_ACCESS_ADVERTISED_HOST=127.0.0.1 \
-    PORACODE_REMOTE_ACCESS_PORT="$PORT" \
-    PORACODE_APP_VERSION="$APP_VERSION" \
-    PORACODE_WSL_HELPERS_DIR="$RUNTIME/wsl-helpers" \
-    PORACODE_BUNDLED_SKILLS_DIR="$RUNTIME/skills" \
-    PORACODE_BUNDLED_PLUGINS_DIR="$RUNTIME/plugins" \
-    "$NODE" "$RUNTIME/server.cjs" >>"$LOG_FILE" 2>&1 </dev/null &
+  if [ -n "$NATIVE_HOSTD" ]; then
+    _pc_execd_os=""
+    case "$(uname -s 2>/dev/null || true)" in
+      Linux) _pc_execd_os="linux" ;;
+      Darwin) _pc_execd_os="darwin" ;;
+    esac
+    _pc_execd_arch=""
+    case "$(uname -m 2>/dev/null || true)" in
+      x86_64|amd64) _pc_execd_arch="x64" ;;
+      arm64|aarch64) _pc_execd_arch="arm64" ;;
+    esac
+    _pc_execd_bin=""
+    if [ -n "$_pc_execd_os" ] && [ -n "$_pc_execd_arch" ] && [ -x "$RUNTIME/execd/$_pc_execd_os-$_pc_execd_arch/execd-v1" ]; then
+      _pc_execd_bin="$RUNTIME/execd/$_pc_execd_os-$_pc_execd_arch/execd-v1"
+    fi
+    set -- --serve --root "$DATA_DIR" --host 127.0.0.1 --port "$PORT" --host-control --hook-ingress
+    if [ -n "$APP_VERSION" ]; then
+      set -- "$@" --build-version "$APP_VERSION"
+    fi
+    nohup env \
+      PORACODE_BASE_DIR="$DATA_DIR" \
+      PORACODE_REMOTE_ACCESS_HOST=127.0.0.1 \
+      PORACODE_REMOTE_ACCESS_ADVERTISED_HOST=127.0.0.1 \
+      PORACODE_REMOTE_ACCESS_PORT="$PORT" \
+      PORACODE_APP_VERSION="$APP_VERSION" \
+      PORACODE_WSL_HELPERS_DIR="$RUNTIME/wsl-helpers" \
+      PORACODE_BUNDLED_SKILLS_DIR="$RUNTIME/skills" \
+      PORACODE_BUNDLED_PLUGINS_DIR="$RUNTIME/plugins" \
+      PORACODE_EXECD_PATH="$_pc_execd_bin" \
+      "$NATIVE_HOSTD" "$@" >>"$LOG_FILE" 2>&1 </dev/null &
+  else
+    nohup env \
+      PORACODE_BASE_DIR="$DATA_DIR" \
+      PORACODE_REMOTE_ACCESS_HOST=127.0.0.1 \
+      PORACODE_REMOTE_ACCESS_ADVERTISED_HOST=127.0.0.1 \
+      PORACODE_REMOTE_ACCESS_PORT="$PORT" \
+      PORACODE_APP_VERSION="$APP_VERSION" \
+      PORACODE_WSL_HELPERS_DIR="$RUNTIME/wsl-helpers" \
+      PORACODE_BUNDLED_SKILLS_DIR="$RUNTIME/skills" \
+      PORACODE_BUNDLED_PLUGINS_DIR="$RUNTIME/plugins" \
+      "$NODE" "$RUNTIME/server.cjs" >>"$LOG_FILE" 2>&1 </dev/null &
+  fi
   PID="$!"
   CHILD_TOKEN="$(poracode_process_token "$PID" 2>/dev/null || true)"
   READY=0
   START_DEADLINE=$(( $(date +%s) + (PC_START_WAIT_MS + 999) / 1000 ))
   while :; do
-    if poracode_probe_helper_bounded "$NODE" "$PORT" >/dev/null 2>&1; then READY=1; break; fi
+    if poracode_probe_port "$PORT" >/dev/null 2>&1; then READY=1; break; fi
     if ! kill -0 "$PID" 2>/dev/null; then break; fi
     if [ "$(date +%s)" -ge "$START_DEADLINE" ]; then break; fi
     sleep 0.2
@@ -407,7 +540,7 @@ poracode_start_new_owner() {
     fi
     LOG_TAIL="$(tail -c "+$((LOG_OFFSET + 1))" "$LOG_FILE" 2>/dev/null || true)"
     printf '%s\n' "$LOG_TAIL" >&2
-    if printf '%s\n' "$LOG_TAIL" | grep -q 'already owns'; then
+    if printf '%s\n' "$LOG_TAIL" | grep -Eq 'already owns|held by another owner|owner lease refused|refusing concurrent ownership'; then
       if [ "$MODE" = "connect" ] && poracode_rediscover_leased_owner; then
         exit 0
       fi
@@ -416,6 +549,10 @@ poracode_start_new_owner() {
       poracode_emit_refused "launch-failed" "" ""
     fi
     exit 0
+  fi
+  if [ -z "$APP_VERSION" ]; then
+    poracode_probe_owner "$PORT"
+    APP_VERSION="$PC_OWNER_APP"
   fi
   # The authenticated status above is the authority for this ready owner, so
   # the identity record can be written without a second query.
@@ -432,6 +569,10 @@ poracode_start_new_owner() {
 }
 
 pick_port() {
+  if [ -n "$NATIVE_HOSTD" ]; then
+    "$NATIVE_HOSTD" --ssh-pick-port
+    return $?
+  fi
   "$NODE" <<'NODE'
 const net = require("node:net");
 (async () => {
@@ -494,7 +635,7 @@ if [ "$MODE" = "upgrade" ] && [ "$PC_AUTH" -eq 1 ]; then
     if [ -n "$PC_PORT" ]; then
       while :; do
         _pc_port_rc=0
-        poracode_probe_helper_bounded "$NODE" "$PC_PORT" >/dev/null 2>&1 || _pc_port_rc=$?
+        poracode_probe_port "$PC_PORT" >/dev/null 2>&1 || _pc_port_rc=$?
         [ "$_pc_port_rc" -eq 1 ] && break
         if [ "$(date +%s)" -ge "$DRAIN_DEADLINE" ]; then
           poracode_emit_refused "drain-timeout" "$PC_OWNER_APP" "$PC_OWNER_PROTOCOL"
@@ -535,12 +676,17 @@ poracode_start_new_owner
 
 export const PAIR_REMOTE_SERVER_SCRIPT = String.raw`set -eu
 ${REMOTE_NODE_ENV_SCRIPT}
+${REMOTE_HOSTD_ENV_SCRIPT}
 CONNECTION_ID="$1"
 RUNTIME_HASH="$2"
-ensure_poracode_node || exit 41
-NODE="$(command -v node)"
 BASE="$HOME/.poracode/ssh"
 RUNTIME="$BASE/runtime/$RUNTIME_HASH"
 DATA_DIR="$BASE/hosts/$CONNECTION_ID/data"
+NATIVE_HOSTD="$(poracode_resolve_native_hostd "$RUNTIME" 2>/dev/null || true)"
+if [ -n "$NATIVE_HOSTD" ]; then
+  PORACODE_BASE_DIR="$DATA_DIR" exec "$NATIVE_HOSTD" --ssh-pair --root "$DATA_DIR"
+fi
+ensure_poracode_node || exit 41
+NODE="$(command -v node)"
 PORACODE_BASE_DIR="$DATA_DIR" exec "$NODE" "$RUNTIME/server.cjs" pair --json
 `;

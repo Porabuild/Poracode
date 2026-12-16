@@ -1,5 +1,15 @@
-import { utilityProcess, type ForkOptions } from "electron";
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { createInterface } from "node:readline";
+import type { ForkOptions } from "electron";
 import type { SshConnectPayload, SshConnectResult, SshDiscoveredHost } from "@/shared/ssh";
+import {
+  INSTALL_REMOTE_RUNTIME_SCRIPT,
+  LAUNCH_REMOTE_SERVER_SCRIPT,
+  PAIR_REMOTE_SERVER_SCRIPT,
+  PREPARE_REMOTE_UPLOAD_SCRIPT,
+  PROBE_REMOTE_RUNTIME_SCRIPT,
+} from "@/shared/sshRemoteScripts";
 import {
   deserializeSshEnvironmentError,
   isSshEnvironmentWorkerMessage,
@@ -132,9 +142,7 @@ export class SshEnvironmentSupervisor implements SshEnvironmentController {
     this.readyTimeoutMs = options.readyTimeoutMs ?? SSH_ENVIRONMENT_READY_TIMEOUT_MS;
     this.exitTimeoutMs = options.exitTimeoutMs ?? SSH_ENVIRONMENT_EXIT_TIMEOUT_MS;
     this.killTimeoutMs = options.killTimeoutMs ?? SSH_ENVIRONMENT_KILL_TIMEOUT_MS;
-    this.forkUtility =
-      options.forkUtility ??
-      ((modulePath, forkOptions) => utilityProcess.fork(modulePath, [], forkOptions));
+    this.forkUtility = options.forkUtility ?? createHostdUtilityProcess;
   }
 
   get generation(): number {
@@ -386,10 +394,23 @@ export class SshEnvironmentSupervisor implements SshEnvironmentController {
     this.lastIssuedGeneration = generation;
     const shutdownEpoch = this.shutdownEpoch;
     const execArgv = this.inspectExecArgv();
+    const config: SshEnvironmentWorkerConfig =
+      this.options.forkUtility || this.options.config.scripts
+        ? this.options.config
+        : {
+            ...this.options.config,
+            scripts: {
+              probeScript: PROBE_REMOTE_RUNTIME_SCRIPT,
+              prepareScript: PREPARE_REMOTE_UPLOAD_SCRIPT,
+              installScript: INSTALL_REMOTE_RUNTIME_SCRIPT,
+              launchScript: LAUNCH_REMOTE_SERVER_SCRIPT,
+              pairScript: PAIR_REMOTE_SERVER_SCRIPT,
+            },
+          };
     const forkOptions: ForkOptions = {
       env: {
         ...(this.options.env ?? process.env),
-        [SSH_ENVIRONMENT_WORKER_CONFIG_ENV]: JSON.stringify(this.options.config),
+        [SSH_ENVIRONMENT_WORKER_CONFIG_ENV]: JSON.stringify(config),
       },
       stdio: ["ignore", "inherit", "inherit"],
       serviceName: "Poracode SSH Environment",
@@ -649,4 +670,72 @@ export class SshEnvironmentSupervisor implements SshEnvironmentController {
       );
     }
   }
+}
+
+function createHostdUtilityProcess(
+  binaryPath: string,
+  forkOptions: ForkOptions,
+): SshEnvironmentUtilityProcessLike {
+  const child = spawn(binaryPath, ["--ssh-environment-v1"], {
+    ...(forkOptions.env ? { env: forkOptions.env as NodeJS.ProcessEnv } : {}),
+    stdio: ["pipe", "pipe", "inherit"],
+    windowsHide: true,
+  });
+  const emitter = new EventEmitter();
+  const lines = createInterface({ input: child.stdout });
+  let observedExitCode: number | null | undefined;
+  let exitEmitted = false;
+  const emitExit = (code: number | null): void => {
+    if (exitEmitted) return;
+    exitEmitted = true;
+    observedExitCode = code;
+    lines.close();
+    emitter.emit("exit", code);
+  };
+
+  child.stdin.on("error", () => undefined);
+  child.once("spawn", () => {
+    emitter.emit("spawn");
+  });
+  child.once("error", () => {
+    emitExit(1);
+  });
+  // Wait for `close` so every buffered stdout JSONL line (including `fatal`) is
+  // delivered as a `message` event before `exit` settles liveness.
+  child.once("close", (code) => {
+    emitExit(code);
+  });
+  lines.on("line", (line) => {
+    if (!line.trim()) return;
+    try {
+      emitter.emit("message", JSON.parse(line) as unknown);
+    } catch {
+      // Ignore non-JSON diagnostic lines on stdout.
+    }
+  });
+
+  return {
+    get pid() {
+      return child.pid;
+    },
+    get exitCode() {
+      return observedExitCode !== undefined ? observedExitCode : child.exitCode;
+    },
+    postMessage: (message: unknown) => {
+      if (child.stdin.destroyed || !child.stdin.writable) {
+        throw new Error("SSH environment stdin is closed.");
+      }
+      child.stdin.write(`${JSON.stringify(message)}\n`);
+    },
+    kill: () => {
+      if (child.exitCode !== null || child.signalCode !== null) return false;
+      return child.kill();
+    },
+    once: (event: string, listener: (...args: never[]) => void) =>
+      emitter.once(event, listener as () => void),
+    on: (event: string, listener: (...args: never[]) => void) =>
+      emitter.on(event, listener as () => void),
+    off: (event: string, listener: (...args: never[]) => void) =>
+      emitter.off(event, listener as () => void),
+  };
 }

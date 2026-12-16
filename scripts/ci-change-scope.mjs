@@ -220,7 +220,7 @@ function affectsServerInstall(path) {
   // The artifact itself runs CLI installation/upgrade and real Windows
   // executor tests. Ordinary unit tests never enter the shipped tarball.
   if (/^src\/.*\.test\.tsx?$/u.test(path)) {
-    return path.startsWith("src/server/") || path === "src/supervisor/pty/execdWindowsPty.test.ts";
+    return path.startsWith("src/server/");
   }
   return SERVER_INSTALL_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path);
 }

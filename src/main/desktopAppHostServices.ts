@@ -63,7 +63,7 @@ export function resolvePreassembledSshRuntimeArchiveDir(): string | undefined {
 function createDesktopSshEnvironment(dirs: DesktopResourceDirs): SshEnvironmentController {
   const preassembledArchiveDir = resolvePreassembledSshRuntimeArchiveDir();
   return new SshEnvironmentSupervisor({
-    utilityPath: join(dirs.mainBundleDir, "sshEnvironmentWorker.cjs"),
+    utilityPath: dirs.backendHostPath,
     isPackaged: app.isPackaged,
     config: {
       mainBundleDir: dirs.mainBundleDir,

@@ -29,7 +29,7 @@ describe.skipIf(process.platform === "win32")("runtime file admission", () => {
     const { bundles } = await build({
       config: false,
       cwd: resolve(import.meta.dirname, "../.."),
-      entry: { runtimeBundle: "src/main/ssh/runtimeBundle.ts" },
+      entry: { runtimeBundle: "src/main/ssh-host/runtimeBundle.ts" },
       outDir: helperRoot,
       format: "cjs",
       platform: "node",
