@@ -82,6 +82,7 @@ struct RichChatTranscriptItemView: View {
 
   @ViewBuilder
   private var messageActions: some View {
+    linkActions
     if let ask = actions.askInSideChat, !text.isEmpty,
       item.type == RichItemType.userMessage || item.type == RichItemType.assistantMessage {
       Button(SideChatStrings.ask, systemImage: "bubble.left.and.bubble.right") { ask(text) }
@@ -111,6 +112,42 @@ struct RichChatTranscriptItemView: View {
         Label { Text(RichChatStrings.truncateAction) } icon: { RichChatIcon(.truncate) }
       }
       .accessibilityLabel(RichChatStrings.truncateAccessibilityLabel)
+    }
+  }
+
+  @ViewBuilder
+  private var linkActions: some View {
+    let links = RichChatAttributedText.externalLinks(in: bodyText)
+    if links.count == 1, let link = links.first {
+      Button {
+        UIApplication.shared.open(link)
+      } label: {
+        Label(RichChatMessageActionStrings.openInBrowser, systemImage: "safari")
+      }
+      Button {
+        UIPasteboard.general.string = link.absoluteString
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+      } label: {
+        Label(RichChatMessageActionStrings.copyLink, systemImage: "link")
+      }
+    } else if links.count > 1 {
+      Menu {
+        ForEach(links, id: \.absoluteString) { link in
+          Section {
+            Button(RichChatMessageActionStrings.openInBrowser, systemImage: "safari") {
+              UIApplication.shared.open(link)
+            }
+            Button(RichChatMessageActionStrings.copyLink, systemImage: "link") {
+              UIPasteboard.general.string = link.absoluteString
+              UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
+          } header: {
+            Text(verbatim: link.absoluteString)
+          }
+        }
+      } label: {
+        Label(RichChatMessageActionStrings.links, systemImage: "link")
+      }
     }
   }
 

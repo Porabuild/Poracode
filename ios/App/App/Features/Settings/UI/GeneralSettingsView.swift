@@ -5,6 +5,8 @@ struct GeneralSettingsView: View {
   @Environment(\.openURL) private var openURL
   @AppStorage(AIContentLanguagePreference.storageKey) private var contentLanguageID =
     AIContentLanguagePreference.matchApp.rawValue
+  @AppStorage(GitHubPullRequestLinkPreference.storageKey) private var openGitHubPullRequests =
+    GitHubPullRequestLinkPreference.defaultValue
 
   var body: some View {
     List {
@@ -30,6 +32,18 @@ struct GeneralSettingsView: View {
         }
         .accessibilityIdentifier("native-e2e.settings.shortcuts")
         .settingsSearchAnchor(.homeShortcuts)
+
+        Toggle(isOn: $openGitHubPullRequests) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(SettingsUIStrings.openGitHubPullRequests)
+            Text(SettingsUIStrings.openGitHubPullRequestsDescription)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        }
+        .poracodeSwitchStyle()
+        .settingsSearchAnchor(.openGitHubPullRequests)
+        .accessibilityIdentifier("native-e2e.settings.open-github-pull-requests")
       }
 
       HomeNewsSettingsSection()

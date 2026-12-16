@@ -314,6 +314,7 @@ internal fun ProjectUtilityDestinationContent(
             canOpenTerminal = richChatHostLease.canOperateTerminal() &&
                 richChatHostLease?.connectionId == state.hostCatalog.selectedConnectionId,
             initialProjectId = destination.projectId,
+            initialPullRequestNumber = destination.initialPullRequestNumber,
             initialDestination = when (destination.utility) {
                 HomeProjectUtility.Notes -> ProjectManagementDestination.Notes
                 HomeProjectUtility.PullRequests -> ProjectManagementDestination.PullRequests

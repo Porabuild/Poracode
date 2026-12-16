@@ -335,8 +335,8 @@ private fun TextStyleForActivity(item: RichRuntimeItem) = when (item.type) {
 private fun ChatText(text: String, color: Color) {
     // No selection container: a long press opens the prompt's actions, which include copy.
     val chatTextSize = LocalChatTextSizeSp.current
-    Text(
-        text,
+    RichMarkdownText(
+        richInlineMarkdown(text, linkColor = PoracodeTheme.colors.accent, plainText = true),
         style = MaterialTheme.typography.bodyMedium,
         fontSize = chatTextSize.sp,
         lineHeight = (chatTextSize + 6).sp,

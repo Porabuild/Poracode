@@ -19,6 +19,9 @@ enum RichChatMessageActionStrings {
     String(format: forkSourceFormat, locale: .current, title)
   }
   static let copy = localized("rich.message.copy", "Copy Message")
+  static let copyLink = localized("rich.link.copy", "Copy Link")
+  static let openInBrowser = localized("rich.link.openInBrowser", "Open in Browser")
+  static let links = localized("rich.links", "Links")
   static let copyCode = localized("rich.code.copy", "Copy code")
   static let wrapLines = localized("rich.code.wrap", "Wrap lines")
   static let copyImage = localized("rich.image.copy", "Copy Image")

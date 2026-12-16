@@ -75,6 +75,7 @@ internal fun ProjectGithubPane(
     guideWriters: List<AgentStatusEntry> = emptyList(),
     lease: com.poracode.app.session.projects.ProjectHostLease? = null,
     initialSection: ProjectGithubSection = ProjectGithubSection.PullRequests,
+    initialPullRequestNumber: Long? = null,
     modifier: Modifier = Modifier,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
@@ -119,6 +120,7 @@ internal fun ProjectGithubPane(
         when (section) {
             ProjectGithubSection.PullRequests -> GithubPullRequestsPane(
                 entry, target, controller, gate.canRead, gate.canMutate, expanded, guideWriters, lease,
+                initialPullRequestNumber,
             )
             ProjectGithubSection.Actions -> GithubActionsPane(
                 entry, target, controller, gate.canRead, gate.canMutate, expanded, lease,
@@ -157,17 +159,38 @@ private fun GithubPullRequestsPane(
     expanded: Boolean,
     guideWriters: List<AgentStatusEntry>,
     lease: com.poracode.app.session.projects.ProjectHostLease?,
+    initialPullRequestNumber: Long? = null,
 ) {
     val scope = rememberCoroutineScope()
     var selectedNumber by rememberSaveable(target.identity) { mutableLongStateOf(0L) }
     var selectedBranch by rememberSaveable(target.identity) { mutableStateOf("") }
     var selectedState by rememberSaveable(target.identity) { mutableStateOf("") }
     var selectedSource by rememberSaveable(target.identity) { mutableStateOf("") }
+    var requestedNumber by rememberSaveable(target.identity) {
+        mutableLongStateOf(initialPullRequestNumber ?: 0L)
+    }
     val source = remember(selectedSource) { selectedSource.takeIf { it.isNotEmpty() }?.let { Json.parseToJsonElement(it) as? JsonObject } }
     LaunchedEffect(target, selectedNumber, source, lease?.key, lease?.online, lease?.ready) {
         if (source != null && selectedNumber > 0) controller.forgeReview.select(target, source, selectedNumber)
     }
     val rows = remember(entry.pullRequests) { entry.pullRequests.pullRequestRows() }
+    fun select(number: Long, row: PullRequestRow?) {
+        requestedNumber = 0L
+        selectedNumber = number
+        selectedBranch = row?.branch.orEmpty()
+        selectedState = row?.state.orEmpty()
+        selectedSource = row?.source?.toString().orEmpty()
+        if (row?.source == null) scope.launch {
+            controller.selectPullRequest(target, number, row?.branch.orEmpty())
+        }
+    }
+    LaunchedEffect(requestedNumber, entry.pullRequests, canRead) {
+        val number = requestedNumber
+        if (number > 0L && canRead && entry.pullRequests != null) {
+            // A merged or closed PR may be absent from the list of open reviews.
+            select(number, rows.firstOrNull { it.number == number })
+        }
+    }
     val list: @Composable (Modifier) -> Unit = { modifier ->
         LazyColumn(
             modifier,
@@ -192,11 +215,7 @@ private fun GithubPullRequestsPane(
             items(rows.take(MAX_GITHUB_ROWS), key = { it.number }) { row ->
                 Column(
                     Modifier.fillMaxWidth().clickable(enabled = canRead) {
-                        selectedNumber = row.number
-                        selectedBranch = row.branch
-                        selectedState = row.state
-                        selectedSource = row.source?.toString().orEmpty()
-                        if (row.source == null) scope.launch { controller.selectPullRequest(target, row.number, row.branch) }
+                        select(row.number, row)
                     }.semantics { role = Role.Button }.padding(16.dp),
                 ) {
                     Text(row.title, maxLines = 2, overflow = TextOverflow.Ellipsis)

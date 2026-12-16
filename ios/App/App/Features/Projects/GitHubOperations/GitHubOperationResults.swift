@@ -210,6 +210,12 @@ enum GitHubResultProjection {
     return values.compactMap(pullRequest)
   }
 
+  static func reviewSummary(_ document: GitHubDocument, number: Int64) -> GitHubPullRequestSummary? {
+    guard let value = document["pr"], let summary = pullRequest(value), summary.number == number
+    else { return nil }
+    return summary
+  }
+
   private static func pullRequest(_ value: GitHubJSONValue) -> GitHubPullRequestSummary? {
     guard let object = value.objectValue else { return nil }
     // ghListPullRequests rows nest the PR data under "pr"; ghListPrs rows are

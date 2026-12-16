@@ -79,6 +79,8 @@ final class PullRequestReviewTests: XCTestCase {
 
     let projected = try XCTUnwrap(PullRequestReviewProjection.details(details))
     XCTAssertEqual(projected.number, 42)
+    // Older hosts supply review content but no action state.
+    XCTAssertNil(GitHubResultProjection.reviewSummary(details, number: projected.number))
     XCTAssertEqual(projected.author?.login, "octocat")
     XCTAssertEqual(projected.commits.map(\.abbreviatedOID), ["abcdef1"])
     XCTAssertEqual(projected.checks.map(\.name), ["tests"])
@@ -159,6 +161,230 @@ final class PullRequestReviewTests: XCTestCase {
       "Button(PullRequestsStrings.refresh",
     ] {
       XCTAssertTrue(review.contains(token), token)
+    }
+  }
+
+  func testLinkedReviewWaitsForItsOwnStateBeforeOfferingActions() throws {
+    let route = PullRequestReviewRoute(
+      number: 42, url: nil, location: .posix(path: "/repo", remoteServerId: nil))
+    XCTAssertNil(route.state)
+    for state in ["closed", "merged", "draft"] {
+      let response = try document(
+        """
+        {"pr":{"number":42,"title":"Fix","state":"\(state)","isDraft":\(state == "draft")}}
+        """)
+      let summary = try XCTUnwrap(GitHubResultProjection.reviewSummary(response, number: route.number))
+      XCTAssertEqual(summary.state, state)
+      XCTAssertEqual(summary.isDraft, state == "draft")
+      XCTAssertNil(GitHubResultProjection.reviewSummary(response, number: 43))
+    }
+    XCTAssertNil(GitHubResultProjection.reviewSummary(try document("{}"), number: route.number))
+  }
+
+  func testChatPullRequestLinksOnlyMatchPlainGitHubPullURLs() throws {
+    let valid: [(String, String, Int64)] = [
+      ("https://github.com/owner/repo/pull/1", "owner/repo", 1),
+      ("http://github.com/Owner/repo.name/pull/42/", "Owner/repo.name", 42),
+      ("https://GitHub.com/own-er/re_po/pull/7?diff=split", "own-er/re_po", 7),
+      ("https://github.com/owner/repo/pull/42/?text=a%20b", "owner/repo", 42),
+    ]
+    for (string, repository, number) in valid {
+      let url = try XCTUnwrap(URL(string: string))
+      let link = try XCTUnwrap(GitHubPullRequestLink.parse(url), string)
+      XCTAssertEqual(link.repository, repository, string)
+      XCTAssertEqual(link.number, number, string)
+      XCTAssertEqual(link.url, url, string)
+    }
+    for string in [
+      "https://github.com/owner/repo/pull/0",
+      "https://github.com/owner/repo/pull/01",
+      "https://github.com/owner/repo/pull/-1",
+      "https://github.com/owner/repo/pull/abc",
+      "https://github.com/owner/repo/pull/999999999999999999999999",
+      "https://github.com/owner/repo/pull/12/files",
+      "https://github.com/owner/repo/pull/12#discussion_r1",
+      "https://github.com/owner/repo/pull/12?x=1#issuecomment-1",
+      "https://github.com/owner/repo/issues/12",
+      "https://www.github.com/owner/repo/pull/12",
+      "https://github.com.evil.test/owner/repo/pull/12",
+      "https://user@github.com/owner/repo/pull/12",
+      "https://github.com:443/owner/repo/pull/12",
+      "https://github.com/owner/repo/pull/%31",
+      "https://github.com//repo/pull/12",
+      "https://github.com/-owner/repo/pull/12",
+      "mailto:owner@example.com",
+      "poracode://github.com/owner/repo/pull/12",
+    ] {
+      XCTAssertNil(GitHubPullRequestLink.parse(try XCTUnwrap(URL(string: string))), string)
+    }
+  }
+
+  func testConfirmedGitHubRemoteOnlyAcceptsHTTPSGitHubOrigins() throws {
+    let valid = [
+      "https://github.com/Owner/Repo.git",
+      "https://github.com/Owner/Repo",
+      "http://github.com/owner/repo/",
+      "https://GITHUB.com/owner/repo.git",
+    ]
+    for url in valid {
+      let remote = try XCTUnwrap(
+        GitHubConfirmedRemote(remoteInfo: remoteInfo(url: url, owner: "Owner", repo: "Repo")),
+        url
+      )
+      XCTAssertEqual(remote.repositoryKey, "owner/repo", url)
+      let link = try XCTUnwrap(
+        GitHubPullRequestLink.parse(try XCTUnwrap(URL(string: "https://github.com/Owner/Repo/pull/42"))))
+      XCTAssertTrue(remote.matches(link), url)
+    }
+    let invalid: [(String, String, String, String)] = [
+      ("git@github.com:owner/repo.git", "github", "owner", "repo"),
+      ("ssh://git@github.com/owner/repo.git", "github", "owner", "repo"),
+      ("https://github.com-enterprise/owner/repo.git", "github", "owner", "repo"),
+      ("https://github.com/owner/repo.git", "gitlab", "owner", "repo"),
+      ("https://github.com/owner/repo.git", "github", " ", "repo"),
+      ("https://github.com/owner/repo.git", "github", "owner", " "),
+      ("https://user@github.com/owner/repo.git", "github", "owner", "repo"),
+      ("https://github.com:443/owner/repo.git", "github", "owner", "repo"),
+      ("https://github.com/owner/repo.git?x=1", "github", "owner", "repo"),
+      ("https://github.com/owner/repo.git#frag", "github", "owner", "repo"),
+      ("https://github.com/owner/repo/extra.git", "github", "owner", "repo"),
+      ("https://gitlab.com/owner/repo.git", "github", "owner", "repo"),
+    ]
+    for (url, platform, owner, repo) in invalid {
+      let info = remoteInfo(url: url, owner: owner, repo: repo, platform: platform)
+      XCTAssertNil(GitHubConfirmedRemote(remoteInfo: info), url)
+    }
+  }
+
+  @MainActor
+  func testChatPullRequestMatchUsesCachedGitRemoteIdentitySynchronously() throws {
+    let connection = ClientConnectionID(UUID(uuidString: "11111111-1111-1111-1111-111111111111")!)
+    let link = try XCTUnwrap(
+      GitHubPullRequestLink.parse(try XCTUnwrap(URL(string: "https://github.com/owner/repo/pull/42/"))))
+    func project(_ id: String, disabled: Bool = false) -> RemoteProject {
+      RemoteProject(
+        id: id, remoteServerId: nil, remoteId: nil, name: id,
+        location: .posix(path: "/work/\(id)"), workspaceId: nil, disabled: disabled,
+        createdAt: "2026-12-16T00:00:00Z")
+    }
+    let projects = [
+      project("disabled", disabled: true), project("no-gh"), project(RemoteProject.homeScopeID),
+      project("remote-match"), project("preferred"), project("ssh-only"),
+    ]
+    let matchingInfo = remoteInfo(url: "https://github.com/Owner/Repo.git")
+    let gitProjects: [String: GitProjectState] = [
+      "disabled": try gitProject("disabled", remote: matchingInfo),
+      "no-gh": try gitProject("no-gh", remote: matchingInfo, ghAvailable: false),
+      RemoteProject.homeScopeID: try gitProject(RemoteProject.homeScopeID, remote: matchingInfo),
+      "remote-match": try gitProject("remote-match", remote: matchingInfo),
+      "preferred": try gitProject("preferred", remote: matchingInfo),
+      "ssh-only": try gitProject(
+        "ssh-only", remote: remoteInfo(url: "git@github.com:owner/repo.git")),
+    ]
+
+    let matched = try XCTUnwrap(
+      link.match(
+        projects: projects, gitProjects: gitProjects, connectionId: connection))
+    XCTAssertEqual(matched.projectID, "remote-match")
+    XCTAssertEqual(matched.connectionID, connection)
+    XCTAssertEqual(matched.projectLocation, .posix(path: "/work/remote-match"))
+    XCTAssertEqual(matched.route.number, 42)
+    XCTAssertEqual(matched.route.title, "#42")
+    XCTAssertEqual(matched.route.url, link.url.absoluteString)
+    XCTAssertEqual(matched.route.location, .posix(path: "/work/remote-match", remoteServerId: nil))
+
+    let preferred = try XCTUnwrap(
+      link.match(
+        projects: projects, gitProjects: gitProjects, connectionId: connection,
+        preferredProjectID: "preferred"))
+    XCTAssertEqual(preferred.projectID, "preferred")
+    XCTAssertEqual(preferred.route.location, .posix(path: "/work/preferred", remoteServerId: nil))
+
+    let otherLink = try XCTUnwrap(
+      GitHubPullRequestLink.parse(try XCTUnwrap(URL(string: "https://github.com/other/repo/pull/42"))))
+    XCTAssertNil(otherLink.match(projects: projects, gitProjects: gitProjects, connectionId: connection))
+
+    let sshOnly = [project("ssh-only")]
+    XCTAssertNil(
+      link.match(
+        projects: sshOnly,
+        gitProjects: ["ssh-only": try gitProject("ssh-only", remote: remoteInfo(url: "git@github.com:owner/repo.git"))],
+        connectionId: connection))
+  }
+
+  func testChatPullRequestPreferenceDefaultsOnAndPersists() throws {
+    let name = "GitHubPullRequestLinkPreferenceTests-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    XCTAssertTrue(GitHubPullRequestLinkPreference.isEnabled(in: defaults))
+    defaults.set(false, forKey: GitHubPullRequestLinkPreference.storageKey)
+    XCTAssertFalse(GitHubPullRequestLinkPreference.isEnabled(in: defaults))
+    defaults.set(true, forKey: GitHubPullRequestLinkPreference.storageKey)
+    XCTAssertTrue(GitHubPullRequestLinkPreference.isEnabled(in: defaults))
+  }
+
+  func testChatPullRequestStringsExistInEveryNativeLocale() throws {
+    let settings = try catalog("App/Resources/Settings.xcstrings")
+    let actions = try catalog("App/Resources/RichChatMessageActions.xcstrings")
+    for key in [
+      "settings.general.openGitHubPullRequests",
+      "settings.general.openGitHubPullRequests.description",
+    ] {
+      try assertTranslated(settings, key: key)
+    }
+    for key in ["rich.link.copy", "rich.link.openInBrowser", "rich.links"] {
+      try assertTranslated(actions, key: key)
+    }
+    let settingsView = try source("App/Features/Settings/UI/GeneralSettingsView.swift")
+    XCTAssertTrue(settingsView.contains("GitHubPullRequestLinkPreference.storageKey"))
+    XCTAssertTrue(settingsView.contains("SettingsUIStrings.openGitHubPullRequests"))
+    let transcript = try source("App/Features/RichChat/UI/Views/RichChatTranscriptSurface.swift")
+    XCTAssertTrue(transcript.contains("GitHubPullRequestLink.parse(url)"))
+    XCTAssertTrue(transcript.contains("RichChatPullRequestPresentation"))
+    let thread = try source("App/Features/RichChat/UI/Pages/RichChatThreadView.swift")
+    XCTAssertTrue(thread.contains("session.state.replay.gitState.projects"))
+    XCTAssertTrue(thread.contains("GitHubPullRequestLinkPreference.isEnabled"))
+  }
+
+  private func remoteInfo(
+    url: String, owner: String = "Owner", repo: String = "Repo", platform: String = "github"
+  ) -> [String: JSONValue] {
+    ["url": .string(url), "platform": .string(platform), "owner": .string(owner), "repo": .string(repo)]
+  }
+
+  private func gitProject(
+    _ id: String, remote: [String: JSONValue], ghAvailable: Bool? = true
+  ) throws -> GitProjectState {
+    var raw: [String: JSONValue] = [
+      "ref": .object(["hostId": .string("host"), "projectId": .string(id)]),
+      "refreshedAt": .string("2026-12-16T00:00:00Z"),
+      "status": .object(["remoteInfo": .object(remote)]),
+    ]
+    if let ghAvailable { raw["ghAvailable"] = .bool(ghAvailable) }
+    return try GitProjectState(raw: raw)
+  }
+
+  private func catalog(_ relative: String) throws -> [String: Any] {
+    let url = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent(relative)
+    let root = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    return try XCTUnwrap(root["strings"] as? [String: Any])
+  }
+
+  private func assertTranslated(_ strings: [String: Any], key: String) throws {
+    let entry = try XCTUnwrap(strings[key] as? [String: Any], key)
+    let localizations = try XCTUnwrap(entry["localizations"] as? [String: Any], key)
+    for locale in [
+      "en", "de", "es", "fr", "ja", "ko", "pl", "pt-BR", "ru", "tr", "uk", "vi", "zh-Hans",
+    ] {
+      let unit = try XCTUnwrap(
+        (localizations[locale] as? [String: Any])?["stringUnit"] as? [String: Any],
+        "\(key)/\(locale)")
+      let value = try XCTUnwrap(unit["value"] as? String, "\(key)/\(locale)")
+      XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(key)/\(locale)")
     }
   }
 

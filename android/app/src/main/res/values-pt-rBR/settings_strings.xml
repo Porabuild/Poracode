@@ -151,4 +151,6 @@
     <string name="settings_profile_provider_more">%1$s subiu %2$d%% esta semana</string>
     <string name="settings_profile_switched_from_to">%1$s → %2$s</string>
     <string name="settings_profile_prompts_count">%1$s prompts</string>
+    <string name="settings_open_github_pull_requests_in_poracode">Abrir pull requests do GitHub no Poracode</string>
+    <string name="settings_open_github_pull_requests_in_poracode_description">Os links do chat abrem na visualização de revisão quando o repositório está no seu espaço de trabalho.</string>
 </resources>

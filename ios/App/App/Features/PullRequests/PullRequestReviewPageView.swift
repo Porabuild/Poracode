@@ -25,7 +25,7 @@ struct PullRequestReviewPageView: View {
   @State private var guideDraft = PullRequestGuideDraft()
   @State private var sheet: PullRequestReviewSheet?
   @State private var metadataSheet: PullRequestMetadataSheet?
-  @State private var presentedState: String
+  @State private var presentedState: String?
   @State private var presentedAsDraft: Bool
   @State private var pendingForgeRequest: GitHubOperationRequest?
 
@@ -317,6 +317,7 @@ struct PullRequestReviewPageView: View {
           .disabled(isScoped && forge.capabilities["reopen"]?.boolValue != true)
         }
         }
+        .disabled(presentedState == nil && details?.number != route.number)
         .disabled(isScoped ? forgeTarget == nil || !forge.canMutate : context?.permits(.operate) != true || mutations.state.activeMutation != nil)
 
         if let url = route.url.flatMap(URL.init(string:)) {
@@ -373,7 +374,12 @@ struct PullRequestReviewPageView: View {
       prNumber: route.number
     )
     await controller.load(.ghGetPrDetails(value))
-    guard !Task.isCancelled, controller.documents[.ghGetPrDetails] != nil else { return }
+    guard !Task.isCancelled, let document = controller.documents[.ghGetPrDetails] else { return }
+    // A link has no list row to supply the initial action state.
+    if let summary = GitHubResultProjection.reviewSummary(document, number: route.number) {
+      presentedState = summary.state
+      presentedAsDraft = summary.isDraft
+    }
     for request in [
       GitHubOperationRequest.ghGetPrFiles(value),
       .ghGetPrDiff(value),

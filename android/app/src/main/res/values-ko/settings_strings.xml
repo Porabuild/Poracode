@@ -151,4 +151,6 @@
     <string name="settings_profile_provider_more">이번 주 %1$s %2$d%% 증가</string>
     <string name="settings_profile_switched_from_to">%1$s → %2$s</string>
     <string name="settings_profile_prompts_count">%1$s개 프롬프트</string>
+    <string name="settings_open_github_pull_requests_in_poracode">GitHub 풀 리퀘스트를 Poracode에서 열기</string>
+    <string name="settings_open_github_pull_requests_in_poracode_description">저장소가 작업 공간에 있으면 채팅 링크가 리뷰 보기에서 열립니다.</string>
 </resources>

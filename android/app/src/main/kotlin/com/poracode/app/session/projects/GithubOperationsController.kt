@@ -136,14 +136,14 @@ class GithubOperationsController(
                 connectionId = target.identity.connectionId,
                 projectId = target.identity.projectId,
                 prNumber = number.toInt(),
-                branch = branch,
+                branch = branch.ifBlank { null },
             ),
         )
         read(
             target,
-            listOf(
+            listOfNotNull(
                 GithubProcedure.GetPrDetails,
-                GithubProcedure.GetPrChecks,
+                GithubProcedure.GetPrChecks.takeIf { branch.isNotBlank() },
                 GithubProcedure.GetPrFiles,
                 GithubProcedure.GetPrDiff,
                 GithubProcedure.GetPrReviewComments,
@@ -158,7 +158,7 @@ class GithubOperationsController(
         ) { entry, results ->
             entry.copy(
                 prDetails = results.getValue(GithubProcedure.GetPrDetails),
-                prChecks = results.getValue(GithubProcedure.GetPrChecks),
+                prChecks = results[GithubProcedure.GetPrChecks],
                 prFiles = results.getValue(GithubProcedure.GetPrFiles),
                 prDiff = results.getValue(GithubProcedure.GetPrDiff),
                 prReviews = results.getValue(GithubProcedure.GetPrReviewComments),

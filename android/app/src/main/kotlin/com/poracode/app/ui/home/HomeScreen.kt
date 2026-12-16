@@ -34,8 +34,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
 import com.poracode.app.model.ClientConnectionId
 import com.poracode.app.model.HOME_PROJECT_ID
-import com.poracode.app.model.ProjectIdentity
-import com.poracode.app.model.ProjectWorkspaceTarget
 import com.poracode.app.model.RemoteThread
 import com.poracode.app.push.PushUiState
 import com.poracode.app.push.RemoteUserNotificationBanner
@@ -53,6 +51,7 @@ import com.poracode.app.storage.HomeWorkspacePreferences
 import com.poracode.app.storage.PinnedSettingsShortcut
 import com.poracode.app.ui.GitSummaryResolver
 import com.poracode.app.ui.components.rememberPredictiveBackModifier
+import com.poracode.app.ui.richchat.LocalChatLinkOpener
 import com.poracode.app.ui.richchat.RichChatComposerDraftStore
 import com.poracode.app.ui.richchat.RichChatThreadScreen
 import com.poracode.app.ui.settings.SettingsUiComposition
@@ -93,6 +92,7 @@ internal fun HomeScreen(
     onOpenPinnedSettings: (PinnedSettingsShortcut) -> Unit,
     onOpenAgentSettings: () -> Unit,
     onOpenProjectUtility: (ClientConnectionId, String, HomeProjectUtility) -> Unit,
+    onOpenPullRequestReview: (ClientConnectionId, String, Long) -> Unit,
     onManageWorkspaces: () -> Unit,
     excludedProjectIds: Map<String, Set<String>>,
     selectedPresentedThreadId: String?,
@@ -199,6 +199,17 @@ internal fun HomeScreen(
     }
 
     val failurePopupHostState = rememberHomeFailurePopups(state.globalError, state.connectionError, onAckGlobalError)
+    val chatLinkOpener = rememberChatLinkOpener(
+        state = state,
+        enabled = deviceState.openGithubPullRequestsInPoracode,
+        workspace = workspaceState,
+        projectRuntime = projectRuntime,
+        excludedProjectIds = excludedProjectIds,
+        onOpenPullRequestReview = onOpenPullRequestReview,
+    )
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalChatLinkOpener provides chatLinkOpener,
+    ) {
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -474,5 +485,6 @@ internal fun HomeScreen(
             failurePopupHostState = failurePopupHostState.takeIf { layout.isSplit },
             modifier = Modifier.align(Alignment.TopCenter),
         )
+    }
     }
 }

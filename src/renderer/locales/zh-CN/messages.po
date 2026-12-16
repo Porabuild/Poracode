@@ -3528,6 +3528,11 @@ msgstr "聊天"
 msgid "Chat Commands"
 msgstr "聊天命令"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Chat links open in the review view when the repository is in your workspace."
+msgstr "如果仓库位于当前工作区，聊天中的链接将在审查视图中打开。"
+
 #: src/renderer/commands/registry.ts
 msgid "Chat starred"
 msgstr "已为聊天加星标"
@@ -13528,6 +13533,11 @@ msgstr "打开 Git 审查"
 msgid "Open git review as a right-side panel or a full page."
 msgstr "将 git review 作为右侧面板或整页打开。"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Open GitHub pull requests in Poracode"
+msgstr "在 Poracode 中打开 GitHub 拉取请求"
+
 #. placeholder {0}: index + 1
 #. placeholder {1}: chronologicalGallery.length
 #: src/renderer/components/thread/ThreadImagesDock.tsx
@@ -16773,6 +16783,7 @@ msgstr "根据要求进行审查"
 msgid "Review plan"
 msgstr "审阅计划"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Review PR"
 msgstr "审查 PR"

@@ -3528,6 +3528,11 @@ msgstr "Chat"
 msgid "Chat Commands"
 msgstr "Comandos de chat"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Chat links open in the review view when the repository is in your workspace."
+msgstr "Los enlaces del chat abren la vista de revisión si el repositorio está en tu espacio de trabajo."
+
 #: src/renderer/commands/registry.ts
 msgid "Chat starred"
 msgstr "Chat destacado"
@@ -13529,6 +13534,11 @@ msgstr "Abrir revisión de Git"
 msgid "Open git review as a right-side panel or a full page."
 msgstr "Abrir la revisión de Git como un panel a la derecha o como una página completa."
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Open GitHub pull requests in Poracode"
+msgstr "Abrir solicitudes de incorporación de GitHub en Poracode"
+
 #. placeholder {0}: index + 1
 #. placeholder {1}: chronologicalGallery.length
 #: src/renderer/components/thread/ThreadImagesDock.tsx
@@ -16774,6 +16784,7 @@ msgstr "Revisar a petición"
 msgid "Review plan"
 msgstr "Revisar plan"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Review PR"
 msgstr "Revisar PR"

@@ -151,4 +151,6 @@
     <string name="settings_profile_provider_more">今週 %1$s は %2$d%% 増</string>
     <string name="settings_profile_switched_from_to">%1$s → %2$s</string>
     <string name="settings_profile_prompts_count">%1$s プロンプト</string>
+    <string name="settings_open_github_pull_requests_in_poracode">GitHub のプルリクエストを Poracode で開く</string>
+    <string name="settings_open_github_pull_requests_in_poracode_description">リポジトリがワークスペースにある場合、チャットのリンクはレビュー表示で開きます。</string>
 </resources>

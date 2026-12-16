@@ -290,4 +290,6 @@
     <string name="rich_chat_html_visual_open_link_title">Bağlantı açılsın mı?</string>
     <string name="rich_chat_html_visual_open_link">Aç</string>
     <string name="rich_chat_scroll_to_bottom">En alta kaydır</string>
+    <string name="rich_chat_copy_link">Bağlantıyı kopyala</string>
+    <string name="rich_chat_open_in_browser">Tarayıcıda aç</string>
 </resources>

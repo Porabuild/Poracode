@@ -52,6 +52,30 @@ struct RichChatSourceFilePresentation: ViewModifier {
   }
 }
 
+struct RichChatPullRequestPresentation: ViewModifier {
+  let session: AppSession
+  @Binding var destination: GitHubPullRequestLinkMatch?
+
+  func body(content: Content) -> some View {
+    content
+      .fullScreenCover(item: $destination) { item in
+        NavigationStack {
+          ProjectWorkspaceSessionView(
+            session: session, identity: item.identity, location: item.projectLocation,
+            entryPoint: .pullRequest(item.route), showsModePicker: false
+          )
+          .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+              Button(RichChatStrings.done) { destination = nil }
+            }
+          }
+        }
+        .modifier(PoracodeRetainNavigationWhilePresented())
+      }
+      .modifier(PoracodeRetainNavigationWhilePresented(isPresented: destination != nil))
+  }
+}
+
 extension RichChatThreadPageState {
   var attachmentBasenameResolver: RichChatWorkspaceBasenameResolver? {
     guard let connectionID = owningConnectionID, let project,
@@ -117,6 +141,7 @@ struct RichChatTranscriptSurface: View {
   var openProjectFile: RichChatProjectFileOpener? = nil
   var resolveAttachmentBasename: RichChatWorkspaceBasenameResolver? = nil
   var isConnectingHost = false
+  var openPullRequestLink: ((GitHubPullRequestLink) -> Bool)? = nil
   let find: RichChatFindState
   let showsHistory: Bool
   let allowsThreadToolbar: Bool
@@ -160,6 +185,11 @@ struct RichChatTranscriptSurface: View {
       }
       if projectLocation != nil, let video = RichChatVideoPresentation.video(from: url) {
         inlineVideo = video
+        return .handled
+      }
+      if let link = GitHubPullRequestLink.parse(url),
+        openPullRequestLink?(link) == true
+      {
         return .handled
       }
       return RichChatProjectFileLink.isExternal(url) ? .systemAction : .discarded

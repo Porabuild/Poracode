@@ -38,6 +38,7 @@ internal class PoracodeNavigationState {
     var projectUtilityName by mutableStateOf<String?>(null)
     // A shell command may contain secrets and is deliberately excluded from the saver.
     var projectUtilityInitialCommand by mutableStateOf<String?>(null)
+    var projectUtilityPullRequestNumber by mutableStateOf<Long?>(null)
 
     fun closeHostSwitcher() {
         showHosts = false
@@ -50,6 +51,7 @@ internal class PoracodeNavigationState {
         projectUtilityConnectionId = null
         projectUtilityName = null
         projectUtilityInitialCommand = null
+        projectUtilityPullRequestNumber = null
     }
 
     fun openProjectUtility(
@@ -57,11 +59,13 @@ internal class PoracodeNavigationState {
         connectionId: String,
         utility: HomeProjectUtility,
         initialCommand: String?,
+        initialPullRequestNumber: Long? = null,
     ) {
         projectUtilityProjectId = projectId
         projectUtilityConnectionId = connectionId
         projectUtilityName = utility.name
         projectUtilityInitialCommand = initialCommand
+        projectUtilityPullRequestNumber = initialPullRequestNumber
     }
 
     fun openSettingsIntegrations(
@@ -123,6 +127,7 @@ internal class PoracodeNavigationState {
                     state.projectUtilityName.orEmpty(),
                     state.settingsIntegrationsPage.orEmpty(),
                     state.showWorkspaces,
+                    state.projectUtilityPullRequestNumber ?: 0L,
                 )
             },
             restore = { values ->
@@ -149,6 +154,8 @@ internal class PoracodeNavigationState {
                     settingsIntegrationsPage = (values.getOrNull(19) as? String)
                         ?.ifEmpty { null }
                     showWorkspaces = (values.getOrNull(20) as? Boolean) ?: false
+                    projectUtilityPullRequestNumber = (values.getOrNull(21) as? Long)
+                        ?.takeIf { it > 0L }
                 }
             },
         )

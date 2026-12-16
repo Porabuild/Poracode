@@ -285,4 +285,6 @@
     <string name="rich_chat_html_visual_open_link_title">打开链接？</string>
     <string name="rich_chat_html_visual_open_link">打开</string>
     <string name="rich_chat_scroll_to_bottom">滚动到底部</string>
+    <string name="rich_chat_copy_link">复制链接</string>
+    <string name="rich_chat_open_in_browser">在浏览器中打开</string>
 </resources>
