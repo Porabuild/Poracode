@@ -238,9 +238,23 @@ export function builtBinary(targetDirectory, triple, profile, binaryName, extens
   return join(
     targetDirectory,
     triple,
-    profile === "dev" ? "debug" : "release",
+    profile === "dev" ? "debug" : profile,
     `${binaryName}${extension}`,
   );
+}
+
+const ALLOWED_OVERRIDE_PROFILES = new Set(["release", "ci-release"]);
+
+export function resolveCargoProfile(baseProfile, env = process.env) {
+  if (baseProfile !== "release") return baseProfile;
+  const override = env.PORACODE_NATIVE_CARGO_PROFILE?.trim();
+  if (!override) return baseProfile;
+  if (!ALLOWED_OVERRIDE_PROFILES.has(override)) {
+    throw new Error(
+      `Unsupported PORACODE_NATIVE_CARGO_PROFILE "${override}". Expected one of: ${[...ALLOWED_OVERRIDE_PROFILES].join(", ")}.`,
+    );
+  }
+  return override;
 }
 
 function freshnessPath(targetDirectory, destination) {
@@ -248,7 +262,13 @@ function freshnessPath(targetDirectory, destination) {
   return join(targetDirectory, ".poracode-helper-freshness", `${key}.json`);
 }
 
-export function isCurrent(path, fingerprint, targetDirectory, profile) {
+export function isCurrent(
+  path,
+  fingerprint,
+  targetDirectory,
+  profile,
+  { macHostArchOnly = false } = {},
+) {
   if (!existsSync(path)) return false;
   const stat = statSync(path);
   if (!stat.isFile() || stat.size === 0) return false;
@@ -258,6 +278,7 @@ export function isCurrent(path, fingerprint, targetDirectory, profile) {
       record.formatVersion === 1 &&
       record.fingerprint === fingerprint &&
       record.profile === profile &&
+      Boolean(record.macHostArchOnly) === Boolean(macHostArchOnly) &&
       record.binarySha256 === createHash("sha256").update(readFileSync(path)).digest("hex")
     );
   } catch {
@@ -265,7 +286,13 @@ export function isCurrent(path, fingerprint, targetDirectory, profile) {
   }
 }
 
-export function recordFreshness(destination, fingerprint, targetDirectory, profile) {
+export function recordFreshness(
+  destination,
+  fingerprint,
+  targetDirectory,
+  profile,
+  { macHostArchOnly = false } = {},
+) {
   const path = freshnessPath(targetDirectory, destination);
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(
@@ -274,6 +301,7 @@ export function recordFreshness(destination, fingerprint, targetDirectory, profi
       formatVersion: 1,
       fingerprint,
       profile,
+      ...(macHostArchOnly ? { macHostArchOnly: true } : {}),
       binarySha256: createHash("sha256").update(readFileSync(destination)).digest("hex"),
     }),
   );
@@ -306,7 +334,15 @@ export function cargoBuildEnv(
   return { ...env, [ccKey]: "musl-gcc" };
 }
 
-export function prepareWindowsOrLinux(ctx, platform, targets, fingerprint, force, targetDirectory) {
+export function prepareWindowsOrLinux(
+  ctx,
+  platform,
+  targets,
+  fingerprint,
+  force,
+  targetDirectory,
+  { skipClean = process.env.PORACODE_NATIVE_SKIP_CLEAN === "1" } = {},
+) {
   let built = false;
   for (const target of targets) {
     const destination = stagedBinary(ctx.resourcesRoot, ctx.binaryName, target.id);
@@ -315,7 +351,7 @@ export function prepareWindowsOrLinux(ctx, platform, targets, fingerprint, force
       continue;
     }
     run(ctx.crateRoot, "rustup", ["target", "add", target.triple]);
-    cleanPackage(ctx, target.triple);
+    if (!skipClean) cleanPackage(ctx, target.triple);
     run(
       ctx.crateRoot,
       "cargo",
@@ -343,18 +379,36 @@ export function prepareWindowsOrLinux(ctx, platform, targets, fingerprint, force
   return built;
 }
 
-export function prepareMac(ctx, fingerprint, force, targetDirectory) {
+export function macBuildTriples(hostArch = process.arch, macHostArchOnly = false) {
+  if (!macHostArchOnly) return ["x86_64-apple-darwin", "aarch64-apple-darwin"];
+  return [hostArch === "arm64" ? "aarch64-apple-darwin" : "x86_64-apple-darwin"];
+}
+
+export function prepareMac(
+  ctx,
+  fingerprint,
+  force,
+  targetDirectory,
+  {
+    hostArch = process.arch,
+    macHostArchOnly = process.env.PORACODE_MAC_HOST_ARCH_ONLY === "1",
+    skipClean = process.env.PORACODE_NATIVE_SKIP_CLEAN === "1",
+  } = {},
+) {
   const id = "darwin-universal";
   const destination = stagedBinary(ctx.resourcesRoot, ctx.binaryName, id);
-  if (!force && isCurrent(destination, fingerprint, targetDirectory, ctx.profile)) {
+  if (
+    !force &&
+    isCurrent(destination, fingerprint, targetDirectory, ctx.profile, { macHostArchOnly })
+  ) {
     console.log(`[${ctx.scriptName}] ${id} is current, skipping`);
     return false;
   }
 
-  const triples = ["x86_64-apple-darwin", "aarch64-apple-darwin"];
+  const triples = macBuildTriples(hostArch, macHostArchOnly);
   for (const triple of triples) {
     run(ctx.crateRoot, "rustup", ["target", "add", triple]);
-    cleanPackage(ctx, triple);
+    if (!skipClean) cleanPackage(ctx, triple);
     run(ctx.crateRoot, "cargo", [
       "build",
       "--profile",
@@ -365,18 +419,27 @@ export function prepareMac(ctx, fingerprint, force, targetDirectory) {
     ]);
   }
   mkdirSync(dirname(destination), { recursive: true });
-  run(ctx.crateRoot, "lipo", [
-    "-create",
-    builtBinary(targetDirectory, triples[0], ctx.profile, ctx.binaryName),
-    builtBinary(targetDirectory, triples[1], ctx.profile, ctx.binaryName),
-    "-output",
-    destination,
-  ]);
-  chmodSync(destination, 0o755);
+  if (triples.length === 1) {
+    copyBuiltBinary(
+      builtBinary(targetDirectory, triples[0], ctx.profile, ctx.binaryName),
+      destination,
+    );
+  } else {
+    run(ctx.crateRoot, "lipo", [
+      "-create",
+      builtBinary(targetDirectory, triples[0], ctx.profile, ctx.binaryName),
+      builtBinary(targetDirectory, triples[1], ctx.profile, ctx.binaryName),
+      "-output",
+      destination,
+    ]);
+    chmodSync(destination, 0o755);
+  }
   if (helperSourceFingerprint(ctx, targetDirectory) !== fingerprint)
     throw new Error("Native workspace inputs changed during the helper build; rerun preparation.");
-  recordFreshness(destination, fingerprint, targetDirectory, ctx.profile);
-  console.log(`[${ctx.scriptName}] staged ${id} -> ${destination}`);
+  recordFreshness(destination, fingerprint, targetDirectory, ctx.profile, { macHostArchOnly });
+  console.log(
+    `[${ctx.scriptName}] staged ${id}${macHostArchOnly ? ` (${triples[0]} fast-ci)` : ""} -> ${destination}`,
+  );
   return true;
 }
 
@@ -490,7 +553,7 @@ export function verifyRequested(ctx, spec, expectedVersion, manifest, targets) {
  */
 export function runNativeHelperPrepare(spec, io = {}) {
   const options = parseArgs(io.argv ?? process.argv.slice(2), spec.extraFlags ?? {});
-  const profile = spec.cargoProfile(options);
+  const profile = resolveCargoProfile(spec.cargoProfile(options), io.env ?? process.env);
   const resourcesRoot = spec.resourcesRoot(options);
   const ctx = {
     repoRoot: spec.repoRoot,
@@ -547,12 +610,21 @@ export function runNativeHelperPrepare(spec, io = {}) {
     throw new Error("Rust cargo/rustup is required to build " + spec.binaryName);
   }
 
+  const env = io.env ?? process.env;
   const targetDirectory = cargoTargetDirectory(spec.crateRoot);
   const fingerprint = helperSourceFingerprint(ctx, targetDirectory);
+  const skipClean = env.PORACODE_NATIVE_SKIP_CLEAN === "1";
+  const macHostArchOnly = env.PORACODE_MAC_HOST_ARCH_ONLY === "1";
   const built =
     platform === "mac"
-      ? prepareMac(ctx, fingerprint, options.force, targetDirectory)
-      : prepareWindowsOrLinux(ctx, platform, targets, fingerprint, options.force, targetDirectory);
+      ? prepareMac(ctx, fingerprint, options.force, targetDirectory, {
+          hostArch,
+          macHostArchOnly,
+          skipClean,
+        })
+      : prepareWindowsOrLinux(ctx, platform, targets, fingerprint, options.force, targetDirectory, {
+          skipClean,
+        });
   const executable = runnableBinary(ctx, platform);
   if (!executable || !existsSync(executable)) {
     throw new Error(
