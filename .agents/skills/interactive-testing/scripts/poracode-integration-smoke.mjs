@@ -537,39 +537,36 @@ async function pluginsSectionDeepDive(client) {
     // An enable toggle makes the host announce a plugin inventory change, and the renderer drops
     // its plugin list until the rescan returns. The package is still missing when this cleanup
     // runs right after the second toggle, so wait for the list instead of skipping the restore.
+    // Look up and restore in the same renderer turn. A second rescan can invalidate the
+    // plugin list between separate CDP calls.
     await waitForValue(
       () =>
         evaluate(
           client,
-          `Object.values(window.__poracodeDev.stores.plugins.getState().pluginsByScope)
-            .flat()
-            .some((candidate) => candidate.name === ${JSON.stringify(pluginId)})`,
+          `(() => {
+            const store = window.__poracodeDev.stores.sharedSettings.getState();
+            const plugin = Object.values(
+              window.__poracodeDev.stores.plugins.getState().pluginsByScope,
+            )
+              .flat()
+              .find((candidate) => candidate.name === ${JSON.stringify(pluginId)});
+            if (!plugin) return false;
+            const installed = store.installedPlugins[${JSON.stringify(pluginId)}] !== undefined;
+            if (${JSON.stringify(marketplaceState.initialStored)} && !installed) {
+              store.installPlugin(plugin);
+            }
+            if (${JSON.stringify(marketplaceState.initialStored)}) {
+              window.__poracodeDev.stores.sharedSettings
+                .getState()
+                .setPluginEnabled(plugin, ${JSON.stringify(marketplaceState.initialStoredEnabled)});
+            } else if (installed) {
+              store.uninstallPlugin(plugin);
+            }
+            return true;
+          })()`,
         ),
       Boolean,
       "Browser Tools plugin to be listed again after the toggle",
-    );
-    await evaluate(
-      client,
-      `(() => {
-        const store = window.__poracodeDev.stores.sharedSettings.getState();
-        const plugin = Object.values(
-          window.__poracodeDev.stores.plugins.getState().pluginsByScope,
-        )
-          .flat()
-          .find((candidate) => candidate.name === ${JSON.stringify(pluginId)});
-        if (!plugin) return;
-        const installed = store.installedPlugins[${JSON.stringify(pluginId)}] !== undefined;
-        if (${JSON.stringify(marketplaceState.initialStored)} && !installed) {
-          store.installPlugin(plugin);
-        }
-        if (${JSON.stringify(marketplaceState.initialStored)}) {
-          window.__poracodeDev.stores.sharedSettings
-            .getState()
-            .setPluginEnabled(plugin, ${JSON.stringify(marketplaceState.initialStoredEnabled)});
-        } else if (installed) {
-          store.uninstallPlugin(plugin);
-        }
-      })()`,
     );
     await waitForValue(
       () =>

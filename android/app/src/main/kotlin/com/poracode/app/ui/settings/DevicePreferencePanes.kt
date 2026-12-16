@@ -112,6 +112,18 @@ internal fun DeviceGitPane(
     ) {
         item {
             SettingsCard {
+                SettingsSwitchRow(
+                    stringResource(R.string.settings_open_github_pull_requests_in_poracode),
+                    state.openGithubPullRequestsInPoracode,
+                    preferences::setOpenGithubPullRequestsInPoracode,
+                    description = stringResource(
+                        R.string.settings_open_github_pull_requests_in_poracode_description,
+                    ),
+                )
+            }
+        }
+        item {
+            SettingsCard {
                 Text(
                     stringResource(R.string.settings_content_language_description),
                     style = MaterialTheme.typography.bodySmall,

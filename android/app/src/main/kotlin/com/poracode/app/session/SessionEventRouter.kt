@@ -455,6 +455,7 @@ class SessionEventRouter(
                 agentWslLoaded = replay.wslLoaded,
                 gitStateRevision = replay.gitState.revision,
                 gitSummaryByTarget = gitSummaryIndexCache.indexFor(replay.gitState),
+                gitRemoteUrlsByProjectId = gitSummaryIndexCache.remoteUrlsFor(replay.gitState),
             )
             var next = s.copy(hostReplay = cache)
             val openId = s.openThreadId

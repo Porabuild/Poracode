@@ -74,6 +74,18 @@ object GitStateJsonAdapter {
         return out
     }
 
+    fun decodeProjectRemoteUrls(snapshot: GitStateSnapshot): Map<String, String> = buildMap {
+        for (project in snapshot.projects.values) {
+            val obj = project.asObjectOrNull() ?: continue
+            if (obj["ghAvailable"]?.booleanOrNull() == false) continue
+            val projectId = obj.obj("ref")?.string("projectId") ?: continue
+            val remote = obj.obj("status")?.obj("remoteInfo") ?: continue
+            if (remote.string("platform") != "github") continue
+            val url = remote.string("url") ?: continue
+            put(projectId, url)
+        }
+    }
+
     fun decodeSummary(obj: JsonObject): RemoteGitSummary? {
         val isRepo = obj["isRepo"]?.booleanOrNull() ?: return null
         return RemoteGitSummary(

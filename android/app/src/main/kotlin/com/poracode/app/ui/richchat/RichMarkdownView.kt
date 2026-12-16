@@ -64,7 +64,7 @@ internal fun RichMarkdownView(source: String, modifier: Modifier = Modifier) {
 private fun RichMarkdownBlockView(block: RichMarkdownBlock) {
     val size = LocalChatTextSizeSp.current
     when (block) {
-        is RichMarkdownBlock.Heading -> Text(
+        is RichMarkdownBlock.Heading -> RichMarkdownText(
             text = richInlineMarkdown(block.text, linkColor = PoracodeTheme.colors.accent),
             style = when (block.level) {
                 1 -> MaterialTheme.typography.headlineSmall
@@ -99,7 +99,7 @@ private fun RichMarkdownBlockView(block: RichMarkdownBlock) {
                     )
                     .padding(vertical = 12.dp),
             )
-            Text(
+            RichMarkdownText(
                 text = richInlineMarkdown(block.text, linkColor = PoracodeTheme.colors.accent),
                 style = MaterialTheme.typography.bodyMedium,
                 fontSize = size.sp,
@@ -122,7 +122,7 @@ private fun MarkdownBodyText(text: String) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (display.isNotBlank()) {
-            Text(
+            RichMarkdownText(
                 text = richInlineMarkdown(display, linkColor = PoracodeTheme.colors.accent),
                 style = MaterialTheme.typography.bodyMedium,
                 fontSize = size.sp,
@@ -279,7 +279,7 @@ private fun MarkdownTableRow(cells: List<String>, columns: Int, header: Boolean)
             .padding(horizontal = 4.dp),
     ) {
         repeat(columns) { index ->
-            Text(
+            RichMarkdownText(
                 text = richInlineMarkdown(cells.getOrElse(index) { "" }, linkColor = PoracodeTheme.colors.accent),
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
@@ -294,10 +294,11 @@ private fun MarkdownTableRow(cells: List<String>, columns: Int, header: Boolean)
 internal fun richInlineMarkdown(
     source: String,
     linkColor: Color = Color.Unspecified,
+    plainText: Boolean = false,
 ): AnnotatedString = buildAnnotatedString {
     var index = 0
     while (index < source.length) {
-        val token = inlineToken(source, index, linkColor)
+        val token = if (plainText) webLinkToken(source, index, linkColor) else inlineToken(source, index, linkColor)
         if (token == null) {
             append(source[index])
             index += 1
@@ -317,6 +318,28 @@ private data class RichInlineToken(
     val endExclusive: Int,
     val url: String? = null,
 )
+
+private fun webLinkToken(source: String, index: Int, linkColor: Color): RichInlineToken? {
+    if (source[index].lowercaseChar() != 'h' || (index > 0 && source[index - 1].isLetterOrDigit())) return null
+    if (!source.regionMatches(index, "https://", 0, 8, ignoreCase = true) &&
+        !source.regionMatches(index, "http://", 0, 7, ignoreCase = true)
+    ) return null
+    var end = index
+    var depth = 0
+    while (end < source.length && !source[end].isWhitespace() && source[end] !in "<>\"") {
+        if (source[end] == '(') depth++
+        if (source[end] == ')' && --depth < 0) break
+        end++
+    }
+    while (end > index && source[end - 1] in ".,;:!?") end--
+    val url = ChatPullRequestLinks.webUrl(source.substring(index, end)) ?: return null
+    return RichInlineToken(
+        text = url,
+        style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+        endExclusive = end,
+        url = url,
+    )
+}
 
 private fun inlineToken(source: String, index: Int, linkColor: Color): RichInlineToken? {
     fun delimited(marker: String, style: SpanStyle): RichInlineToken? {
@@ -342,6 +365,8 @@ private fun inlineToken(source: String, index: Int, linkColor: Color): RichInlin
             end + marker.length,
         )
     }
+
+    webLinkToken(source, index, linkColor)?.let { return it }
 
     delimited("**", SpanStyle(fontWeight = FontWeight.Bold))?.let { return it }
     delimited("__", SpanStyle(fontWeight = FontWeight.Bold))?.let { return it }

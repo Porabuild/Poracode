@@ -1,11 +1,5 @@
-import {
-  isProjectInWorkspace,
-  isThreadInWorkspace,
-  type Project,
-  type Thread,
-} from "@/shared/contracts";
+import type { Thread } from "@/shared/contracts";
 import { isHomeProject } from "@/shared/homeScope";
-import { isCompactLayoutViewport } from "@/renderer/adaptiveLayout";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useAuxiliaryThreadWindows } from "@/renderer/state/auxiliaryThreadWindows";
 import { usePanelStore } from "@/renderer/state/panelStore";
@@ -13,48 +7,8 @@ import { getProjectGroupIndex } from "@/renderer/state/projectGroups/useProjectG
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
-import {
-  getActiveWorkspaceId,
-  getKnownWorkspaceIds,
-  resolveCompactWorkspaceFilter,
-  useWorkspaceStore,
-} from "@/renderer/state/workspaceStore";
+import { workspaceScope, type WorkspaceScope } from "@/renderer/state/workspaceScope";
 import { buildSidebarProjectRows, FLAT_THREAD_LIST_ID } from "./sidebarProjectRows";
-
-interface WorkspaceScope {
-  compact: boolean;
-  projectInWorkspace: (project: Project) => boolean;
-  threadInWorkspace: (thread: Thread) => boolean;
-}
-
-/**
- * Non-reactive twin of `useWorkspaceProjectFilter` / `useWorkspaceThreadFilter`.
- * The sidebar keeps a reactive model for rendering; keyboard navigation only
- * needs one snapshot, so it reads the same canonical membership rules here.
- * A compact client's "All workspaces" filter deliberately shows every project.
- */
-function workspaceScope(): WorkspaceScope {
-  const workspaces = useSharedSettings.getState().workspaces ?? [];
-  const knownWorkspaceIds = getKnownWorkspaceIds();
-  const compact = isCompactLayoutViewport();
-  const activeWorkspaceId = getActiveWorkspaceId();
-  const compactWorkspaceId = compact
-    ? resolveCompactWorkspaceFilter(workspaces, useWorkspaceStore.getState().compactWorkspaceFilter)
-    : null;
-  return {
-    compact,
-    projectInWorkspace: (project) =>
-      compact
-        ? compactWorkspaceId === null ||
-          isProjectInWorkspace(project, compactWorkspaceId, knownWorkspaceIds)
-        : isProjectInWorkspace(project, activeWorkspaceId, knownWorkspaceIds),
-    threadInWorkspace: (thread) =>
-      compact
-        ? compactWorkspaceId === null ||
-          isThreadInWorkspace(thread, compactWorkspaceId, knownWorkspaceIds)
-        : isThreadInWorkspace(thread, activeWorkspaceId, knownWorkspaceIds),
-  };
-}
 
 /**
  * Projects the sidebar actually shows, in sidebar order: Home sections first

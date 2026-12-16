@@ -84,6 +84,7 @@ internal sealed interface HomeDestination {
         val connectionId: String,
         val utility: HomeProjectUtility,
         val initialCommand: String?,
+        val initialPullRequestNumber: Long? = null,
     ) : HomeDestination {
         override val kind = HomeDestinationKind.ProjectUtility
         override val depth = 1
@@ -186,6 +187,7 @@ internal fun homeDestination(
             connectionId = projectUtilityConnectionId,
             utility = projectUtility,
             initialCommand = navigation.projectUtilityInitialCommand,
+            initialPullRequestNumber = navigation.projectUtilityPullRequestNumber,
         )
     }
     if (navigation.showProjects) return HomeDestination.Projects

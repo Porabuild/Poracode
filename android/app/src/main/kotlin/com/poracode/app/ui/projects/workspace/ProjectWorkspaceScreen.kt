@@ -67,6 +67,7 @@ fun ProjectWorkspaceScreen(
     guideWriters: List<com.poracode.app.model.AgentStatusEntry> = emptyList(),
     initialSection: ProjectWorkspaceSection = ProjectWorkspaceSection.Files,
     initialGithubSection: ProjectGithubSection = ProjectGithubSection.PullRequests,
+    initialPullRequestNumber: Long? = null,
     embeddedInInspector: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -399,6 +400,7 @@ fun ProjectWorkspaceScreen(
                         guideWriters = guideWriters,
                         lease = lease,
                         initialSection = initialGithubSection,
+                        initialPullRequestNumber = initialPullRequestNumber,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

@@ -285,4 +285,6 @@
     <string name="rich_chat_html_visual_open_link_title">링크를 여시겠습니까?</string>
     <string name="rich_chat_html_visual_open_link">열기</string>
     <string name="rich_chat_scroll_to_bottom">맨 아래로 스크롤</string>
+    <string name="rich_chat_copy_link">링크 복사</string>
+    <string name="rich_chat_open_in_browser">브라우저에서 열기</string>
 </resources>

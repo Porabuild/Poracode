@@ -38,6 +38,18 @@ enum SettingsUIStrings {
   static var homeShortcuts: String {
     text("settings.general.homeShortcuts", "Home shortcuts")
   }
+  static var openGitHubPullRequests: String {
+    text(
+      "settings.general.openGitHubPullRequests",
+      "Open GitHub pull requests in Poracode"
+    )
+  }
+  static var openGitHubPullRequestsDescription: String {
+    text(
+      "settings.general.openGitHubPullRequests.description",
+      "Open matching links from chat in the pull request review view."
+    )
+  }
   static var homeShortcutsDescription: String {
     text(
       "settings.general.homeShortcuts.description",

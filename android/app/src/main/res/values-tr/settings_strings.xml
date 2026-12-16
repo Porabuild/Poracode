@@ -151,4 +151,6 @@
     <string name="settings_profile_provider_more">%1$s bu hafta %%%2$d arttı</string>
     <string name="settings_profile_switched_from_to">%1$s → %2$s</string>
     <string name="settings_profile_prompts_count">%1$s istem</string>
+    <string name="settings_open_github_pull_requests_in_poracode">GitHub çekme isteklerini Poracode\'da aç</string>
+    <string name="settings_open_github_pull_requests_in_poracode_description">Depo çalışma alanınızdaysa sohbet bağlantıları inceleme görünümünde açılır.</string>
 </resources>

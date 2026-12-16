@@ -22,6 +22,8 @@ data class HostReplayCacheUi(
      * backs the per-thread fallback lookup without JSON work in composition.
      */
     val gitSummaryByTarget: Map<GitSummaryTargetKey, RemoteGitSummary> = emptyMap(),
+    /** GitHub origin URLs for projects where review is available. */
+    val gitRemoteUrlsByProjectId: Map<String, String> = emptyMap(),
 ) {
     companion object {
         val EMPTY = HostReplayCacheUi()

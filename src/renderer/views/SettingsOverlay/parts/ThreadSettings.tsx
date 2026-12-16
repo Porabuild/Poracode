@@ -9,6 +9,10 @@ import {
   setConfirmThreadDelete,
   shouldConfirmThreadDelete,
 } from "@/renderer/state/threadDeletePreference";
+import {
+  setOpenChatPullRequests,
+  shouldOpenChatPullRequests,
+} from "@/renderer/state/chatPullRequestPreference";
 import { Select, ToggleSwitch } from "@/renderer/components/common";
 import { SettingRow, SettingsPage, SettingsScopeSection } from "./SettingsForm";
 import { useScopedHostSettings, type SettingsHostTarget } from "./useScopedHostSettings";
@@ -44,6 +48,7 @@ export function ThreadSettings(props: ThreadSettingsProps = {}) {
   const setFollowUpBehavior = useSharedSettings((state) => state.setFollowUpBehavior);
   const hostResourceAdmission = useSharedSettings((state) => state.hostResourceAdmission);
   const [confirmThreadDelete, setConfirmThreadDeleteState] = useState(shouldConfirmThreadDelete);
+  const [openChatPullRequests, setOpenChatPullRequestsState] = useState(shouldOpenChatPullRequests);
   const host = useScopedHostSettings(props);
 
   const staleMinutes = host.remote
@@ -97,6 +102,25 @@ export function ThreadSettings(props: ThreadSettingsProps = {}) {
               startTransition(() => {
                 setFollowUpBehavior(value as FollowUpBehavior);
               });
+            }}
+          />
+        </SettingRow>
+
+        <SettingRow
+          anchorId="threads.openChatPullRequests"
+          title={t`Open GitHub pull requests in Poracode`}
+          description={
+            <Trans>
+              Chat links open in the review view when the repository is in your workspace.
+            </Trans>
+          }
+        >
+          <ToggleSwitch
+            aria-label={t`Open GitHub pull requests in Poracode`}
+            isSelected={openChatPullRequests}
+            onChange={(selected) => {
+              setOpenChatPullRequests(selected);
+              setOpenChatPullRequestsState(shouldOpenChatPullRequests());
             }}
           />
         </SettingRow>

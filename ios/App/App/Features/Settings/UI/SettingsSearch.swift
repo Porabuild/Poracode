@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SettingsSearchField: Hashable, Sendable {
-  case language, contentLanguage, homeShortcuts
+  case language, contentLanguage, homeShortcuts, openGitHubPullRequests
   case appearanceMode, customTheme, theme, chatTextSize
   case terminalFont, agentTerminalTextSize, projectTerminalTextSize
   case microphone, dictationButton, dictationLanguage, dictationBackend
@@ -46,7 +46,7 @@ enum SettingsSearchDestination: Hashable {
   var fields: [(SettingsSearchField, String)] {
     switch self {
     case .device(.general): [(.language, SettingsUIStrings.language), (.contentLanguage, SettingsUIStrings.commitPRLanguage),
-      (.homeShortcuts, SettingsUIStrings.homeShortcuts)]
+      (.homeShortcuts, SettingsUIStrings.homeShortcuts), (.openGitHubPullRequests, SettingsUIStrings.openGitHubPullRequests)]
     case .device(.appearance): [(.appearanceMode, SettingsUIStrings.appearanceMode),
       (.customTheme, String(localized: "Custom theme", table: "CustomThemes")),
       (.theme, SettingsUIStrings.theme), (.chatTextSize, SettingsUIStrings.chatTextSize)]

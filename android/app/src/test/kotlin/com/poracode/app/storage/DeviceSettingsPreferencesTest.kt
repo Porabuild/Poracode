@@ -145,6 +145,24 @@ class DeviceSettingsPreferencesTest {
     }
 
     @Test
+    fun openGithubPullRequestsDefaultsOnPersistsAndUpgradesFromOlderDocuments() {
+        val store = MemoryStore()
+        val preferences = DeviceSettingsPreferences(store)
+        assertEquals(true, preferences.state.value.openGithubPullRequestsInPoracode)
+
+        preferences.setOpenGithubPullRequestsInPoracode(false)
+        assertEquals(
+            false,
+            DeviceSettingsPreferences(store).state.value.openGithubPullRequestsInPoracode,
+        )
+
+        val preUpgrade = DeviceSettingsPreferences(
+            MemoryStore("""{"version":2,"appearanceMode":"Dark","notifyError":false}"""),
+        ).state.value
+        assertEquals(true, preUpgrade.openGithubPullRequestsInPoracode)
+    }
+
+    @Test
     fun futureDocumentIsNeverOverwritten() {
         val future = """{"version":3,"appearanceMode":"Dark","unknown":true}"""
         val store = MemoryStore(future)

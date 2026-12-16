@@ -14,6 +14,7 @@ import com.poracode.app.storage.DeviceSettingsPreferences
 import com.poracode.app.storage.DeviceSettingsState
 import com.poracode.app.storage.HomeWorkspacePreferences
 import com.poracode.app.storage.PinnedSettingsShortcut
+import com.poracode.app.ui.home.HomeProjectUtility
 import com.poracode.app.ui.home.HomeScreen
 import com.poracode.app.ui.home.HomeWorkspaceSettingsScreen
 import com.poracode.app.ui.home.clearsThreadSelection
@@ -132,6 +133,15 @@ internal fun HomeDestinationScreenContent(
                 session.closeThread()
             }
             navigation.openProjectUtility(projectId, connectionId.value, utility, null)
+        },
+        onOpenPullRequestReview = { connectionId, projectId, number ->
+            navigation.openProjectUtility(
+                projectId,
+                connectionId.value,
+                HomeProjectUtility.PullRequests,
+                null,
+                number,
+            )
         },
         excludedProjectIds = excludedProjectIds,
         selectedPresentedThreadId = HostPresentation.presentedId(

@@ -24,6 +24,7 @@ struct RichChatThreadView: View {
   @State var sideChatFailure: String?
   @State private var actionDestination: ThreadDetailDestination?
   @State private var sourceFileDestination: RichChatSourceFileDestination?
+  @State private var pullRequestDestination: GitHubPullRequestLinkMatch?
   @State var fork = RichChatForkState()
   @State var resumeState = RichChatThreadResumeState()
 
@@ -142,6 +143,7 @@ struct RichChatThreadView: View {
     }
     .modifier(RichChatForkPresentation(page: self))
     .modifier(RichChatSourceFilePresentation(session: session, threadID: threadID, destination: $sourceFileDestination))
+    .modifier(RichChatPullRequestPresentation(session: session, destination: $pullRequestDestination))
     .confirmationDialog(
       RichChatStrings.closeThreadConfirmationTitle,
       isPresented: $isConfirmingClose,
@@ -291,9 +293,26 @@ struct RichChatThreadView: View {
       recordRevertedPrompt: pageState.recordRevertedPrompt,
       openProjectFile: pageState.projectFileOpener { sourceFileDestination = $0 },
       resolveAttachmentBasename: pageState.attachmentBasenameResolver,
-      isConnectingHost: session.phase == .connecting, find: pageState.find,
+      isConnectingHost: session.phase == .connecting, openPullRequestLink: openPullRequestLink,
+      find: pageState.find,
       showsHistory: pageState.canDisplayHistory, allowsThreadToolbar: !pageState.isAuxiliary
     )
+  }
+
+  private func openPullRequestLink(_ link: GitHubPullRequestLink) -> Bool {
+    guard GitHubPullRequestLinkPreference.isEnabled(),
+      pullRequestDestination == nil,
+      let connectionId = pageState.owningConnectionID,
+      connectionId == session.selectedConnectionId,
+      let match = link.match(
+        projects: session.activeWorkspaceProjects,
+        gitProjects: session.state.replay.gitState.projects,
+        connectionId: connectionId,
+        preferredProjectID: pageState.project?.id
+      )
+    else { return false }
+    pullRequestDestination = match
+    return true
   }
 
   private func confirmClose() {

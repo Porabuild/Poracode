@@ -285,4 +285,6 @@
     <string name="rich_chat_html_visual_open_link_title">Открыть ссылку?</string>
     <string name="rich_chat_html_visual_open_link">Открыть</string>
     <string name="rich_chat_scroll_to_bottom">Прокрутить вниз</string>
+    <string name="rich_chat_copy_link">Копировать ссылку</string>
+    <string name="rich_chat_open_in_browser">Открыть в браузере</string>
 </resources>

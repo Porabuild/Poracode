@@ -285,4 +285,6 @@
     <string name="rich_chat_html_visual_open_link_title">¿Abrir enlace?</string>
     <string name="rich_chat_html_visual_open_link">Abrir</string>
     <string name="rich_chat_scroll_to_bottom">Desplazarse al final</string>
+    <string name="rich_chat_copy_link">Copiar enlace</string>
+    <string name="rich_chat_open_in_browser">Abrir en el navegador</string>
 </resources>
