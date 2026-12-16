@@ -1320,6 +1320,33 @@ html[data-coarse-input] .lc-toast__title--reserve-2 {
   }
 }
 
+/* Keep anchored HeroUI popovers inside the viewport. HeroUI 3.2.7 clamps
+   .dropdown__popover but leaves .popover, .select__popover, and
+   .combo-box__popover unbounded, so long items or virtualized lists can
+   stretch past the window edge. Layered in components so per-popover
+   width utilities still win. */
+@layer components {
+  .popover,
+  .select__popover,
+  .combo-box__popover {
+    max-width: min(100%, calc(100svw - 2rem));
+  }
+
+  .select__popover,
+  .combo-box__popover {
+    min-width: min(var(--trigger-width, 0px), calc(100svw - 2rem));
+  }
+
+  /* A virtualized ListBox measures clientWidth (which includes CSS padding)
+     and writes that width onto its inner presentation wrapper, causing a
+     +2*padding growth loop if the popover only has min-width. Pin the popover
+     width to the trigger and let ListLayout apply padding in JS layout. */
+  .select__popover:has(> [data-slot="list-box"][data-virtualized="true"]) {
+    width: min(var(--trigger-width, 0px), calc(100svw - 2rem));
+    overflow-x: hidden;
+  }
+}
+
 /* Buttons use neutral foregrounds across every app theme. HeroUI's stock
    secondary variant uses --accent-soft-foreground, which makes ordinary
    controls (including shared OptionMenu triggers) accent-colored by default.
@@ -1580,8 +1607,12 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
 }
 
 .poracode-menu .list-box-item {
+  --poracode-menu-item-py: 0.125rem;
+  --poracode-menu-item-px: 0.5rem;
+  --poracode-menu-item-pe: var(--poracode-menu-item-px);
   min-height: 1.75rem;
-  padding: 0.125rem 0.5rem;
+  padding-block: var(--poracode-menu-item-py);
+  padding-inline: var(--poracode-menu-item-px) var(--poracode-menu-item-pe);
   gap: 0.5rem;
   border-radius: 0.25rem;
   font-size: 0.75rem;
@@ -1696,7 +1727,24 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
 }
 
 .poracode-menu .list-box-item:has(.list-box-item__indicator) {
-  padding-right: 1.75rem;
+  --poracode-menu-item-pe: 1.75rem;
+}
+
+/* Move row padding onto a full-row tooltip trigger so hover and tooltip
+   anchoring span the full row without duplicating item spacing in TSX. */
+.poracode-menu .list-box-item:has(> [data-row-tooltip]) {
+  padding: 0;
+}
+
+.poracode-menu .list-box-item > [data-row-tooltip] {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: inherit;
+  align-items: center;
+  gap: inherit;
+  padding-block: var(--poracode-menu-item-py);
+  padding-inline: var(--poracode-menu-item-px) var(--poracode-menu-item-pe);
 }
 
 /* Inner padding for popover dialogs that host a poracode-menu.

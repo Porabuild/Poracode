@@ -55,7 +55,7 @@ export function GitHubActionsProjectPicker(props: {
           <span className="min-w-0 truncate">{selectedProject.name}</span>
           <ChevronsUpDown className="ms-auto size-3.5 shrink-0" />
         </Button>
-        <Dropdown.Popover placement="bottom start" className="min-w-[--trigger-width]">
+        <Dropdown.Popover placement="bottom start" className="min-w-(--trigger-width)">
           <Dropdown.Menu
             aria-label={t`Project`}
             className="poracode-menu"

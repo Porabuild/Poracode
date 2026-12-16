@@ -453,4 +453,22 @@ describe("base control styles", () => {
     expect(styles).toContain('html[data-client-host="electron"] [data-overlay-surface]');
     expect(styles).toContain(':has([aria-expanded="true"], [data-open="true"])');
   });
+
+  it("clamps HeroUI popovers inside the viewport and pins virtualized Select width", () => {
+    expect(styles).toMatch(
+      /\.popover,\s*\.select__popover,\s*\.combo-box__popover\s*\{\s*max-width:\s*min\(100%,\s*calc\(100svw - 2rem\)\);/,
+    );
+    expect(styles).toMatch(
+      /\.select__popover,\s*\.combo-box__popover\s*\{\s*min-width:\s*min\(var\(--trigger-width,\s*0px\),\s*calc\(100svw - 2rem\)\);/,
+    );
+    expect(styles).toMatch(
+      /\.select__popover:has\(>\s*\[data-slot="list-box"\]\[data-virtualized="true"\]\)\s*\{\s*width:\s*min\(var\(--trigger-width,\s*0px\),\s*calc\(100svw - 2rem\)\);\s*overflow-x:\s*hidden;/,
+    );
+    expect(ruleFor(".poracode-menu .list-box-item:has(> [data-row-tooltip])")).toContain(
+      "padding: 0;",
+    );
+    expect(ruleFor(".poracode-menu .list-box-item > [data-row-tooltip]")).toContain(
+      "padding-inline: var(--poracode-menu-item-px) var(--poracode-menu-item-pe);",
+    );
+  });
 });

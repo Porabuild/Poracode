@@ -179,8 +179,33 @@ describe("Select rich options", () => {
 
     fireEvent.click(screen.getByLabelText("Project"));
 
+    const listbox = await screen.findByRole("listbox");
+    expect(listbox).toHaveAttribute("data-virtualized", "true");
+    expect(listbox.className).toContain("p-0");
+    expect(listbox.className).toContain("overflow-x-hidden");
     const first = await screen.findByRole("option", { name: /Project 0/u });
     expect(first).toHaveTextContent("C:\\Project 0");
     expect(first.querySelector('[data-testid="project-0-icon"]')).not.toBeNull();
+  });
+
+  it("wraps plain option labels in a truncating span so long labels stay inside the menu", async () => {
+    render(
+      <Select
+        aria-label="Branch"
+        options={[{ id: "long", label: "feature/very-long-branch-name-that-truncates" }]}
+        value="long"
+        onChange={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByLabelText("Branch"));
+
+    const option = await screen.findByRole("option", {
+      name: "feature/very-long-branch-name-that-truncates",
+    });
+    const labelSpan = option.querySelector("span.truncate");
+    expect(labelSpan).not.toBeNull();
+    expect(labelSpan).toHaveClass("min-w-0", "flex-1", "truncate");
+    expect(labelSpan).toHaveTextContent("feature/very-long-branch-name-that-truncates");
   });
 });
