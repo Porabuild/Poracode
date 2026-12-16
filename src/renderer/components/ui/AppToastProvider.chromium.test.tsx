@@ -210,10 +210,14 @@ it.each(["light", "dark"] as const)(
       for (const { id } of APP_THEME_PRESETS) {
         applyAppTheme(html, mode, id);
         const canvasBgCss = getComputedStyle(canvas).backgroundColor;
-        const toastBgCss = getComputedStyle(toastEl).backgroundColor;
+        const toastStyle = getComputedStyle(toastEl);
+        const toastBgCss = toastStyle.backgroundColor;
         const [, , , toastAlpha] = readCssRgba(toastBgCss);
-        expect(toastAlpha, `${id}/${mode} toast alpha`).toBeGreaterThan(0);
+        expect(toastAlpha, `${id}/${mode} toast alpha`).toBeGreaterThanOrEqual(
+          mode === "dark" ? 235 : 240,
+        );
         expect(toastAlpha, `${id}/${mode} toast alpha`).toBeLessThan(255);
+        expect(toastStyle.backdropFilter, `${id}/${mode} toast blur`).toContain("blur(24px)");
         const paintedToastBg = compositedHex(toastBgCss, canvasBgCss);
 
         expect(
