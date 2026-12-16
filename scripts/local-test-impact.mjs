@@ -451,15 +451,40 @@ function tuiTestFiles(root) {
   ]).sort();
 }
 
+// Mirrors `tui/src/desktop/bunPlugin.ts`, which replaces the renderer catalog
+// module with the English TUI stand-in so TUI tests never load `.po` catalogs.
+const TUI_MODULE_SHIMS = new Map([["src/renderer/i18n/i18n.ts", "tui/src/desktop/i18n.ts"]]);
+
+function stripTypeOnlyImports(text) {
+  return text
+    .replace(
+      /(?:^|[;\n])\s*(?:import|export)\s+type\s+(?:(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^}]*\}|[A-Za-z_$][\w$]*)\s+from\s+)?(["'])[^"']+\1\s*;?/gu,
+      "\n",
+    )
+    .replace(
+      /(?:^|[;\n])\s*(?:import|export)\s+\{([^{}]*)\}\s+from\s+(["'])[^"']+\2\s*;?/gu,
+      (match, inner) => {
+        const items = inner
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean);
+        return items.length > 0 && items.every((item) => /^type\s+(?!as\b)/u.test(item))
+          ? "\n"
+          : match;
+      },
+    );
+}
+
 function importSpecifiers(text) {
+  const runtimeText = stripTypeOnlyImports(text);
   const specifiers = new Set();
   const pattern = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)(["'])([^"']+)\1/gu;
-  for (const match of text.matchAll(pattern)) {
+  for (const match of runtimeText.matchAll(pattern)) {
     if (match[2] && !match[2].includes("\n")) specifiers.add(match[2]);
   }
   // A conditional dynamic import (import(flag ? "./a" : "./b")) still names
   // local targets. Keep those literal candidates in the native closure.
-  for (const match of text.matchAll(/\b(?:import|require)\s*\(([\s\S]{0,300}?)\)/gu)) {
+  for (const match of runtimeText.matchAll(/\b(?:import|require)\s*\(([\s\S]{0,300}?)\)/gu)) {
     for (const literal of match[1].matchAll(/(["'`])([^"'`\n]+)\1/gu)) {
       if (literal[2].startsWith(".") || literal[2].startsWith("@/")) specifiers.add(literal[2]);
     }
@@ -586,7 +611,12 @@ function aliasBase(root, importerPath, specifier, aliases) {
   return null;
 }
 
-function importCandidates(root, importerPath, specifier, aliases) {
+function applyRedirect(root, path, redirects) {
+  const redirected = redirects?.get(path);
+  return redirected && isExistingFile(root, redirected) ? redirected : path;
+}
+
+function importCandidates(root, importerPath, specifier, aliases, redirects) {
   const base = aliasBase(root, importerPath, specifier, aliases);
   if (!base) return [];
   const candidates = [
@@ -602,9 +632,14 @@ function importCandidates(root, importerPath, specifier, aliases) {
     candidates.push(`${stem}.ts`, `${stem}.tsx`);
   }
   candidates.push(`${base}/index.ts`, `${base}/index.tsx`, `${base}/index.js`);
-  return [...new Set(candidates.map((candidate) => toPosix(relative(root, candidate))))].filter(
-    (candidate) => !candidate.startsWith("../"),
-  );
+  return [
+    ...new Set(
+      candidates
+        .map((candidate) => toPosix(relative(root, candidate)))
+        .filter((candidate) => !candidate.startsWith("../"))
+        .map((candidate) => applyRedirect(root, candidate, redirects)),
+    ),
+  ];
 }
 
 function suffixMatches(changedPath, suffix) {
@@ -618,9 +653,11 @@ function suffixMatches(changedPath, suffix) {
   return [...alternatives].some((candidate) => changedPath.endsWith(candidate));
 }
 
-function dynamicBoundMatches(root, importerPath, changedPath, bound, aliases) {
+function dynamicBoundMatches(root, importerPath, changedPath, bound, aliases, redirects = null) {
   if (bound.exact !== null) {
-    return importCandidates(root, importerPath, bound.exact, aliases).includes(changedPath);
+    return importCandidates(root, importerPath, bound.exact, aliases, redirects).includes(
+      changedPath,
+    );
   }
   if (bound.prefix) {
     const prefixBase = aliasBase(root, importerPath, bound.prefix, aliases);
@@ -708,7 +745,7 @@ function dynamicBoundCandidates(root, importerPath, bound, aliases) {
   return candidates.sort();
 }
 
-function dynamicImportReaches(root, starts, changedPath, aliases, importGraphFor) {
+function dynamicImportReaches(root, starts, changedPath, aliases, importGraphFor, redirects) {
   const pending = [...starts];
   const seen = new Set();
   while (pending.length > 0) {
@@ -719,22 +756,23 @@ function dynamicImportReaches(root, starts, changedPath, aliases, importGraphFor
     if (!isExistingFile(root, current)) continue;
     const graph = importGraphFor(current);
     for (const specifier of graph.specifiers) {
-      if (importCandidates(root, current, specifier, aliases).includes(changedPath)) return true;
-      const resolved = resolveImport(root, current, specifier, aliases);
+      if (importCandidates(root, current, specifier, aliases, redirects).includes(changedPath))
+        return true;
+      const resolved = resolveImport(root, current, specifier, aliases, redirects);
       if (resolved) pending.push(resolved);
     }
     if (!graph.unresolved) continue;
     if (graph.bounds === null || graph.bounds.unknown) return true;
     for (const bound of graph.bounds.bounds) {
-      if (dynamicBoundMatches(root, current, changedPath, bound, aliases)) return true;
+      if (dynamicBoundMatches(root, current, changedPath, bound, aliases, redirects)) return true;
       if (bound.exact !== null) {
-        pending.push(...importCandidates(root, current, bound.exact, aliases));
+        pending.push(...importCandidates(root, current, bound.exact, aliases, redirects));
         continue;
       }
       if (dataOnlyDynamicBound(bound)) continue;
       const candidates = dynamicBoundCandidates(root, current, bound, aliases);
       if (candidates === null) return true;
-      pending.push(...candidates);
+      pending.push(...candidates.map((candidate) => applyRedirect(root, candidate, redirects)));
     }
   }
   return false;
@@ -759,7 +797,7 @@ function tuiAliases(root) {
   return aliases.sort((a, b) => b.pattern.length - a.pattern.length);
 }
 
-function resolveImport(root, fromPath, specifier, aliases = []) {
+function resolveImport(root, fromPath, specifier, aliases = [], redirects = null) {
   const clean = specifier.replace(/[?#].*$/u, "");
   let base;
   for (const alias of aliases) {
@@ -796,7 +834,9 @@ function resolveImport(root, fromPath, specifier, aliases = []) {
   candidates.push(`${base}/index.ts`, `${base}/index.tsx`, `${base}/index.js`);
   for (const candidate of candidates) {
     const repoRelative = toPosix(relative(root, candidate));
-    if (!repoRelative.startsWith("../") && isExistingFile(root, repoRelative)) return repoRelative;
+    if (!repoRelative.startsWith("../") && isExistingFile(root, repoRelative)) {
+      return applyRedirect(root, repoRelative, redirects);
+    }
   }
   return null;
 }
@@ -914,7 +954,7 @@ function referencesPath(root, text, path, { requireMarker = false, testPath = nu
 function buildImportConsumers(
   root,
   entries,
-  { adjacency = new Map(), aliases = [], textCache = new Map() } = {},
+  { adjacency = new Map(), aliases = [], redirects = null, textCache = new Map() } = {},
 ) {
   const consumers = new Map();
   const readText = (path) => {
@@ -939,7 +979,7 @@ function buildImportConsumers(
       if (!adjacency.has(current)) {
         const resolved = [];
         for (const specifier of importSpecifiers(readText(current))) {
-          const target = resolveImport(root, current, specifier, aliases);
+          const target = resolveImport(root, current, specifier, aliases, redirects);
           if (target) resolved.push(target);
         }
         adjacency.set(current, resolved);
@@ -991,7 +1031,7 @@ function createContext(root) {
     tuiClosure ??= buildImportConsumers(
       root,
       new Map(tuiTestFiles(root).map((test) => [test, new Set([test])])),
-      { adjacency: tuiAdjacency, aliases, textCache: importTexts },
+      { adjacency: tuiAdjacency, aliases, redirects: TUI_MODULE_SHIMS, textCache: importTexts },
     );
     return tuiClosure;
   };
@@ -1097,7 +1137,7 @@ function createContext(root) {
         }
         let reached = false;
         for (const bound of bounds.bounds) {
-          if (dynamicBoundMatches(root, file, path, bound, aliases)) {
+          if (dynamicBoundMatches(root, file, path, bound, aliases, TUI_MODULE_SHIMS)) {
             reached = true;
             break;
           }
@@ -1105,10 +1145,11 @@ function createContext(root) {
             if (
               dynamicImportReaches(
                 root,
-                importCandidates(root, file, bound.exact, aliases),
+                importCandidates(root, file, bound.exact, aliases, TUI_MODULE_SHIMS),
                 path,
                 aliases,
                 importGraphFor,
+                TUI_MODULE_SHIMS,
               )
             ) {
               reached = true;
@@ -1124,7 +1165,14 @@ function createContext(root) {
           }
           if (
             candidates.length > 0 &&
-            dynamicImportReaches(root, candidates, path, aliases, importGraphFor)
+            dynamicImportReaches(
+              root,
+              candidates.map((candidate) => applyRedirect(root, candidate, TUI_MODULE_SHIMS)),
+              path,
+              aliases,
+              importGraphFor,
+              TUI_MODULE_SHIMS,
+            )
           ) {
             reached = true;
             break;
@@ -1135,7 +1183,7 @@ function createContext(root) {
       if (!isExistingFile(root, path)) {
         for (const [file, owners] of closure) {
           for (const specifier of importGraphFor(file).specifiers) {
-            if (importCandidates(root, file, specifier, aliases).includes(path)) {
+            if (importCandidates(root, file, specifier, aliases, TUI_MODULE_SHIMS).includes(path)) {
               for (const owner of owners) consumers.add(owner);
             }
           }

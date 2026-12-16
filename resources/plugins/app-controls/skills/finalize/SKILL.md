@@ -65,9 +65,11 @@ Call `poracode_run` with `operation: "gh_merge_pr"`, the configured merge method
 verified SHA to reject a concurrent push atomically (call `poracode_discover({ operations: ["gh_merge_pr"] })` if you
 need its schema). On older hosts without that
 field, use `gh pr merge <number> --<method> --match-head-commit <verifiedSha>`, then refresh internally.
-A successful command may only queue a merge. Read back with `gh_get_pr` until GitHub actually reports `pr.state: merged`
-(or use an exact-number CLI read on an older host), and
-refresh `git_status` for the same worktree. Claim completion only after observing the merged state.
+A successful command may only queue a merge. While `isInMergeQueue` is true, wait with `gh_get_pr` and
+`waitForMergeQueue: true` (do not use `gh event listen`, which omits merge-queue removal events, or manual polling
+loops) until GitHub reports `pr.state: merged` or `mergeQueueOutcome: removed` (on older hosts, read back by exact PR
+number). If removed, inspect the merge-group failure or conflict before repairing and re-entering. Refresh `git_status`
+for the same worktree and claim completion only after observing the merged state.
 
 Stop for a real blocker: missing authorization or credentials, required human approval, unavailable required QA or
 screenshots the chosen level requires,

@@ -176,45 +176,31 @@ export async function acquire(root, slots, owner, { log = console.error } = {}) 
   }
 }
 
-/** Runs `command` once a slot is free (or immediately when the gate is bypassed). */
-export async function runGated(command, args, { env = process.env, cwd = process.cwd() } = {}) {
-  const run = (extraEnv) =>
-    new Promise((resolve, reject) => {
-      const child = spawn(command, args, {
-        cwd,
-        stdio: "inherit",
-        windowsHide: true,
-        env: { ...env, ...extraEnv },
-      });
-      const forward = (signal) => () => child.kill(signal);
-      const onInt = forward("SIGINT");
-      const onTerm = forward("SIGTERM");
-      process.on("SIGINT", onInt);
-      process.on("SIGTERM", onTerm);
-      child.once("error", reject);
-      child.once("close", (code, signal) => {
-        process.off("SIGINT", onInt);
-        process.off("SIGTERM", onTerm);
-        resolve(code ?? (signal ? 1 : 0));
-      });
-    });
-
-  if (gateBypassReason(env)) return run({});
+/**
+ * Acquires a heavy-run gate slot (unless bypassed), invokes `fn(extraEnv)` with
+ * the `PORACODE_HEAVY_GATE_*` environment variables, and always releases the
+ * slot on completion, throw, or process exit.
+ */
+export async function withHeavyGate(
+  fn,
+  { command = "gated-task", cwd = process.cwd(), env = process.env, lockRoot } = {},
+) {
+  if (gateBypassReason(env)) return fn({});
 
   const slots = resolveSlots(env);
   const owner = {
     pid: process.pid,
     cwd,
-    command: [command, ...args].slice(0, 4).join(" "),
+    command,
     startedAt: new Date().toISOString(),
   };
-  const root = resolveLockRoot(cwd);
+  const root = lockRoot ?? resolveLockRoot(cwd);
   let slot = null;
   const dropSlot = () => {
     if (slot) release(slot);
     slot = null;
   };
-  // While queued there is no child to forward to, so a signal just leaves the queue.
+  // While queued there is no running task to unwind, so a signal leaves the queue.
   const abort = (code) => () => {
     dropSlot();
     process.exit(code);
@@ -228,7 +214,7 @@ export async function runGated(command, args, { env = process.env, cwd = process
     slot = await acquire(root, slots, owner);
     process.off("SIGINT", onInt);
     process.off("SIGTERM", onTerm);
-    return await run({
+    return await fn({
       PORACODE_HEAVY_GATE_HELD: String(process.pid),
       PORACODE_HEAVY_GATE_SLOTS: String(slots),
       PORACODE_HEAVY_GATE_PEERS: String(slot.peers),
@@ -239,6 +225,33 @@ export async function runGated(command, args, { env = process.env, cwd = process
     process.off("SIGTERM", onTerm);
     process.off("exit", dropSlot);
   }
+}
+
+/** Runs `command` once a slot is free (or immediately when the gate is bypassed). */
+export async function runGated(command, args, { env = process.env, cwd = process.cwd() } = {}) {
+  return withHeavyGate(
+    (extraEnv) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(command, args, {
+          cwd,
+          stdio: "inherit",
+          windowsHide: true,
+          env: { ...env, ...extraEnv },
+        });
+        const forward = (signal) => () => child.kill(signal);
+        const onInt = forward("SIGINT");
+        const onTerm = forward("SIGTERM");
+        process.on("SIGINT", onInt);
+        process.on("SIGTERM", onTerm);
+        child.once("error", reject);
+        child.once("close", (code, signal) => {
+          process.off("SIGINT", onInt);
+          process.off("SIGTERM", onTerm);
+          resolve(code ?? (signal ? 1 : 0));
+        });
+      }),
+    { command: [command, ...args].slice(0, 4).join(" "), cwd, env },
+  );
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -495,15 +495,27 @@ await test("bounded computed TUI imports follow re-export bridges and stay selec
   assert.ok(opaqueUnrelated.separateCommands.includes("bun run tui:test"));
 });
 
-await test("dynamic locale template keeps root tests selective and locale files TUI-owned", () => {
+await test("TUI i18n shim and type-only imports keep locale catalogs and layout types out of TUI tests", () => {
   const rootTest = planReal("src/shared/utilitySelection.test.ts");
   assert.equal(rootTest.mode, "files");
   assert.deepEqual(rootTest.paths, ["src/shared/utilitySelection.test.ts"]);
   assert.equal(rootTest.tuiTests, undefined);
+
+  // tui/src/desktop/bunPlugin.ts replaces src/renderer/i18n/i18n.ts with tui/src/desktop/i18n.ts,
+  // so TUI tests never load .po catalogs.
   const locale = planReal("src/renderer/locales/en/messages.po");
-  assert.ok(locale.tuiTests.length > 0);
-  assert.ok(locale.tuiTests.every((path) => path.startsWith("tui/")));
-  assert.ok(locale.separateCommands.includes("bun run tui:test"));
+  assert.equal(locale.tuiTests, undefined);
+  assert.equal(locale.separateCommands, undefined);
+
+  // Type-only imports (e.g. `import type { PaneLayout }`) are erased at runtime and must not
+  // pull TUI tests into the closure.
+  const layout = planReal("src/shared/paneLayout.ts");
+  assert.equal(layout.tuiTests, undefined);
+
+  // Editing the shimmed TUI i18n stand-in itself still triggers TUI tests.
+  const tuiShim = planReal("tui/src/desktop/i18n.ts");
+  assert.deepEqual(tuiShim.tuiTests, []);
+  assert.ok(tuiShim.separateCommands.includes("bun run tui:test"));
 });
 
 await test("every locale catalog runs its catalog readers instead of the full suite", () => {

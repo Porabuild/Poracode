@@ -24,6 +24,7 @@ const getPrArgsSchema = z.object({
   prNumber: z.number().int().min(1),
   include: z.array(z.enum(["details", "checks", "files", "diff"])).optional(),
   waitForChecks: z.boolean().optional(),
+  waitForMergeQueue: z.boolean().optional(),
   waitTimeoutSeconds: z
     .number()
     .int()
@@ -111,6 +112,115 @@ async function waitForPrChecks(
   }
 }
 
+type MergeQueueWaitOutcome =
+  | "merged"
+  | "closed"
+  | "removed"
+  | "not_enabled"
+  | "head_changed"
+  | "timeout"
+  | "cancelled";
+
+function classifyMergeQueueState(
+  current: GhGetPrDetailsResult,
+  observedHead: string | undefined,
+  observedBranch: string,
+  wasInitiallyQueued: boolean,
+): { settled: boolean; outcome: MergeQueueWaitOutcome; note?: string } | null {
+  if (current.pr?.headSha !== observedHead || current.details.headBranch !== observedBranch) {
+    return {
+      settled: false,
+      outcome: "head_changed",
+      note: "PR head changed while waiting on the merge queue. Verify the new head before checking or re-queueing.",
+    };
+  }
+  if (current.pr?.state === "merged") return { settled: true, outcome: "merged" };
+  if (current.pr?.state === "closed") return { settled: true, outcome: "closed" };
+  if (current.isMergeQueueEnabled === false) {
+    return {
+      settled: true,
+      outcome: "not_enabled",
+      note: "This pull request's base branch does not report an active merge queue.",
+    };
+  }
+  if (current.isInMergeQueue === false) {
+    return {
+      settled: true,
+      outcome: "removed",
+      note: "PR is no longer in the merge queue and remains open (ejected due to failed merge-group checks, a merge conflict, or manual removal). Inspect merge-group runs and PR mergeability before re-queueing.",
+    };
+  }
+  if (!wasInitiallyQueued && current.isInMergeQueue === undefined) {
+    return {
+      settled: true,
+      outcome: "not_enabled",
+      note: "This pull request does not report merge-queue membership on the current forge.",
+    };
+  }
+  return null;
+}
+
+/**
+ * Polls PR state until a queued PR merges, closes, leaves the merge queue,
+ * changes head, or the wait budget ends.
+ */
+async function waitForPrMergeQueue(
+  ctx: AppControlsToolContext,
+  observe: () => Promise<GhGetPrDetailsResult>,
+  initial: GhGetPrDetailsResult,
+  observedHead: string | undefined,
+  observedBranch: string,
+  timeoutMs: number,
+): Promise<{
+  result: GhGetPrDetailsResult;
+  settled: boolean;
+  outcome: MergeQueueWaitOutcome;
+  note?: string;
+}> {
+  const startedAt = Date.now();
+  const wasInitiallyQueued = initial.isInMergeQueue === true;
+  let current = initial;
+  for (;;) {
+    const decision = classifyMergeQueueState(
+      current,
+      observedHead,
+      observedBranch,
+      wasInitiallyQueued,
+    );
+    if (decision) return { result: current, ...decision };
+    if (ctx.requestSignal?.aborted) {
+      return {
+        result: current,
+        settled: false,
+        outcome: "cancelled",
+        note: "The merge queue wait was cancelled.",
+      };
+    }
+    const remaining = timeoutMs - (Date.now() - startedAt);
+    if (remaining <= 0) {
+      return {
+        result: current,
+        settled: false,
+        outcome: "timeout",
+        note:
+          current.isInMergeQueue === true
+            ? "PR is still in the merge queue. Call gh_get_pr with waitForMergeQueue again to keep waiting."
+            : "Merge queue state could not be confirmed before the wait budget ended. Call gh_get_pr again to inspect the pull request.",
+      };
+    }
+    await abortableDelay(Math.min(PR_CHECKS_POLL_MS, remaining), ctx.requestSignal);
+    if (ctx.requestSignal?.aborted) {
+      return {
+        result: current,
+        settled: false,
+        outcome: "cancelled",
+        note: "The merge queue wait was cancelled.",
+      };
+    }
+    current = await observe();
+  }
+}
+
 const attachmentsSchema = forgeAttachPrFilesPayloadSchema.shape.attachments;
 const attachTool = defineAppControlTool({
   name: "gh_attach_pr_files",
@@ -179,7 +289,7 @@ export const githubTools: ToolDomain = {
     {
       name: "gh_get_pr",
       description:
-        "Read one pull request and synchronize its current state and checks with Poracode's UI. Returns core pr state and details; pass include to add checks, files, and/or the unified diff (diff is capped at 80000 characters). Checks come with a checksSummary count. Set waitForChecks: true to block until no check is pending or one fails (waitTimeoutSeconds, default 600), instead of polling or watching from a shell; checksSettled reports whether every check finished. Older hosts may omit pr. Read-only.",
+        "Read one pull request and synchronize its current state and checks with Poracode's UI. Returns core pr state, details, and merge-queue flags (isMergeQueueEnabled, isInMergeQueue) when available; pass include to add checks, files, and/or the unified diff (diff is capped at 80000 characters). Checks come with a checksSummary count. Set waitForChecks: true to block until no check is pending or one fails (waitTimeoutSeconds, default 600), instead of polling or watching from a shell; checksSettled reports whether every check finished. Set waitForMergeQueue: true while a PR is queued to block until it merges, closes, leaves the merge queue (e.g. failed merge-group checks or conflict), or changes head, instead of polling or calling `gh event listen`; mergeQueueOutcome reports the terminal or stop reason. Older hosts may omit pr. Read-only.",
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -192,6 +302,7 @@ export const githubTools: ToolDomain = {
             items: { type: "string", enum: ["details", "checks", "files", "diff"] },
           },
           waitForChecks: { type: "boolean" },
+          waitForMergeQueue: { type: "boolean" },
           waitTimeoutSeconds: {
             type: "integer",
             minimum: 1,
@@ -280,7 +391,7 @@ export const githubTools: ToolDomain = {
       return { projectId, count: result.pullRequests.length, ...result };
     },
     gh_get_pr: async (args, ctx) => {
-      const { projectId, prNumber, include, waitForChecks, waitTimeoutSeconds } =
+      const { projectId, prNumber, include, waitForChecks, waitForMergeQueue, waitTimeoutSeconds } =
         getPrArgsSchema.parse(args);
       const projectLocation = requireProject(ctx, projectId).location;
       await requireGh(ctx, projectLocation);
@@ -295,51 +406,110 @@ export const githubTools: ToolDomain = {
           );
         return result;
       };
-      let { details, pr } = await observe();
-      const observedHead = pr?.headSha;
-      const observedBranch = details.headBranch;
+      let observed = await observe();
+      const observedHead = observed.pr?.headSha;
+      const observedBranch = observed.details.headBranch;
+      const timeoutMs = (waitTimeoutSeconds ?? APP_CONTROLS_PR_CHECKS_WAIT_DEFAULT_SECONDS) * 1_000;
+      const deadline = Date.now() + timeoutMs;
+      const waiting = Boolean(waitForChecks || waitForMergeQueue);
       const readChecks = async () =>
-        (await ctx.supervisor.ghGetPrChecks({ projectLocation, branch: details.headBranch }))
-          .checks;
-      // Details land the head branch checks need; the rest run concurrently.
-      const [checks, files, diff] = await Promise.all([
+        (
+          await ctx.supervisor.ghGetPrChecks({
+            projectLocation,
+            branch: observed.details.headBranch,
+          })
+        ).checks;
+      // Details land the head branch checks need; non-waiting includes run concurrently.
+      const [checks, prefetchedFiles, prefetchedDiff] = await Promise.all([
         waitForChecks
-          ? waitForPrChecks(
-              ctx,
-              readChecks,
-              (waitTimeoutSeconds ?? APP_CONTROLS_PR_CHECKS_WAIT_DEFAULT_SECONDS) * 1_000,
-            )
+          ? waitForPrChecks(ctx, readChecks, timeoutMs)
           : want.has("checks")
             ? readChecks().then((list) => ({ checks: list, note: undefined }))
             : undefined,
-        want.has("files") ? ctx.supervisor.ghGetPrFiles({ projectLocation, prNumber }) : undefined,
-        want.has("diff") ? ctx.supervisor.ghGetPrDiff({ projectLocation, prNumber }) : undefined,
+        !waiting && want.has("files")
+          ? ctx.supervisor.ghGetPrFiles({ projectLocation, prNumber })
+          : undefined,
+        !waiting && want.has("diff")
+          ? ctx.supervisor.ghGetPrDiff({ projectLocation, prNumber })
+          : undefined,
       ]);
       // The pull request state read before a wait is stale once the checks settle.
-      if (waitForChecks) ({ details, pr } = await observe());
-      const out: Record<string, unknown> = { projectId, prNumber, details, ...(pr ? { pr } : {}) };
-      if (
-        waitForChecks &&
-        (observedHead !== pr?.headSha || observedBranch !== details.headBranch)
-      ) {
+      if (waitForChecks && !ctx.requestSignal?.aborted) observed = await observe();
+      const checksSummary = checks ? summarizePrChecks(checks.checks) : undefined;
+      const checksSettled = Boolean(
+        checksSummary && checksSummary.total > 0 && checksSummary.pending === 0,
+      );
+      const headUnchanged =
+        observedHead === observed.pr?.headSha && observedBranch === observed.details.headBranch;
+      const shouldWaitForMergeQueue =
+        Boolean(waitForMergeQueue) &&
+        !ctx.requestSignal?.aborted &&
+        headUnchanged &&
+        (!waitForChecks || (checksSettled && checksSummary?.failed === 0));
+      const queueWait = shouldWaitForMergeQueue
+        ? await waitForPrMergeQueue(
+            ctx,
+            observe,
+            observed,
+            observedHead,
+            observedBranch,
+            Math.max(0, deadline - Date.now()),
+          )
+        : undefined;
+      if (queueWait) observed = queueWait.result;
+      const { details, pr, isMergeQueueEnabled, isInMergeQueue } = observed;
+      const out: Record<string, unknown> = {
+        projectId,
+        prNumber,
+        details,
+        ...(pr ? { pr } : {}),
+        ...(typeof isMergeQueueEnabled === "boolean" ? { isMergeQueueEnabled } : {}),
+        ...(typeof isInMergeQueue === "boolean" ? { isInMergeQueue } : {}),
+      };
+      if (waiting && (observedHead !== pr?.headSha || observedBranch !== details.headBranch)) {
         return {
           ...out,
-          checks: [],
-          checksSummary: summarizePrChecks([]),
-          checksSettled: false,
-          checksNote:
-            "PR head changed during the wait. Verify the new head before checking CI again.",
+          ...(waitForChecks
+            ? {
+                checks: [],
+                checksSummary: summarizePrChecks([]),
+                checksSettled: false,
+                checksNote:
+                  "PR head changed during the wait. Verify the new head before checking CI again.",
+              }
+            : {}),
+          ...(queueWait
+            ? {
+                mergeQueueSettled: queueWait.settled,
+                mergeQueueOutcome: queueWait.outcome,
+                ...(queueWait.note ? { mergeQueueNote: queueWait.note } : {}),
+              }
+            : {}),
         };
       }
-      if (checks) {
-        const checksSummary = summarizePrChecks(checks.checks);
+      if (checks && checksSummary) {
         out.checks = checks.checks;
         out.checksSummary = checksSummary;
         if (waitForChecks) {
-          out.checksSettled = checksSummary.total > 0 && checksSummary.pending === 0;
+          out.checksSettled = checksSettled;
           if (checks.note) out.checksNote = checks.note;
         }
       }
+      if (queueWait) {
+        out.mergeQueueSettled = queueWait.settled;
+        out.mergeQueueOutcome = queueWait.outcome;
+        if (queueWait.note) out.mergeQueueNote = queueWait.note;
+      }
+      const [files, diff] = waiting
+        ? await Promise.all([
+            want.has("files")
+              ? ctx.supervisor.ghGetPrFiles({ projectLocation, prNumber })
+              : undefined,
+            want.has("diff")
+              ? ctx.supervisor.ghGetPrDiff({ projectLocation, prNumber })
+              : undefined,
+          ])
+        : [prefetchedFiles, prefetchedDiff];
       if (files) out.files = files.files;
       if (diff) {
         const capped = capDiff(diff.diff);

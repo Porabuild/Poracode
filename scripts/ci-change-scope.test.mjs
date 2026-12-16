@@ -10,7 +10,12 @@ import { parse } from "yaml";
 import { parse as parseToml } from "smol-toml";
 
 import lintStaged from "../lint-staged.config.js";
-import { classifyChanges, fullScope } from "./ci-change-scope.mjs";
+import {
+  classifyChanges,
+  fullScope,
+  pullRequestScope,
+  SHARED_RENDERER_ONLY_FILES,
+} from "./ci-change-scope.mjs";
 import { rendererFastTestFiles } from "./renderer-fast-test-files.mjs";
 
 void test("documentation-only changes skip expensive CI lanes", () => {
@@ -414,6 +419,63 @@ void test("host service source and preparation changes run only the host service
     nativeShared: true,
   });
   assert.equal(classifyChanges(["native/hostdb-writer/Cargo.toml"]).hostServices, true);
+});
+
+void test("renderer-only shared layout helpers do not trigger server install or native contract qualification", async () => {
+  const repository = fileURLToPath(new URL("../", import.meta.url));
+  const { globSync } = await import("node:fs");
+  const { relative, sep } = await import("node:path");
+  const { scanSourceReferences } = await import("./architecture-imports/scanner.mjs");
+  const { createResolver } = await import("./architecture-imports/resolver.mjs");
+  const resolver = createResolver({ rootDir: repository });
+  const nonRendererSources = globSync(
+    [
+      "src/**/*.{ts,tsx,mts,cts,mjs,cjs,js}",
+      "packages/**/*.{ts,tsx,mts,cts,mjs,cjs,js}",
+      "protocol/**/*.{ts,tsx,mts,cts,mjs,cjs,js}",
+      "scripts/**/*.{ts,tsx,mts,cts,mjs,cjs,js}",
+    ],
+    {
+      cwd: repository,
+      exclude: [
+        "src/renderer/**",
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/node_modules/**",
+        "**/dist/**",
+      ],
+    },
+  );
+  const excludedSet = new Set(SHARED_RENDERER_ONLY_FILES);
+  for (const path of SHARED_RENDERER_ONLY_FILES) {
+    const scope = pullRequestScope([path]);
+    assert.equal(scope.nativeServerInstall, false, `${path} must not trigger server install`);
+    assert.equal(scope.nativeContract, false, `${path} must not trigger remote-v3 contract`);
+    assert.equal(scope.nativeShared, false, `${path} must not trigger native foundation`);
+    // Keep testProjects="all" during preflight so node-project tests (e.g. src/shared/*.test.ts) still run.
+    assert.equal(
+      pullRequestScope([path], true).testProjects,
+      "all",
+      `${path} preflight must keep node-project unit tests`,
+    );
+  }
+  for (const source of nonRendererSources) {
+    if (excludedSet.has(source)) continue;
+    const absoluteSource = join(repository, source);
+    const text = await readFile(absoluteSource, "utf8");
+    for (const ref of scanSourceReferences(text, source)) {
+      if (ref.typeOnly || !ref.specifier) continue;
+      const target = resolver.resolve(ref.specifier, absoluteSource);
+      if (target?.kind === "file") {
+        const repoRel = relative(repository, target.path).split(sep).join("/");
+        if (excludedSet.has(repoRel)) {
+          assert.fail(
+            `${repoRel} is listed in SHARED_RENDERER_ONLY_FILES but has a non-type runtime ${ref.kind} import in ${source}:${ref.line}`,
+          );
+        }
+      }
+    }
+  }
 });
 
 void test("renderer and separately shipped surfaces do not start native clients or Rust helpers", () => {

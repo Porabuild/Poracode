@@ -121,6 +121,7 @@ const nativeMessages = {
       ["version", "@"],
     ],
   },
+  "news.left": { source: "{percent}% left", args: [["percent", "@"]] },
 };
 function closingBrace(text, start) {
   let depth = 0;
