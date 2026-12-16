@@ -9,7 +9,7 @@ import {
   attachCachedProjectIcon,
   attachCachedProjectIcons,
   readProjectIconCacheEntries,
-} from "@/host/projectIcons/projectIconCache";
+} from "@/host/projectIcons/projectIconCacheRead";
 import { notifyProjectThreadDataChanged } from "./projectThreadChanges";
 import { rowToThread, type ProjectRow, type ThreadRow } from "./rowMappers";
 

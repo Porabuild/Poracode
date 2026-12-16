@@ -14,7 +14,7 @@ import {
 import {
   attachCachedProjectIcons,
   readProjectIconCacheEntries,
-} from "@/host/projectIcons/projectIconCache";
+} from "@/host/projectIcons/projectIconCacheRead";
 import { getSqlite } from "./profileConnection";
 import { prepareCachedRead } from "./readStatementCache";
 import {
@@ -390,19 +390,12 @@ export function dbReadCatalogThreadPhase1(query: DbCatalogPhase1Query): DbCatalo
     ORDER BY ${orderBy}
     LIMIT ?
   `;
-  const sqlite = getSqlite();
-  const window = prepareCachedRead(sqlite, sql).all(
+  const window = prepareCachedRead(getSqlite(), sql).all(
     ...params,
     query.limit + 1,
   ) as ThreadPhase1SqlRow[];
-  const iconCache = readProjectIconCacheEntries(sqlite);
   return {
-    rows: window.slice(0, query.limit).map((row) => {
-      const meta = toRowMeta(row);
-      const cachedUrl = iconCache[row.id]?.dataUrl;
-      if (!cachedUrl) return meta;
-      return { ...meta, boundWireBytes: meta.boundWireBytes + cachedUrl.length + 24 };
-    }),
+    rows: window.slice(0, query.limit).map(toRowMeta),
     moreBeyondWindow: window.length > query.limit,
     ...(frontier !== undefined ? { frontier } : {}),
   };

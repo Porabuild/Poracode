@@ -14,15 +14,9 @@ const buildAgentCommandMock = vi.hoisted(() =>
   >(),
 );
 
-vi.mock("node:child_process", () => {
-  const { promisify } = require("node:util") as typeof import("node:util");
-  const mockExecFile = (...args: unknown[]) => execFileAsyncMock(...args);
-  return {
-    execFile: Object.assign(mockExecFile, {
-      [promisify.custom]: execFileAsyncMock,
-    }),
-  };
-});
+vi.mock("@/shared/native/runNativeCommand", () => ({
+  runNativeCommand: execFileAsyncMock,
+}));
 
 vi.mock("./agents/base", () => ({
   buildAgentCommand: buildAgentCommandMock,
