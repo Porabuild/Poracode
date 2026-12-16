@@ -225,11 +225,14 @@ pub(crate) fn serve_connection(
         events_rx: None,
         events_sent_seq: 0,
         revoked: Arc::clone(&revocation.flag),
+        bus: Some(Arc::clone(bus)),
+        connection_id: String::new(),
     };
     // Subscribe before taking the replay snapshot so a live publish racing
     // the replay is either in the snapshot or queued on the channel (the
     // handler dedups by seq), never lost between the two.
     let (connection_id, events_rx) = bus.subscribe();
+    reader.connection_id = connection_id.clone();
     reader.events_rx = Some(events_rx);
     let current_seq = bus.current_seq();
     let epoch = bus.epoch();
@@ -240,11 +243,13 @@ pub(crate) fn serve_connection(
     match bus.replay_plan(cursor.after_seq, cursor.declared_epoch.as_deref()) {
         ReplayPlan::Replay(missed) => {
             for (seq, event) in &missed {
-                let frame = json!({ "type": "event", "seq": seq, "event": event });
-                if write_text_frame(&mut reader.stream, &frame.to_string()).is_err() {
-                    // Reader is gone; fall through to the loop, which will
-                    // observe the closed socket and exit (unsubscribing).
-                    break;
+                if let Some(filtered) = filter_outbound_event(bus, &connection_id, event) {
+                    let frame = json!({ "type": "event", "seq": seq, "event": filtered });
+                    if write_text_frame(&mut reader.stream, &frame.to_string()).is_err() {
+                        // Reader is gone; fall through to the loop, which will
+                        // observe the closed socket and exit (unsubscribing).
+                        break;
+                    }
                 }
                 reader.events_sent_seq = *seq;
             }
@@ -363,6 +368,44 @@ fn write_close(stream: &mut TcpStream, code: u16) -> std::io::Result<()> {
     write_frame(stream, OP_CLOSE, &code.to_be_bytes())
 }
 
+fn filter_outbound_event(bus: &EventBus, connection_id: &str, event: &Value) -> Option<Value> {
+    let event_type = event.get("type").and_then(Value::as_str);
+    if event_type.is_some_and(crate::ws_scoping::is_desktop_internal_event_type) {
+        return None;
+    }
+    let Some((thread_ids, git_interests)) = bus.interests_for(connection_id) else {
+        return Some(event.clone());
+    };
+    if !git_interests.is_empty()
+        && matches!(
+            event_type,
+            Some("git-state-updated" | "git-state-patch" | "remote-git-state-updated")
+        )
+    {
+        let mapped: Vec<crate::ws_scoping::GitStateInterest> = git_interests
+            .iter()
+            .filter_map(|v| serde_json::from_value(v.clone()).ok())
+            .collect();
+        if !mapped.is_empty() {
+            return Some(crate::ws_scoping::project_git_event_for_interests(
+                event, &mapped,
+            ));
+        }
+    }
+    if !thread_ids.is_empty()
+        && matches!(
+            event_type,
+            Some("thread-runtime-event" | "thread-runtime-events" | "thread-runtime-events-multi")
+        )
+    {
+        let interested: HashSet<String> = thread_ids.into_iter().collect();
+        return Some(
+            crate::ws_scoping::filter_event_for_item_interests(event, Some(&interested)).event,
+        );
+    }
+    Some(event.clone())
+}
+
 fn handle_text(
     stream: &mut TcpStream,
     payload: &[u8],
@@ -374,6 +417,29 @@ fn handle_text(
         Ok(value) => value,
         Err(_) => return Ok(()),
     };
+    let empty_scopes: HashSet<String> = HashSet::new();
+    if let Ok(validated) = crate::ws_scoping::validate_inbound_ws_message(payload, &empty_scopes) {
+        match validated {
+            crate::ws_scoping::InboundWsMessage::ThreadItemInterests { thread_ids } => {
+                bus.record_thread_interests(connection_id, thread_ids);
+                return Ok(());
+            }
+            crate::ws_scoping::InboundWsMessage::GitStateInterests { interests } => {
+                let raw = interests
+                    .into_iter()
+                    .filter_map(|item| serde_json::to_value(item).ok())
+                    .collect();
+                bus.record_git_interests(connection_id, raw);
+                return Ok(());
+            }
+            crate::ws_scoping::InboundWsMessage::TerminalWatch { .. }
+            | crate::ws_scoping::InboundWsMessage::TerminalUnwatch { .. }
+            | crate::ws_scoping::InboundWsMessage::TerminalWatchBaselineAck { .. } => {
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
     match parsed.get("type").and_then(serde_json::Value::as_str) {
         Some("thread-item-interests") => {
             let thread_ids: Vec<String> = parsed
@@ -435,6 +501,8 @@ struct FrameReader {
     /// Session-revocation latch; once set, no further event frames may be
     /// written and the loop closes with a 1008.
     revoked: Arc<AtomicBool>,
+    bus: Option<Arc<EventBus>>,
+    connection_id: String,
 }
 
 enum ReadOutcome {
@@ -464,7 +532,19 @@ impl FrameReader {
             if self.revoked.load(Ordering::SeqCst) {
                 return false;
             }
-            if write_text_frame(&mut self.stream, &frame).is_err() {
+            let out_frame = if let Some(bus) = &self.bus
+                && let Ok(parsed) = serde_json::from_str::<Value>(&frame)
+                && let Some(event) = parsed.get("event")
+            {
+                let Some(filtered) = filter_outbound_event(bus, &self.connection_id, event) else {
+                    self.events_sent_seq = seq;
+                    continue;
+                };
+                json!({ "type": "event", "seq": seq, "event": filtered }).to_string()
+            } else {
+                frame
+            };
+            if write_text_frame(&mut self.stream, &out_frame).is_err() {
                 return false;
             }
             self.events_sent_seq = seq;

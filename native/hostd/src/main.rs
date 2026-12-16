@@ -13,24 +13,39 @@ use std::io::{BufRead, Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use poracode_hostd::auth::AuthStore;
+use poracode_hostd::child_media::ChildMedia;
 use poracode_hostd::db::EmbeddedDb;
+use poracode_hostd::desktop_ipc::protocol::{
+    DesktopHandshakeConfig, DesktopIpcChannel, NativeRequestManager,
+};
+use poracode_hostd::desktop_ipc::service_rpc::{EmbeddedServiceSupport, HostdServiceContext};
+use poracode_hostd::desktop_ipc::supervisor_launcher::SupervisorLauncher;
+use poracode_hostd::desktop_ipc::{
+    DesktopHostRouter, DesktopRouterOptions, bind_desktop_tcp_listener, serve_desktop_channel,
+};
+use poracode_hostd::durable::{DurableConfig, DurableServices};
 use poracode_hostd::events::EventBus;
 use poracode_hostd::framed_ipc::{
     FramedIpcHandler, FramedIpcListener, dispatch_supervisor_operation,
 };
 use poracode_hostd::helpers::HelperSupervisor;
 use poracode_hostd::http::{HttpServer, ServerState};
-use poracode_hostd::ownership::{CustodyGuard, OwnerLease};
+use poracode_hostd::image_store::ImageStore;
+use poracode_hostd::local_image::LocalImages;
+use poracode_hostd::managed_upload::Uploads;
+use poracode_hostd::ownership::{CustodyGuard, DataFence, DelegatedCustody, OwnerLease};
 use poracode_hostd::relay_client::{
     RelayClientConfig, RelayHostClient, RelayRequest, RelayResponse,
 };
+use poracode_hostd::scrollback::{ScrollbackEvent, StreamCommitRef, TerminalScrollbackPersistence};
+use poracode_hostd::settings_authority::SettingsAuthority;
 use poracode_hostd::static_web::StaticWeb;
 use poracode_hostd::supervisor_bridge::{SupervisorBridgeAddress, SupervisorBridgeClient};
 use poracode_hostd::supervisor_core::{ProviderRuntimeDispatcher, SupervisorSessionRegistry};
@@ -192,6 +207,14 @@ struct ServeOptions {
     relay_server_id: Option<String>,
     relay_secret: Option<String>,
     relay_origin_secret: Option<String>,
+    desktop_ipc: bool,
+    desktop_fd3: bool,
+    delegated_owner: bool,
+    data_fence: Option<PathBuf>,
+    owner_generation: Option<String>,
+    supervisor_executable: Option<PathBuf>,
+    electron_run_as_node: bool,
+    host_control: bool,
 }
 
 fn flag_value(
@@ -238,6 +261,14 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         relay_server_id: None,
         relay_secret: None,
         relay_origin_secret: None,
+        desktop_ipc: false,
+        desktop_fd3: false,
+        delegated_owner: false,
+        data_fence: None,
+        owner_generation: None,
+        supervisor_executable: None,
+        electron_run_as_node: false,
+        host_control: false,
     };
     let mut index = 0;
     while index < args.len() {
@@ -251,6 +282,56 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                 if inline.is_some() {
                     return Err("--serve does not take a value".to_owned());
                 }
+            }
+            "--desktop-ipc" => {
+                if inline.is_some() {
+                    return Err("--desktop-ipc does not take a value".to_owned());
+                }
+                options.desktop_ipc = true;
+            }
+            "--fd3" | "--desktop-fd3" => {
+                if inline.is_some() {
+                    return Err(format!("{name} does not take a value"));
+                }
+                options.desktop_fd3 = true;
+            }
+            "--delegated-owner" => {
+                if inline.is_some() {
+                    return Err("--delegated-owner does not take a value".to_owned());
+                }
+                options.delegated_owner = true;
+            }
+            "--data-fence" => {
+                options.data_fence = Some(PathBuf::from(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--data-fence",
+                )?));
+            }
+            "--owner-generation" => {
+                options.owner_generation =
+                    Some(flag_value(args, &mut index, inline, "--owner-generation")?);
+            }
+            "--supervisor-executable" => {
+                options.supervisor_executable = Some(PathBuf::from(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--supervisor-executable",
+                )?));
+            }
+            "--electron-run-as-node" => {
+                if inline.is_some() {
+                    return Err("--electron-run-as-node does not take a value".to_owned());
+                }
+                options.electron_run_as_node = true;
+            }
+            "--host-control" => {
+                if inline.is_some() {
+                    return Err("--host-control does not take a value".to_owned());
+                }
+                options.host_control = true;
             }
             "--root" => {
                 options.root = Some(PathBuf::from(flag_value(
@@ -1046,8 +1127,54 @@ struct SupervisorAttachment {
     pump: SupervisorEventPump,
 }
 
+fn map_scrollback_event(event: &Value) -> Option<ScrollbackEvent> {
+    let event_type = event.get("type").and_then(Value::as_str)?;
+    match event_type {
+        "thread-output" => {
+            let thread_id = event.get("threadId").and_then(Value::as_str)?.to_owned();
+            let data = event.get("data").and_then(Value::as_str)?.to_owned();
+            let output_length = event
+                .get("outputLength")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(0);
+            let terminal_instance_id = event
+                .get("terminalInstanceId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let terminal_columns = event
+                .get("terminalColumns")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok());
+            let stream_commit = event
+                .get("streamCommit")
+                .and_then(|v| serde_json::from_value::<StreamCommitRef>(v.clone()).ok());
+            Some(ScrollbackEvent::ThreadOutput {
+                thread_id,
+                data,
+                output_length,
+                terminal_instance_id,
+                terminal_columns,
+                stream_commit,
+            })
+        }
+        "thread-reset" => Some(ScrollbackEvent::ThreadReset {
+            thread_id: event.get("threadId").and_then(Value::as_str)?.to_owned(),
+        }),
+        "thread-exited" => Some(ScrollbackEvent::ThreadExited {
+            thread_id: event.get("threadId").and_then(Value::as_str)?.to_owned(),
+        }),
+        _ => None,
+    }
+}
+
 impl SupervisorAttachment {
-    fn connect(options: &SupervisorBridgeOptions, events: Arc<EventBus>) -> Result<Self, String> {
+    fn connect(
+        options: &SupervisorBridgeOptions,
+        events: Arc<EventBus>,
+        scrollback: Option<Arc<TerminalScrollbackPersistence<EmbeddedDb>>>,
+    ) -> Result<Self, String> {
         let client =
             SupervisorBridgeClient::connect(options.address.clone(), options.token.clone())
                 .map_err(|error| format!("supervisor bridge refused: {error}"))?;
@@ -1063,6 +1190,11 @@ impl SupervisorAttachment {
                 while !thread_stop.load(Ordering::SeqCst) {
                     match receiver.recv_timeout(Duration::from_millis(100)) {
                         Ok(event) => {
+                            if let Some(sb) = &scrollback
+                                && let Some(mapped) = map_scrollback_event(&event)
+                            {
+                                let _ = sb.handle_event(mapped);
+                            }
                             events.publish(event);
                         }
                         Err(RecvTimeoutError::Timeout) => {}
@@ -1195,6 +1327,23 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
     };
     let auth = Arc::new(AuthStore::open(&root.join("remote-access-auth.json")));
+    let settings = match SettingsAuthority::open(&root) {
+        Ok(settings) => Arc::new(settings),
+        Err(error) => {
+            db.clean_shutdown();
+            fence.release();
+            lease.release();
+            return Err(format!("settings authority refused: {error}"));
+        }
+    };
+    let scrollback = Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(
+        &db,
+    )));
+    let _scrollback_worker = scrollback.spawn_flush_worker();
+    let uploads = Arc::new(Mutex::new(Uploads::default()));
+    let local_images = Arc::new(Mutex::new(LocalImages::default()));
+    let image_store = Arc::new(Mutex::new(ImageStore::default()));
+    let child_media = Arc::new(Mutex::new(ChildMedia::default()));
     let web = match &options.web_root {
         Some(web_root) => match StaticWeb::new(web_root) {
             Ok(web) => Some(Arc::new(web)),
@@ -1253,25 +1402,60 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     // The bus must exist before the bridge connects so the push-event pump
     // and every WebSocket subscriber share one event log.
     let events = Arc::new(EventBus::new());
-    state = state.with_events(Arc::clone(&events));
+    state = state
+        .with_events(Arc::clone(&events))
+        .with_settings(Arc::clone(&settings))
+        .with_media_stores(uploads, local_images, image_store, child_media);
     if let Some((secret, _)) = &hook_secret {
         state = state.with_hook_secret(secret.clone());
     }
     let mut supervisor_attachment = match &supervisor_options {
-        Some(options) => match SupervisorAttachment::connect(options, Arc::clone(&events)) {
-            Ok(attachment) => Some(attachment),
-            Err(error) => {
-                db.clean_shutdown();
-                fence.release();
-                lease.release();
-                return Err(error);
+        Some(options) => {
+            match SupervisorAttachment::connect(
+                options,
+                Arc::clone(&events),
+                Some(Arc::clone(&scrollback)),
+            ) {
+                Ok(attachment) => Some(attachment),
+                Err(error) => {
+                    let _ = scrollback.drain(None);
+                    db.clean_shutdown();
+                    fence.release();
+                    lease.release();
+                    return Err(error);
+                }
             }
-        },
+        }
         None => None,
     };
+    let mut durable_builder = DurableServices::new(
+        DurableConfig {
+            base_dir: root.clone(),
+            host_id: lease.generation().to_owned(),
+            owner_generation: lease.generation().to_owned(),
+            profile_namespace: "default".to_owned(),
+            app_version: poracode_hostd::HELPER_VERSION.to_owned(),
+            http_base_url: None,
+            ws_base_url: None,
+        },
+        lease.custody(),
+        Arc::clone(&db),
+        Arc::clone(&events),
+    )
+    .with_auth(Arc::clone(&auth));
     if let Some(attachment) = &supervisor_attachment {
         state = state.with_supervisor_bridge(Arc::clone(&attachment.client));
+        durable_builder = durable_builder.with_supervisor_bridge(Arc::clone(&attachment.client));
     }
+    let durable = Arc::new(durable_builder);
+    state = state.with_durable(Arc::clone(&durable));
+    if options.host_control {
+        let shutdown_cb = Arc::new(|| {
+            SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+        });
+        let _ = durable.start_host_control(Some(shutdown_cb));
+    }
+    let _ = durable.start_background_loops();
     let server = match HttpServer::bind(&options.host, options.port, state) {
         Ok(server) => server,
         Err(error) => {
@@ -1451,6 +1635,8 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     if let Some(attachment) = supervisor_attachment.as_mut() {
         attachment.shutdown();
     }
+    durable.shutdown();
+    let _ = scrollback.drain(None);
     supervisor.shutdown(options.shutdown_drain_ms);
     // Clean embedded-DB shutdown (WAL checkpoint) before the fence drops.
     db.clean_shutdown();
@@ -1899,14 +2085,293 @@ fn run() -> Result<(), String> {
         println!("{}", poracode_hostd::hello_line());
         return Ok(());
     }
+    if args.iter().any(|arg| arg == "--desktop-ipc") {
+        let options = parse_serve_args(&args)?;
+        return run_desktop_ipc(options);
+    }
     if !args.iter().any(|arg| arg == "--serve") {
         return Err(
-            "usage: poracode-hostd --hello | --serve --root <dir> [--host <ip>] [--port <n>] [--acp-manifests <path>] [--framed-ipc [--framed-ipc-token <token>]] [--supervisor-framed-addr <host:port | unix:path> --supervisor-framed-token <token>] [--hook-ingress [--hook-secret <token>]] [--relay-addr <host:port> --relay-server-id <id> --relay-secret <secret> [--relay-origin-secret <secret>]]"
+            "usage: poracode-hostd --hello | --serve --root <dir> | --desktop-ipc --root <dir>"
                 .to_owned(),
         );
     }
     let options = parse_serve_args(&args)?;
     run_serve(options)
+}
+
+enum DesktopCustody {
+    Owned {
+        lease: Box<OwnerLease>,
+        fence: DataFence,
+    },
+    Delegated(DelegatedCustody),
+}
+
+impl DesktopCustody {
+    fn generation(&self) -> &str {
+        match self {
+            DesktopCustody::Owned { lease, .. } => lease.generation(),
+            DesktopCustody::Delegated(delegated) => delegated.generation(),
+        }
+    }
+
+    fn custody(&self) -> CustodyGuard {
+        match self {
+            DesktopCustody::Owned { lease, .. } => lease.custody(),
+            DesktopCustody::Delegated(delegated) => delegated.custody(),
+        }
+    }
+
+    fn release(&mut self) {
+        match self {
+            DesktopCustody::Owned { lease, fence } => {
+                fence.release();
+                lease.release();
+            }
+            DesktopCustody::Delegated(delegated) => delegated.release(),
+        }
+    }
+}
+
+fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
+    let root = options
+        .root
+        .clone()
+        .ok_or_else(|| "--desktop-ipc requires --root <host_root_dir>".to_owned())?;
+    let supervisor_sessions = Arc::new(SupervisorSessionRegistry::new());
+    let provider_dispatcher = Arc::new(resolve_provider_dispatcher(
+        options.acp_manifests.as_deref(),
+    )?);
+    install_signal_handlers()?;
+
+    let mut custody_holder = if options.delegated_owner {
+        DesktopCustody::Delegated(
+            DelegatedCustody::acquire(
+                &root,
+                options.data_fence.as_deref(),
+                options.owner_generation.as_deref(),
+            )
+            .map_err(|e| format!("delegated data fence refused: {e}"))?,
+        )
+    } else {
+        let mut lease =
+            OwnerLease::acquire(&root).map_err(|e| format!("owner lease refused: {e}"))?;
+        let fence = match lease.acquire_data_fence() {
+            Ok(fence) => fence,
+            Err(error) => {
+                lease.release();
+                return Err(format!("data fence refused: {error}"));
+            }
+        };
+        DesktopCustody::Owned {
+            lease: Box::new(lease),
+            fence,
+        }
+    };
+    let mut host_log = HostLog::open(&root);
+    host_log.write(&format!(
+        "starting desktop-ipc root={} delegated={}",
+        root.display(),
+        options.delegated_owner
+    ));
+    let database_path = options
+        .database
+        .clone()
+        .unwrap_or_else(|| root.join("state.sqlite"));
+    let db = match EmbeddedDb::open(&database_path) {
+        Ok(db) => Arc::new(db),
+        Err(error) => {
+            custody_holder.release();
+            return Err(format!("embedded database refused: {error}"));
+        }
+    };
+    let auth = Arc::new(AuthStore::open(&root.join("remote-access-auth.json")));
+    let settings = match SettingsAuthority::open(&root) {
+        Ok(settings) => Arc::new(settings),
+        Err(error) => {
+            db.clean_shutdown();
+            custody_holder.release();
+            return Err(format!("settings authority refused: {error}"));
+        }
+    };
+    let events = Arc::new(EventBus::new());
+    let scrollback = Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(
+        &db,
+    )));
+    let _scrollback_worker = scrollback.spawn_flush_worker();
+    let owner_generation = custody_holder.generation().to_owned();
+    let durable = Arc::new(
+        DurableServices::new(
+            DurableConfig {
+                base_dir: root.clone(),
+                host_id: owner_generation.clone(),
+                owner_generation: owner_generation.clone(),
+                profile_namespace: "default".to_owned(),
+                app_version: poracode_hostd::HELPER_VERSION.to_owned(),
+                http_base_url: None,
+                ws_base_url: None,
+            },
+            custody_holder.custody(),
+            Arc::clone(&db),
+            Arc::clone(&events),
+        )
+        .with_auth(Arc::clone(&auth)),
+    );
+    let _ = durable.start_background_loops();
+    if options.host_control {
+        let _ = durable.start_host_control(None);
+    }
+
+    let support = Arc::new(EmbeddedServiceSupport::new(
+        root.clone(),
+        Arc::clone(&db),
+        Arc::clone(&auth),
+        Arc::clone(&events),
+    ));
+    let service_ctx = Arc::new(HostdServiceContext::new(
+        support,
+        Arc::clone(&settings),
+        Arc::clone(&durable),
+    ));
+
+    let web = match &options.web_root {
+        Some(web_root) => StaticWeb::new(web_root).ok().map(Arc::new),
+        None => None,
+    };
+    let mut state = ServerState::new(owner_generation.clone(), json!([]))
+        .with_db(Arc::clone(&db))
+        .with_auth(Arc::clone(&auth))
+        .with_base_dir(root.clone())
+        .with_events(Arc::clone(&events))
+        .with_settings(Arc::clone(&settings))
+        .with_durable(Arc::clone(&durable))
+        .with_supervisor_sessions(supervisor_sessions)
+        .with_provider_dispatcher(provider_dispatcher);
+    if let Some(web) = web {
+        state = state.with_web(web);
+    }
+    let server = HttpServer::bind(&options.host, options.port, state).map_err(|e| {
+        durable.shutdown();
+        let _ = scrollback.drain(None);
+        db.clean_shutdown();
+        custody_holder.release();
+        format!("desktop http bind failed: {e}")
+    })?;
+    let http_addr = server.local_addr().map_err(|e| {
+        durable.shutdown();
+        let _ = scrollback.drain(None);
+        db.clean_shutdown();
+        custody_holder.release();
+        format!("desktop http addr failed: {e}")
+    })?;
+    service_ctx.set_listen_addr(http_addr);
+
+    let server_arc = Arc::new(server);
+    let server_thread = {
+        let server_ref = Arc::clone(&server_arc);
+        std::thread::Builder::new()
+            .name("hostd-desktop-http".to_owned())
+            .spawn(move || server_ref.serve(&SHUTDOWN_REQUESTED))
+            .map_err(|e| format!("desktop http thread failed: {e}"))?
+    };
+
+    let supervisor_launcher = Arc::new(SupervisorLauncher::new(Arc::clone(&events), None));
+    let native_requests = Arc::new(NativeRequestManager::default());
+    let router = Arc::new(DesktopHostRouter::new(
+        Arc::clone(&db),
+        Arc::clone(&events),
+        service_ctx,
+        Arc::clone(&supervisor_launcher),
+        Arc::clone(&native_requests),
+        DesktopRouterOptions {
+            supervisor_executable: options.supervisor_executable.clone(),
+            electron_run_as_node: options.electron_run_as_node,
+            expected_owner_pid: None,
+            db_options: Default::default(),
+        },
+    ));
+
+    if options.exit_on_stdin_eof {
+        std::thread::spawn(|| {
+            let stdin = std::io::stdin();
+            let mut input = stdin.lock();
+            let mut buffer = [0u8; 256];
+            while matches!(input.read(&mut buffer), Ok(n) if n > 0) {}
+            SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+        });
+    }
+
+    let (token, generated) = resolve_framed_ipc_token(options.framed_ipc_token.as_deref());
+    let shutdown_arc = Arc::new(AtomicBool::new(false));
+    let shutdown_bridge = Arc::clone(&shutdown_arc);
+    std::thread::spawn(move || {
+        while !SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        shutdown_bridge.store(true, Ordering::SeqCst);
+    });
+    let result = if options.desktop_fd3 {
+        #[cfg(unix)]
+        {
+            use std::os::fd::FromRawFd;
+            // Safety: `--fd3` explicitly contracts that the parent spawned
+            // this child with an open duplex IPC pipe on file descriptor 3.
+            #[allow(unsafe_code)]
+            let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(3) };
+            let channel = DesktopIpcChannel::from_unix_fd(fd).map_err(|e| e.to_string())?;
+            serve_desktop_channel(
+                channel,
+                router,
+                &DesktopHandshakeConfig::child_pipe(),
+                shutdown_arc,
+            )
+            .map_err(|e| e.to_string())
+        }
+        #[cfg(not(unix))]
+        {
+            Err("--fd3 is only supported on Unix platforms".to_owned())
+        }
+    } else {
+        let mut listener = bind_desktop_tcp_listener(Arc::clone(&router), token.clone())
+            .map_err(|e| format!("desktop IPC listener failed: {e}"))?;
+        let ipc_addr = listener.local_addr();
+        let mut desktop_obj = json!({
+            "transport": "tcp",
+            "host": ipc_addr.ip().to_string(),
+            "port": ipc_addr.port(),
+        });
+        if generated && let Some(map) = desktop_obj.as_object_mut() {
+            map.insert("token".to_owned(), json!(token));
+            map.insert("tokenGenerated".to_owned(), json!(true));
+        }
+        println!(
+            "{}",
+            json!({
+                "type": "ready",
+                "host": http_addr.ip().to_string(),
+                "port": http_addr.port(),
+                "ownerGeneration": owner_generation,
+                "desktopIpc": desktop_obj,
+                "schemaVersion": db.schema_version(),
+            })
+        );
+        let _ = std::io::stdout().flush();
+        while !SHUTDOWN_REQUESTED.load(Ordering::SeqCst) && !router.is_disposed() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        listener.shutdown();
+        Ok(())
+    };
+
+    SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+    let _ = server_thread.join();
+    supervisor_launcher.clean_shutdown();
+    durable.shutdown();
+    let _ = scrollback.drain(None);
+    db.clean_shutdown();
+    custody_holder.release();
+    host_log.write("desktop-ipc shutdown");
+    result
 }
 
 fn main() -> ExitCode {

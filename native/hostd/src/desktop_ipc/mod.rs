@@ -1,0 +1,657 @@
+//! Desktop IPC Protocol & Supervisor Bridge for `poracode-hostd` (Track 5b-A).
+//!
+//! Provides the versioned `BackendHostProtocol` framed transport over both a
+//! loopback TCP listener and duplex FD/pipe streams, all 28 database RPC
+//! dispatches, all 43 service/settings RPC dispatches via
+//! [`DesktopHostContext`], bidirectional `native-request` correlation,
+//! `DesktopHostControlGrant` handshake verification, Phase 5 `supervisor.cjs`
+//! child supervision via [`SupervisorBridgeClient`], and 50 ms coalesced
+//! `native-thread-activity` projections.
+
+pub mod db_rpc;
+pub mod protocol;
+pub mod service_rpc;
+pub mod supervisor_launcher;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
+
+use crate::db::EmbeddedDb;
+use crate::desktop_ipc::db_rpc::{DbRpcOptions, MemoryCommandHook, dispatch_db_rpc};
+use crate::desktop_ipc::protocol::{
+    BackendBrowserEvent, BackendHostInitializePayload, BackendHostOutboundMessage,
+    BackendHostRequest, BackendNativeEvent, DesktopHandshakeConfig, DesktopHostControlAck,
+    DesktopIpcClient, DesktopIpcError, DesktopIpcListener, DesktopIpcRequestHandler,
+    DesktopIpcSender, NativeRequestManager, verify_desktop_host_control_grant,
+};
+use crate::desktop_ipc::service_rpc::{DesktopHostContext, dispatch_service_rpc};
+use crate::desktop_ipc::supervisor_launcher::{SupervisorLaunchConfig, SupervisorLauncher};
+use crate::events::EventBus;
+
+pub use db_rpc::{
+    BACKEND_DATABASE_HOST_ONLY_PROCEDURE_NAMES, BACKEND_DATABASE_PROCEDURE_NAMES,
+    BACKEND_DATABASE_WIRE_PROCEDURE_NAMES, DbRpcError, DbRpcOutcome,
+};
+pub use protocol::{
+    BACKEND_HOST_PROTOCOL_VERSION, BACKEND_NATIVE_REQUEST_OPERATIONS,
+    BackendHostOutboundMessage as DesktopOutboundMessage, BackendHostRequest as DesktopHostRequest,
+    BackendNativeRequest, DESKTOP_HOST_CONTROL_VERSION, DesktopHostControlGrant, DesktopIpcChannel,
+    FRAMED_IPC_MAX_FRAME_BYTES, FRAMED_IPC_PROTOCOL_VERSION,
+};
+pub use service_rpc::{
+    BACKEND_SERVICE_PROCEDURE_NAMES, BACKEND_SETTINGS_PROCEDURE_NAMES, EmbeddedServiceSupport,
+    ServiceRpcError,
+};
+pub use supervisor_launcher::{
+    NATIVE_THREAD_ACTIVITY_FLUSH_INTERVAL_MS, NATIVE_THREAD_ACTIVITY_MAX_CHANGES_PER_MESSAGE,
+    NativeThreadActivityProjection, SupervisorLauncherError,
+};
+
+/// Optional sink for `browser-event` notifications from Electron main.
+pub trait BrowserEventSink: Send + Sync {
+    fn on_browser_event(&self, event: &BackendBrowserEvent) -> Result<(), String>;
+}
+
+/// Optional configuration for [`DesktopHostRouter`].
+#[derive(Clone, Debug, Default)]
+pub struct DesktopRouterOptions {
+    /// Path to the Node / Electron executable used when `start-supervisor` spawns `supervisor.cjs`.
+    pub supervisor_executable: Option<PathBuf>,
+    /// Whether `ELECTRON_RUN_AS_NODE=1` should be injected when spawning `supervisor.cjs`.
+    pub electron_run_as_node: bool,
+    /// Optional expected parent PID when verifying `DesktopHostControlGrant`.
+    pub expected_owner_pid: Option<u32>,
+    /// Database RPC options (`allow_wholesale_runtime_replace` defaults to `false`).
+    pub db_options: DbRpcOptions,
+}
+
+/// High-level desktop IPC request handler routing requests to [`EmbeddedDb`],
+/// [`DesktopHostContext`], [`SupervisorLauncher`], and [`EventBus`].
+pub struct DesktopHostRouter {
+    db: Arc<EmbeddedDb>,
+    events: Arc<EventBus>,
+    service_ctx: Arc<dyn DesktopHostContext>,
+    supervisor: Arc<SupervisorLauncher>,
+    native_requests: Arc<NativeRequestManager>,
+    options: DesktopRouterOptions,
+    initialized: Mutex<Option<BackendHostInitializePayload>>,
+    memory_hook: Option<Arc<dyn MemoryCommandHook>>,
+    browser_sink: Option<Arc<dyn BrowserEventSink>>,
+    disposed: AtomicBool,
+}
+
+impl DesktopHostRouter {
+    /// Create a router wired to `db`, `events`, `service_ctx`, `supervisor`, and `native_requests`.
+    pub fn new(
+        db: Arc<EmbeddedDb>,
+        events: Arc<EventBus>,
+        service_ctx: Arc<dyn DesktopHostContext>,
+        supervisor: Arc<SupervisorLauncher>,
+        native_requests: Arc<NativeRequestManager>,
+        options: DesktopRouterOptions,
+    ) -> Self {
+        Self {
+            db,
+            events,
+            service_ctx,
+            supervisor,
+            native_requests,
+            options,
+            initialized: Mutex::new(None),
+            memory_hook: None,
+            browser_sink: None,
+            disposed: AtomicBool::new(false),
+        }
+    }
+
+    /// Attach an optional [`MemoryCommandHook`] for model-backed `memoryCommand` actions.
+    pub fn with_memory_hook(mut self, hook: Arc<dyn MemoryCommandHook>) -> Self {
+        self.memory_hook = Some(hook);
+        self
+    }
+
+    /// Attach an optional [`BrowserEventSink`] for incoming `browser-event` frames.
+    pub fn with_browser_sink(mut self, sink: Arc<dyn BrowserEventSink>) -> Self {
+        self.browser_sink = Some(sink);
+        self
+    }
+
+    /// Borrow the underlying [`SupervisorLauncher`].
+    pub fn supervisor(&self) -> &Arc<SupervisorLauncher> {
+        &self.supervisor
+    }
+
+    /// Borrow the underlying [`NativeRequestManager`].
+    pub fn native_requests(&self) -> &Arc<NativeRequestManager> {
+        &self.native_requests
+    }
+
+    /// Whether `dispose` has been requested on this router.
+    pub fn is_disposed(&self) -> bool {
+        self.disposed.load(Ordering::SeqCst)
+    }
+
+    /// Snapshot of the `initialize` payload, if already initialized.
+    pub fn initialized_payload(&self) -> Option<BackendHostInitializePayload> {
+        self.initialized
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn handle_initialize(
+        &self,
+        payload: BackendHostInitializePayload,
+        sender: &DesktopIpcSender,
+    ) -> Result<Value, String> {
+        let mut guard = self
+            .initialized
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_some() {
+            return Err("Backend host is already initialized.".to_owned());
+        }
+
+        let ack: Option<DesktopHostControlAck> = if let Some(desktop) = &payload.desktop
+            && let Some(grant) = &desktop.local_control
+        {
+            Some(verify_desktop_host_control_grant(
+                grant,
+                Path::new(&payload.base_dir),
+                desktop.data_fence_path.as_deref().map(Path::new),
+                self.options.expected_owner_pid,
+            )?)
+        } else {
+            None
+        };
+
+        self.supervisor.set_outbound_sender(Some(sender.clone()));
+        if let Some(executable) = &self.options.supervisor_executable {
+            self.supervisor.configure(SupervisorLaunchConfig::from_init(
+                executable.clone(),
+                self.options.electron_run_as_node,
+                PathBuf::from(&payload.base_dir),
+                &payload.supervisor,
+            ));
+        }
+
+        *guard = Some(payload);
+        match ack {
+            Some(ack) => serde_json::to_value(ack).map_err(|e| e.to_string()),
+            None => Ok(Value::Null),
+        }
+    }
+}
+
+impl DesktopIpcRequestHandler for DesktopHostRouter {
+    fn handle_request(
+        &self,
+        request: BackendHostRequest,
+        sender: &DesktopIpcSender,
+    ) -> Result<Value, String> {
+        if self.disposed.load(Ordering::SeqCst) {
+            return Err("Backend host is shutting down.".to_owned());
+        }
+        self.supervisor.set_outbound_sender(Some(sender.clone()));
+
+        match request {
+            BackendHostRequest::Initialize { payload, .. } => {
+                self.handle_initialize(payload, sender)
+            }
+            BackendHostRequest::StartSupervisor { extra_env, .. } => {
+                self.supervisor
+                    .start(extra_env)
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
+            BackendHostRequest::RestartSupervisor { extra_env, .. } => {
+                self.supervisor
+                    .restart(extra_env)
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
+            BackendHostRequest::CallSupervisor { payload, .. } => self
+                .supervisor
+                .call_supervisor(&payload)
+                .map_err(|e| e.to_string()),
+            BackendHostRequest::CallDatabase { call, .. } => {
+                let outcome = dispatch_db_rpc(
+                    &self.db,
+                    &self.events,
+                    &call.name,
+                    &call.payload,
+                    &self.options.db_options,
+                    self.memory_hook.as_deref(),
+                )
+                .map_err(|e| e.to_string())?;
+                if outcome.emit_projection_changed {
+                    let _ = sender.send(&BackendHostOutboundMessage::NativeEvent {
+                        event: BackendNativeEvent::DatabaseProjectionChanged,
+                    });
+                }
+                Ok(outcome.result)
+            }
+            BackendHostRequest::RevertCheckpoint { payload, .. } => self
+                .supervisor
+                .revert_checkpoint(&self.db, &payload)
+                .map_err(|e| e.to_string()),
+            BackendHostRequest::CallService { call, .. } => {
+                dispatch_service_rpc(self.service_ctx.as_ref(), &call.name, &call.payload)
+                    .map_err(|e| e.to_string())
+            }
+            BackendHostRequest::BrowserEvent { event, .. } => {
+                self.handle_browser_event(event)?;
+                Ok(Value::Null)
+            }
+            BackendHostRequest::ResolveNativeRequest { .. }
+            | BackendHostRequest::Dispose { .. } => Ok(Value::Null),
+        }
+    }
+
+    fn handle_browser_event(&self, event: BackendBrowserEvent) -> Result<(), String> {
+        if let Some(sink) = &self.browser_sink {
+            sink.on_browser_event(&event)?;
+        }
+        Ok(())
+    }
+
+    fn handle_dispose(&self) -> Result<(), String> {
+        if self.disposed.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.native_requests
+            .cancel_all("Backend host is disposing.");
+        self.supervisor.clean_shutdown();
+        self.db.clean_shutdown();
+        Ok(())
+    }
+}
+
+/// Bind a loopback TCP desktop IPC listener backed by `router`.
+pub fn bind_desktop_tcp_listener(
+    router: Arc<DesktopHostRouter>,
+    token: impl Into<String>,
+) -> std::io::Result<DesktopIpcListener> {
+    let native_requests = Arc::clone(router.native_requests());
+    DesktopIpcListener::bind(
+        router,
+        native_requests,
+        DesktopHandshakeConfig::tcp_server(token),
+    )
+}
+
+/// Serve a single duplex [`DesktopIpcChannel`] (such as an inherited pipe) backed by `router`.
+pub fn serve_desktop_channel(
+    channel: DesktopIpcChannel,
+    router: Arc<DesktopHostRouter>,
+    config: &DesktopHandshakeConfig,
+    shutdown: Arc<AtomicBool>,
+) -> Result<(), DesktopIpcError> {
+    let native_requests = Arc::clone(router.native_requests());
+    protocol::serve_connection(channel, config, router, native_requests, shutdown)
+}
+
+/// Connect a [`DesktopIpcClient`] to a loopback TCP desktop IPC listener.
+pub fn connect_desktop_tcp_client(
+    addr: std::net::SocketAddr,
+    role: &str,
+    expected_server_role: &str,
+    token: Option<&str>,
+) -> Result<DesktopIpcClient, DesktopIpcError> {
+    DesktopIpcClient::connect_tcp(addr, role, expected_server_role, token)
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::auth::AuthStore;
+    use crate::desktop_ipc::protocol::{
+        BackendDatabaseCall, BackendHostInitializePayload, BackendServiceCall, DesktopInitConfig,
+        SupervisorInitConfig, resolve_host_root_paths,
+    };
+    use serde_json::json;
+    use std::time::Duration;
+    use uuid::Uuid;
+
+    struct TestServiceContext {
+        support: EmbeddedServiceSupport,
+    }
+
+    impl DesktopHostContext for TestServiceContext {
+        fn get_shared_settings(&self) -> Result<Value, ServiceRpcError> {
+            self.support.get_shared_settings()
+        }
+        fn set_shared_settings(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
+            self.support.set_shared_settings(payload)
+        }
+        fn settings_transaction_mutate(&self, _payload: &Value) -> Result<Value, ServiceRpcError> {
+            Ok(json!({ "status": "committed", "changes": [] }))
+        }
+        fn settings_transaction_snapshot(&self) -> Result<Value, ServiceRpcError> {
+            Ok(json!({ "authorityId": "test", "revisions": {}, "settings": {} }))
+        }
+        fn set_agent_secret_setting(&self, _payload: &Value) -> Result<Value, ServiceRpcError> {
+            Ok(json!({ "storedValue": Value::Null }))
+        }
+        fn remove_crossagent_routing_override(
+            &self,
+            _payload: &Value,
+        ) -> Result<Value, ServiceRpcError> {
+            Ok(json!([]))
+        }
+        fn remove_crossagent_memory_entry(
+            &self,
+            _payload: &Value,
+        ) -> Result<Value, ServiceRpcError> {
+            Ok(json!([]))
+        }
+        fn update_crossagent_memory_entry_tags(
+            &self,
+            _payload: &Value,
+        ) -> Result<Value, ServiceRpcError> {
+            Ok(json!([]))
+        }
+        fn set_profile_environment(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
+            Ok(payload.clone())
+        }
+        fn create_profile(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
+            Ok(payload.clone())
+        }
+        fn get_remote_access_pairing(&self) -> Result<Value, ServiceRpcError> {
+            Ok(json!({ "status": "disabled" }))
+        }
+        fn get_managed_loopback_bootstrap(
+            &self,
+            _browser_extension: bool,
+        ) -> Result<Value, ServiceRpcError> {
+            Ok(Value::Null)
+        }
+        fn refresh_remote_access_pairing(
+            &self,
+            _preset: Option<&str>,
+        ) -> Result<Value, ServiceRpcError> {
+            Ok(json!({ "status": "disabled" }))
+        }
+        fn set_remote_access_enabled(&self, _enabled: bool) -> Result<Value, ServiceRpcError> {
+            Ok(json!({ "status": "disabled" }))
+        }
+        fn set_remote_access_lan_enabled(&self, _enabled: bool) -> Result<Value, ServiceRpcError> {
+            Ok(json!({ "status": "disabled" }))
+        }
+        fn get_remote_access_tailscale_status(&self) -> Result<Value, ServiceRpcError> {
+            Ok(json!({ "state": "stopped" }))
+        }
+        fn set_remote_access_tailscale_https(
+            &self,
+            _enabled: bool,
+        ) -> Result<Value, ServiceRpcError> {
+            Ok(json!({ "status": "disabled" }))
+        }
+        fn start_tailscale(&self) -> Result<Value, ServiceRpcError> {
+            Ok(json!({ "started": false }))
+        }
+        fn set_remote_access_advertised_url(&self, _url: &str) -> Result<Value, ServiceRpcError> {
+            Ok(json!({ "status": "disabled" }))
+        }
+        fn revoke_remote_access_session(&self, session_id: &str) -> Result<Value, ServiceRpcError> {
+            self.support.revoke_remote_access_session(session_id)
+        }
+        fn publish_remote_git_summaries(&self, summaries: &Value) -> Result<(), ServiceRpcError> {
+            self.support.publish_remote_git_summaries(summaries)
+        }
+        fn get_automations_snapshot(&self, query: &Value) -> Result<Value, ServiceRpcError> {
+            self.support.get_automations_snapshot(query)
+        }
+        fn get_schedule_run_inbox(&self, query: &Value) -> Result<Value, ServiceRpcError> {
+            self.support.get_schedule_run_inbox(query)
+        }
+        fn update_schedule_run_state(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
+            self.support.update_schedule_run_state(payload)
+        }
+        fn cancel_schedule_run(&self, _id: &str) -> Result<Value, ServiceRpcError> {
+            Ok(json!(false))
+        }
+        fn get_schedules(&self) -> Result<Value, ServiceRpcError> {
+            self.support.get_schedules()
+        }
+        fn create_schedule(&self, input: &Value) -> Result<Value, ServiceRpcError> {
+            Ok(input.clone())
+        }
+        fn update_schedule(&self, _id: &str, task: &Value) -> Result<Value, ServiceRpcError> {
+            Ok(task.clone())
+        }
+        fn delete_schedule(&self, _id: &str) -> Result<(), ServiceRpcError> {
+            Ok(())
+        }
+        fn run_schedule_now(&self, id: &str) -> Result<Value, ServiceRpcError> {
+            Ok(json!({ "id": id }))
+        }
+        fn get_pr_watch(&self, project_id: &str, pr_number: i64) -> Result<Value, ServiceRpcError> {
+            self.support.get_pr_watch(project_id, pr_number)
+        }
+        fn check_pr_watch(
+            &self,
+            _project_id: &str,
+            _pr_number: i64,
+        ) -> Result<(), ServiceRpcError> {
+            Ok(())
+        }
+        fn upsert_pr_watch(&self, input: &Value) -> Result<Value, ServiceRpcError> {
+            Ok(input.clone())
+        }
+        fn upsert_forge_pr_watch(&self, input: &Value) -> Result<Value, ServiceRpcError> {
+            Ok(input.clone())
+        }
+        fn delete_pr_watch(&self, project_id: &str, pr_number: i64) -> Result<(), ServiceRpcError> {
+            self.support.delete_pr_watch(project_id, pr_number)
+        }
+        fn sync_pr_watch_agent(&self, _payload: &Value) -> Result<(), ServiceRpcError> {
+            Ok(())
+        }
+        fn get_profile_core_stats(&self, request: &Value) -> Result<Value, ServiceRpcError> {
+            self.support.get_profile_core_stats(request)
+        }
+        fn get_profile_token_stats(&self, request: &Value) -> Result<Value, ServiceRpcError> {
+            self.support.get_profile_token_stats(request)
+        }
+        fn get_profile_devices(&self) -> Result<Value, ServiceRpcError> {
+            Ok(json!({ "devices": [], "currentDeviceId": "dev-1" }))
+        }
+        fn get_profile_identity(&self) -> Result<Value, ServiceRpcError> {
+            self.support.get_profile_identity()
+        }
+        fn set_profile_identity(&self, identity: &Value) -> Result<Value, ServiceRpcError> {
+            Ok(json!({ "identity": identity, "device": { "id": "dev-1" } }))
+        }
+        fn update_status_changed(&self, status: Option<&Value>) -> Result<(), ServiceRpcError> {
+            self.support.update_status_changed(status)
+        }
+        fn set_renderer_window_present(&self, present: bool) -> Result<(), ServiceRpcError> {
+            self.support.set_renderer_window_present(present)
+        }
+    }
+
+    #[test]
+    fn end_to_end_router_over_tcp_listener() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ns = dir.path().join("desktop");
+        let ns_str = ns.to_string_lossy().into_owned();
+        let paths = resolve_host_root_paths(&ns_str);
+        std::fs::create_dir_all(&paths.data_root).expect("create data root");
+        let generation = Uuid::new_v4().to_string();
+        std::fs::write(
+            &paths.owner_json_path,
+            json!({
+                "generation": generation,
+                "kind": "desktop",
+                "phase": "ready",
+                "pid": 1001,
+            })
+            .to_string(),
+        )
+        .expect("write owner json");
+
+        let db_path = paths.data_root.join("state.sqlite");
+        let db = Arc::new(EmbeddedDb::open(&db_path).expect("open db"));
+        let auth = Arc::new(AuthStore::open(
+            &paths.data_root.join("remote-access-auth.json"),
+        ));
+        let events = Arc::new(EventBus::new());
+        let support = EmbeddedServiceSupport::new(
+            paths.data_root.clone(),
+            Arc::clone(&db),
+            auth,
+            Arc::clone(&events),
+        );
+        let service_ctx = Arc::new(TestServiceContext { support });
+        let supervisor = Arc::new(SupervisorLauncher::new(Arc::clone(&events), None));
+        let native_requests = Arc::new(NativeRequestManager::new());
+
+        let router = Arc::new(DesktopHostRouter::new(
+            db,
+            events,
+            service_ctx,
+            supervisor,
+            native_requests,
+            DesktopRouterOptions {
+                expected_owner_pid: Some(1001),
+                ..DesktopRouterOptions::default()
+            },
+        ));
+
+        let mut listener =
+            bind_desktop_tcp_listener(router, "desktop-ipc-token").expect("bind listener");
+        let mut client = connect_desktop_tcp_client(
+            listener.local_addr(),
+            "main",
+            "host",
+            Some("desktop-ipc-token"),
+        )
+        .expect("connect");
+
+        // 1. initialize with DesktopHostControlGrant
+        client
+            .send_request(&BackendHostRequest::Initialize {
+                id: "init-1".into(),
+                payload: BackendHostInitializePayload {
+                    base_dir: paths.data_root.to_string_lossy().into_owned(),
+                    db_path: db_path.to_string_lossy().into_owned(),
+                    supervisor: SupervisorInitConfig {
+                        app_version: "1.0.0".into(),
+                        is_dev: false,
+                        supervisor_path: "/tmp/supervisor.cjs".into(),
+                        wsl_helpers_dir: "/tmp/wsl".into(),
+                        bundled_skills_dir: None,
+                        bundled_plugins_dir: None,
+                        secret_storage_key: "key".into(),
+                        prefer_ui_responsiveness: None,
+                    },
+                    desktop: Some(DesktopInitConfig {
+                        channel: "stable".into(),
+                        settings_path: paths
+                            .data_root
+                            .join("settings.json")
+                            .to_string_lossy()
+                            .into_owned(),
+                        local_control: Some(DesktopHostControlGrant {
+                            version: DESKTOP_HOST_CONTROL_VERSION,
+                            profile_namespace: ns_str,
+                            owner_generation: generation.clone(),
+                        }),
+                        dev_server_url: None,
+                        data_fence_path: Some(paths.data_fence_path.to_string_lossy().into_owned()),
+                        environment_assets: None,
+                        host_capabilities: None,
+                    }),
+                },
+            })
+            .expect("send init");
+        match client
+            .recv_timeout(Duration::from_secs(3))
+            .expect("init reply")
+        {
+            BackendHostOutboundMessage::Reply { reply_to, outcome } => {
+                assert_eq!(reply_to, "init-1");
+                let ack = outcome.expect("init ok");
+                assert_eq!(ack["localControl"]["ownerGeneration"], generation);
+            }
+            other => panic!("expected init reply, got {other:?}"),
+        }
+
+        // 2. call-database dbUpsertProject emits database-projection-changed + reply
+        client
+            .send_request(&BackendHostRequest::CallDatabase {
+                id: "db-1".into(),
+                call: BackendDatabaseCall {
+                    name: "dbUpsertProject".into(),
+                    payload: json!({
+                        "id": "p1",
+                        "name": "Proj",
+                        "location": { "kind": "posix", "path": "/tmp/p1" },
+                        "createdAt": "2026-01-01T00:00:00.000Z"
+                    }),
+                },
+            })
+            .expect("send dbUpsertProject");
+        let mut got_proj_event = false;
+        let mut got_db_reply = false;
+        for _ in 0..2 {
+            match client.recv_timeout(Duration::from_secs(3)).expect("recv") {
+                BackendHostOutboundMessage::NativeEvent {
+                    event: BackendNativeEvent::DatabaseProjectionChanged,
+                } => got_proj_event = true,
+                BackendHostOutboundMessage::Reply { reply_to, outcome } if reply_to == "db-1" => {
+                    assert!(outcome.is_ok());
+                    got_db_reply = true;
+                }
+                other => panic!("unexpected message: {other:?}"),
+            }
+        }
+        assert!(got_proj_event && got_db_reply);
+
+        // 3. call-service getSharedSettings
+        client
+            .send_request(&BackendHostRequest::CallService {
+                id: "svc-1".into(),
+                call: BackendServiceCall {
+                    name: "setSharedSettings".into(),
+                    payload: json!({ "themeMode": "light" }),
+                },
+            })
+            .expect("send setSharedSettings");
+        match client
+            .recv_timeout(Duration::from_secs(3))
+            .expect("svc reply")
+        {
+            BackendHostOutboundMessage::Reply { reply_to, outcome } => {
+                assert_eq!(reply_to, "svc-1");
+                assert_eq!(outcome.expect("svc ok")["themeMode"], "light");
+            }
+            other => panic!("expected svc reply, got {other:?}"),
+        }
+
+        // 4. dispose
+        client
+            .send_request(&BackendHostRequest::Dispose {
+                id: "disp-1".into(),
+            })
+            .expect("send dispose");
+        match client
+            .recv_timeout(Duration::from_secs(3))
+            .expect("dispose reply")
+        {
+            BackendHostOutboundMessage::Reply { reply_to, outcome } => {
+                assert_eq!(reply_to, "disp-1");
+                assert_eq!(outcome.expect("dispose ok"), Value::Null);
+            }
+            other => panic!("expected dispose reply, got {other:?}"),
+        }
+
+        client.close();
+        listener.shutdown();
+    }
+}

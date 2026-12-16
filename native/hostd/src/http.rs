@@ -113,6 +113,13 @@ pub struct ServerState {
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     supervisor_sessions: Option<Arc<SupervisorSessionRegistry>>,
     provider_dispatcher: Option<Arc<ProviderRuntimeDispatcher>>,
+    settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
+    durable: Option<Arc<crate::durable::DurableServices>>,
+    uploads: Option<Arc<Mutex<crate::managed_upload::Uploads>>>,
+    local_images: Option<Arc<Mutex<crate::local_image::LocalImages>>>,
+    image_store: Option<Arc<Mutex<crate::image_store::ImageStore>>>,
+    child_media: Option<Arc<Mutex<crate::child_media::ChildMedia>>>,
+    app_controls: Option<Arc<crate::app_controls::AppControlsMcpServer>>,
     hook_secret: Option<String>,
     ws_active: Arc<AtomicU64>,
     ws_revocations: crate::ws::WsRevocationRegistry,
@@ -138,6 +145,13 @@ impl ServerState {
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,
+            settings: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            app_controls: None,
             hook_secret: None,
             ws_active: Arc::new(AtomicU64::new(0)),
             ws_revocations: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -154,6 +168,59 @@ impl ServerState {
     pub fn with_base_dir(mut self, base_dir: PathBuf) -> Self {
         self.base_dir = Some(base_dir);
         self
+    }
+
+    /// Host-and-port HTTP and WS base URLs for descriptor / v3 handlers.
+    fn descriptor_urls(&self) -> (String, String) {
+        let (host, port) = match self.listen {
+            Some(addr) if !addr.ip().is_unspecified() => (addr.ip().to_string(), addr.port()),
+            Some(addr) => ("127.0.0.1".to_owned(), addr.port()),
+            None => ("127.0.0.1".to_owned(), 0),
+        };
+        let host_header = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        (
+            format!("http://{host_header}:{port}"),
+            format!("ws://{host_header}:{port}"),
+        )
+    }
+
+    /// Borrowed Remote-v3 dispatch context referencing host subsystems.
+    fn v3_context<'a>(
+        &'a self,
+        desktop_id: &'a str,
+        http_base_url: &'a str,
+        ws_base_url: &'a str,
+        direct_loopback_peer: bool,
+    ) -> crate::http_v3::V3DispatchContext<'a> {
+        crate::http_v3::V3DispatchContext {
+            owner_generation: &self.owner_generation,
+            desktop_id,
+            host_label: "Poracode hostd",
+            app_version: crate::HELPER_VERSION,
+            http_base_url,
+            ws_base_url,
+            direct_loopback_peer,
+            db: self.db.as_deref(),
+            auth: self.auth.as_deref(),
+            events: &self.events,
+            supervisor_bridge: self.supervisor_bridge.as_deref(),
+            supervisor_sessions: self.supervisor_sessions.as_deref(),
+            provider_dispatcher: self.provider_dispatcher.as_deref(),
+            base_dir: self.base_dir.as_deref(),
+            durable: self.durable.as_deref(),
+            uploads: self.uploads.as_deref(),
+            local_images: self.local_images.as_deref(),
+            image_store: self.image_store.as_deref(),
+            child_media: self.child_media.as_deref(),
+            uptime_ms: self.uptime_ms(),
+            requests_total: self.requests_total(),
+            ws_active: self.ws_active(),
+            helpers: Some(&self.helpers),
+        }
     }
 
     /// The persisted descriptor identity, resolved once per process. Without
@@ -277,6 +344,45 @@ impl ServerState {
     /// `POST /v1/agent-event` is disabled and answers 404.
     pub fn with_hook_secret(mut self, secret: String) -> Self {
         self.hook_secret = Some(secret);
+        self
+    }
+
+    /// Attach the host settings authority.
+    pub fn with_settings(
+        mut self,
+        settings: Arc<crate::settings_authority::SettingsAuthority>,
+    ) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    /// Attach the durable background services coordinator.
+    pub fn with_durable(mut self, durable: Arc<crate::durable::DurableServices>) -> Self {
+        self.durable = Some(durable);
+        self
+    }
+
+    /// Attach media/upload state managers used by Remote-v3 file endpoints.
+    pub fn with_media_stores(
+        mut self,
+        uploads: Arc<Mutex<crate::managed_upload::Uploads>>,
+        local_images: Arc<Mutex<crate::local_image::LocalImages>>,
+        image_store: Arc<Mutex<crate::image_store::ImageStore>>,
+        child_media: Arc<Mutex<crate::child_media::ChildMedia>>,
+    ) -> Self {
+        self.uploads = Some(uploads);
+        self.local_images = Some(local_images);
+        self.image_store = Some(image_store);
+        self.child_media = Some(child_media);
+        self
+    }
+
+    /// Attach the native `/mcp` app-controls server.
+    pub fn with_app_controls(
+        mut self,
+        app_controls: Arc<crate::app_controls::AppControlsMcpServer>,
+    ) -> Self {
+        self.app_controls = Some(app_controls);
         self
     }
 
@@ -524,6 +630,20 @@ struct Response {
     body: Vec<u8>,
     content_length: Option<usize>,
     cache_control: Option<String>,
+    headers: Vec<(String, String)>,
+}
+
+impl From<crate::http_v3::V3Response> for Response {
+    fn from(resp: crate::http_v3::V3Response) -> Self {
+        Response {
+            status: resp.status,
+            content_type: resp.content_type,
+            body: resp.body,
+            content_length: resp.content_length,
+            cache_control: resp.cache_control,
+            headers: resp.headers,
+        }
+    }
 }
 
 impl Response {
@@ -534,6 +654,7 @@ impl Response {
             body: value.to_string().into_bytes(),
             content_length: None,
             cache_control: None,
+            headers: Vec::new(),
         }
     }
 
@@ -546,6 +667,7 @@ impl Response {
             content_length: Some(body.len()),
             body,
             cache_control: Some("private, max-age=31536000, immutable".to_owned()),
+            headers: Vec::new(),
         }
     }
 
@@ -707,6 +829,13 @@ fn write_response(stream: &mut TcpStream, response: &Response, method: &str) {
     } else if response.content_type.starts_with("application/json") {
         head.push_str("Cache-Control: no-store\r\n");
     }
+    for (name, value) in &response.headers {
+        let safe_name = name.replace(['\r', '\n', ':'], "");
+        let safe_val = value.replace(['\r', '\n'], "");
+        if !safe_name.is_empty() {
+            head.push_str(&format!("{safe_name}: {safe_val}\r\n"));
+        }
+    }
     head.push_str(&format!(
         "X-Content-Type-Options: nosniff\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n"
     ));
@@ -857,8 +986,14 @@ fn head_allows_large_body(head: &[u8]) -> bool {
     let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
         return false;
     };
-    let path = target.split_once('?').map_or(target, |(path, _)| path);
-    method == "POST" && normalized_path(path) == "/api/v1/attachments"
+    if method != "POST" {
+        return false;
+    }
+    let path = normalized_path(target.split_once('?').map_or(target, |(path, _)| path));
+    path == "/api/v1/attachments"
+        || path == "/api/files/attachment"
+        || (path.starts_with("/api/files/attachment-uploads/") && path.ends_with("/chunk"))
+        || (path.starts_with("/api/thread-transfers/") && path.ends_with("/package"))
 }
 
 /// A request line with exactly method, target, and an `HTTP/1.x` version.
@@ -1014,11 +1149,65 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
     if route_path == "/api/auth/websocket-ticket" && method == "POST" {
         return Dispatch::Respond(websocket_ticket(request, state));
     }
+    if route_path == "/mcp"
+        && let Some(app_controls) = &state.app_controls
+    {
+        let raw_query = request
+            .query
+            .iter()
+            .map(|(k, v)| {
+                if v.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{k}={v}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("&");
+        let resp = app_controls.handle_http_request(
+            method,
+            route_path,
+            &raw_query,
+            &request.headers,
+            &request.body,
+        );
+        return Dispatch::Respond(Response {
+            status: resp.status,
+            content_type: resp.content_type.to_owned(),
+            body: resp.body,
+            content_length: None,
+            cache_control: Some("no-store".to_owned()),
+            headers: resp.headers,
+        });
+    }
+    if method == "GET" && route_path == "/.well-known/lightcode/environment" {
+        return Dispatch::Respond(Response::json(200, state.environment_descriptor()));
+    }
+    if method == "GET" && route_path.starts_with("/forward/") {
+        let desktop_id = state.resolve_desktop_id();
+        let (http_base_url, ws_base_url) = state.descriptor_urls();
+        let ctx = state.v3_context(
+            &desktop_id,
+            &http_base_url,
+            &ws_base_url,
+            peer.ip().is_loopback(),
+        );
+        let v3_req = crate::http_v3::V3Request {
+            method,
+            path: route_path,
+            query: &request.query,
+            headers: &request.headers,
+            body: &request.body,
+        };
+        if let Some(resp) = crate::http_v3::dispatch_v3_api(&v3_req, &ctx) {
+            return Dispatch::Respond(resp.into());
+        }
+    }
     if route_path == "/v1/agent-event" {
         return Dispatch::Respond(agent_event_ingress(request, peer, state));
     }
     if route_path == "/api" || route_path.starts_with("/api/") {
-        return Dispatch::Respond(api_dispatch(request, state));
+        return Dispatch::Respond(api_dispatch_with_peer(request, peer, state));
     }
     if (method == "GET" || method == "HEAD")
         && let Some(web) = &state.web
@@ -1341,9 +1530,48 @@ fn require_api_scopes(
         .map_err(Response::from_auth)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn api_dispatch(request: &Request, state: &ServerState) -> Response {
+    api_dispatch_with_peer(
+        request,
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        state,
+    )
+}
+
+fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerState) -> Response {
     let method = request.method.as_str();
     let path = request.path.as_str();
+    let route_path = normalized_path(path);
+    // Remote-v3 bounded clients send `x-poracode-protocol-version` or
+    // `reads=bounded-v1` on shared paths such as `/api/snapshot` and
+    // `/api/settings`; dispatch those directly through the v3 contract table
+    // while keeping `/api/v1/*`, `/api/auth/websocket-ticket`, and `PUT` on
+    // their established routes.
+    if !route_path.starts_with("/api/v1/")
+        && method != "PUT"
+        && (request.header("x-poracode-protocol-version").is_some()
+            || request.query_param("reads") == Some("bounded-v1"))
+    {
+        let desktop_id = state.resolve_desktop_id();
+        let (http_base_url, ws_base_url) = state.descriptor_urls();
+        let ctx = state.v3_context(
+            &desktop_id,
+            &http_base_url,
+            &ws_base_url,
+            peer.ip().is_loopback(),
+        );
+        let v3_req = crate::http_v3::V3Request {
+            method,
+            path: route_path,
+            query: &request.query,
+            headers: &request.headers,
+            body: &request.body,
+        };
+        if let Some(resp) = crate::http_v3::dispatch_v3_api(&v3_req, &ctx) {
+            return resp.into();
+        }
+    }
     // Authenticated supervisor RPC: a POST command, so it needs
     // `session:operate` like the other command routes. It is served without
     // an embedded database (the host may route everything to a supervisor).
@@ -1588,7 +1816,27 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
         },
         ("POST", ["api", "profile", "core-stats"]) => db.core_stats(),
         ("POST", ["api", "profile", "token-stats"]) => db.token_stats(),
-        _ => return Response::error(404, "not_found"),
+        _ => {
+            let desktop_id = state.resolve_desktop_id();
+            let (http_base_url, ws_base_url) = state.descriptor_urls();
+            let ctx = state.v3_context(
+                &desktop_id,
+                &http_base_url,
+                &ws_base_url,
+                peer.ip().is_loopback(),
+            );
+            let v3_req = crate::http_v3::V3Request {
+                method,
+                path: route_path,
+                query: &request.query,
+                headers: &request.headers,
+                body: &request.body,
+            };
+            if let Some(resp) = crate::http_v3::dispatch_v3_api(&v3_req, &ctx) {
+                return resp.into();
+            }
+            return Response::error(404, "not_found");
+        }
     };
     match result {
         Ok(value) => Response::json(200, value),
@@ -2463,6 +2711,7 @@ fn static_response(web: &StaticWeb, method: &str, path: &str) -> Response {
             body,
             content_length: Some(content_length),
             cache_control: None,
+            headers: Vec::new(),
         },
         StaticOutcome::Forbidden => Response::error(403, "forbidden"),
         StaticOutcome::NotFound => Response::error(404, "not_found"),

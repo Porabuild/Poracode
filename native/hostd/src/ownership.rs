@@ -649,6 +649,79 @@ impl Drop for DataFence {
     }
 }
 
+/// Delegated data custody for Electron desktop mode, where the Electron shell
+/// retains the outer `.host-owner.sqlite` / `.host-owner.json` lease and
+/// delegates only the exclusive data fence and generation to `poracode-hostd`.
+pub struct DelegatedCustody {
+    outer_fence: Option<Connection>,
+    inner_fence: Option<DataFence>,
+    generation: String,
+    custody: CustodyGuard,
+}
+
+impl DelegatedCustody {
+    /// Acquire the delegated data fence (optional explicit `--data-fence` path
+    /// plus `root/.host-data.sqlite`) and advance `.host-fencing-epoch` without
+    /// modifying or colliding with the caller's outer `.host-owner` lease.
+    pub fn acquire(
+        root: &Path,
+        data_fence_path: Option<&Path>,
+        owner_generation: Option<&str>,
+    ) -> Result<Self, OwnershipError> {
+        assert_root_usable(root)?;
+        std::fs::create_dir_all(root)?;
+        assert_root_usable(root)?;
+        let outer_fence = match data_fence_path {
+            Some(path) if path != root.join(DATA_DB_FILE) => {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                Some(open_exclusive(path, "delegated data fence")?)
+            }
+            _ => None,
+        };
+        let inner_fence = DataFence::lock(root)?;
+        let epoch = next_fencing_epoch(root)?;
+        let custody = CustodyGuard {
+            root: host_root_id(root),
+            epoch,
+        };
+        let generation = owner_generation
+            .filter(|g| !g.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        Ok(Self {
+            outer_fence,
+            inner_fence: Some(inner_fence),
+            generation,
+            custody,
+        })
+    }
+
+    pub fn generation(&self) -> &str {
+        &self.generation
+    }
+
+    pub fn custody(&self) -> CustodyGuard {
+        self.custody
+    }
+
+    pub fn release(&mut self) {
+        if let Some(mut fence) = self.inner_fence.take() {
+            fence.release();
+        }
+        if let Some(conn) = self.outer_fence.take() {
+            rollback_quietly(&conn);
+        }
+    }
+}
+
+impl Drop for DelegatedCustody {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 /// A managed host owns the inner data root. Its launcher retains the outer
 /// namespace lock, shared with older installs, for import and client discovery.
 /// Never relax standalone acquisition: only the declared live generation can
