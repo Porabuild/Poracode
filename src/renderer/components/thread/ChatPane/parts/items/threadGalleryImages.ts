@@ -28,6 +28,7 @@ import { resolveRemoteBridgeLocalImagePath } from "@/renderer/browser/remoteBrid
 import type { RemoteImageReadiness } from "@/renderer/state/remoteServers/environmentSessions";
 import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
 import { attachmentImageUrl } from "@/renderer/components/composer/useAttachments";
+import { isClientDraftAsset } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import type { LightboxImage } from "@/renderer/components/composer/ImageLightbox";
 import {
   resolveThreadMarkdownImageRoots,
@@ -231,13 +232,15 @@ function buildUserImageAttachments(
   const out: { path: string; name?: string; mimeType?: string }[] = [];
   content.forEach((block) => {
     if (block.kind === "image" && block.source === "attachment" && block.path) {
+      if (isClientDraftAsset(block.path)) return;
       out.push({
         path: block.path,
         ...(block.mimeType ? { mimeType: block.mimeType } : {}),
         ...resolveAttachmentName(block.name, block.path),
       });
     } else if (block.kind === "file" && block.source === "attachment" && block.path) {
-      if (!isImagePath(block.path, block.mimeType ?? undefined)) return;
+      if (isClientDraftAsset(block.path) || !isImagePath(block.path, block.mimeType ?? undefined))
+        return;
       out.push({
         path: block.path,
         ...(block.mimeType ? { mimeType: block.mimeType } : {}),

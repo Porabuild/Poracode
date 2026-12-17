@@ -10,7 +10,14 @@ import {
   readClientSubmission,
   claimClientSubmission,
   updateClientSubmission,
+  resolveClientDraftAssetPreview,
 } from "@/renderer/state/composerDrafts/clientDraftDatabase";
+import {
+  getRemoteBridgeImageReadiness,
+  setRemoteBridgeClient,
+} from "@/renderer/browser/remoteBridge";
+import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
+import type { RemoteDesktopClient } from "@/shared/remote/client";
 import {
   preserveDraftSubmission,
   materializeDraftSegments,
@@ -21,6 +28,8 @@ import {
 
 const fixture = vi.hoisted(() => ({
   owner: null as {
+    kind?: "managed" | "paired";
+    connectionKey?: string;
     isCurrent(): boolean;
     withClient(run: (client: unknown) => Promise<unknown>): Promise<unknown>;
   } | null,
@@ -55,6 +64,24 @@ function preserve(text = "submitted", configuration = {}) {
     configuration,
   });
 }
+function withStubbedObjectUrls(
+  urlPrefix: string,
+  run: (createObjectURL: ReturnType<typeof vi.fn<(source: Blob) => string>>) => Promise<void>,
+) {
+  let count = 0;
+  const createObjectURL = vi.fn<(source: Blob) => string>(() => `${urlPrefix}${++count}`);
+  const revokeObjectURL = vi.fn<(url: string) => void>();
+  const prevCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+  const prevRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+  Object.assign(URL, { createObjectURL, revokeObjectURL });
+  return run(createObjectURL).finally(() => {
+    if (prevCreate) Object.defineProperty(URL, "createObjectURL", prevCreate);
+    else Reflect.deleteProperty(URL, "createObjectURL");
+    if (prevRevoke) Object.defineProperty(URL, "revokeObjectURL", prevRevoke);
+    else Reflect.deleteProperty(URL, "revokeObjectURL");
+  });
+}
+
 beforeEach(() => {
   fixture.owner = null;
   fixture.save.mockReset().mockResolvedValue("/host/submitted.png");
@@ -356,5 +383,180 @@ describe("explicit draft submission", () => {
     }
     await acceptDraftSubmission(submission);
     expect(composerDraftStorage()!.load("project").p).toBeUndefined();
+  });
+
+  it("warms image draft asset previews during preserveDraftSubmission and skips non-images", async () => {
+    await withStubbedObjectUrls("blob:warmed-image-", async (createObjectURL) => {
+      const imageAsset = stageClientDraftAsset(
+        new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+        "Image 1.png",
+      );
+      const textAsset = stageClientDraftAsset(
+        new Blob(["hello"], { type: "text/plain" }),
+        "notes.txt",
+      );
+      await Promise.all([imageAsset.saved, textAsset.saved]);
+
+      await preserveDraftSubmission({
+        kind: "project",
+        ownerId: "p",
+        target: project,
+        content: {
+          segments: [],
+          attachments: [
+            {
+              id: "img",
+              path: imageAsset.path,
+              name: "Image 1.png",
+              isImage: true,
+              mimeType: "image/png",
+            },
+            {
+              id: "txt",
+              path: textAsset.path,
+              name: "notes.txt",
+              isImage: false,
+              mimeType: "text/plain",
+            },
+          ],
+        },
+        segments: [
+          { kind: "attachment", path: imageAsset.path, mimeType: "image/png" },
+          { kind: "attachment", path: textAsset.path, mimeType: "text/plain" },
+        ],
+        intent: "launch",
+        configuration: {},
+      });
+
+      expect(resolveClientDraftAssetPreview(imageAsset.path)).toBe("blob:warmed-image-1");
+      expect(resolveClientDraftAssetPreview(textAsset.path)).toBe("");
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("admits uploaded image bytes into paired remote store cache and skips non-images", async () => {
+    const originalAdmit = useRemoteServersStore.getState().admitUploadedLocalImage;
+    const admitMock = vi.fn<typeof originalAdmit>().mockResolvedValue(undefined);
+    useRemoteServersStore.setState({ admitUploadedLocalImage: admitMock });
+    try {
+      const bytes = new Uint8Array([9, 8, 7]);
+      const imageAsset = stageClientDraftAsset(
+        new Blob([bytes], { type: "image/png" }),
+        "shot.png",
+      );
+      const svgBytes = new Uint8Array([60, 115, 118, 103, 47, 62]);
+      const svgAsset = stageClientDraftAsset(new Blob([svgBytes]), "diagram.svg");
+      const fileAsset = stageClientDraftAsset(new Blob(["abc"], { type: "text/plain" }), "log.txt");
+      await Promise.all([imageAsset.saved, svgAsset.saved, fileAsset.saved]);
+
+      const uploadAttachmentBlob = vi
+        .fn<({ fileName }: { fileName: string }) => Promise<string>>()
+        .mockImplementation(async ({ fileName }) => `/remote/attachments/${fileName}`);
+      fixture.owner = {
+        kind: "paired",
+        connectionKey: "desktop-1",
+        isCurrent: () => true,
+        withClient: async (run) => run({ uploadAttachmentBlob }),
+      };
+
+      const materialized = await materializeDraftSegments(
+        { ...project, remoteServerId: "desktop-1" },
+        [
+          { kind: "attachment", path: imageAsset.path, mimeType: "image/png" },
+          { kind: "attachment", path: svgAsset.path },
+          { kind: "attachment", path: fileAsset.path, mimeType: "text/plain" },
+        ],
+        "draft-1",
+      );
+
+      expect(materialized).toEqual([
+        { kind: "attachment", path: "/remote/attachments/shot.png", mimeType: "image/png" },
+        {
+          kind: "attachment",
+          path: "/remote/attachments/diagram.svg",
+          mimeType: "application/octet-stream",
+        },
+        { kind: "attachment", path: "/remote/attachments/log.txt", mimeType: "text/plain" },
+      ]);
+      expect(admitMock).toHaveBeenCalledTimes(2);
+      expect(admitMock).toHaveBeenCalledWith("desktop-1", "/remote/attachments/shot.png", {
+        bytes,
+        contentType: "image/png",
+      });
+      expect(admitMock).toHaveBeenCalledWith("desktop-1", "/remote/attachments/diagram.svg", {
+        bytes: svgBytes,
+        contentType: "image/svg+xml",
+      });
+    } finally {
+      useRemoteServersStore.setState({ admitUploadedLocalImage: originalAdmit });
+    }
+  });
+
+  it("admits uploaded image bytes into browser bridge cache and skips stale targets", async () => {
+    await withStubbedObjectUrls("blob:bridge-uploaded-", async () => {
+      const uploadAttachmentBlob = vi
+        .fn<() => Promise<string>>()
+        .mockResolvedValue("/host/attachments/bridge.png");
+      const mockBridgeClient = {
+        endpoint: "https://host.test",
+        uploadAttachmentBlob,
+        fetchTicketedImageBytes: vi.fn<() => Promise<never>>(),
+        localImageUrl: () => "",
+        imageRefUrl: () => "",
+      } as unknown as RemoteDesktopClient;
+      setRemoteBridgeClient(mockBridgeClient);
+      try {
+        const asset = stageClientDraftAsset(
+          new Blob([new Uint8Array([4, 5, 6])], { type: "image/png" }),
+          "bridge.png",
+        );
+        await asset.saved;
+
+        await materializeDraftSegments(
+          project,
+          [{ kind: "attachment", path: asset.path, mimeType: "image/png" }],
+          "draft-bridge",
+        );
+
+        expect(getRemoteBridgeImageReadiness()?.resolvePath("/host/attachments/bridge.png")).toBe(
+          "blob:bridge-uploaded-1",
+        );
+
+        // When the target becomes stale before admission, skip caching.
+        let targetCurrent = true;
+        const staleAsset = stageClientDraftAsset(
+          new Blob([new Uint8Array([1, 1])], { type: "image/png" }),
+          "stale.png",
+        );
+        await staleAsset.saved;
+        const originalAdmit = useRemoteServersStore.getState().admitUploadedLocalImage;
+        const admitMock = vi.fn<typeof originalAdmit>().mockResolvedValue(undefined);
+        useRemoteServersStore.setState({ admitUploadedLocalImage: admitMock });
+        fixture.owner = {
+          kind: "paired",
+          connectionKey: "desktop-2",
+          isCurrent: () => true,
+          withClient: async () => {
+            targetCurrent = false;
+            return "/remote/stale.png";
+          },
+        };
+        try {
+          await expect(
+            materializeDraftSegments(
+              { ...project, remoteServerId: "desktop-2" },
+              [{ kind: "attachment", path: staleAsset.path, mimeType: "image/png" }],
+              "draft-stale",
+              () => targetCurrent,
+            ),
+          ).rejects.toThrow("Remote server not found");
+          expect(admitMock).not.toHaveBeenCalled();
+        } finally {
+          useRemoteServersStore.setState({ admitUploadedLocalImage: originalAdmit });
+        }
+      } finally {
+        setRemoteBridgeClient(null);
+      }
+    });
   });
 });

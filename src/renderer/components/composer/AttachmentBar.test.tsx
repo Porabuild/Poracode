@@ -1,6 +1,8 @@
+import "@/renderer/testUtils/clientDraftDatabase";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import { stageClientDraftAsset } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import { localImageThumbUrl } from "@/shared/localImageThumb";
 import { toLocalFileUrl } from "@/shared/promptContent";
 import { AttachmentBar } from "./AttachmentBar";
@@ -346,5 +348,151 @@ describe("AttachmentBar", () => {
     expect(label).toHaveClass("poracode-attachment-chip__selector");
     expect(label).toHaveAttribute("title", "svg.lnXdpd > path\nhttps://www.google.com/");
     expect(screen.queryByText("selection.png")).not.toBeInTheDocument();
+  });
+
+  it("renders a client draft asset image without previewUrl and never requests it from remote readiness", async () => {
+    const createObjectURL = vi.fn<(source: Blob) => string>(() => "blob:draft-preview-1");
+    const revokeObjectURL = vi.fn<(url: string) => void>();
+    const prevCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+    const prevRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    try {
+      const staged = stageClientDraftAsset(
+        new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+        "Image 1.png",
+      );
+      await staged.saved;
+      const requestPath = vi.fn<(path: string) => void>();
+      const readiness = {
+        resolvePath: () => "",
+        subscribePath: () => () => {},
+        requestPath,
+        resolveRef: () => "",
+        subscribeRef: () => () => {},
+        requestRef: () => {},
+      };
+
+      const { container } = render(
+        <AttachmentBar
+          attachments={[
+            {
+              id: "draft-1",
+              path: staged.path,
+              name: "Image 1.png",
+              mimeType: "image/png",
+              isImage: true,
+            },
+          ]}
+          imagesAsPreview
+          remoteImageReadiness={readiness}
+        />,
+      );
+
+      const img = await screen.findByAltText("Image 1.png");
+      expect(img).toHaveAttribute("src", "blob:draft-preview-1");
+      expect(container.querySelector('[role="img"][aria-label="Image 1.png"]')).toBeNull();
+      expect(requestPath).not.toHaveBeenCalled();
+    } finally {
+      if (prevCreate) Object.defineProperty(URL, "createObjectURL", prevCreate);
+      else Reflect.deleteProperty(URL, "createObjectURL");
+      if (prevRevoke) Object.defineProperty(URL, "revokeObjectURL", prevRevoke);
+      else Reflect.deleteProperty(URL, "revokeObjectURL");
+    }
+  });
+
+  it("paints an admitted full-res uploaded path while pending and swaps cleanly when the card variant resolves", () => {
+    let cardReady = false;
+    let notify = () => {};
+    const resolvePath = vi.fn<(path: string, variant?: string) => string>((_path, variant) =>
+      variant === "card" ? (cardReady ? "blob:card" : "") : "blob:uploaded",
+    );
+    const requestPath = vi.fn<(path: string, priority?: string, variant?: string) => void>();
+    const readiness = {
+      resolvePath,
+      subscribePath: (_path: string, listener: () => void) => {
+        notify = listener;
+        return () => {};
+      },
+      requestPath,
+      resolveRef: () => "",
+      subscribeRef: () => () => {},
+      requestRef: () => {},
+    };
+
+    const { container } = render(
+      <AttachmentBar
+        attachments={[
+          {
+            id: "uploaded-1",
+            path: "/remote/attachments/Image 1.png",
+            name: "Image 1.png",
+            mimeType: "image/png",
+            isImage: true,
+          },
+        ]}
+        imagesAsPreview
+        remoteImageReadiness={readiness}
+      />,
+    );
+
+    const img = screen.getByAltText("Image 1.png");
+    expect(img).toHaveAttribute("src", "blob:uploaded");
+    expect(container.querySelector('[role="img"][aria-label="Image 1.png"]')).toBeNull();
+    expect(requestPath).toHaveBeenCalledWith(
+      "/remote/attachments/Image 1.png",
+      expect.anything(),
+      "card",
+      undefined,
+    );
+    expect(requestPath).not.toHaveBeenCalledWith(
+      "/remote/attachments/Image 1.png",
+      expect.anything(),
+      undefined,
+      expect.anything(),
+    );
+
+    act(() => {
+      cardReady = true;
+      notify();
+    });
+    expect(screen.getByAltText("Image 1.png")).toHaveAttribute("src", "blob:card");
+  });
+
+  it("renders a client draft asset chip thumbnail without previewUrl in composer mode", async () => {
+    const createObjectURL = vi.fn<(source: Blob) => string>(() => "blob:chip-draft-1");
+    const revokeObjectURL = vi.fn<(url: string) => void>();
+    const prevCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+    const prevRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    try {
+      const staged = stageClientDraftAsset(
+        new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+        "Chip Image.png",
+      );
+      await staged.saved;
+      render(
+        <AttachmentBar
+          attachments={[
+            {
+              id: "chip-1",
+              path: staged.path,
+              name: "Chip Image.png",
+              mimeType: "image/png",
+              isImage: true,
+            },
+          ]}
+        />,
+      );
+      expect(await screen.findByAltText("Chip Image.png")).toHaveAttribute(
+        "src",
+        "blob:chip-draft-1",
+      );
+      expect(screen.getByText("Chip Image.png")).toBeInTheDocument();
+    } finally {
+      if (prevCreate) Object.defineProperty(URL, "createObjectURL", prevCreate);
+      else Reflect.deleteProperty(URL, "createObjectURL");
+      if (prevRevoke) Object.defineProperty(URL, "revokeObjectURL", prevRevoke);
+      else Reflect.deleteProperty(URL, "revokeObjectURL");
+    }
   });
 });

@@ -1,8 +1,11 @@
 import { isRemoteSession } from "@/renderer/bridge";
 import {
+  admitRemoteBridgeUploadedLocalImage,
   getRemoteBridgeClient,
   getRemoteBridgeImageReadiness,
 } from "@/renderer/browser/remoteBridge";
+import type { RemoteDesktopClient } from "@/shared/remote/client";
+import type { RemoteEnvironmentImageBytes } from "@/shared/remote/clientEnvironmentImages";
 import {
   readManagedLoopbackImageSession,
   type ManagedLoopbackImageSession,
@@ -53,4 +56,32 @@ export function threadImageReadinessFor(
       : undefined;
   }
   return managedRootOwner(thread) ? managedSession?.readiness : undefined;
+}
+
+/** Admit uploaded local image bytes to the owning remote cache for a target. */
+export async function admitUploadedTargetLocalImage(input: {
+  readonly boundTarget: RemoteDesktopClient | null;
+  readonly connectionKey?: string | undefined;
+  readonly path: string;
+  readonly image: RemoteEnvironmentImageBytes;
+}): Promise<void> {
+  const { boundTarget, connectionKey, path, image } = input;
+  if (boundTarget) {
+    await admitRemoteBridgeUploadedLocalImage(boundTarget, path, image);
+    return;
+  }
+  if (!connectionKey) return;
+  const store = useRemoteServersStore.getState();
+  const server = store.servers.find((entry) => remoteConnectionKey(entry) === connectionKey);
+  const bridge = getRemoteBridgeClient();
+  if (
+    bridge &&
+    getRemoteBridgeImageReadiness() !== undefined &&
+    server?.transport?.kind !== "environment" &&
+    (!server || bridge.endpoint === server.endpoint)
+  ) {
+    await admitRemoteBridgeUploadedLocalImage(bridge, path, image);
+    return;
+  }
+  await store.admitUploadedLocalImage(connectionKey, path, image);
 }

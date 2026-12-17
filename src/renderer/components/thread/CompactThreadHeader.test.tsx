@@ -11,6 +11,7 @@ import { useThreadTransferStore } from "@/renderer/state/threadTransferStore";
 import type { RemoteServerRecord } from "@/renderer/state/remoteServers/types";
 import { setConfirmThreadDelete } from "@/renderer/state/threadDeletePreference";
 import { useWorktreeDeleteStore } from "@/renderer/state/worktreeDeleteStore";
+import { useAppStore } from "@/renderer/state/appStore";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { CompactThreadHeader } from "./CompactThreadHeader";
 
@@ -323,6 +324,40 @@ describe("CompactThreadHeader", () => {
     expect(button).toHaveTextContent("Initial compact prompt2/4");
     expect(container.querySelector(".poracode-header-swap-in-up")).toBeNull();
     expect(container.querySelector(".poracode-header-swap-out-up")).toBeNull();
+  });
+
+  it("disables worktree-dependent sheet actions while worktree provisioning is pending", () => {
+    const launchingThread: Thread = {
+      ...thread,
+      status: "launching",
+      presentationMode: "gui",
+    };
+    useAppStore.setState({
+      threads: [launchingThread],
+      provisioningWorktreeThreadIds: { [launchingThread.id]: true },
+    });
+    try {
+      const { getByRole } = render(
+        <CompactThreadHeader thread={launchingThread} project={project} />,
+      );
+      fireEvent.click(getByRole("button", { name: "Thread actions" }));
+      expect(getByRole("button", { name: "Files" })).toHaveAttribute("aria-disabled", "true");
+      expect(getByRole("button", { name: "Git" })).toHaveAttribute("aria-disabled", "true");
+      expect(getByRole("button", { name: "Open terminal" })).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+      expect(getByRole("button", { name: "Move to worktree with changes" })).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+      expect(getByRole("button", { name: "Move to clean worktree" })).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+    } finally {
+      useAppStore.setState({ threads: [], provisioningWorktreeThreadIds: {} });
+    }
   });
 
   it("exposes Files and Git destinations in compact thread actions", () => {

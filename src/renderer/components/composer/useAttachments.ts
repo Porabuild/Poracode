@@ -9,7 +9,12 @@ import { friendlyError } from "@/shared/messages";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import type { PromptSegment } from "@/shared/contracts";
 import { resolveLocalImageDisplayUrl } from "@/shared/localImageDisplay";
-import { fileNameFromPath, isImagePath, mimeForPath, toLocalFileUrl } from "@/shared/promptContent";
+import {
+  attachmentFileName,
+  isImagePath,
+  mimeForPath,
+  toLocalFileUrl,
+} from "@/shared/promptContent";
 import {
   isClientDraftAsset,
   stageClientDraftAsset,
@@ -87,9 +92,7 @@ export function storableAttachments(attachments: readonly Attachment[]): Attachm
 /** Attachment records for already-saved files (picker results, drops, drafts). */
 export function attachmentsFromPaths(paths: readonly string[]): Attachment[] {
   return paths.map((path): Attachment => {
-    const name = isClientDraftAsset(path)
-      ? decodeURIComponent(fileNameFromPath(path))
-      : fileNameFromPath(path);
+    const name = attachmentFileName(path);
     const mimeType = mimeForPath(name);
     return {
       id: crypto.randomUUID(),

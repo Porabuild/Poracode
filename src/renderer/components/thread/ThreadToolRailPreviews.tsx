@@ -1,4 +1,4 @@
-import { Smartphone } from "lucide-react";
+import { FileDiff, FolderOpen, Smartphone, TerminalSquare } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { ThreadInfoPreview } from "./ThreadInfoButton";
@@ -31,8 +31,24 @@ export function ThreadToolPreview(props: {
   threadId: string;
   projectId: string;
   worktreePath?: string | undefined;
+  worktreePending?: boolean | undefined;
 }) {
-  const { toolId, threadId, projectId, worktreePath } = props;
+  const { toolId, threadId, projectId, worktreePath, worktreePending = false } = props;
+  const { t } = useLingui();
+  if (worktreePending && (toolId === "git" || toolId === "files" || toolId === "terminal")) {
+    const pendingMeta = {
+      git: { icon: FileDiff, title: t`Git` },
+      files: { icon: FolderOpen, title: t`Files` },
+      terminal: { icon: TerminalSquare, title: t`Terminal` },
+    }[toolId];
+    return (
+      <ThreadToolPreviewCard
+        icon={pendingMeta.icon}
+        title={pendingMeta.title}
+        empty={t`Creating worktree…`}
+      />
+    );
+  }
   switch (toolId) {
     case "git":
       return (

@@ -14,6 +14,7 @@ import { DEFAULT_TERMINAL_SIZE as DEFAULT_HIDDEN_TERMINAL_SIZE } from "@/shared/
 import { localizeCatalogMessage } from "@/shared/messages";
 
 import { useAppStore } from "@/renderer/state/appStore";
+import { useThreadWorktreePending } from "@/renderer/state/useThread";
 import { isRemoteCommandOutcomeUncertainError } from "@/renderer/actions/threadCommandOutcomeActions";
 import { performInitialThreadLaunch } from "@/renderer/actions/threadLaunchActions";
 import {
@@ -231,10 +232,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
   const usesTerminalPresentation =
     (thread.presentationMode ?? agentStatus?.capabilities.presentationMode ?? "terminal") ===
     "terminal";
-  const awaitingWorktree = useAppStore(
-    (state) =>
-      state.provisioningWorktreeThreadIds[thread.id] === true && thread.status === "launching",
-  );
+  const worktreePending = useThreadWorktreePending(thread);
   const launchTerminalSize = usesTerminalPresentation ? terminalSize : DEFAULT_HIDDEN_TERMINAL_SIZE;
 
   // Reset per-thread chrome during render on thread switch instead of
@@ -491,15 +489,12 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
                   />
                   {windowSurface ? (
                     <ThreadInfoButton threadId={thread.id} surface="window" />
-                  ) : awaitingWorktree ? (
-                    compactLayout ? null : (
-                      <ThreadInfoButton threadId={thread.id} />
-                    )
                   ) : (
                     <ThreadToolRail
                       threadId={thread.id}
                       projectId={thread.projectId}
                       paneCount={paneCount}
+                      {...(worktreePending ? { worktreePending: true } : {})}
                       {...(thread.worktreePath ? { worktreePath: thread.worktreePath } : {})}
                     />
                   )}

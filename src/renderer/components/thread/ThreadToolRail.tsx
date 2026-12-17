@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Dropdown, Label, Tooltip } from "@heroui/react";
+import { Description, Dropdown, Label, Tooltip } from "@heroui/react";
 import {
   FileDiff,
   FolderOpen,
@@ -73,6 +73,7 @@ function ToolItemBody({ tool }: { tool: RailTool }) {
           </>
         ) : null}
       </Label>
+      {tool.disabledReason ? <Description>{tool.disabledReason}</Description> : null}
       {tool.active ? (
         <span
           aria-hidden="true"
@@ -203,6 +204,7 @@ function HeaderToolMenu(props: {
     blockedRef.current = blocked;
   }, [blocked]);
   if (blocked && open) setOpen(false);
+  const disabledKeys = tools.filter((tool) => tool.disabled).map((tool) => tool.id);
 
   const scheduleOpen = () => {
     if (blocked) return;
@@ -307,15 +309,18 @@ function HeaderToolMenu(props: {
         >
           <Dropdown.Menu
             aria-label={t`Show thread tools`}
+            {...(disabledKeys.length > 0 ? { disabledKeys } : {})}
             autoFocus={openedBy === "explicit" ? "first" : false} // eslint-disable-line jsx-a11y/no-autofocus -- React Aria Menu prop
             onMouseEnter={clearCloseTimer}
             onMouseLeave={scheduleClose}
             onAction={(key) => {
+              const tool = tools.find((candidate) => candidate.id === key);
+              if (!tool || tool.disabled) return;
               if (key === "thread-info") {
                 activateThreadInfo();
                 return;
               }
-              tools.find((tool) => tool.id === key)?.activate();
+              tool.activate();
             }}
           >
             {tools.map((tool) =>
@@ -352,10 +357,11 @@ export function ThreadToolRail(props: {
   threadId: string;
   projectId: string;
   worktreePath?: string | undefined;
+  worktreePending?: boolean | undefined;
   paneCount: number;
 }) {
   const { t } = useLingui();
-  const { threadId, projectId, worktreePath, paneCount } = props;
+  const { threadId, projectId, worktreePath, worktreePending = false, paneCount } = props;
   const compactLayout = useCompactLayout();
   const focusedThreadId = useFocusedThreadId();
 
@@ -363,12 +369,14 @@ export function ThreadToolRail(props: {
   const deviceWorkspaceThreadId = usePanelStore((s) => s.deviceWorkspaceThreadId);
   const gitScoped = usePanelStore(
     (s) =>
+      !worktreePending &&
       s.gitReviewAsPanel &&
       s.gitReviewContext?.projectId === projectId &&
       s.gitReviewContext?.worktreePath === worktreePath,
   );
   const filesScoped = usePanelStore(
     (s) =>
+      !worktreePending &&
       s.filesPanelContext?.projectId === projectId &&
       s.filesPanelContext?.worktreePath === worktreePath,
   );
@@ -376,6 +384,7 @@ export function ThreadToolRail(props: {
   const threadInfoOpen = usePanelStore((s) => s.threadDocksPanelOpen);
   const terminalScoped = useDevTerminalStore(
     (s) =>
+      !worktreePending &&
       s.isOpen &&
       s.activeProjectId === projectId &&
       (s.activeWorktreePath ?? undefined) === worktreePath,
@@ -439,6 +448,9 @@ export function ThreadToolRail(props: {
   const threadInfoActive =
     sidePanelOpen && threadInfoOpen && rightPanelTab === "docks" && focusedThreadId === threadId;
 
+  const pendingWorktreeReason = worktreePending
+    ? { disabled: true as const, disabledReason: t`Creating worktree…` }
+    : {};
   const tools: RailTool[] = [
     ...(isHomeScope
       ? []
@@ -448,6 +460,7 @@ export function ThreadToolRail(props: {
             label: t`Git`,
             icon: FileDiff,
             active: gitActive,
+            ...pendingWorktreeReason,
             activate: () => {
               if (gitActive) {
                 closeAllPanels();
@@ -461,7 +474,10 @@ export function ThreadToolRail(props: {
             label: t`Files`,
             icon: FolderOpen,
             active: filesScoped && rightPanelTab === "files",
-            activate: () => openFilesPanel(projectId, worktreePath),
+            ...pendingWorktreeReason,
+            activate: () => {
+              openFilesPanel(projectId, worktreePath);
+            },
           },
         ]),
     {
@@ -469,6 +485,7 @@ export function ThreadToolRail(props: {
       label: t`Terminal`,
       icon: TerminalSquare,
       active: terminalActive,
+      ...pendingWorktreeReason,
       activate: () => {
         if (worktreePath) {
           openWorktreeTerminal(projectId, worktreePath);
@@ -525,6 +542,7 @@ export function ThreadToolRail(props: {
           threadId={threadId}
           projectId={projectId}
           worktreePath={worktreePath}
+          {...(worktreePending ? { worktreePending: true } : {})}
         />
       }
     />

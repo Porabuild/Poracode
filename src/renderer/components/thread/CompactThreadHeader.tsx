@@ -42,6 +42,7 @@ import { CompactThreadHeaderTitle } from "./ThreadHeaderPromptTitle";
 import { useThreadAgentStatuses } from "@/renderer/hooks/uiSelectors";
 import { useThreadTransferAvailable } from "@/renderer/hooks/useThreadTransferAvailable";
 import { useContinueInProviderStore } from "@/renderer/state/continueInProviderStore";
+import { useThreadWorktreePending } from "@/renderer/state/useThread";
 import { findExperimentByThreadId } from "@/renderer/state/experimentStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useThreadTransferStore } from "@/renderer/state/threadTransferStore";
@@ -50,13 +51,14 @@ import { resolveWorktreeBranch } from "@/renderer/utils/gitHelpers";
 
 function CompactThreadActions(props: {
   thread: Thread;
+  worktreePending: boolean;
   canContinue: boolean;
   canMove: boolean;
   onRename: () => void;
 }) {
   const { t } = useLingui();
   const [open, setOpen] = useState(false);
-  const { thread } = props;
+  const { thread, worktreePending } = props;
   const worktreeBranch = thread.worktreePath
     ? resolveWorktreeBranch(thread.projectId, thread.worktreePath, thread.worktreeBranch)
     : undefined;
@@ -113,11 +115,13 @@ function CompactThreadActions(props: {
                 <SidebarButton
                   icon={<Folder className="size-4" />}
                   label={t`Files`}
+                  isDisabled={worktreePending}
                   onPress={() => run(() => showFilesPanel(thread.projectId, thread.worktreePath))}
                 />
                 <SidebarButton
                   icon={<GitBranch className="size-4" />}
                   label={t`Git`}
+                  isDisabled={worktreePending}
                   onPress={() =>
                     run(() => showGitReviewPage(thread.projectId, thread.worktreePath))
                   }
@@ -127,6 +131,7 @@ function CompactThreadActions(props: {
             <SidebarButton
               icon={<SquareTerminal className="size-4" />}
               label={thread.worktreePath ? t`Open terminal in worktree` : t`Open terminal`}
+              isDisabled={worktreePending}
               onPress={() =>
                 run(() => {
                   if (thread.worktreePath) {
@@ -156,11 +161,13 @@ function CompactThreadActions(props: {
                 <SidebarButton
                   icon={<GitFork className="size-4" />}
                   label={t`Move to worktree with changes`}
+                  isDisabled={worktreePending}
                   onPress={() => run(() => void moveThreadToWorktree(thread.id, true))}
                 />
                 <SidebarButton
                   icon={<GitFork className="size-4" />}
                   label={t`Move to clean worktree`}
+                  isDisabled={worktreePending}
                   onPress={() => run(() => void moveThreadToWorktree(thread.id, false))}
                 />
               </>
@@ -218,6 +225,7 @@ export function CompactThreadHeader(props: { thread: Thread; project: Project })
     !findExperimentByThreadId(thread.id) &&
     installedAgents.some((agent) => agent.kind !== thread.agentKind);
   const canMove = useThreadTransferAvailable(thread);
+  const worktreePending = useThreadWorktreePending(thread);
   return (
     <div className="m-topbar__thread-row">
       <div className="m-topbar__thread">
@@ -246,6 +254,7 @@ export function CompactThreadHeader(props: { thread: Thread; project: Project })
       </div>
       <CompactThreadActions
         thread={thread}
+        worktreePending={worktreePending}
         canContinue={canContinue}
         canMove={canMove}
         onRename={() => setRenaming(true)}

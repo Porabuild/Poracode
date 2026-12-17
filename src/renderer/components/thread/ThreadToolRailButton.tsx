@@ -18,6 +18,8 @@ export interface RailTool {
   label: string;
   icon: LucideIcon;
   active: boolean;
+  disabled?: boolean | undefined;
+  disabledReason?: string | undefined;
   activate: () => void;
 }
 
@@ -42,6 +44,7 @@ export function isAppDragActive(): boolean {
 
 const toolActiveClass = "bg-[var(--row-active)] text-foreground";
 const toolIdleClass = "text-muted hover:bg-[var(--row-hover)] hover:text-foreground";
+const toolDisabledClass = "cursor-default text-muted/40";
 
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
@@ -373,14 +376,15 @@ export function RailPreviewButton(props: {
         type="button"
         id={id}
         aria-label={tool.label}
-        aria-pressed={tool.active}
+        {...(tool.disabled ? { "aria-disabled": true as const } : { "aria-pressed": tool.active })}
         aria-haspopup="dialog"
         aria-expanded={open}
         {...(open ? { "aria-controls": cardId } : {})}
         className={`flex size-7 items-center justify-center rounded-3xl transition-colors ${
-          tool.active ? toolActiveClass : toolIdleClass
+          tool.disabled ? toolDisabledClass : tool.active ? toolActiveClass : toolIdleClass
         }`}
         onClick={() => {
+          if (tool.disabled) return;
           if (open) {
             suppressFocusRestoreOnce();
             group.close();

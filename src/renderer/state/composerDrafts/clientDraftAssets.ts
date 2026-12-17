@@ -6,7 +6,11 @@ import {
   WINDOW_LEASE_PREFIX,
 } from "./clientDraftWindows";
 export { registerClientDraftWindow } from "./clientDraftWindows";
-import { MAX_CLIENT_DRAFT_ATTACHMENT_BYTES } from "@/shared/clientDraftAssets";
+import {
+  CLIENT_ASSET_PREFIX,
+  isClientDraftAsset,
+  MAX_CLIENT_DRAFT_ATTACHMENT_BYTES,
+} from "@/shared/clientDraftAssets";
 import { SINGLE_REQUEST_ATTACHMENT_BYTES } from "@/shared/attachmentUpload";
 import { clientDraftAttachmentTooLargeError } from "./persistenceError";
 import {
@@ -15,7 +19,11 @@ import {
   CLIENT_DRAFT_FORMAT_VERSION as FORMAT_VERSION,
 } from "./clientDraftDb";
 import type { ClientDraftSubmission } from "./clientDraftSubmissions";
-export const CLIENT_ASSET_PREFIX = "poracode-draft-asset:";
+import {
+  resetClientDraftAssetPreviewsForTest,
+  revokeClientDraftAssetPreview,
+} from "./clientDraftAssetPreviews";
+export { CLIENT_ASSET_PREFIX, isClientDraftAsset };
 
 export interface ClientDraftAsset {
   formatVersion: 1;
@@ -34,10 +42,6 @@ const staged = new Map<
     retire: () => void;
   }
 >();
-
-export function isClientDraftAsset(path: string): boolean {
-  return path.startsWith(CLIENT_ASSET_PREFIX);
-}
 
 /**
  * The in-flight device save of a staged asset, or undefined once saved or when
@@ -234,6 +238,7 @@ export async function reclaimClientDraftAssets(
             retireAfterCommit.push(() => {
               pending?.retire();
               if (staged.get(path) === pending) staged.delete(path);
+              revokeClientDraftAssetPreview(path);
             });
             removed.push(path);
           };
@@ -359,6 +364,7 @@ export function resetClientDraftAssetsForTest() {
   referenceReader = undefined;
   reclaiming = false;
   reclamationRequested = false;
+  resetClientDraftAssetPreviewsForTest();
 }
 
 onClientDraftWindowReady(() => queueClientDraftAssetReclamation([]));

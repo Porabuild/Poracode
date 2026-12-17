@@ -77,11 +77,11 @@ export function ThreadInfoTooltipContent(props: {
 
 /**
  * Standalone Thread info control for surfaces without a thread tools menu or
- * side rail: detached windows pin the preview instead of opening a panel, and
- * a provisioning thread header still offers the same preview and panel toggle.
- * The tools menu and wide side rail render their own Thread info entries.
+ * side rail (detached windows). Main panes always render `ThreadToolRail`
+ * (including during worktree provisioning), and the tools menu and wide side
+ * rail render their own Thread info entries.
  * Hover/focus shows the metadata preview; a press opens the existing Docks
- * panel for this pane's thread.
+ * panel for this pane's thread (or pins the preview in detached windows).
  */
 export function ThreadInfoButton(props: {
   threadId: string;

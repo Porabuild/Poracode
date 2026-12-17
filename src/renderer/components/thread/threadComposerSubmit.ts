@@ -498,7 +498,7 @@ export function submitComposerPrompt(
         ctx.onSubmitClear?.();
       }
       if (!usesTerminalPresentation && !ctx.usesPendingSteerPath && !ctx.onSubmitInput) {
-        preparedOptimisticInput = beginOptimisticThreadInput(thread, flat, allSegments);
+        preparedOptimisticInput = beginOptimisticThreadInput(thread, flat, submission.segments);
       }
       const captured = await clientContextCapture;
       if ("error" in captured) throw captured.error;

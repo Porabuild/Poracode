@@ -6,6 +6,7 @@ import {
   environmentLocalImageKey,
   type EnvironmentImagePriority,
   type EnvironmentImageVariant,
+  type RemoteEnvironmentImageBytes,
 } from "@/shared/remote/clientEnvironmentImages";
 import {
   RemoteEnvironmentClient,
@@ -940,16 +941,18 @@ export function environmentImageReadinessFor(
   };
 }
 
+function environmentClientFor(connectionKey: string): RemoteEnvironmentClient | null {
+  const server = findServer(connectionKey);
+  if (!server) return null;
+  return environmentSessionForServer(server)?.client ?? null;
+}
+
 /**
  * Pure keyed readiness read for `useSyncExternalStore` ("" while pending,
  * failed, evicted, or when no session exists).
  */
 export function environmentImageUrl(connectionKey: string, key: string): string {
-  const server = findServer(connectionKey);
-  if (!server) return "";
-  const session = environmentSessionForServer(server);
-  if (!session) return "";
-  return session.client.imageResolutionFor(key).url;
+  return environmentClientFor(connectionKey)?.imageResolutionFor(key).url ?? "";
 }
 
 /** Starts or retries exactly one authenticated image fetch for the target. */
@@ -959,15 +962,13 @@ export function requestEnvironmentImage(
   priority?: EnvironmentImagePriority,
   rank?: number,
 ): void {
-  const server = findServer(connectionKey);
-  if (!server) return;
-  const session = environmentSessionForServer(server);
-  if (!session) return;
+  const client = environmentClientFor(connectionKey);
+  if (!client) return;
   if (target.kind === "ref") {
-    session.client.imageRefResolution(target.ref, priority, target.variant, rank);
+    client.imageRefResolution(target.ref, priority, target.variant, rank);
     return;
   }
-  session.client.localImageResolution(target.path, priority, target.variant, rank);
+  client.localImageResolution(target.path, priority, target.variant, rank);
 }
 
 /**
@@ -997,4 +998,13 @@ export function subscribeEnvironmentImage(
     priority,
   );
   return () => unbindImageListener(connectionKey, key, binding);
+}
+
+/** Admits uploaded local image bytes into an environment connection's live cache. */
+export async function admitEnvironmentUploadedLocalImage(
+  connectionKey: string,
+  absolutePath: string,
+  image: RemoteEnvironmentImageBytes,
+): Promise<void> {
+  await environmentClientFor(connectionKey)?.admitUploadedLocalImage(absolutePath, image);
 }

@@ -1,6 +1,6 @@
 import type { CanonicalContentBlock } from "@/shared/contracts";
 import {
-  fileNameFromPath,
+  attachmentFileName,
   formatDiffCommentPrompt,
   threadMentionLabel,
 } from "@/shared/promptContent";
@@ -43,7 +43,7 @@ export function buildUserPromptPreview(content: CanonicalContentBlock[]): string
   for (const block of content) {
     if (block.kind !== "image" && block.kind !== "file") continue;
     if (block.source !== "attachment") continue;
-    const name = block.name ?? (block.path ? fileNameFromPath(block.path) : "");
+    const name = block.name ?? (block.path ? attachmentFileName(block.path) : "");
     if (name.length > 0) return name;
   }
   return null;

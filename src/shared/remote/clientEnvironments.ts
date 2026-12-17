@@ -365,6 +365,11 @@ export class RemoteEnvironmentClient extends RemoteDesktopClient {
     return environmentLocalImageKey(absolutePath, variant);
   }
 
+  /** Admits bytes uploaded through this client so transcript cards paint immediately. */
+  admitUploadedLocalImage(absolutePath: string, image: RemoteEnvironmentImageBytes): Promise<void> {
+    return this.images.admitUploadedLocalImage(absolutePath, image);
+  }
+
   /** Explicit keyed subscription for `useSyncExternalStore` consumers. */
   subscribeImageKey(
     key: string,

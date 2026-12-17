@@ -1,7 +1,13 @@
+import "@/renderer/testUtils/clientDraftDatabase";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
 import { closeImageLightbox, imageLightboxRevision, openAttachmentLightbox } from "./ImageLightbox";
-import type { ClientDraftAsset } from "@/renderer/state/composerDrafts/clientDraftDatabase";
+import {
+  CLIENT_DRAFT_PREVIEW_GRACE_MS,
+  stageClientDraftAsset,
+  warmClientDraftAssetPreviews,
+  type ClientDraftAsset,
+} from "@/renderer/state/composerDrafts/clientDraftDatabase";
 const reads = vi.hoisted(() => vi.fn<() => Promise<ClientDraftAsset>>());
 vi.mock("@/renderer/state/composerDrafts/readDraftAsset", () => ({ readDraftAsset: reads }));
 const images = ["one", "two"].map((id) => ({
@@ -61,5 +67,37 @@ describe("client attachment lightbox ownership", () => {
     closeImageLightbox();
     closeImageLightbox();
     expect(revoke.mock.calls).toEqual([["blob:owned-0"], ["blob:owned-1"]]);
+  });
+
+  it("reuses and pins an already-warmed client draft preview URL until close", async () => {
+    const create = vi.fn<(blob: Blob) => string>(() => "blob:warmed-cached-0");
+    const revoke = vi.fn<(url: string) => void>();
+    Object.assign(URL, { createObjectURL: create, revokeObjectURL: revoke });
+    const staged = stageClientDraftAsset(new Blob(["cached"], { type: "image/png" }), "warm.png");
+    await staged.saved;
+    await warmClientDraftAssetPreviews([staged.path]);
+    expect(create).toHaveBeenCalledTimes(1);
+
+    vi.useFakeTimers();
+    try {
+      const revision = imageLightboxRevision();
+      openAttachmentLightbox(
+        [{ id: "warm", path: staged.path, name: "warm.png", mimeType: "image/png", isImage: true }],
+        0,
+      );
+      expect(imageLightboxRevision()).toBeGreaterThan(revision);
+      expect(reads).not.toHaveBeenCalled();
+      expect(create).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(CLIENT_DRAFT_PREVIEW_GRACE_MS * 2);
+      expect(revoke).not.toHaveBeenCalled();
+
+      closeImageLightbox();
+      vi.advanceTimersByTime(CLIENT_DRAFT_PREVIEW_GRACE_MS);
+      expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:warmed-cached-0");
+    } finally {
+      closeImageLightbox();
+      vi.useRealTimers();
+    }
   });
 });

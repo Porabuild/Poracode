@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteImageReadiness } from "@/renderer/state/remoteServers/environmentSessions";
 import type { RemoteServerRecord } from "@/renderer/state/remoteServers/types";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
-import { threadImageReadinessFor, usesBridgeThreadImages } from "./threadImageReadiness";
+import {
+  admitUploadedTargetLocalImage,
+  threadImageReadinessFor,
+  usesBridgeThreadImages,
+} from "./threadImageReadiness";
 
 const session = vi.hoisted(() => ({ remote: true }));
 vi.mock("@/renderer/bridge", async (importOriginal) => ({
@@ -67,5 +71,23 @@ describe("thread image routing in a remote client", () => {
     session.remote = false;
     expect(usesBridgeThreadImages(undefined)).toBe(false);
     expect(usesBridgeThreadImages("second-host")).toBe(false);
+  });
+
+  it("routes admitted uploaded images to the paired server store when not on the bound bridge", async () => {
+    const originalAdmit = useRemoteServersStore.getState().admitUploadedLocalImage;
+    const admitStore = vi.fn<typeof originalAdmit>().mockResolvedValue(undefined);
+    useRemoteServersStore.setState({ admitUploadedLocalImage: admitStore });
+    try {
+      const image = { bytes: new Uint8Array([5, 6, 7]), contentType: "image/png" };
+      await admitUploadedTargetLocalImage({
+        boundTarget: null,
+        connectionKey: "second-host",
+        path: "/second/shot.png",
+        image,
+      });
+      expect(admitStore).toHaveBeenCalledExactlyOnceWith("second-host", "/second/shot.png", image);
+    } finally {
+      useRemoteServersStore.setState({ admitUploadedLocalImage: originalAdmit });
+    }
   });
 });

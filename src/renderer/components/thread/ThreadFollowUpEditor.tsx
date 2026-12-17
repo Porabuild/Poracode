@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { TextArea } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import type { PendingSteerState, PromptSegment } from "@/shared/contracts";
-import { fileNameFromPath, inlinePromptSegmentText } from "@/shared/promptContent";
+import { attachmentFileName, inlinePromptSegmentText } from "@/shared/promptContent";
 import { Button } from "@/renderer/components/common";
 import { flattenSegments } from "../composer/serializeMentions";
 
@@ -55,7 +55,7 @@ export function ThreadFollowUpEditor({
       {segments.map((segment, index) =>
         segment.kind === "attachment" ? (
           <span key={index} className="truncate text-muted" title={segment.path}>
-            {fileNameFromPath(segment.path)}
+            {attachmentFileName(segment.path)}
           </span>
         ) : segment.kind === "text" ? (
           <TextArea
