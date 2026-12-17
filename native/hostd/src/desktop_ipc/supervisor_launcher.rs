@@ -49,6 +49,7 @@ pub const NATIVE_THREAD_ACTIVITY_FLUSH_INTERVAL_MS: u64 = 50;
 pub const NATIVE_THREAD_ACTIVITY_MAX_CHANGES_PER_MESSAGE: usize = 512;
 
 const FRAME_LIMIT: FrameLimit = FrameLimit::new(FRAMED_IPC_MAX_FRAME_BYTES);
+const IO_THREAD_STACK_BYTES: usize = 512 * 1024;
 const BRIDGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const READ_POLL: Duration = Duration::from_millis(50);
 #[cfg(unix)]
@@ -119,6 +120,7 @@ impl NativeThreadActivityProjection {
         let thread_inner = Arc::clone(&inner);
         let worker = thread::Builder::new()
             .name("hostd-thread-activity".to_owned())
+            .stack_size(IO_THREAD_STACK_BYTES)
             .spawn(move || activity_timer_loop(&thread_inner))
             .ok();
         Self {
@@ -632,6 +634,7 @@ impl SupervisorLauncher {
 
         thread::Builder::new()
             .name("hostd-desktop-supervisor-events".to_owned())
+            .stack_size(IO_THREAD_STACK_BYTES)
             .spawn(move || {
                 loop {
                     match receiver.recv_timeout(Duration::from_millis(100)) {
@@ -1208,6 +1211,7 @@ fn spawn_node_supervisor(
     let (relay_join_tx, relay_join_rx) = std::sync::mpsc::channel();
     let _relay_handle = thread::Builder::new()
         .name("hostd-supervisor-relay".to_owned())
+        .stack_size(IO_THREAD_STACK_BYTES)
         .spawn(move || {
             let result = run_supervisor_relay(
                 bridge_listener,
@@ -1544,6 +1548,7 @@ fn pump_frames(
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => decoder.push(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e)
                 if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
             }
@@ -1615,11 +1620,47 @@ fn run_supervisor_relay(
 
     let bridge_writer = bridge_stream.try_clone().map_err(|e| e.to_string())?;
     let peer_writer = peer_stream.try_clone().map_err(|e| e.to_string())?;
+    let bridge_shutdown = bridge_stream.try_clone().ok();
+    let peer_shutdown = peer_stream.try_clone().ok();
 
+    #[cfg(unix)]
+    {
+        let _ = bridge_stream.set_read_timeout(None);
+        let _ = peer_stream.set_read_timeout(None);
+    }
+
+    let mut spawn_err: Option<String> = None;
     thread::scope(|scope| {
-        scope.spawn(|| pump_frames(bridge_stream, bridge_decoder, peer_writer, shutdown));
-        scope.spawn(|| pump_frames(peer_stream, peer_decoder, bridge_writer, shutdown));
+        if let Err(e) = thread::Builder::new()
+            .name("hostd-supervisor-relay-b2p".to_owned())
+            .stack_size(IO_THREAD_STACK_BYTES)
+            .spawn_scoped(scope, || {
+                pump_frames(bridge_stream, bridge_decoder, peer_writer, shutdown)
+            })
+        {
+            spawn_err = Some(e.to_string());
+            return;
+        }
+        if let Err(e) = thread::Builder::new()
+            .name("hostd-supervisor-relay-p2b".to_owned())
+            .stack_size(IO_THREAD_STACK_BYTES)
+            .spawn_scoped(scope, || {
+                pump_frames(peer_stream, peer_decoder, bridge_writer, shutdown)
+            })
+        {
+            shutdown.store(true, Ordering::SeqCst);
+            if let Some(s) = &bridge_shutdown {
+                s.shutdown();
+            }
+            if let Some(s) = &peer_shutdown {
+                s.shutdown();
+            }
+            spawn_err = Some(e.to_string());
+        }
     });
+    if let Some(err) = spawn_err {
+        return Err(err);
+    }
     Ok(())
 }
 

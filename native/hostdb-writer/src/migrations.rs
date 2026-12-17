@@ -473,6 +473,7 @@ pub fn configure_connection(conn: &Connection, wal: bool) -> Result<(), String> 
         let _ = conn.pragma_update(None, "journal_mode", "WAL");
         let _ = conn.pragma_update(None, "synchronous", "NORMAL");
     }
+    let _ = conn.execute_batch("PRAGMA cache_size = -2048; PRAGMA mmap_size = 0;");
     Ok(())
 }
 
@@ -553,15 +554,16 @@ pub fn open_and_migrate(db_path: &Path) -> Result<Connection, String> {
     }
     let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
     migrate_on_connection_with_wal(&conn, true)?;
+    let _ = conn.execute_batch("PRAGMA shrink_memory;");
     Ok(conn)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        PINNED_REGISTRY_DIGEST, REGISTRY_MIGRATIONS, clean_shutdown, open_and_migrate,
-        read_stored_schema_version, registry_digest, registry_text, run_database_migrations,
-        schedule_search_text,
+        PINNED_REGISTRY_DIGEST, REGISTRY_MIGRATIONS, clean_shutdown, configure_connection,
+        open_and_migrate, read_stored_schema_version, registry_digest, registry_text,
+        run_database_migrations, schedule_search_text,
     };
     use crate::base_schema::BASE_SCHEMA_DDL;
     use rusqlite::Connection;
@@ -691,6 +693,44 @@ mod tests {
             )
             .map_err(|e| e.to_string())?;
         assert_eq!(value, "committed");
+        Ok(())
+    }
+
+    #[test]
+    fn configure_connection_and_open_and_migrate_set_bounded_pragmas() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let migrated_path = dir.path().join("migrated.sqlite");
+        let migrated = open_and_migrate(&migrated_path)?;
+
+        let cache_size: i64 = migrated
+            .pragma_query_value(None, "cache_size", |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        let mmap_size: i64 = migrated
+            .pragma_query_value(None, "mmap_size", |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        let foreign_keys: i64 = migrated
+            .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        let journal_mode: String = migrated
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+
+        assert_eq!(cache_size, -2048);
+        assert_eq!(mmap_size, 0);
+        assert_eq!(foreign_keys, 1);
+        assert_eq!(journal_mode, "wal");
+
+        let direct_path = dir.path().join("direct.sqlite");
+        let direct = Connection::open(&direct_path).map_err(|e| e.to_string())?;
+        configure_connection(&direct, true)?;
+        let direct_cache: i64 = direct
+            .pragma_query_value(None, "cache_size", |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        let direct_mmap: i64 = direct
+            .pragma_query_value(None, "mmap_size", |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(direct_cache, -2048);
+        assert_eq!(direct_mmap, 0);
         Ok(())
     }
 }

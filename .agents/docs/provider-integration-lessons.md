@@ -96,13 +96,13 @@ Each entry identifies concrete lessons and a representative code/test pair. Foll
 
 ## Profiles and Cross-Provider Proof
 
-- **Claude profiles:** selected config-directory precedence and custom environment/model restrictions are part of the adapter contract, not generic UI branches. [Factory](../../src/supervisor/agents/claude/index.ts), [regressions](../../src/supervisor/agents/claude/claude.test.ts).
+- **Claude profiles:** selected config-directory precedence and custom environment/model restrictions are part of the adapter contract, not generic UI branches (moved to Rust `poracode-supervisor`).
 - **Codex profiles:** read/watch only the selected account home and do not restore logged-out credentials from an overlay copy (moved to Rust `poracode-supervisor`).
 - **Grok Build SDK profiles:** use their own key and retain their existing profile kind. [Factory/regressions](../../src/supervisor/agents/cursor/cursor.test.ts).
 - **Devin profiles:** account-root ownership/version fences, references, org/config selection, and WSL roots must be checked before provisioning or use (moved to Rust `poracode-supervisor`).
 - **Gemini profiles:** isolate `GEMINI_CLI_HOME`, blank host credential/ADC/base-URL env vars, and scope usage reads strictly to `<homeDir>/.gemini/` without host, Keychain, or WSL fallback (moved to Rust `poracode-supervisor`).
 - **Registration and clients:** the [renderer manifest tests](../../src/renderer/components/providers/providerManifest.test.ts) cover discovery, provider-owned registrations, profile ranks, and exclusion of usage-only services.
-- **Deployment and cache compatibility:** [shared status cache registry tests](../../src/shared/agentStatusCacheRegistry.test.ts) cover provider capability caching, while [Claude cache regressions](../../src/supervisor/agents/claude/statusCache.test.ts) demonstrate provider/profile capability invalidation without dropping unrelated providers. Follow the full versioning and client checks for the boundary actually changed.
+- **Deployment and cache compatibility:** [shared status cache registry tests](../../src/shared/agentStatusCacheRegistry.test.ts) cover provider capability caching, while [Claude cache regressions](../../src/shared/agents/claude/statusCache.test.ts) demonstrate provider/profile capability invalidation without dropping unrelated providers. Follow the full versioning and client checks for the boundary actually changed.
 
 ## Applying and Maintaining the Audit
 

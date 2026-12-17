@@ -1,63 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { applyClaudeContextSuffix, buildClaudeArgs, claudeEffortAndUltracode } from "./argv";
-import { createClaudeAdapter } from "./index";
+import { claudeContextWindowEnv } from "./contextWindow";
 
 describe("applyClaudeContextSuffix", () => {
-  it.each([
-    [true, false],
-    [false, false],
-    [true, true],
-    [false, true],
-  ] as const)(
-    "uses browser choice %s before the prompt and MCP delimiter (MCP: %s) on launch and resume",
-    async (choice, withMcp) => {
-      const adapter = createClaudeAdapter();
-      const location = { kind: "posix", path: "/tmp/claude-browser" } as const;
-      const options = {
-        agentSettings: { chromeIntegration: choice },
-        ...(withMcp
-          ? {
-              mcpServers: [
-                {
-                  id: "fixture",
-                  name: "fixture",
-                  timeoutMs: 30000,
-                  transport: {
-                    type: "http" as const,
-                    url: "http://127.0.0.1:12345/mcp",
-                    headers: {},
-                  },
-                },
-              ],
-            }
-          : {}),
-      };
-      const flag = choice ? "--chrome" : "--no-chrome";
-      const launch = await adapter.buildLaunchArgv(
-        location,
-        { model: "sonnet" },
-        "Continue",
-        undefined,
-        options,
-      );
-      const resume = await adapter.buildResumeArgv(
-        location,
-        { model: "sonnet" },
-        "Continue",
-        { providerSessionId: "existing", discoveredAt: "2026-10-14T00:00:00Z" },
-        options,
-      );
-      for (const spec of [launch, resume]) {
-        expect(spec.args).toContain(flag);
-        expect(spec.args.indexOf(flag)).toBeLessThan(spec.args.indexOf("Continue"));
-        const delimiter = spec.args.indexOf("--");
-        expect(delimiter >= 0).toBe(withMcp);
-        expect(spec.args.indexOf(flag)).toBeLessThan(delimiter < 0 ? spec.args.length : delimiter);
-        await spec.cleanup?.();
-        expect(spec.args.at(-1)).toBe("Continue");
-      }
-    },
-  );
   it('applyClaudeContextSuffix maps "claude-opus-5", "1m"', () => {
     expect(applyClaudeContextSuffix("claude-opus-5", "1m")).toBe("claude-opus-5[1m]");
   });
@@ -149,19 +94,11 @@ describe("applyClaudeContextSuffix", () => {
     ["1m", "1000000"],
   ])(
     "sets the %s working window even for a model with a native 1M window",
-    async (contextSize, tokens) => {
-      const adapter = createClaudeAdapter();
-      const location = { kind: "posix", path: "/tmp/claude-context" } as const;
-      const config = { model: "claude-fable-5-1", contextSize };
-      const launch = await adapter.buildLaunchArgv(location, config, "");
-      const resume = await adapter.buildResumeArgv(location, config, "", {
-        providerSessionId: "existing-session",
-        discoveredAt: "2026-10-12T00:00:00Z",
-      });
-      for (const spec of [launch, resume]) {
-        expect(spec.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe(tokens);
-        expect(spec.args).not.toContain("--autocompact");
-      }
+    (contextSize, tokens) => {
+      const env = claudeContextWindowEnv(contextSize);
+      const args = buildClaudeArgs({ model: "claude-fable-5-1", contextSize }, "");
+      expect(env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe(tokens);
+      expect(args).not.toContain("--autocompact");
     },
   );
 

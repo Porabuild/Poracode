@@ -39,10 +39,6 @@ const deps = {
   // supervisor — left external, Node's ESM loader would try to load its raw
   // extensionless .ts imports at runtime and crash.
   alwaysBundle: [
-    // The pinned ACP dispatch-observer patch must ship with its callers.
-    // npm-staged externals do not apply pnpm patches; bundling preserves the
-    // qualified SDK API in desktop, server and SSH supervisor artifacts.
-    /^@agentclientprotocol\/sdk(?:\/|$)/,
     "electron-updater",
     "simple-git",
     "zod",

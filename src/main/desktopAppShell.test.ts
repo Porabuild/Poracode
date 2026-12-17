@@ -133,7 +133,7 @@ vi.mock("./attachments/localFiles", () => ({
   installLocalFileProtocolHandler: hoisted.installLocalFileProtocolHandler,
 }));
 
-vi.mock("./browser", () => ({
+vi.mock("./browser/picker/pickerProtocol", () => ({
   installPickerProtocolHandler: hoisted.installPickerProtocolHandler,
 }));
 

@@ -8,38 +8,14 @@
  * probed once per account and shared with the native path.
  */
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import type { SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 import { AsyncPromptQueue } from "./promptQueue";
 import { resolveFastAvailability } from "./fastModeProbe";
 import { CLAUDE_SDK_CLI_PARITY_ENV } from "./sdkCliParity";
 import { spawnClaudeProbeProcess } from "./sdkProbeProcess";
 import { claudeCapabilitiesFromSdkModels } from "./models";
+import { mapClaudeSlashCommands } from "./slashCommands";
 
-/**
- * Mirrors `mapClaudeSlashCommands` / `readClaudeSkillNames` from `probe.ts`.
- * Kept local so this worker stays a self-contained bundle for in-distro `node`
- * (importing `probe.ts` would drag the supervisor's WSL/base helpers in).
- */
-function mapCommands(commands: SlashCommand[], skillNames?: ReadonlySet<string>) {
-  return commands.map((c) => {
-    const base = {
-      id: c.name,
-      label: c.description?.trim() ? `${c.name} — ${c.description}` : c.name,
-      ...(c.description?.trim() ? { description: c.description } : {}),
-      ...(c.argumentHint ? { argumentHint: c.argumentHint } : {}),
-    };
-    if (!skillNames?.has(c.name)) return base;
-    return {
-      ...base,
-      section: "skills" as const,
-      skillName: c.name,
-      skillInvocation: `/${c.name}`,
-      skillProvider: "Claude",
-      skillScope: "global" as const,
-    };
-  });
-}
-
+/** Best-effort lookup of SDK-registered skill names; falls back to plain slash commands on error. */
 async function readSkillNames(runtime: {
   reloadSkills: () => Promise<{ skills: readonly { name: string }[] }>;
 }): Promise<Set<string> | undefined> {
@@ -84,7 +60,7 @@ async function main() {
     });
 
     const init = await q.initializationResult();
-    const slashCommands = mapCommands(init.commands, await readSkillNames(q));
+    const slashCommands = mapClaudeSlashCommands(init.commands, await readSkillNames(q));
     const modelCapabilities = claudeCapabilitiesFromSdkModels(init.models);
     const fastAvailable = cachePath
       ? await resolveFastAvailability(q, queue, init.account?.email, cachePath)

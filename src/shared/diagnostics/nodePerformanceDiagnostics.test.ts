@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { recordHandlerTiming, sampleHandlerTimings } from "./handlerTimingObservations";
 import { startNodePerformanceDiagnostics } from "./nodePerformanceDiagnostics";
-import { SupervisorIpcSender } from "@/supervisor/supervisorIpcSender";
+import { SupervisorIpcSender } from "@/shared/ipc/transport/supervisorIpcSender";
 import {
   PerformanceEvidenceWriter,
   type PerformanceWriterStats,

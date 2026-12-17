@@ -155,6 +155,10 @@ export const ROLLOUT_FLAGS = Object.freeze([
 export const MIGRATION_SURFACE_MODULES = Object.freeze([]);
 
 const ENDGAME_DOC = ".agents/docs/rust-migration-endgame.md";
+const IMPORT_SPECIFIER_RE =
+  /(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s+)(["'])([^"'\n]+)\1/gu;
+const RETIRED_SUPERVISOR_SUBTREE = "src/supervisor/agents/acp";
+const RETIRED_PACKAGE_DEPENDENCY = "@agentclientprotocol/sdk";
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
@@ -164,11 +168,12 @@ function toPosix(path) {
   return path.split(sep).join("/");
 }
 
-function walkSourceFiles(directory, files = []) {
+function walkSourceFiles(directory, files = [], skipDirs = new Set()) {
   if (!existsSync(directory)) return files;
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isDirectory() && skipDirs.has(entry.name)) continue;
     const fullPath = join(directory, entry.name);
-    if (entry.isDirectory()) walkSourceFiles(fullPath, files);
+    if (entry.isDirectory()) walkSourceFiles(fullPath, files, skipDirs);
     else if (entry.isFile() && SOURCE_FILE_RE.test(entry.name)) files.push(fullPath);
   }
   return files;
@@ -214,6 +219,31 @@ function loadProductionSources(repoRoot) {
     }))
     .filter((source) => !TEST_FILE_RE.test(source.relativePath))
     .sort((left, right) => left.relativePath.localeCompare(right.relativePath));
+}
+
+const AUXILIARY_SHARED_SKIP_DIRS = new Set(["node_modules", "dist", "build"]);
+const PACKAGES_SKIP_DIRS = new Set([...AUXILIARY_SHARED_SKIP_DIRS, "test", "tests"]);
+
+function loadAuxiliaryNonTestSources(repoRoot) {
+  const files = [];
+  const roots = [
+    { dir: "scripts", skipDirs: AUXILIARY_SHARED_SKIP_DIRS },
+    { dir: "tests", skipDirs: AUXILIARY_SHARED_SKIP_DIRS },
+    { dir: "packages", skipDirs: PACKAGES_SKIP_DIRS },
+  ];
+  for (const { dir, skipDirs } of roots) {
+    for (const path of walkSourceFiles(join(repoRoot, dir), [], skipDirs)) {
+      const relativePath = toPosix(relative(repoRoot, path));
+      if (TEST_FILE_RE.test(relativePath)) continue;
+      if (relativePath === "scripts/rust-closure-audit.mjs") continue;
+      files.push({
+        path,
+        relativePath,
+        content: readFileSync(path, "utf8"),
+      });
+    }
+  }
+  return files.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
 }
 
 function firstLineOf(content, needle) {
@@ -336,19 +366,212 @@ function moduleBase(path) {
   return path.replace(/\.(?:[cm]?[jt]sx?)$/u, "").replace(/\/index$/u, "");
 }
 
+function extractSpecifiers(content) {
+  const specifiers = [];
+  for (const match of content.matchAll(IMPORT_SPECIFIER_RE)) {
+    specifiers.push(match[2]);
+  }
+  return specifiers;
+}
+
+function resolveImportBase(importerPath, specifier) {
+  if (specifier.startsWith("@/")) return `src/${specifier.slice(2)}`;
+  if (specifier.startsWith(".")) {
+    return posix.normalize(posix.join(posix.dirname(importerPath), specifier));
+  }
+  return null;
+}
+
 function importsModule(importerPath, content, targetBase) {
-  const specifierPattern =
-    /(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s+)(["'])([^"'\n]+)\1/gu;
-  for (const match of content.matchAll(specifierPattern)) {
-    const specifier = match[2];
-    let candidate;
-    if (specifier.startsWith("@/")) candidate = `src/${specifier.slice(2)}`;
-    else if (specifier.startsWith(".")) {
-      candidate = posix.normalize(posix.join(posix.dirname(importerPath), specifier));
-    } else continue;
-    if (moduleBase(candidate) === targetBase) return true;
+  for (const specifier of extractSpecifiers(content)) {
+    const candidate = resolveImportBase(importerPath, specifier);
+    if (candidate && moduleBase(candidate) === targetBase) return true;
   }
   return false;
+}
+
+function readSupervisorEntrypoints(repoRoot) {
+  const tsdownPath = join(repoRoot, "tsdown.config.ts");
+  if (!existsSync(tsdownPath)) return [];
+  const configText = readFileSync(tsdownPath, "utf8");
+  const entrypoints = [];
+  for (const blockMatch of configText.matchAll(/\bentry\s*:\s*\{([\s\S]*?)\}/gu)) {
+    const block = blockMatch[1];
+    for (const propMatch of block.matchAll(/[A-Za-z0-9_]+\s*:\s*(["'])([^"'\n]+)\1/gu)) {
+      const entryPath = toPosix(propMatch[2]);
+      if (entryPath.startsWith("src/supervisor/")) {
+        entrypoints.push(entryPath);
+      }
+    }
+  }
+  return [...new Set(entrypoints)];
+}
+
+function resolveSupervisorModule(importerPath, specifier, supervisorFilesByPath) {
+  const candidate = resolveImportBase(importerPath, specifier);
+  if (!candidate || !candidate.startsWith("src/supervisor/")) return null;
+  const stripped = candidate.replace(/\.(?:[cm]?[jt]sx?)$/u, "");
+  for (const pathCandidate of [
+    candidate,
+    stripped,
+    `${stripped}.ts`,
+    `${stripped}.mts`,
+    `${stripped}.cts`,
+    `${stripped}/index.ts`,
+  ]) {
+    if (supervisorFilesByPath.has(pathCandidate)) return pathCandidate;
+  }
+  return null;
+}
+
+function collectSupervisorClosureFindings(repoRoot, productionSources) {
+  const supervisorSources = productionSources.filter(
+    (source) =>
+      source.relativePath.startsWith("src/supervisor/") && !source.relativePath.endsWith(".d.ts"),
+  );
+  if (supervisorSources.length === 0) return [];
+
+  const supervisorFilesByPath = new Map(
+    supervisorSources.map((source) => [source.relativePath, source]),
+  );
+  const entrypoints = readSupervisorEntrypoints(repoRoot);
+  const visited = new Set();
+  const queue = entrypoints.filter((entry) => supervisorFilesByPath.has(entry));
+
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (visited.has(current)) continue;
+    visited.add(current);
+    const source = supervisorFilesByPath.get(current);
+    if (!source) continue;
+    for (const specifier of extractSpecifiers(source.content)) {
+      const resolved = resolveSupervisorModule(current, specifier, supervisorFilesByPath);
+      if (resolved && !visited.has(resolved)) {
+        queue.push(resolved);
+      }
+    }
+  }
+
+  const findings = [];
+  for (const source of supervisorSources) {
+    if (visited.has(source.relativePath)) continue;
+    findings.push({
+      id: `supervisor-orphan:${source.relativePath}`,
+      kind: "supervisor-orphan",
+      message: `${source.relativePath} is not reachable from any active tsdown.config.ts entrypoint in src/supervisor/.`,
+      reference: source.relativePath,
+    });
+  }
+  return findings;
+}
+
+function collectExternalSupervisorImportFindings(productionSources, auxiliaryNonTestSources) {
+  const findings = [];
+  const externalSources = [
+    ...productionSources.filter((source) => !source.relativePath.startsWith("src/supervisor/")),
+    ...auxiliaryNonTestSources,
+  ];
+  for (const source of externalSources) {
+    for (const specifier of extractSpecifiers(source.content)) {
+      const candidate = resolveImportBase(source.relativePath, specifier);
+      if (candidate === "src/supervisor" || candidate?.startsWith("src/supervisor/")) {
+        findings.push({
+          id: `external-supervisor-import:${source.relativePath}`,
+          kind: "external-supervisor-import",
+          message: `Non-test module ${source.relativePath} must not import retired supervisor code (${specifier}).`,
+          reference: `${source.relativePath}:${firstUsageLine(source.content, specifier)}`,
+        });
+        break;
+      }
+    }
+  }
+  return findings;
+}
+
+function collectRetiredSurfaceFindings(repoRoot, productionSources, auxiliaryNonTestSources) {
+  const findings = [];
+  const acpDir = join(repoRoot, RETIRED_SUPERVISOR_SUBTREE);
+  if (existsSync(acpDir)) {
+    findings.push({
+      id: `retired-subtree:${RETIRED_SUPERVISOR_SUBTREE}`,
+      kind: "retired-subtree",
+      message: `Retired subtree ${RETIRED_SUPERVISOR_SUBTREE} must not be reintroduced.`,
+      reference: RETIRED_SUPERVISOR_SUBTREE,
+    });
+  }
+
+  const allNonTestSources = [...productionSources, ...auxiliaryNonTestSources];
+  for (const source of allNonTestSources) {
+    for (const specifier of extractSpecifiers(source.content)) {
+      const candidate = resolveImportBase(source.relativePath, specifier);
+      if (
+        candidate === RETIRED_SUPERVISOR_SUBTREE ||
+        candidate?.startsWith(`${RETIRED_SUPERVISOR_SUBTREE}/`)
+      ) {
+        findings.push({
+          id: `retired-import:${source.relativePath}`,
+          kind: "retired-subtree",
+          message: `${source.relativePath} imports retired subtree ${RETIRED_SUPERVISOR_SUBTREE}.`,
+          reference: `${source.relativePath}:${firstUsageLine(source.content, specifier)}`,
+        });
+        break;
+      }
+    }
+  }
+
+  const pkgPath = join(repoRoot, "package.json");
+  if (existsSync(pkgPath)) {
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+    const depSections = [
+      "dependencies",
+      "devDependencies",
+      "optionalDependencies",
+      "peerDependencies",
+      "overrides",
+      "patchedDependencies",
+    ];
+    const hasRetiredDep = depSections.some((section) => {
+      const entries = pkg[section];
+      if (!entries || typeof entries !== "object") return false;
+      return Object.keys(entries).some(
+        (key) =>
+          key === RETIRED_PACKAGE_DEPENDENCY || key.startsWith(`${RETIRED_PACKAGE_DEPENDENCY}@`),
+      );
+    });
+    if (hasRetiredDep) {
+      findings.push({
+        id: `retired-dependency:${RETIRED_PACKAGE_DEPENDENCY}:package.json`,
+        kind: "retired-dependency",
+        message: `Retired dependency ${RETIRED_PACKAGE_DEPENDENCY} must not be present in package.json.`,
+        reference: "package.json",
+      });
+    }
+  }
+
+  const tsdownPath = join(repoRoot, "tsdown.config.ts");
+  if (existsSync(tsdownPath)) {
+    const tsdownContent = readFileSync(tsdownPath, "utf8");
+    if (tsdownContent.includes(RETIRED_PACKAGE_DEPENDENCY)) {
+      findings.push({
+        id: `retired-dependency:${RETIRED_PACKAGE_DEPENDENCY}:tsdown.config.ts`,
+        kind: "retired-dependency",
+        message: `Retired dependency ${RETIRED_PACKAGE_DEPENDENCY} must not be referenced in tsdown.config.ts.`,
+        reference: `tsdown.config.ts:${firstUsageLine(tsdownContent, RETIRED_PACKAGE_DEPENDENCY)}`,
+      });
+    }
+  }
+
+  for (const source of allNonTestSources) {
+    if (!source.content.includes(RETIRED_PACKAGE_DEPENDENCY)) continue;
+    findings.push({
+      id: `retired-dependency:${RETIRED_PACKAGE_DEPENDENCY}:${source.relativePath}`,
+      kind: "retired-dependency",
+      message: `Retired dependency ${RETIRED_PACKAGE_DEPENDENCY} must not be referenced in ${source.relativePath}.`,
+      reference: `${source.relativePath}:${firstUsageLine(source.content, RETIRED_PACKAGE_DEPENDENCY)}`,
+    });
+  }
+
+  return findings;
 }
 
 function collectTestOnlyFindings(repoRoot, productionSources) {
@@ -454,12 +677,16 @@ export function runClosureAudit({ repoRoot = process.cwd(), phase = null, strict
   }
   const root = resolve(repoRoot);
   const productionSources = loadProductionSources(root);
+  const auxiliaryNonTestSources = loadAuxiliaryNonTestSources(root);
   const nativeProductionSources = loadNativeProductionSources(root);
   const findings = [
     ...collectCrateFindings(root),
     ...collectBinaryFindings(root, productionSources, nativeProductionSources),
     ...collectFlagFindings(productionSources),
     ...collectTestOnlyFindings(root, productionSources),
+    ...collectSupervisorClosureFindings(root, productionSources),
+    ...collectExternalSupervisorImportFindings(productionSources, auxiliaryNonTestSources),
+    ...collectRetiredSurfaceFindings(root, productionSources, auxiliaryNonTestSources),
     ...collectDocFindings(root),
   ]
     .map((finding) => {

@@ -34,6 +34,12 @@ const MAX_HTTP_BYTES: usize = 8 * 1024 * 1024;
 const MAX_LSP_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const HEX_ENGINE_VERSION: &str = "0.2.0";
 const HEX_MAX_AUDIO_BYTES: usize = 16_000 * 2 * 300 + 44;
+const HEX_JOBS_MAX_ENTRIES: usize = 16;
+const HEX_JOB_TERMINAL_TTL_MS: u128 = 300_000;
+const ACCOUNT_CACHE_TTL_MS: u128 = 60_000;
+const ACCOUNT_CACHE_MAX_ENTRIES: usize = 64;
+const ACP_AUTH_OPS_MAX_ENTRIES: usize = 64;
+const ACP_AUTH_OP_TTL_MS: u128 = 15 * 60 * 1000;
 
 const HANDLED_METHODS: &[&str] = &[
     "getAgentStatuses",
@@ -807,6 +813,95 @@ struct HexVoiceJob {
     audio_bytes: Vec<u8>,
     transcript: Option<String>,
     cancelled: bool,
+    updated_at_ms: u128,
+}
+
+impl HexVoiceJob {
+    fn is_terminal(&self) -> bool {
+        self.cancelled
+            || matches!(
+                self.phase.as_str(),
+                "done" | "error" | "failed" | "cancelled"
+            )
+    }
+
+    fn release_audio_bytes(&mut self) -> bool {
+        let had_alloc = self.audio_bytes.capacity() > 0;
+        self.audio_bytes.clear();
+        self.audio_bytes.shrink_to_fit();
+        self.audio_bytes = Vec::new();
+        had_alloc
+    }
+}
+
+fn prune_hex_jobs(jobs: &mut HashMap<String, HexVoiceJob>, now: u128) {
+    jobs.retain(|_, job| {
+        !job.is_terminal() || now.saturating_sub(job.updated_at_ms) < HEX_JOB_TERMINAL_TTL_MS
+    });
+    while jobs.len() > HEX_JOBS_MAX_ENTRIES {
+        let evict_id = jobs
+            .iter()
+            .filter(|(_, job)| job.is_terminal())
+            .min_by_key(|(_, job)| job.updated_at_ms)
+            .or_else(|| jobs.iter().min_by_key(|(_, job)| job.updated_at_ms))
+            .map(|(id, _)| id.clone());
+        let Some(id) = evict_id else {
+            break;
+        };
+        jobs.remove(&id);
+    }
+}
+
+fn insert_account_cache_entry(
+    cache: &mut HashMap<String, (u128, Value)>,
+    key: String,
+    now: u128,
+    value: Value,
+) {
+    cache.retain(|_, (ts, _)| now.saturating_sub(*ts) < ACCOUNT_CACHE_TTL_MS);
+    if !cache.contains_key(&key) {
+        while cache.len() >= ACCOUNT_CACHE_MAX_ENTRIES {
+            let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, (ts, _))| *ts)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            cache.remove(&oldest_key);
+        }
+    }
+    cache.insert(key, (now, value));
+}
+
+fn insert_acp_auth_op(
+    ops: &mut HashMap<String, (u128, Arc<AtomicBool>)>,
+    op_id: String,
+    now: u128,
+    flag: Arc<AtomicBool>,
+) {
+    ops.retain(|_, (ts, existing_flag)| {
+        let alive = now.saturating_sub(*ts) < ACP_AUTH_OP_TTL_MS;
+        if !alive {
+            existing_flag.store(true, Ordering::Release);
+        }
+        alive
+    });
+    if !ops.contains_key(&op_id) {
+        while ops.len() >= ACP_AUTH_OPS_MAX_ENTRIES {
+            let Some(oldest_key) = ops
+                .iter()
+                .min_by_key(|(_, (ts, _))| *ts)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some((_, evicted_flag)) = ops.remove(&oldest_key) {
+                evicted_flag.store(true, Ordering::Release);
+            }
+        }
+    }
+    ops.insert(op_id, (now, flag));
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -835,7 +930,7 @@ pub struct DetectionUsageService {
     startup_discovery_started: Arc<AtomicBool>,
     accepted_statuses: Arc<Mutex<(Vec<Value>, Vec<Value>)>>,
     usage_snapshots: Mutex<Vec<Value>>,
-    acp_auth_ops: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    acp_auth_ops: Mutex<HashMap<String, (u128, Arc<AtomicBool>)>>,
     lsp_sessions: Mutex<HashMap<String, LspSession>>,
     hex_jobs: Mutex<HashMap<String, HexVoiceJob>>,
     account_cache: Mutex<HashMap<String, (u128, Value)>>,
@@ -908,7 +1003,7 @@ impl DetectionUsageService {
         self.discovery_cancelled.store(true, Ordering::Release);
         self.discovery_epoch.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut ops) = self.acp_auth_ops.lock() {
-            for (_, flag) in ops.drain() {
+            for (_, (_, flag)) in ops.drain() {
                 flag.store(true, Ordering::Release);
             }
         }
@@ -919,6 +1014,9 @@ impl DetectionUsageService {
         }
         if let Ok(mut jobs) = self.hex_jobs.lock() {
             jobs.clear();
+        }
+        if let Ok(mut cache) = self.account_cache.lock() {
+            cache.clear();
         }
     }
 
@@ -1477,7 +1575,7 @@ impl DetectionUsageService {
         let now = now_ms();
         if let Ok(cache) = self.account_cache.lock()
             && let Some((ts, val)) = cache.get(agent_kind)
-            && now.saturating_sub(*ts) < 60_000
+            && now.saturating_sub(*ts) < ACCOUNT_CACHE_TTL_MS
         {
             return Ok(val.clone());
         }
@@ -1487,7 +1585,7 @@ impl DetectionUsageService {
             None => json!({}),
         };
         if let Ok(mut cache) = self.account_cache.lock() {
-            cache.insert(agent_kind.to_owned(), (now, result.clone()));
+            insert_account_cache_entry(&mut cache, agent_kind.to_owned(), now, result.clone());
         }
         Ok(result)
     }
@@ -1526,8 +1624,9 @@ impl DetectionUsageService {
         match action {
             "start" => {
                 let flag = Arc::new(AtomicBool::new(false));
+                let now = now_ms();
                 if let Ok(mut ops) = self.acp_auth_ops.lock() {
-                    ops.insert(op_id.to_owned(), Arc::clone(&flag));
+                    insert_acp_auth_op(&mut ops, op_id.to_owned(), now, Arc::clone(&flag));
                 }
                 let res = self.authenticate_acp_agent(params);
                 if let Ok(mut ops) = self.acp_auth_ops.lock() {
@@ -1537,7 +1636,7 @@ impl DetectionUsageService {
             }
             "cancel" => {
                 if let Ok(ops) = self.acp_auth_ops.lock()
-                    && let Some(flag) = ops.get(op_id)
+                    && let Some((_, flag)) = ops.get(op_id)
                 {
                     flag.store(true, Ordering::Release);
                 }
@@ -2301,6 +2400,7 @@ impl DetectionUsageService {
                     .to_owned();
                 let model = params["model"].as_str().unwrap_or("default").to_owned();
                 let language = params["language"].as_str().unwrap_or("en").to_owned();
+                let now = now_ms();
                 let job = HexVoiceJob {
                     id: id.clone(),
                     model,
@@ -2309,9 +2409,11 @@ impl DetectionUsageService {
                     audio_bytes: Vec::new(),
                     transcript: None,
                     cancelled: false,
+                    updated_at_ms: now,
                 };
                 if let Ok(mut jobs) = self.hex_jobs.lock() {
                     jobs.insert(id.clone(), job);
+                    prune_hex_jobs(&mut jobs, now);
                 }
                 Ok(json!({
                     "kind": "job",
@@ -2329,12 +2431,15 @@ impl DetectionUsageService {
                 let Some(job) = jobs.get_mut(id) else {
                     return Ok(json!({ "kind": "error", "code": "invalid_request" }));
                 };
-                if offset != job.audio_bytes.len()
+                if job.cancelled
+                    || job.phase != "uploading"
+                    || offset != job.audio_bytes.len()
                     || job.audio_bytes.len() + chunk.len() > HEX_MAX_AUDIO_BYTES
                 {
                     return Ok(json!({ "kind": "error", "code": "invalid_request" }));
                 }
                 job.audio_bytes.extend_from_slice(&chunk);
+                job.updated_at_ms = now_ms();
                 Ok(json!({
                     "kind": "job",
                     "job": { "id": id, "phase": "uploading", "supportsWait": true }
@@ -2342,29 +2447,56 @@ impl DetectionUsageService {
             }
             "finish" => {
                 let id = params["id"].as_str().unwrap_or("");
-                let mut jobs = self.hex_jobs.lock().unwrap_or_else(|p| p.into_inner());
-                let Some(job) = jobs.get_mut(id) else {
-                    return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                };
-                if !is_valid_wav_16khz(&job.audio_bytes) {
-                    return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                }
-                let Some(hex_path) = engine_bin else {
-                    return Ok(json!({ "kind": "error", "code": "unavailable" }));
-                };
-                let _ = (&hex_path, &job.model, &job.language);
-                job.phase = "done".to_owned();
-                job.transcript = Some(String::new());
-                Ok(json!({
-                    "kind": "job",
-                    "job": {
-                        "id": job.id,
-                        "phase": "done",
-                        "progress": 100,
-                        "transcript": "",
-                        "supportsWait": true,
+                let now = now_ms();
+                let (outcome, should_trim) = {
+                    let mut jobs = self.hex_jobs.lock().unwrap_or_else(|p| p.into_inner());
+                    let Some(job) = jobs.get_mut(id) else {
+                        return Ok(json!({ "kind": "error", "code": "invalid_request" }));
+                    };
+                    if job.cancelled {
+                        let freed = job.release_audio_bytes();
+                        job.updated_at_ms = now;
+                        prune_hex_jobs(&mut jobs, now);
+                        (Ok(json!({ "kind": "cancelled" })), freed)
+                    } else if !is_valid_wav_16khz(&job.audio_bytes) {
+                        job.phase = "error".to_owned();
+                        job.updated_at_ms = now;
+                        let freed = job.release_audio_bytes();
+                        prune_hex_jobs(&mut jobs, now);
+                        (
+                            Ok(json!({ "kind": "error", "code": "invalid_request" })),
+                            freed,
+                        )
+                    } else if let Some(hex_path) = engine_bin {
+                        let _ = (&hex_path, &job.model, &job.language);
+                        job.phase = "done".to_owned();
+                        job.transcript = Some(String::new());
+                        job.updated_at_ms = now;
+                        let freed = job.release_audio_bytes();
+                        let resp = json!({
+                            "kind": "job",
+                            "job": {
+                                "id": job.id,
+                                "phase": "done",
+                                "progress": 100,
+                                "transcript": "",
+                                "supportsWait": true,
+                            }
+                        });
+                        prune_hex_jobs(&mut jobs, now);
+                        (Ok(resp), freed)
+                    } else {
+                        job.phase = "error".to_owned();
+                        job.updated_at_ms = now;
+                        let freed = job.release_audio_bytes();
+                        prune_hex_jobs(&mut jobs, now);
+                        (Ok(json!({ "kind": "error", "code": "unavailable" })), freed)
                     }
-                }))
+                };
+                if should_trim {
+                    crate::allocator::trim_memory();
+                }
+                outcome
             }
             "status" | "wait" => {
                 let id = params["id"].as_str().unwrap_or("");
@@ -2387,10 +2519,23 @@ impl DetectionUsageService {
             }
             "cancel" => {
                 let id = params["id"].as_str().unwrap_or("");
-                if let Ok(mut jobs) = self.hex_jobs.lock()
-                    && let Some(job) = jobs.get_mut(id)
-                {
-                    job.cancelled = true;
+                let now = now_ms();
+                let should_trim = if let Ok(mut jobs) = self.hex_jobs.lock() {
+                    let freed = if let Some(job) = jobs.get_mut(id) {
+                        job.cancelled = true;
+                        job.phase = "cancelled".to_owned();
+                        job.updated_at_ms = now;
+                        job.release_audio_bytes()
+                    } else {
+                        false
+                    };
+                    prune_hex_jobs(&mut jobs, now);
+                    freed
+                } else {
+                    false
+                };
+                if should_trim {
+                    crate::allocator::trim_memory();
                 }
                 Ok(json!({ "kind": "cancelled" }))
             }
@@ -3774,5 +3919,167 @@ mod tests {
             Some(&json!(["low", "high"]))
         );
         assert!(!parsed.model_efforts.contains_key("gpt-5.5"));
+    }
+
+    #[test]
+    fn hex_voice_releases_audio_bytes_on_completion_failure_and_cancellation() {
+        let (_dir, svc) = test_service();
+        let mut wav = Vec::with_capacity(44 + 4096);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&((36 + 4096) as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&16_000u32.to_le_bytes());
+        wav.extend_from_slice(&32_000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&4096u32.to_le_bytes());
+        wav.resize(44 + 4096, 0x2Au8);
+        let wav_b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
+
+        // 1. Finish (either "done" if hex exists or "unavailable" error if not) releases buffer
+        svc.dispatch("hexVoice", &json!({ "action": "begin", "id": "job-fin" }))
+            .unwrap();
+        svc.dispatch(
+            "hexVoice",
+            &json!({ "action": "append", "id": "job-fin", "offset": 0, "audioBase64": wav_b64 }),
+        )
+        .unwrap();
+        assert!(
+            svc.hex_jobs.lock().unwrap()["job-fin"]
+                .audio_bytes
+                .capacity()
+                > 0
+        );
+        svc.dispatch("hexVoice", &json!({ "action": "finish", "id": "job-fin" }))
+            .unwrap();
+        {
+            let jobs = svc.hex_jobs.lock().unwrap();
+            let job = &jobs["job-fin"];
+            assert!(job.audio_bytes.is_empty());
+            assert_eq!(job.audio_bytes.capacity(), 0);
+            assert!(job.is_terminal());
+        }
+
+        // 2. Invalid WAV on finish also transitions to error and releases buffer
+        let bad_b64 = base64::engine::general_purpose::STANDARD.encode(vec![0x11u8; 1024]);
+        svc.dispatch("hexVoice", &json!({ "action": "begin", "id": "job-bad" }))
+            .unwrap();
+        svc.dispatch(
+            "hexVoice",
+            &json!({ "action": "append", "id": "job-bad", "offset": 0, "audioBase64": bad_b64 }),
+        )
+        .unwrap();
+        let bad_res = svc
+            .dispatch("hexVoice", &json!({ "action": "finish", "id": "job-bad" }))
+            .unwrap();
+        assert_eq!(bad_res["kind"], "error");
+        {
+            let jobs = svc.hex_jobs.lock().unwrap();
+            let job = &jobs["job-bad"];
+            assert_eq!(job.phase, "error");
+            assert!(job.audio_bytes.is_empty());
+            assert_eq!(job.audio_bytes.capacity(), 0);
+        }
+
+        // 3. Cancel releases buffer immediately
+        svc.dispatch("hexVoice", &json!({ "action": "begin", "id": "job-can" }))
+            .unwrap();
+        svc.dispatch(
+            "hexVoice",
+            &json!({ "action": "append", "id": "job-can", "offset": 0, "audioBase64": wav_b64 }),
+        )
+        .unwrap();
+        svc.dispatch("hexVoice", &json!({ "action": "cancel", "id": "job-can" }))
+            .unwrap();
+        {
+            let jobs = svc.hex_jobs.lock().unwrap();
+            let job = &jobs["job-can"];
+            assert!(job.cancelled);
+            assert!(job.audio_bytes.is_empty());
+            assert_eq!(job.audio_bytes.capacity(), 0);
+        }
+    }
+
+    #[test]
+    fn hex_jobs_account_cache_and_acp_auth_ops_are_bounded() {
+        let (_dir, svc) = test_service();
+
+        // Bound hex_jobs via dispatch and verify TTL pruning
+        for i in 0..(HEX_JOBS_MAX_ENTRIES + 8) {
+            let id = format!("job-{i}");
+            svc.dispatch("hexVoice", &json!({ "action": "begin", "id": id }))
+                .unwrap();
+            svc.dispatch("hexVoice", &json!({ "action": "cancel", "id": id }))
+                .unwrap();
+        }
+        {
+            let mut jobs = svc.hex_jobs.lock().unwrap();
+            assert!(
+                jobs.len() <= HEX_JOBS_MAX_ENTRIES,
+                "hex_jobs exceeded cap: {}",
+                jobs.len()
+            );
+            if let Some(first) = jobs.values_mut().next() {
+                first.updated_at_ms = 1;
+            }
+            let now = HEX_JOB_TERMINAL_TTL_MS + 1000;
+            prune_hex_jobs(&mut jobs, now);
+            assert!(jobs.values().all(|j| j.updated_at_ms != 1));
+        }
+
+        // Bound account_cache by max entries and TTL
+        {
+            let mut cache = svc.account_cache.lock().unwrap();
+            for i in 0..(ACCOUNT_CACHE_MAX_ENTRIES + 10) {
+                insert_account_cache_entry(
+                    &mut cache,
+                    format!("agent-{i}"),
+                    1000 + i as u128,
+                    json!({ "account": format!("user-{i}") }),
+                );
+            }
+            assert_eq!(cache.len(), ACCOUNT_CACHE_MAX_ENTRIES);
+            assert!(!cache.contains_key("agent-0"));
+            insert_account_cache_entry(
+                &mut cache,
+                "fresh".to_owned(),
+                1000 + ACCOUNT_CACHE_TTL_MS + 500,
+                json!({}),
+            );
+            assert_eq!(cache.len(), 1);
+            assert!(cache.contains_key("fresh"));
+        }
+
+        // Bound acp_auth_ops by max entries and TTL, setting cancel flag on eviction
+        {
+            let mut ops = svc.acp_auth_ops.lock().unwrap();
+            let first_flag = Arc::new(AtomicBool::new(false));
+            insert_acp_auth_op(&mut ops, "op-0".to_owned(), 1000, Arc::clone(&first_flag));
+            for i in 1..(ACP_AUTH_OPS_MAX_ENTRIES + 5) {
+                insert_acp_auth_op(
+                    &mut ops,
+                    format!("op-{i}"),
+                    1000 + i as u128,
+                    Arc::new(AtomicBool::new(false)),
+                );
+            }
+            assert_eq!(ops.len(), ACP_AUTH_OPS_MAX_ENTRIES);
+            assert!(first_flag.load(Ordering::Acquire));
+
+            let stale_flag = Arc::new(AtomicBool::new(false));
+            insert_acp_auth_op(
+                &mut ops,
+                "op-fresh".to_owned(),
+                1000 + ACP_AUTH_OP_TTL_MS + 500,
+                stale_flag,
+            );
+            assert_eq!(ops.len(), 1);
+            assert!(ops.contains_key("op-fresh"));
+        }
     }
 }

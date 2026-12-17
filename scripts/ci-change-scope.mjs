@@ -235,7 +235,7 @@ function affectsServerPackaging(path) {
 function affectsServerInstall(path) {
   if (SHARED_RENDERER_ONLY_PATH.has(path)) return false;
   if (/^src\/.*\.test\.tsx?$/u.test(path)) {
-    return path.startsWith("src/server/") || path === "src/supervisor/pty/execdWindowsPty.test.ts";
+    return path.startsWith("src/server/");
   }
   return SERVER_INSTALL_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path);
 }

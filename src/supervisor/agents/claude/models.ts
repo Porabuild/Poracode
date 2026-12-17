@@ -40,15 +40,6 @@ export {
   CLAUDE_HAIKU_MODEL_ID,
 };
 
-const MIN_CLAUDE_OPUS_47_CLI = [2, 1, 111] as const;
-const MIN_CLAUDE_OPUS_48_CLI = [2, 1, 154] as const;
-const MIN_CLAUDE_FABLE_5_CLI = [2, 1, 170] as const;
-const MIN_CLAUDE_SONNET_5_CLI = [2, 1, 197] as const;
-const MIN_CLAUDE_OPUS_5_CLI = [2, 1, 219] as const;
-const MIN_CLAUDE_FABLE_51_CLI = [2, 1, 250] as const;
-
-const CLAUDE_SEMVER_RE = /(\d+)\.(\d+)\.(\d+)/;
-
 /** Effort choices Poracode exposes for Claude's current frontier models. */
 export const CLAUDE_PREMIUM_EFFORT_TIERS: string[] = [...CLAUDE_EFFORT_TIERS];
 
@@ -110,69 +101,6 @@ export function claudeWorkflowModels(
 }
 
 export const CLAUDE_BUILTIN_WORKFLOW_MODELS = claudeWorkflowModels(CLAUDE_BUILTIN_MODEL_EFFORTS);
-
-function parseSemverTriplet(version: string): [number, number, number] | null {
-  const match = CLAUDE_SEMVER_RE.exec(version.trim());
-  if (!match) return null;
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
-}
-
-function semverGte(
-  actual: [number, number, number],
-  minimum: readonly [number, number, number],
-): boolean {
-  if (actual[0] !== minimum[0]) return actual[0] > minimum[0];
-  if (actual[1] !== minimum[1]) return actual[1] > minimum[1];
-  return actual[2] >= minimum[2];
-}
-
-/** Hide model releases when the installed Claude Code predates their first catalog entry. */
-export function claudeCapabilitiesFromCliVersion(
-  version: string | undefined,
-): Partial<AgentCapability> | undefined {
-  if (!version) return undefined;
-  const triplet = parseSemverTriplet(version);
-  if (!triplet) return undefined;
-
-  const hiddenModelIds = new Set<string>();
-  if (!semverGte(triplet, MIN_CLAUDE_OPUS_5_CLI)) {
-    hiddenModelIds.add(CLAUDE_OPUS_5_MODEL_ID);
-  }
-  if (!semverGte(triplet, MIN_CLAUDE_FABLE_5_CLI)) {
-    hiddenModelIds.add(CLAUDE_FABLE_5_MODEL_ID);
-  }
-  if (!semverGte(triplet, MIN_CLAUDE_FABLE_51_CLI)) {
-    hiddenModelIds.add(CLAUDE_FABLE_51_MODEL_ID);
-  }
-  if (!semverGte(triplet, MIN_CLAUDE_SONNET_5_CLI)) {
-    hiddenModelIds.add(CLAUDE_SONNET_5_MODEL_ID);
-  }
-  if (!semverGte(triplet, MIN_CLAUDE_OPUS_48_CLI)) {
-    hiddenModelIds.add(CLAUDE_OPUS_48_MODEL_ID);
-  }
-  if (!semverGte(triplet, MIN_CLAUDE_OPUS_47_CLI)) {
-    hiddenModelIds.add(CLAUDE_OPUS_47_MODEL_ID);
-  }
-  if (hiddenModelIds.size === 0) return undefined;
-
-  const models = CLAUDE_BUILTIN_MODELS.filter((model) => !hiddenModelIds.has(model.id));
-  const defaultHiddenModels = claudeDefaultHiddenModels(models);
-  const modelEfforts = { ...CLAUDE_BUILTIN_MODEL_EFFORTS };
-  const modelContextSizes = { ...CLAUDE_BUILTIN_MODEL_CONTEXT_SIZES };
-  for (const modelId of hiddenModelIds) {
-    delete modelEfforts[modelId];
-    delete modelContextSizes[modelId];
-  }
-  const fastModels = CLAUDE_BUILTIN_FAST_MODELS.filter((modelId) => !hiddenModelIds.has(modelId));
-  return {
-    models,
-    defaultHiddenModels,
-    modelEfforts,
-    modelContextSizes,
-    fastModels,
-    workflowModels: claudeWorkflowModels(modelEfforts),
-  };
-}
 
 function poracodeEffortId(effort: string): string {
   return effort === "xhigh" ? "xHigh" : effort;

@@ -26,7 +26,7 @@ const PROVIDER_TERRITORY = [
 ];
 // Shared agent runtime layers live under src/supervisor/agents/ for colocation,
 // but MUST stay provider-agnostic (AGENTS.md "Shared code is provider-agnostic").
-const SHARED_AGENT_SUBTREES = ["src/supervisor/agents/acp/", "src/supervisor/agents/base/"];
+const SHARED_AGENT_SUBTREES = ["src/supervisor/agents/base/"];
 const SOURCE_FILE = /\.(?:ts|tsx|mts|mjs)$/u;
 const EXCLUDED_FILE = /(?:\.test\.|\.d\.ts$|\/(?:__fixtures__|fixtures|generated)\/)/u;
 

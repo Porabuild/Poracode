@@ -110,7 +110,6 @@ const KNOWN_PREFIX_CONSUMERS = [
 // Entries bundled, forked, or executed by path. Their transitive import
 // closure is computed below; the static Vitest graph cannot see these edges.
 const IMPLICIT_ENTRY_CONSUMERS = new Map([
-  ["src/supervisor/mcp/mcpStdioWorker.ts", ["src/supervisor/mcp/mcpStdioWorker.test.ts"]],
   [
     "src/main/ssh-host/runtimeBundleColdWork.processFixture.ts",
     [
