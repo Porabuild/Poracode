@@ -863,6 +863,15 @@ pub(crate) fn computer_use_backend_available() -> bool {
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent()
     {
+        candidate_roots.push(exe_dir.join("..").join("..").join("computer-use-helper"));
+        candidate_roots.push(
+            exe_dir
+                .join("..")
+                .join("..")
+                .join("..")
+                .join("resources")
+                .join("computer-use-helper"),
+        );
         candidate_roots.push(
             exe_dir
                 .join("..")
@@ -2429,6 +2438,32 @@ mod tests {
             root,
             "win32-x64",
             "poracode-computer-use.exe"
+        ));
+    }
+
+    #[test]
+    fn computer_use_available_from_hostd_sibling_resources_layout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe_dir = dir.path().join("resources").join("hostd").join("linux-x64");
+        std::fs::create_dir_all(&exe_dir).expect("mkdir hostd exe dir");
+        let cu_root = dir.path().join("resources").join("computer-use-helper");
+        std::fs::create_dir_all(cu_root.join("linux-x64")).expect("mkdir cu target dir");
+        std::fs::write(
+            cu_root.join("manifest.json"),
+            r#"{"targets":["linux-x64"]}"#,
+        )
+        .expect("write manifest");
+        std::fs::write(
+            cu_root.join("linux-x64").join("poracode-computer-use"),
+            b"helper",
+        )
+        .expect("write binary");
+
+        let resolved_root = exe_dir.join("..").join("..").join("computer-use-helper");
+        assert!(computer_use_available_in_root(
+            &resolved_root,
+            "linux-x64",
+            "poracode-computer-use"
         ));
     }
 }

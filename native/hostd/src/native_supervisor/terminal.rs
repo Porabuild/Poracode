@@ -358,6 +358,8 @@ pub enum ProjectLocation {
     },
 }
 
+const TERMINAL_ACK_BATCH_BYTES: u64 = 64 * 1024;
+
 struct LiveTerminalSession {
     id: String,
     instance_id: String,
@@ -375,6 +377,9 @@ struct LiveTerminalSession {
     latest_cwd: Option<String>,
     report_workspace_close: bool,
     handle: Option<Arc<ExecdExecutionHandle>>,
+    last_acked_gen_id: Option<String>,
+    last_acked_byte: u64,
+    latest_unacked_commit: Option<(String, u64)>,
 }
 
 #[derive(Clone)]
@@ -792,6 +797,9 @@ impl TerminalAndCoreService {
             latest_cwd: None,
             report_workspace_close: false,
             handle: None,
+            last_acked_gen_id: None,
+            last_acked_byte: 0,
+            latest_unacked_commit: None,
         }));
 
         {
@@ -843,7 +851,8 @@ impl TerminalAndCoreService {
             if !current {
                 return;
             }
-            let (decoded, output_length, from_cursor, cols) = {
+            let ack_immediately = is_shell || sb_out.is_none() || id_out.starts_with("shell:");
+            let (decoded, output_length, from_cursor, cols, ack_target) = {
                 let mut s = lock_unpoisoned(&session_out);
                 if s.instance_id != inst_out {
                     return;
@@ -857,14 +866,25 @@ impl TerminalAndCoreService {
                     .contains(&cols_val)
                     .then_some(cols_val);
                 let (from, to) = s.scrollback.append(&text, col_opt);
-                (text, to, from, col_opt)
-            };
-            let ack_target = if is_shell || sb_out.is_none() || id_out.starts_with("shell:") {
-                chunk
-                    .stream_commit
-                    .map(|c| (c.execution_generation_id.to_owned(), c.high_water_byte))
-            } else {
-                None
+                let ack = if ack_immediately && let Some(c) = chunk.stream_commit {
+                    s.latest_unacked_commit =
+                        Some((c.execution_generation_id.to_owned(), c.high_water_byte));
+                    let gen_changed =
+                        s.last_acked_gen_id.as_deref() != Some(c.execution_generation_id);
+                    if gen_changed
+                        || c.high_water_byte.saturating_sub(s.last_acked_byte)
+                            >= TERMINAL_ACK_BATCH_BYTES
+                    {
+                        s.last_acked_gen_id = Some(c.execution_generation_id.to_owned());
+                        s.last_acked_byte = c.high_water_byte;
+                        Some((c.execution_generation_id.to_owned(), c.high_water_byte))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                (text, to, from, col_opt, ack)
             };
             publish_terminal_output_chunk(
                 &events_out,
@@ -940,11 +960,12 @@ impl TerminalAndCoreService {
         let state_exit = Arc::clone(&self.state);
         let events_exit = Arc::clone(&self.events);
         let sb_exit = self.scrollback_persistence.clone();
+        let execd_exit = Arc::clone(&self.execd);
         let session_exit = session;
         let id_exit = thread_id;
         let inst_exit = instance_id;
         let on_exit = Arc::new(move |exit_code: Option<i32>| {
-            let (tail, tail_from, tail_to, tail_cols, snap, report_close) = {
+            let (tail, tail_from, tail_to, tail_cols, snap, report_close, final_ack) = {
                 let mut s = lock_unpoisoned(&session_exit);
                 let tail = s.utf8.finish();
                 let col_opt = (MIN_TERMINAL_COLS..=MAX_TERMINAL_COLS)
@@ -958,6 +979,15 @@ impl TerminalAndCoreService {
                 s.exited = true;
                 s.exit_code = exit_code;
                 s.handle = None;
+
+                let final_ack = s.latest_unacked_commit.take().filter(|(gen_id, byte)| {
+                    s.last_acked_gen_id.as_deref() != Some(gen_id.as_str())
+                        || *byte > s.last_acked_byte
+                });
+                if let Some((ref gen_id, byte)) = final_ack {
+                    s.last_acked_gen_id = Some(gen_id.clone());
+                    s.last_acked_byte = byte;
+                }
 
                 let (r_from, r_to, r_data, r_changes) =
                     s.scrollback.read_tail(MAX_TERMINAL_SCROLLBACK_CHARS);
@@ -979,8 +1009,19 @@ impl TerminalAndCoreService {
                     retained_at: Instant::now(),
                     workspace_close,
                 };
-                (tail, from, to, col_opt, snap, s.report_workspace_close)
+                (
+                    tail,
+                    from,
+                    to,
+                    col_opt,
+                    snap,
+                    s.report_workspace_close,
+                    final_ack,
+                )
             };
+            if let Some((exec_gen_id, high_water_byte)) = final_ack {
+                let _ = execd_exit.send_output_ack(&exec_gen_id, high_water_byte);
+            }
             let should_emit = {
                 let mut guard = lock_unpoisoned(&state_exit);
                 guard

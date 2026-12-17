@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
@@ -331,6 +331,8 @@ pub(crate) fn serve_connection_v3(
         .initial_thread_interests
         .as_ref()
         .map(|items| items.iter().cloned().collect::<HashSet<String>>());
+    let closed_flag = Arc::new(AtomicBool::new(false));
+    let watched_threads = Arc::new(Mutex::new(HashSet::new()));
     let outbound = Arc::new(Mutex::new(WsOutbound {
         stream: outbound_stream,
         outbound: Vec::new(),
@@ -338,7 +340,9 @@ pub(crate) fn serve_connection_v3(
         max_outbound_bytes,
         permessage_deflate,
         closed: false,
+        closed_flag: Arc::clone(&closed_flag),
         revoked: Arc::clone(&revocation.flag),
+        deflate_encoder: None,
         desktop_internal: options.desktop_internal,
         catalog_changes_bounded: options.catalog_changes_bounded,
         events_sent_seq: 0,
@@ -349,21 +353,30 @@ pub(crate) fn serve_connection_v3(
         git_interests: None,
         terminal_watches: HashMap::new(),
         pending_v2_baselines: HashMap::new(),
+        watched_threads: Arc::clone(&watched_threads),
     }));
+    let (delivery_tx, delivery_rx) = std::sync::mpsc::channel::<BusMessage>();
 
     let connection_id = {
         // Hold `outbound` across sink registration + `ready` + replay so any
         // concurrent `EventBus::publish` delivers strictly after `ready` and
         // missed replay frames in sequential order.
         let mut out = lock_outbound(&outbound);
-        let weak_outbound: Weak<Mutex<WsOutbound>> = Arc::downgrade(&outbound);
+        let closed_for_sink = Arc::clone(&closed_flag);
+        let watched_for_sink = Arc::clone(&watched_threads);
         let sink: V3LiveSink = Arc::new(move |msg: &BusMessage| {
-            if let Some(arc) = weak_outbound.upgrade() {
-                let mut guard = lock_outbound(&arc);
-                if !guard.deliver(msg) {
-                    guard.close_abort();
+            if closed_for_sink.load(Ordering::Acquire) {
+                return;
+            }
+            if let BusMessage::TerminalOutput(ev) = msg {
+                let Some(tid) = ev.get("threadId").and_then(Value::as_str) else {
+                    return;
+                };
+                if !lock_watched(&watched_for_sink).contains(tid) {
+                    return;
                 }
             }
+            let _ = delivery_tx.send(msg.clone());
         });
         let sub = bus.subscribe_v3_sink_and_plan(
             options.desktop_internal,
@@ -471,11 +484,40 @@ pub(crate) fn serve_connection_v3(
         bus.record_thread_interests(&connection_id, initial.clone());
     }
 
+    let outbound_for_delivery = Arc::clone(&outbound);
+    let closed_for_delivery = Arc::clone(&closed_flag);
+    let delivery_handle = std::thread::Builder::new()
+        .name("poracode-ws-out".to_owned())
+        .spawn(move || {
+            'delivery: while let Ok(first) = delivery_rx.recv() {
+                if closed_for_delivery.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut batch = vec![first];
+                while batch.len() < MAX_DELIVERY_DRAIN_BATCH {
+                    match delivery_rx.try_recv() {
+                        Ok(next) => batch.push(next),
+                        Err(_) => break,
+                    }
+                }
+                let merged = coalesce_bus_batch(batch);
+                let mut guard = lock_outbound(&outbound_for_delivery);
+                for msg in &merged {
+                    if closed_for_delivery.load(Ordering::Acquire) || !guard.deliver(msg) {
+                        guard.close_abort();
+                        break 'delivery;
+                    }
+                }
+            }
+        })
+        .ok();
+
     let mut reader = FrameReader {
         stream,
         buffer: leftover,
         pos: 0,
         revoked: Arc::clone(&revocation.flag),
+        closed_flag: Arc::clone(&closed_flag),
         outbound: Arc::clone(&outbound),
     };
     let mut fragment_opcode: Option<u8> = None;
@@ -612,8 +654,12 @@ pub(crate) fn serve_connection_v3(
             _ => break 'outer,
         }
     }
+    closed_flag.store(true, Ordering::Release);
     lock_outbound(&outbound).closed = true;
     bus.unsubscribe(&connection_id);
+    if let Some(handle) = delivery_handle {
+        let _ = handle.join();
+    }
 }
 
 fn is_valid_utf8(payload: &[u8]) -> bool {
@@ -647,7 +693,9 @@ struct WsOutbound {
     max_outbound_bytes: usize,
     permessage_deflate: bool,
     closed: bool,
+    closed_flag: Arc<AtomicBool>,
     revoked: Arc<AtomicBool>,
+    deflate_encoder: Option<DeflateEncoder<Vec<u8>>>,
     desktop_internal: bool,
     catalog_changes_bounded: bool,
     events_sent_seq: u64,
@@ -658,15 +706,24 @@ struct WsOutbound {
     git_interests: Option<Vec<crate::ws_scoping::GitStateInterest>>,
     terminal_watches: HashMap<String, TerminalWatchMode>,
     pending_v2_baselines: HashMap<String, PendingV2Baseline>,
+    watched_threads: Arc<Mutex<HashSet<String>>>,
 }
 
 impl WsOutbound {
+    fn sync_watched_threads(&self) {
+        let mut watched = lock_watched(&self.watched_threads);
+        watched.clear();
+        watched.extend(self.terminal_watches.keys().cloned());
+        watched.extend(self.pending_v2_baselines.keys().cloned());
+    }
+
     fn pending_outbound_bytes(&self) -> usize {
         self.outbound.len().saturating_sub(self.outbound_pos)
     }
 
     fn close_abort(&mut self) {
         self.closed = true;
+        self.closed_flag.store(true, Ordering::Release);
         let _ = self.stream.shutdown(Shutdown::Both);
     }
 
@@ -703,7 +760,7 @@ impl WsOutbound {
             && payload.len() >= MIN_DEFLATE_BYTES
             && payload.len() < crate::ws_scoping::MAX_COMPRESSED_FRAME_BYTES
         {
-            deflate_message(payload)
+            deflate_with_encoder(&mut self.deflate_encoder, payload)
                 .ok()
                 .filter(|comp| comp.len() < payload.len())
         } else {
@@ -749,6 +806,7 @@ impl WsOutbound {
             }
         }
         self.closed = true;
+        self.closed_flag.store(true, Ordering::Release);
     }
 
     fn filter_outbound_event(&self, event: &Value) -> Option<(Value, Vec<String>)> {
@@ -916,14 +974,16 @@ impl WsOutbound {
             }
             let finished = pending.next_chunk_index >= chunk_count;
             let live = if finished {
-                self.pending_v2_baselines
-                    .remove(terminal_id)
-                    .map(|p| p.buffered_live)
+                let removed = self.pending_v2_baselines.remove(terminal_id);
+                removed.map(|p| p.buffered_live)
             } else {
                 None
             };
             (frames, live)
         };
+        if completed_live.is_some() {
+            self.sync_watched_threads();
+        }
         for frame in frames {
             if !self.enqueue_text(&frame) {
                 return false;
@@ -1119,10 +1179,12 @@ fn handle_terminal_watch_msg(
         let Some(sync) = cursor_sync else {
             out.terminal_watches
                 .insert(terminal_id.to_owned(), TerminalWatchMode::Legacy);
+            out.sync_watched_threads();
             return true;
         };
         if sync.version != 1 && sync.version != 2 {
             out.terminal_watches.remove(terminal_id);
+            out.sync_watched_threads();
             drop(out);
             return send_watch_error(
                 outbound,
@@ -1135,6 +1197,7 @@ fn handle_terminal_watch_msg(
         }
         if options.native_supervisor.is_none() && options.supervisor_bridge.is_none() {
             out.terminal_watches.remove(terminal_id);
+            out.sync_watched_threads();
             drop(out);
             return send_watch_error(
                 outbound,
@@ -1167,7 +1230,10 @@ fn finish_reliable_terminal_watch(
             if msg.to_ascii_lowercase().contains("not-found")
                 || msg.to_ascii_lowercase().contains("not found") =>
         {
-            lock_outbound(outbound).terminal_watches.remove(terminal_id);
+            let mut out = lock_outbound(outbound);
+            out.terminal_watches.remove(terminal_id);
+            out.sync_watched_threads();
+            drop(out);
             return send_watch_error(
                 outbound,
                 terminal_id,
@@ -1178,7 +1244,10 @@ fn finish_reliable_terminal_watch(
             );
         }
         Err(_) => {
-            lock_outbound(outbound).terminal_watches.remove(terminal_id);
+            let mut out = lock_outbound(outbound);
+            out.terminal_watches.remove(terminal_id);
+            out.sync_watched_threads();
+            drop(out);
             return send_watch_error(
                 outbound,
                 terminal_id,
@@ -1214,6 +1283,7 @@ fn finish_reliable_terminal_watch(
             sent_through_cursor: to_cursor,
         },
     );
+    out.sync_watched_threads();
 
     if sync.version == 2 {
         let resume_served = sync.resume.as_ref().is_some_and(|resume| {
@@ -1259,6 +1329,7 @@ fn finish_reliable_terminal_watch(
                 buffered_live: Vec::new(),
             },
         );
+        out.sync_watched_threads();
         return out.flush_v2_baseline(terminal_id);
     }
 
@@ -1319,6 +1390,7 @@ fn handle_text(
                 let mut out = lock_outbound(outbound);
                 out.pending_v2_baselines.remove(&id);
                 out.terminal_watches.remove(&id);
+                out.sync_watched_threads();
                 return true;
             }
             crate::ws_scoping::InboundWsMessage::TerminalWatchBaselineAck {
@@ -1392,6 +1464,7 @@ fn handle_text(
                 let mut out = lock_outbound(outbound);
                 out.pending_v2_baselines.remove(id);
                 out.terminal_watches.remove(id);
+                out.sync_watched_threads();
             }
             return true;
         }
@@ -1453,7 +1526,81 @@ struct FrameReader {
     buffer: Vec<u8>,
     pos: usize,
     revoked: Arc<AtomicBool>,
+    closed_flag: Arc<AtomicBool>,
     outbound: Arc<Mutex<WsOutbound>>,
+}
+
+const MAX_COALESCED_OUTPUT_DATA_BYTES: usize = 64 * 1024;
+const MAX_DELIVERY_DRAIN_BATCH: usize = 64;
+
+fn lock_watched(watched: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<String>> {
+    watched
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn coalesce_bus_batch(msgs: Vec<BusMessage>) -> Vec<BusMessage> {
+    let mut control = Vec::new();
+    let mut terminals: Vec<Value> = Vec::new();
+    let mut tail_by_thread: HashMap<String, usize> = HashMap::new();
+
+    for msg in msgs {
+        match msg {
+            BusMessage::Shared(_, _) | BusMessage::Desktop(_, _) => control.push(msg),
+            BusMessage::TerminalOutput(ev) => {
+                let Some(tid) = ev
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                let next_from = ev.get("fromCursor").and_then(Value::as_u64);
+                let next_to = ev.get("outputLength").and_then(Value::as_u64);
+                let next_gen = ev.get("terminalInstanceId").and_then(Value::as_str);
+                let next_cols = ev.get("terminalColumns").and_then(Value::as_u64);
+                let next_data = ev.get("data").and_then(Value::as_str);
+
+                let mut merged = false;
+                if let (Some(idx), Some(n_from), Some(n_to), Some(n_data)) = (
+                    tail_by_thread.get(&tid).copied(),
+                    next_from,
+                    next_to,
+                    next_data,
+                ) {
+                    let prev = &mut terminals[idx];
+                    let prev_to = prev.get("outputLength").and_then(Value::as_u64);
+                    let prev_gen = prev.get("terminalInstanceId").and_then(Value::as_str);
+                    let prev_cols = prev.get("terminalColumns").and_then(Value::as_u64);
+                    let prev_len = prev.get("data").and_then(Value::as_str).map_or(0, str::len);
+                    if prev_to == Some(n_from)
+                        && n_to >= n_from
+                        && prev_gen == next_gen
+                        && prev_cols == next_cols
+                        && prev_len.saturating_add(n_data.len()) <= MAX_COALESCED_OUTPUT_DATA_BYTES
+                        && let Some(prev_obj) = prev.as_object_mut()
+                    {
+                        if let Some(Value::String(buf)) = prev_obj.get_mut("data") {
+                            buf.push_str(n_data);
+                        }
+                        prev_obj.insert("outputLength".to_owned(), json!(n_to));
+                        if let Some(commit) = ev.get("streamCommit") {
+                            prev_obj.insert("streamCommit".to_owned(), commit.clone());
+                        }
+                        merged = true;
+                    }
+                }
+                if !merged {
+                    let idx = terminals.len();
+                    terminals.push(ev);
+                    tail_by_thread.insert(tid, idx);
+                }
+            }
+        }
+    }
+
+    control.extend(terminals.into_iter().map(BusMessage::TerminalOutput));
+    control
 }
 
 enum ReadOutcome {
@@ -1475,6 +1622,9 @@ impl FrameReader {
             }
             if self.revoked.load(Ordering::SeqCst) {
                 return ReadOutcome::Revoked;
+            }
+            if self.closed_flag.load(Ordering::Acquire) {
+                return ReadOutcome::Closed;
             }
             if self.pos < self.buffer.len() {
                 let take = (self.buffer.len() - self.pos).min(out.len() - filled);
@@ -1657,8 +1807,36 @@ fn inflate_message(mut framed: Vec<u8>, max_payload: usize) -> std::io::Result<V
     Ok(output)
 }
 
+fn deflate_with_encoder(
+    slot: &mut Option<DeflateEncoder<Vec<u8>>>,
+    payload: &[u8],
+) -> std::io::Result<Vec<u8>> {
+    let encoder = match slot {
+        Some(encoder) => {
+            let _ = encoder.reset(Vec::with_capacity(payload.len().min(64 * 1024)))?;
+            encoder
+        }
+        None => slot.insert(DeflateEncoder::new(
+            Vec::with_capacity(payload.len().min(64 * 1024)),
+            Compression::fast(),
+        )),
+    };
+    encoder.write_all(payload)?;
+    encoder.flush()?;
+    let output = encoder.get_mut();
+    if !output.ends_with(&[0, 0, 0xff, 0xff]) {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "deflate sync flush marker missing",
+        ));
+    }
+    output.truncate(output.len() - 4);
+    Ok(std::mem::take(output))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn deflate_message(payload: &[u8]) -> std::io::Result<Vec<u8>> {
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::new(3));
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
     encoder.write_all(payload)?;
     encoder.flush()?;
     let output = encoder.get_mut();
@@ -2643,5 +2821,65 @@ mod tests {
             .expect("close");
         let _ = read_raw(&mut client);
         handle.join().expect("clean join");
+    }
+
+    #[test]
+    fn coalesce_bus_batch_merges_contiguous_terminal_output_and_prioritizes_control() {
+        let mk_out = |tid: &str, gen_id: &str, from: u64, to: u64, data: &str, cols: u64| {
+            BusMessage::TerminalOutput(json!({
+                "type": "thread-output",
+                "threadId": tid,
+                "terminalInstanceId": gen_id,
+                "fromCursor": from,
+                "outputLength": to,
+                "terminalColumns": cols,
+                "data": data,
+            }))
+        };
+        let batch = vec![
+            mk_out("t1", "g1", 0, 5, "hello", 80),
+            mk_out("t2", "g2", 0, 3, "foo", 80),
+            BusMessage::Shared(10, json!({ "type": "runtime.truncated" })),
+            mk_out("t1", "g1", 5, 11, " world", 80),
+            // Gap -> must not merge.
+            mk_out("t1", "g1", 12, 14, "!!", 80),
+            // Generation change -> must not merge.
+            mk_out("t2", "g2b", 3, 6, "bar", 80),
+            // Oversize -> must not exceed MAX_COALESCED_OUTPUT_DATA_BYTES.
+            mk_out("t3", "g3", 0, 40_000, &"a".repeat(40_000), 80),
+            mk_out("t3", "g3", 40_000, 80_000, &"b".repeat(40_000), 80),
+        ];
+
+        let coalesced = coalesce_bus_batch(batch);
+        assert_eq!(coalesced.len(), 7);
+        assert!(matches!(coalesced[0], BusMessage::Shared(10, _)));
+
+        let extract = |idx: usize| -> &Value {
+            match &coalesced[idx] {
+                BusMessage::TerminalOutput(v) => Some(v),
+                _ => None,
+            }
+            .expect("expected TerminalOutput")
+        };
+        let t1_first = extract(1);
+        assert_eq!(t1_first["threadId"], "t1");
+        assert_eq!(t1_first["fromCursor"], 0);
+        assert_eq!(t1_first["outputLength"], 11);
+        assert_eq!(t1_first["data"], "hello world");
+
+        let t2_first = extract(2);
+        assert_eq!(t2_first["data"], "foo");
+
+        let t1_gap = extract(3);
+        assert_eq!(t1_gap["fromCursor"], 12);
+        assert_eq!(t1_gap["data"], "!!");
+
+        let t2_gen = extract(4);
+        assert_eq!(t2_gen["terminalInstanceId"], "g2b");
+
+        let t3_a = extract(5);
+        let t3_b = extract(6);
+        assert_eq!(t3_a["data"].as_str().expect("t3_a data").len(), 40_000);
+        assert_eq!(t3_b["data"].as_str().expect("t3_b data").len(), 40_000);
     }
 }

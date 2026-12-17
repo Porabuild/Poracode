@@ -13,13 +13,12 @@ use poracode_hostd::native_supervisor::execd_client::{ExecdClient, ExecdClientCo
 use poracode_hostd::native_supervisor::providers::default_class1_acp_manifests;
 use poracode_hostd::native_supervisor::sidecar_host::SidecarHostConfig;
 use poracode_hostd::scrollback::TerminalScrollbackPersistence;
-use poracode_hostd::supervisor_core::{
-    HookCoordinator, ProviderRuntimeDispatcher, SupervisorSessionRegistry,
-};
 #[cfg(unix)]
 use poracode_hostd::supervisor_core::{
-    SidecarLifecycleState, SidecarPolicy, ThreadAttention, ThreadStatus,
+    HookCoordinator, SidecarLifecycleState, SidecarPolicy, ThreadAttention, ThreadStatus,
 };
+use poracode_hostd::supervisor_core::{ProviderRuntimeDispatcher, SupervisorSessionRegistry};
+#[cfg(unix)]
 use serde_json::{Value, json};
 use tempfile::TempDir;
 

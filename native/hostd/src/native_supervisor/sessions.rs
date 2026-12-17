@@ -5237,6 +5237,7 @@ fn publish_terminal_output_chunk(
 mod tests {
     use super::*;
     use std::sync::mpsc::Receiver;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     use poracode_supervisor::AcpProviderManifest;

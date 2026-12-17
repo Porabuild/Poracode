@@ -24,13 +24,15 @@ use poracode_hostd::auth::{
 };
 use poracode_hostd::child_media::ChildMedia;
 use poracode_hostd::db::EmbeddedDb;
-use poracode_hostd::desktop_ipc::protocol::{
-    DesktopHandshakeConfig, DesktopIpcChannel, NativeRequestManager,
-};
+use poracode_hostd::desktop_ipc::protocol::NativeRequestManager;
+#[cfg(unix)]
+use poracode_hostd::desktop_ipc::protocol::{DesktopHandshakeConfig, DesktopIpcChannel};
+#[cfg(unix)]
+use poracode_hostd::desktop_ipc::serve_desktop_channel;
 use poracode_hostd::desktop_ipc::service_rpc::{EmbeddedServiceSupport, HostdServiceContext};
 use poracode_hostd::desktop_ipc::supervisor_launcher::SupervisorLauncher;
 use poracode_hostd::desktop_ipc::{
-    DesktopHostRouter, DesktopRouterOptions, bind_desktop_tcp_listener, serve_desktop_channel,
+    DesktopHostRouter, DesktopRouterOptions, bind_desktop_tcp_listener,
 };
 use poracode_hostd::durable::{DurableConfig, DurableServices, HostBuildIdentity};
 use poracode_hostd::events::EventBus;
@@ -224,6 +226,7 @@ struct ServeOptions {
     supervisor_executable: Option<PathBuf>,
     electron_run_as_node: bool,
     host_control: bool,
+    server_banner: bool,
     profile_namespace: String,
     staging: bool,
     host_mode: String,
@@ -287,6 +290,7 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         supervisor_executable: None,
         electron_run_as_node: false,
         host_control: false,
+        server_banner: false,
         profile_namespace: "default".to_owned(),
         staging: false,
         host_mode: "helper".to_owned(),
@@ -358,6 +362,12 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                     return Err("--host-control does not take a value".to_owned());
                 }
                 options.host_control = true;
+            }
+            "--server-banner" => {
+                if inline.is_some() {
+                    return Err("--server-banner does not take a value".to_owned());
+                }
+                options.server_banner = true;
             }
             "--root" => {
                 options.root = Some(PathBuf::from(flag_value(
@@ -1888,6 +1898,18 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         db.schema_version()
     ));
     println!("{ready}");
+    if options.server_banner {
+        println!(
+            "[poracode-server] listening at:      http://{}:{}",
+            addr.ip(),
+            addr.port()
+        );
+        println!(
+            "[poracode-server] websocket at:      ws://{}:{}",
+            addr.ip(),
+            addr.port()
+        );
+    }
     let _ = std::io::stdout().flush();
 
     server.serve(&SHUTDOWN_REQUESTED);

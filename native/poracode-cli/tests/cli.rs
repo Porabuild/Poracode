@@ -883,6 +883,7 @@ fn headless_empty_invocation_and_pair_stop_delegate_to_hostd() {
     let recorded = std::fs::read_to_string(&args_file).expect("recorded args");
     let args: Vec<&str> = recorded.lines().collect();
     assert!(args.contains(&"--serve"), "{args:?}");
+    assert!(args.contains(&"--server-banner"), "{args:?}");
     assert!(args.contains(&"--host-control"), "{args:?}");
     assert!(args.contains(&"127.0.0.1"), "{args:?}");
     assert!(args.contains(&"49200"), "{args:?}");

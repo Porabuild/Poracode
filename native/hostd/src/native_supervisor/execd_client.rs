@@ -2749,6 +2749,58 @@ async fn run_execd_io_loop(
         }
     }
 
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    let (writer_done_tx, mut writer_done_rx) = tokio::sync::oneshot::channel::<Option<String>>();
+    let writer_task = tokio::spawn(async move {
+        while let Some(cmd) = cmd_rx.recv().await {
+            match cmd {
+                IoCommand::SendFrame(line) => {
+                    if let Err(e) = writer.write_all(line.as_bytes()).await {
+                        let _ =
+                            writer_done_tx.send(Some(format!("Executor socket write failed: {e}")));
+                        return;
+                    }
+                    while let Ok(next_cmd) = cmd_rx.try_recv() {
+                        match next_cmd {
+                            IoCommand::SendFrame(next_line) => {
+                                if let Err(e) = writer.write_all(next_line.as_bytes()).await {
+                                    let _ = writer_done_tx
+                                        .send(Some(format!("Executor socket write failed: {e}")));
+                                    return;
+                                }
+                            }
+                            IoCommand::Shutdown => {
+                                let _ = writer.flush().await;
+                                let _ = writer.shutdown().await;
+                                let _ = writer_done_tx.send(None);
+                                return;
+                            }
+                        }
+                    }
+                    if let Err(e) = writer.flush().await {
+                        let _ =
+                            writer_done_tx.send(Some(format!("Executor socket flush failed: {e}")));
+                        return;
+                    }
+                }
+                IoCommand::Shutdown => {
+                    let _ = writer.shutdown().await;
+                    let _ = writer_done_tx.send(None);
+                    return;
+                }
+            }
+        }
+        let _ = writer.shutdown().await;
+        let _ = writer_done_tx.send(None);
+    });
+    let _writer_guard = AbortOnDrop(writer_task);
+
     let mut read_chunk = vec![0u8; 64 * 1024];
     let mut renewal_tick = tokio::time::interval(LEASE_RENEWAL_INTERVAL);
     renewal_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2825,24 +2877,14 @@ async fn run_execd_io_loop(
 
         tokio::select! {
             biased;
-            cmd = cmd_rx.recv() => {
-                match cmd {
-                    Some(IoCommand::SendFrame(line)) => {
-                        if let Err(e) = writer.write_all(line.as_bytes()).await {
-                            let msg = format!("Executor socket write failed: {e}");
-                            if !seen_barrier {
-                                let _ = init_tx.send(Err(msg.clone()));
-                            }
-                            conn.fail_all(&msg);
-                            return;
-                        }
-                        let _ = writer.flush().await;
+            writer_res = &mut writer_done_rx => {
+                if let Ok(Some(msg)) = writer_res {
+                    if !seen_barrier {
+                        let _ = init_tx.send(Err(msg.clone()));
                     }
-                    Some(IoCommand::Shutdown) | None => {
-                        let _ = writer.shutdown().await;
-                        return;
-                    }
+                    conn.fail_all(&msg);
                 }
+                return;
             }
             _ = renewal_tick.tick() => {
                 if seen_barrier && !conn.stopping.load(Ordering::Acquire) {

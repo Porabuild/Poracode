@@ -19,7 +19,7 @@ use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -725,6 +725,132 @@ fn append_and_scan(
 // Daemon state.
 // ---------------------------------------------------------------------------
 
+struct EventQueues {
+    control: VecDeque<MainEvent>,
+    output: VecDeque<MainEvent>,
+    senders: usize,
+}
+
+struct EventQueueShared {
+    lock: Mutex<EventQueues>,
+    cv: Condvar,
+}
+
+struct EventSender {
+    shared: Arc<EventQueueShared>,
+}
+
+impl EventSender {
+    fn send(&self, event: MainEvent) -> Result<(), ()> {
+        let mut guard = self
+            .shared
+            .lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match event {
+            MainEvent::Output { .. } | MainEvent::Eof { .. } | MainEvent::Exited { .. } => {
+                guard.output.push_back(event);
+            }
+            MainEvent::Connected { .. }
+            | MainEvent::Request { .. }
+            | MainEvent::Disconnected { .. }
+            | MainEvent::Protocol { .. }
+            | MainEvent::InputWritten { .. } => {
+                guard.control.push_back(event);
+            }
+        }
+        self.shared.cv.notify_one();
+        Ok(())
+    }
+}
+
+impl Clone for EventSender {
+    fn clone(&self) -> Self {
+        let mut guard = self
+            .shared
+            .lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.senders = guard.senders.saturating_add(1);
+        Self {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+}
+
+impl Drop for EventSender {
+    fn drop(&mut self) {
+        let mut guard = self
+            .shared
+            .lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.senders = guard.senders.saturating_sub(1);
+        if guard.senders == 0 {
+            self.shared.cv.notify_all();
+        }
+    }
+}
+
+struct EventReceiver {
+    shared: Arc<EventQueueShared>,
+}
+
+impl EventReceiver {
+    fn recv_timeout(&self, timeout: Duration) -> Result<MainEvent, mpsc::RecvTimeoutError> {
+        let mut guard = self
+            .shared
+            .lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(event) = guard.control.pop_front() {
+                return Ok(event);
+            }
+            if let Some(event) = guard.output.pop_front() {
+                return Ok(event);
+            }
+            if guard.senders == 0 {
+                return Err(mpsc::RecvTimeoutError::Disconnected);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(mpsc::RecvTimeoutError::Timeout);
+            }
+            let (next_guard, wait_res) = self
+                .shared
+                .cv
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard = next_guard;
+            if wait_res.timed_out() && guard.control.is_empty() && guard.output.is_empty() {
+                if guard.senders == 0 {
+                    return Err(mpsc::RecvTimeoutError::Disconnected);
+                }
+                return Err(mpsc::RecvTimeoutError::Timeout);
+            }
+        }
+    }
+}
+
+fn event_queue() -> (EventSender, EventReceiver) {
+    let shared = Arc::new(EventQueueShared {
+        lock: Mutex::new(EventQueues {
+            control: VecDeque::new(),
+            output: VecDeque::new(),
+            senders: 1,
+        }),
+        cv: Condvar::new(),
+    });
+    (
+        EventSender {
+            shared: Arc::clone(&shared),
+        },
+        EventReceiver { shared },
+    )
+}
+
 enum MainEvent {
     Connected {
         id: u64,
@@ -889,8 +1015,8 @@ struct Daemon {
     identity: Identity,
     instance: String,
     evidence: Arc<Mutex<Evidence>>,
-    events: mpsc::Receiver<MainEvent>,
-    controller_events: mpsc::Sender<MainEvent>,
+    events: EventReceiver,
+    controller_events: EventSender,
     controllers: HashMap<String, Controller>,
     finals: HashMap<String, FinalRecord>,
     replays: VecDeque<Replay>,
@@ -1572,7 +1698,7 @@ impl Daemon {
         }
     }
 
-    fn events_tx(&self) -> mpsc::Sender<MainEvent> {
+    fn events_tx(&self) -> EventSender {
         // The listener and connection threads hold clones of the same
         // sender; controllers need one too. The daemon keeps a dedicated
         // clone in a thread-local-free field set at construction time via
@@ -1994,22 +2120,37 @@ impl Daemon {
     }
 
     fn run(&mut self, session: &str) -> bool {
+        let mut last_tick = Instant::now();
+        self.refresh_evidence();
         loop {
-            self.refresh_evidence();
-            match self.events.recv_timeout(POLL) {
-                Ok(event) => self.handle_event(event, session),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            let is_control_or_exit = match self.events.recv_timeout(POLL) {
+                Ok(event) => {
+                    let ctrl = !matches!(event, MainEvent::Output { .. });
+                    self.handle_event(event, session);
+                    ctrl
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => true,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     self.fatal = true;
+                    self.refresh_evidence();
                     break;
                 }
-            }
+            };
             if self.fatal && !self.ending {
                 self.ending = true;
                 self.stopping.store(true, Ordering::Release);
                 self.ending_deadline = Some(Instant::now() + DRAIN);
             }
-            self.tick(session);
+            if is_control_or_exit
+                || self.ending
+                || !self.replays.is_empty()
+                || !self.barrier_sent
+                || last_tick.elapsed() >= POLL
+            {
+                self.refresh_evidence();
+                self.tick(session);
+                last_tick = Instant::now();
+            }
             if self.ending && self.controllers.is_empty() && !self.instance_closed {
                 self.instance_closed = true;
                 let _ = self.store.close_instance(&self.instance);
@@ -2120,7 +2261,7 @@ fn start_controller(
     cols: u16,
     rows: u16,
     rules: StartRules,
-    events: &mpsc::Sender<MainEvent>,
+    events: &EventSender,
 ) -> Result<Controller, ()> {
     let generation = execution.generation_id.to_ascii_lowercase();
     let (pid, reader, writer, tty) = spawned.into_parts()?;
@@ -2139,8 +2280,10 @@ fn start_controller(
     let reader_retained_len = retained_len.clone();
     let reader_thread = thread::spawn(move || {
         let mut input = reader_master;
+        let fd = input.as_raw_fd();
         let mut buffer = vec![0u8; OUTPUT_CHUNK];
         let mut cursor: u64 = 0;
+        let mut last_send: Option<Instant> = None;
         loop {
             while !reader_closing.load(Ordering::Acquire)
                 && (reader_paused.load(Ordering::Acquire)
@@ -2155,17 +2298,68 @@ fn start_controller(
             match input.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(n) => {
+                    let mut filled = n;
+                    let mut saw_eof = false;
+                    if filled < OUTPUT_CHUNK && !reader_stop_thread.load(Ordering::Acquire) {
+                        let burst_deadline = last_send
+                            .filter(|t| t.elapsed() < Duration::from_millis(8))
+                            .map(|_| Instant::now() + Duration::from_millis(2));
+                        while filled < OUTPUT_CHUNK && !reader_stop_thread.load(Ordering::Acquire) {
+                            let timeout_ms: libc::c_int = if let Some(deadline) = burst_deadline {
+                                let now = Instant::now();
+                                if now >= deadline {
+                                    break;
+                                }
+                                i32::try_from((deadline - now).as_millis().clamp(1, 2)).unwrap_or(2)
+                            } else {
+                                0
+                            };
+                            let mut pfd = libc::pollfd {
+                                fd,
+                                events: libc::POLLIN,
+                                revents: 0,
+                            };
+                            let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+                            if rc < 0 {
+                                if std::io::Error::last_os_error().raw_os_error()
+                                    == Some(libc::EINTR)
+                                {
+                                    continue;
+                                }
+                                break;
+                            }
+                            if rc == 0 || (pfd.revents & libc::POLLIN) == 0 {
+                                break;
+                            }
+                            match input.read(&mut buffer[filled..]) {
+                                Ok(0) => {
+                                    saw_eof = true;
+                                    break;
+                                }
+                                Ok(more) => filled += more,
+                                Err(error) if error.raw_os_error() == Some(libc::EINTR) => continue,
+                                Err(_) => {
+                                    saw_eof = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     let from = cursor;
-                    cursor += n as u64;
+                    cursor += filled as u64;
                     if reader_events
                         .send(MainEvent::Output {
                             generation: reader_generation.clone(),
                             from,
-                            data: buffer[..n].to_vec(),
+                            data: buffer[..filled].to_vec(),
                         })
                         .is_err()
                     {
                         return;
+                    }
+                    last_send = Some(Instant::now());
+                    if saw_eof {
+                        break;
                     }
                 }
                 Err(error) if error.raw_os_error() == Some(libc::EINTR) => continue,
@@ -2252,7 +2446,7 @@ fn connection_thread(
     evidence: Arc<Mutex<Evidence>>,
     handshakes: Arc<Mutex<Handshakes>>,
     stopping: Arc<AtomicBool>,
-    events: mpsc::Sender<MainEvent>,
+    events: EventSender,
 ) {
     let Ok(mut write_half) = stream.try_clone() else {
         return;
@@ -2403,7 +2597,7 @@ fn listener_thread(
     evidence: Arc<Mutex<Evidence>>,
     handshakes: Arc<Mutex<Handshakes>>,
     stopping: Arc<AtomicBool>,
-    events: mpsc::Sender<MainEvent>,
+    events: EventSender,
 ) {
     let _ = listener.set_nonblocking(true);
     let mut next_id: u64 = 1;
@@ -2503,7 +2697,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
         Err(_) => return false,
     };
     let _ = std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600));
-    let (events_tx, events_rx) = mpsc::channel::<MainEvent>();
+    let (events_tx, events_rx) = event_queue();
     let stopping = Arc::new(AtomicBool::new(false));
     let handshakes = Arc::new(Mutex::new(Handshakes::default()));
     let provisioning_arc = Arc::new(provisioning);
@@ -2938,7 +3132,7 @@ mod tests {
         let spawned = spawn_stdio(&start).unwrap();
         assert!(matches!(&spawned, SpawnedStdio::Pipe(_)));
         let pid = spawned.pid();
-        let (events, event_rx) = mpsc::channel();
+        let (events, event_rx) = event_queue();
         let controller = start_controller(
             execution,
             spawned,
@@ -3028,7 +3222,7 @@ mod tests {
         };
         let spawned = spawn_stdio(&start).unwrap();
         let pid = spawned.pid();
-        let (events, event_rx) = mpsc::channel();
+        let (events, event_rx) = event_queue();
         let mut controller = start_controller(
             execution,
             spawned,
@@ -3102,5 +3296,45 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert!(group_empty(pid), "close must leave no live process group");
+    }
+
+    #[test]
+    fn event_queue_prioritizes_control_ahead_of_queued_output_fifo() {
+        let (tx, rx) = event_queue();
+        tx.send(MainEvent::Output {
+            generation: "g1".into(),
+            from: 0,
+            data: b"out-1".to_vec(),
+        })
+        .unwrap();
+        tx.send(MainEvent::Output {
+            generation: "g1".into(),
+            from: 5,
+            data: b"out-2".to_vec(),
+        })
+        .unwrap();
+        tx.send(MainEvent::InputWritten {
+            generation: "g1".into(),
+            bytes: 3,
+        })
+        .unwrap();
+        tx.send(MainEvent::Disconnected { id: 42 }).unwrap();
+
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(50)),
+            Ok(MainEvent::InputWritten { bytes: 3, .. })
+        ));
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(50)),
+            Ok(MainEvent::Disconnected { id: 42 })
+        ));
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(50)),
+            Ok(MainEvent::Output { from: 0, .. })
+        ));
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(50)),
+            Ok(MainEvent::Output { from: 5, .. })
+        ));
     }
 }

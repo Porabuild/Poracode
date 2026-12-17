@@ -169,7 +169,12 @@ pub fn relay_arguments(options: &RelayOptions) -> Vec<OsString> {
     arguments
 }
 
-fn delegate(spec: &HelperSpec, arguments: &[OsString], noun: &str) -> i32 {
+fn delegate(
+    spec: &HelperSpec,
+    arguments: &[OsString],
+    noun: &str,
+    extra_env: &[(&str, &OsString)],
+) -> i32 {
     let roots = resources_roots(None);
     let Some(binary) = resolve_helper(spec, &roots) else {
         eprintln!(
@@ -192,6 +197,9 @@ fn delegate(spec: &HelperSpec, arguments: &[OsString], noun: &str) -> i32 {
     command.args(arguments);
     if non_empty_env(spec.env).is_none() {
         command.env(spec.env, &binary);
+    }
+    for (key, value) in extra_env {
+        command.env(key, value);
     }
     #[cfg(windows)]
     {
@@ -253,6 +261,7 @@ pub fn run_serve(options: &ServeOptions) -> i32 {
     let mut arguments = serve_arguments(options, &root);
     let headless = non_empty_env("PORACODE_HEADLESS_SERVER").as_deref() == Some("1");
     let release = release_root();
+    let mut extra_env_owned: Vec<(&'static str, OsString)> = Vec::new();
     if !options.framed_ipc || headless || release.is_some() {
         let has_flag = |flag: &str| {
             options
@@ -260,6 +269,9 @@ pub fn run_serve(options: &ServeOptions) -> i32 {
                 .iter()
                 .any(|arg| arg == flag || arg.starts_with(&format!("{flag}=")))
         };
+        if !options.framed_ipc && !has_flag("--server-banner") {
+            arguments.push("--server-banner".into());
+        }
         if !has_flag("--host-control") {
             arguments.push("--host-control".into());
         }
@@ -281,6 +293,17 @@ pub fn run_serve(options: &ServeOptions) -> i32 {
                 }
             }
         }
+        if non_empty_env("PORACODE_COMPUTER_USE_HELPER_ROOT").is_none()
+            && let Some(release_dir) = &release
+        {
+            let cu_root = release_dir.join("resources").join("computer-use-helper");
+            if cu_root.is_dir() {
+                extra_env_owned.push((
+                    "PORACODE_COMPUTER_USE_HELPER_ROOT",
+                    cu_root.into_os_string(),
+                ));
+            }
+        }
         let roots = resources_roots(None);
         for (name, flag) in [
             ("poracode-hostdb-writer", "--hostdb-writer"),
@@ -296,8 +319,10 @@ pub fn run_serve(options: &ServeOptions) -> i32 {
             }
         }
     }
+    let extra_env_refs: Vec<(&str, &OsString)> =
+        extra_env_owned.iter().map(|(k, v)| (*k, v)).collect();
     match spec_for("poracode-hostd") {
-        Some(spec) => delegate(spec, &arguments, "hostd"),
+        Some(spec) => delegate(spec, &arguments, "hostd", &extra_env_refs),
         None => {
             eprintln!("poracode-cli: hostd helper specification is missing");
             1
@@ -309,7 +334,7 @@ pub fn run_serve(options: &ServeOptions) -> i32 {
 pub fn run_relay(options: &RelayOptions) -> i32 {
     let arguments = relay_arguments(options);
     match spec_for("poracode-relay") {
-        Some(spec) => delegate(spec, &arguments, "relay"),
+        Some(spec) => delegate(spec, &arguments, "relay", &[]),
         None => {
             eprintln!("poracode-cli: relay helper specification is missing");
             1
