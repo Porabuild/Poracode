@@ -1152,10 +1152,18 @@ done
     #[test]
     fn resolve_sidecar_script_rewrites_app_asar_and_injects_electron_run_as_node() {
         let dir = TempDir::new().expect("tempdir");
-        let asar_entry = dir.path().join("app.asar/dist/main/sidecarEntry.cjs");
+        let asar_entry = dir
+            .path()
+            .join("app.asar")
+            .join("dist")
+            .join("main")
+            .join("sidecarEntry.cjs");
         let unpacked_entry = dir
             .path()
-            .join("app.asar.unpacked/dist/main/sidecarEntry.cjs");
+            .join("app.asar.unpacked")
+            .join("dist")
+            .join("main")
+            .join("sidecarEntry.cjs");
         fs::create_dir_all(unpacked_entry.parent().expect("parent")).expect("mkdir unpacked");
         fs::write(&unpacked_entry, "// unpacked sidecar").expect("write unpacked");
         assert_eq!(

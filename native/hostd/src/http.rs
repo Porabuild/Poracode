@@ -464,8 +464,8 @@ impl HandlerSlots {
     }
 }
 
-/// A bound, non-blocking HTTP listener. [`HttpServer::serve`] polls the
-/// shutdown flag between accepts and spawns one bounded handler thread per
+/// A bound, non-blocking HTTP listener. [`HttpServer::serve_with_signal`] polls
+/// the shutdown flag between accepts and spawns one bounded handler thread per
 /// accepted connection.
 pub struct HttpServer {
     listener: TcpListener,
