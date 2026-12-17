@@ -46,7 +46,6 @@ import { supportsNativeWindowMaterial, syncNativeThemeForMaterial } from "../win
 import type { CheckpointRevertResult } from "@/shared/contracts";
 import type { PoracodePaths } from "@/shared/poracodePaths";
 import { UsageLoginManager } from "../usageLogin/UsageLoginManager";
-import type { SshEnvironmentController } from "@/main/ssh-host/sshEnvironmentController";
 import { homeScopeLocation } from "@/shared/homeScopeLocation";
 import { probeTlsCertificateFingerprint } from "@/shared/host/remote/certFingerprintProbe";
 import { installManagedLoopbackCertificatePin } from "../remote/managedLoopbackCertificatePin";
@@ -61,7 +60,6 @@ import {
 interface CreateLocalIpcHandlersOptions {
   getMainWindow(): BrowserWindow | null;
   getBrowserPanelManager(): BrowserPanelManager | null;
-  sshConnectionManager: SshEnvironmentController;
   requirePoracodePaths(): PoracodePaths;
   updatePowerSaveBlocker(): void;
   autoUpdater: AutoUpdaterController;
@@ -274,9 +272,9 @@ export function createLocalIpcHandlers(
       callService("refreshRemoteAccessPairing", payload?.preset ? { preset: payload.preset } : {}),
     setRemoteAccessEnabled: (payload) => callService("setRemoteAccessEnabled", payload),
     setRemoteAccessLanEnabled: (payload) => callService("setRemoteAccessLanEnabled", payload),
-    sshDiscoverHosts: () => options.sshConnectionManager.discoverHosts(),
-    sshConnect: (payload) => options.sshConnectionManager.connect(payload),
-    sshDisconnect: ({ connectionId }) => options.sshConnectionManager.disconnect(connectionId),
+    sshDiscoverHosts: () => callService("sshDiscoverHosts", {}),
+    sshConnect: (payload) => callService("sshConnect", payload),
+    sshDisconnect: (payload) => callService("sshDisconnect", payload),
     getRemoteAccessTailscaleStatus: () => callService("getRemoteAccessTailscaleStatus", {}),
     setRemoteAccessTailscaleHttps: (payload) =>
       callService("setRemoteAccessTailscaleHttps", payload),

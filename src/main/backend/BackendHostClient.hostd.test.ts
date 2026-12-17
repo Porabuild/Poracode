@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -21,16 +21,26 @@ afterEach(async () => {
 });
 
 describe.skipIf(!realHostdBinary)("BackendHostClient (real hostd)", () => {
-  it("completes the desktop-ipc handshake, initializes, queries DB, and disposes cleanly", async () => {
+  it("completes the desktop-ipc handshake, initializes, queries DB and SSH, and disposes cleanly", async () => {
     const root = await mkdtemp(join(tmpdir(), "poracode-backend-hostd-"));
     tempDirs.push(root);
     const dbPath = join(root, "state.sqlite");
+    const sshConfigPath = join(root, "ssh_config");
+    await writeFile(sshConfigPath, "Host devbox\n  HostName 127.0.0.1\n", "utf8");
 
     const client = new BackendHostClient({
       backendHostPath: realHostdBinary!,
       initialize: {
         baseDir: root,
         dbPath,
+        desktop: {
+          channel: "stable",
+          settingsPath: join(root, "settings.json"),
+          environmentAssets: {
+            agentPluginsDir: join(root, "agent-plugins"),
+            sshConfigFile: sshConfigPath,
+          },
+        },
         supervisor: {
           appVersion: "2.0.0-test",
           isDev: true,
@@ -47,6 +57,11 @@ describe.skipIf(!realHostdBinary)("BackendHostClient (real hostd)", () => {
     try {
       const projects = await client.callDatabase("dbGetProjects", {});
       expect(Array.isArray(projects)).toBe(true);
+      const hosts = await client.callService("sshDiscoverHosts", {});
+      expect(hosts).toEqual([{ alias: "devbox" }]);
+      await client.callService("sshDisconnect", {
+        connectionId: "1a2f655a-e274-4213-9a2b-029f29062fd7",
+      });
       await client.startSupervisor();
     } finally {
       await client.disposeAsync();

@@ -55,15 +55,13 @@ function createHandlers(
   getBrowserPanelManager: Parameters<
     typeof createLocalIpcHandlers
   >[0]["getBrowserPanelManager"] = () => null,
+  callService: (...args: unknown[]) => Promise<unknown> = vi.fn<
+    (...args: unknown[]) => Promise<unknown>
+  >(async () => undefined),
 ): ReturnType<typeof createLocalIpcHandlers> {
   return createLocalIpcHandlers({
     getMainWindow: () => ({}) as never,
     getBrowserPanelManager,
-    sshConnectionManager: {
-      discoverHosts: vi.fn<() => never[]>(() => []),
-      connect: vi.fn<() => Promise<never>>(),
-      disconnect: vi.fn<() => Promise<void>>(),
-    } as never,
     requirePoracodePaths: () => resolvePoracodePaths(tempDir ?? "/tmp"),
     updatePowerSaveBlocker: vi.fn<() => void>(),
     autoUpdater: {
@@ -80,7 +78,7 @@ function createHandlers(
       callDatabase: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
     } as never,
     backendServices: {
-      callService: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
+      callService,
     } as never,
     revertCheckpoint: vi.fn<() => Promise<never>>(),
   });
@@ -240,11 +238,6 @@ describe("setWindowChrome", () => {
           setBackgroundColor,
         }) as never,
       getBrowserPanelManager: () => null,
-      sshConnectionManager: {
-        discoverHosts: vi.fn<() => never[]>(() => []),
-        connect: vi.fn<() => Promise<never>>(),
-        disconnect: vi.fn<() => Promise<void>>(),
-      } as never,
       requirePoracodePaths: () => resolvePoracodePaths(tempDir ?? "/tmp"),
       updatePowerSaveBlocker: vi.fn<() => void>(),
       autoUpdater: {
@@ -283,5 +276,26 @@ describe("setWindowChrome", () => {
       symbolColor: "#fafafa",
       height: 36,
     });
+  });
+
+  it("delegates SSH discovery, connect, and disconnect to backendHost callService", async () => {
+    const callService = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => []);
+    const local = createHandlers(() => null, callService);
+    const connectPayload = {
+      connection: {
+        id: "1a2f655a-e274-4213-9a2b-029f29062fd7",
+        label: "devbox",
+        target: "dev@example.com",
+      },
+    };
+    const disconnectPayload = { connectionId: "1a2f655a-e274-4213-9a2b-029f29062fd7" };
+
+    await local.sshDiscoverHosts({});
+    await local.sshConnect(connectPayload);
+    await local.sshDisconnect(disconnectPayload);
+
+    expect(callService).toHaveBeenNthCalledWith(1, "sshDiscoverHosts", {});
+    expect(callService).toHaveBeenNthCalledWith(2, "sshConnect", connectPayload);
+    expect(callService).toHaveBeenNthCalledWith(3, "sshDisconnect", disconnectPayload);
   });
 });

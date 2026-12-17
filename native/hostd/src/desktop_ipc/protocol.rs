@@ -1490,6 +1490,9 @@ pub trait DesktopIpcRequestHandler: Send + Sync + 'static {
     /// Handle a fire-and-forget `browser-event` notification.
     fn handle_browser_event(&self, event: BackendBrowserEvent) -> Result<(), String>;
 
+    /// Signal active long-running operations to cancel before `dispose` joins workers.
+    fn begin_dispose(&self) {}
+
     /// Cleanly shut down runtime services on `dispose`.
     fn handle_dispose(&self) -> Result<(), String>;
 }
@@ -1543,6 +1546,7 @@ fn serve_connection_inner(
                             let _ =
                                 sender.send(&BackendHostOutboundMessage::error(err.to_string()));
                             return finish_connection(
+                                handler.as_ref(),
                                 &sender,
                                 &native_requests,
                                 workers,
@@ -1554,6 +1558,7 @@ fn serve_connection_inner(
                     if !handshake_complete {
                         if let Err(error) = config.validate_peer_hello(&value) {
                             return finish_connection(
+                                handler.as_ref(),
                                 &sender,
                                 &native_requests,
                                 workers,
@@ -1566,6 +1571,7 @@ fn serve_connection_inner(
                     }
                     if is_hello_frame(&value) {
                         return finish_connection(
+                            handler.as_ref(),
                             &sender,
                             &native_requests,
                             workers,
@@ -1588,6 +1594,7 @@ fn serve_connection_inner(
                             }
                             if matches!(error, DesktopIpcError::ProtocolVersionMismatch { .. }) {
                                 return finish_connection(
+                                    handler.as_ref(),
                                     &sender,
                                     &native_requests,
                                     workers,
@@ -1613,6 +1620,7 @@ fn serve_connection_inner(
                             if let Some(flag) = disposing {
                                 flag.store(true, Ordering::SeqCst);
                             }
+                            handler.begin_dispose();
                             for worker in workers.drain(..) {
                                 let _ = worker.join();
                             }
@@ -1673,6 +1681,7 @@ fn serve_connection_inner(
                 }
                 Frame::PtyOutput(_) => {
                     return finish_connection(
+                        handler.as_ref(),
                         &sender,
                         &native_requests,
                         workers,
@@ -1698,6 +1707,7 @@ fn serve_connection_inner(
         let _ = error;
     }
     finish_connection(
+        handler.as_ref(),
         &sender,
         &native_requests,
         workers,
@@ -1711,6 +1721,7 @@ fn break_err<T>(err: DesktopIpcError) -> Result<T, DesktopIpcError> {
 }
 
 fn finish_connection(
+    handler: &dyn DesktopIpcRequestHandler,
     sender: &DesktopIpcSender,
     native_requests: &NativeRequestManager,
     workers: Vec<JoinHandle<()>>,
@@ -1718,6 +1729,7 @@ fn finish_connection(
     handshake_complete: bool,
 ) -> Result<(), DesktopIpcError> {
     if handshake_complete {
+        handler.begin_dispose();
         native_requests.cancel_all("Desktop IPC connection closed.");
     }
     for worker in workers {

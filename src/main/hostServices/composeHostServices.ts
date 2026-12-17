@@ -1,9 +1,7 @@
 import type { ManagedLoopbackBootstrap } from "@/shared/managedLoopback";
 // One host-service composition for both authorities (V5 plan 1.1 / finding
-// H3): the desktop app and the standalone server construct the SAME
-// Electron-free host services through this module — SSH environments, the
-// external-Chrome bridge plus its `chrome` MCP ingress, and the computer-use
-// MCP ingress. Only the parts that genuinely need Electron (the
+// H3): this module composes the external-Chrome bridge plus its `chrome` MCP
+// ingress and the computer-use MCP ingress. Only the parts that genuinely need
 // WebContentsView browser panel, its `browser` MCP ingress, and the
 // computer-use desktop overlay hooks) arrive through the optional
 // `nativeShell` parameter, so a headless composition simply passes none.
@@ -48,10 +46,9 @@ import { isComputerUseBackendAvailable } from "@/shared/host/computer-use/driver
 import { resolveLockedComputerUseResourcesDir } from "@/main/computer-use-host/lockedUse/constants";
 import { LockedComputerUseService } from "@/main/computer-use-host/lockedUse/LockedComputerUseService";
 import { createLockedUseAuditWriter } from "@/main/computer-use-host/lockedUse/lockedUseAudit";
-import { SshConnectionManager } from "@/main/ssh-host/SshConnectionManager";
 
 export interface HostServicesCore {
-  /** Owned profile root: SSH runtime cache + the Chrome bridge pairing file. */
+  /** Owned profile root: Chrome bridge pairing file. */
   readonly baseDir: string;
   readonly getChatBootstrap?: () => Promise<ManagedLoopbackBootstrap | null>;
   readonly resolvePooledIdentity?: PooledMcpIdentityResolver;
@@ -63,18 +60,6 @@ export interface HostServicesCore {
   readonly chromeNativeHost?: { readonly homeDir: string };
   /** Current shared settings (browser allow gates are re-read on demand). */
   readonly getSharedSettings: () => SharedSettings;
-  /**
-   * SSH runtime staging inputs. `null` declares the host ships no SSH
-   * environments at all (capability `ssh: false`); when set, staging failures
-   * surface loudly on the first connect, never at composition time.
-   */
-  readonly ssh: {
-    readonly mainBundleDir: string;
-    readonly agentPluginsDir: string;
-    readonly wslHelpersDir: string;
-    readonly bundledSkillsDir?: string;
-    readonly bundledPluginsDir?: string;
-  } | null;
   /**
    * All platforms require a staged native helper. Null disables Computer Use.
    */
@@ -123,8 +108,6 @@ export interface NativeShellHostServices {
 
 export interface ComposedHostServices {
   readonly agentVision: AgentVisionService;
-  /** Null when the host declared no SSH inputs (capability `ssh: false`). */
-  readonly sshConnectionManager: SshConnectionManager | null;
   readonly chromeBridgeServer: ChromeBridgeServer;
   readonly chromeMcpIngress: ChromeMcpIngress;
   /** Null without `nativeShell` — the embedded browser is shell-owned. */
@@ -162,10 +145,7 @@ export interface ComposedHostServices {
    */
   start(): Promise<void>;
   /**
-   * Disposes the composed MCP ingresses and the Chrome bridge. The SSH
-   * manager is intentionally NOT disposed here: each host joins it at its
-   * own shutdown point (the desktop disposes it with the backend child, the
-   * standalone server disposes it with its own runtime join).
+   * Disposes the composed MCP ingresses and the Chrome bridge.
    */
   dispose(): Promise<void>;
 }
@@ -175,16 +155,6 @@ export function composeHostServices(
   nativeShell?: NativeShellHostServices,
 ): ComposedHostServices {
   const agentVision = new AgentVisionService();
-  const sshConnectionManager = core.ssh
-    ? new SshConnectionManager({
-        mainBundleDir: core.ssh.mainBundleDir,
-        agentPluginsDir: core.ssh.agentPluginsDir,
-        wslHelpersDir: core.ssh.wslHelpersDir,
-        ...(core.ssh.bundledSkillsDir ? { bundledSkillsDir: core.ssh.bundledSkillsDir } : {}),
-        ...(core.ssh.bundledPluginsDir ? { bundledPluginsDir: core.ssh.bundledPluginsDir } : {}),
-        cacheDir: join(core.baseDir, "ssh-runtime-bundles"),
-      })
-    : null;
 
   const nativeHostDir = core.chromeNativeHost
     ? chromeNativeHostDir(core.chromeNativeHost.homeDir)
@@ -278,7 +248,7 @@ export function composeHostServices(
   }
 
   const capabilities: HostServiceCapabilities = {
-    ssh: sshConnectionManager !== null,
+    ssh: false,
     browserPanel: nativeShell !== undefined,
     chromeBridge: true,
     computerUse: computerUseMcpIngress !== null,
@@ -363,7 +333,6 @@ export function composeHostServices(
 
   return {
     agentVision,
-    sshConnectionManager,
     chromeBridgeServer,
     chromeMcpIngress,
     browserMcpIngress,

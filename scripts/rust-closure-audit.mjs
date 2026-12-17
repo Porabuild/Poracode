@@ -157,7 +157,7 @@ export const MIGRATION_SURFACE_MODULES = Object.freeze([]);
 const ENDGAME_DOC = ".agents/docs/rust-migration-endgame.md";
 const IMPORT_SPECIFIER_RE =
   /(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s+)(["'])([^"'\n]+)\1/gu;
-const RETIRED_SUPERVISOR_SUBTREE = "src/supervisor/agents/acp";
+const RETIRED_SUBTREES = ["src/supervisor/agents/acp", "src/main/ssh-host", "src/main/ssh"];
 const RETIRED_PACKAGE_DEPENDENCY = "@agentclientprotocol/sdk";
 
 function escapeRegExp(value) {
@@ -490,28 +490,29 @@ function collectExternalSupervisorImportFindings(productionSources, auxiliaryNon
 
 function collectRetiredSurfaceFindings(repoRoot, productionSources, auxiliaryNonTestSources) {
   const findings = [];
-  const acpDir = join(repoRoot, RETIRED_SUPERVISOR_SUBTREE);
-  if (existsSync(acpDir)) {
-    findings.push({
-      id: `retired-subtree:${RETIRED_SUPERVISOR_SUBTREE}`,
-      kind: "retired-subtree",
-      message: `Retired subtree ${RETIRED_SUPERVISOR_SUBTREE} must not be reintroduced.`,
-      reference: RETIRED_SUPERVISOR_SUBTREE,
-    });
+  for (const subtree of RETIRED_SUBTREES) {
+    if (existsSync(join(repoRoot, subtree))) {
+      findings.push({
+        id: `retired-subtree:${subtree}`,
+        kind: "retired-subtree",
+        message: `Retired subtree ${subtree} must not be reintroduced.`,
+        reference: subtree,
+      });
+    }
   }
 
   const allNonTestSources = [...productionSources, ...auxiliaryNonTestSources];
   for (const source of allNonTestSources) {
     for (const specifier of extractSpecifiers(source.content)) {
       const candidate = resolveImportBase(source.relativePath, specifier);
-      if (
-        candidate === RETIRED_SUPERVISOR_SUBTREE ||
-        candidate?.startsWith(`${RETIRED_SUPERVISOR_SUBTREE}/`)
-      ) {
+      const matchedSubtree = RETIRED_SUBTREES.find(
+        (subtree) => candidate === subtree || candidate?.startsWith(`${subtree}/`),
+      );
+      if (matchedSubtree) {
         findings.push({
           id: `retired-import:${source.relativePath}`,
           kind: "retired-subtree",
-          message: `${source.relativePath} imports retired subtree ${RETIRED_SUPERVISOR_SUBTREE}.`,
+          message: `${source.relativePath} imports retired subtree ${matchedSubtree}.`,
           reference: `${source.relativePath}:${firstUsageLine(source.content, specifier)}`,
         });
         break;

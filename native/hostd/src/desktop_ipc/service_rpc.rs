@@ -1,8 +1,8 @@
 //! Service & settings RPC dispatcher for the desktop IPC protocol.
 //!
-//! Dispatches all 43 [`BACKEND_SERVICE_PROCEDURE_NAMES`] (10 settings
-//! procedures in [`BACKEND_SETTINGS_PROCEDURE_NAMES`] + 33 pairing, remote
-//! access, schedule/automation, PR-watch, profile, and desktop-presence
+//! Dispatches all 46 [`BACKEND_SERVICE_PROCEDURE_NAMES`] (10 settings
+//! procedures in [`BACKEND_SETTINGS_PROCEDURE_NAMES`] + 36 pairing, remote
+//! access, schedule/automation, PR-watch, profile, desktop-presence, and SSH
 //! procedures) through the [`DesktopHostContext`] trait so the host composition
 //! can wire `SettingsAuthority`, `DurableServices`, [`EmbeddedDb`],
 //! [`AuthStore`], [`EventBus`], and [`crate::supervisor_bridge::SupervisorBridgeClient`].
@@ -32,8 +32,8 @@ pub const BACKEND_SETTINGS_PROCEDURE_NAMES: [&str; 10] = [
     "createProfile",
 ];
 
-/// All 43 service procedure names (`BACKEND_SERVICE_PROCEDURE_NAMES`).
-pub const BACKEND_SERVICE_PROCEDURE_NAMES: [&str; 43] = [
+/// All 46 service procedure names (`BACKEND_SERVICE_PROCEDURE_NAMES`).
+pub const BACKEND_SERVICE_PROCEDURE_NAMES: [&str; 46] = [
     // Settings (10)
     "getSharedSettings",
     "setSharedSettings",
@@ -84,6 +84,10 @@ pub const BACKEND_SERVICE_PROCEDURE_NAMES: [&str; 43] = [
     // Desktop presence & update status (2)
     "updateStatusChanged",
     "setRendererWindowPresent",
+    // SSH (3)
+    "sshDiscoverHosts",
+    "sshConnect",
+    "sshDisconnect",
 ];
 
 /// Returns `true` when `name` is one of [`BACKEND_SETTINGS_PROCEDURE_NAMES`].
@@ -184,6 +188,23 @@ pub trait DesktopHostContext: Send + Sync {
     // ── Desktop presence & update status ──────────────────────────────
     fn update_status_changed(&self, status: Option<&Value>) -> Result<(), ServiceRpcError>;
     fn set_renderer_window_present(&self, present: bool) -> Result<(), ServiceRpcError>;
+
+    // ── Managed SSH ───────────────────────────────────────────────────
+    fn ssh_discover_hosts(&self) -> Result<Value, ServiceRpcError> {
+        Err(ServiceRpcError::NotInitialized(
+            "Desktop SSH host service is not configured.".to_owned(),
+        ))
+    }
+    fn ssh_connect(&self, _payload: &Value) -> Result<Value, ServiceRpcError> {
+        Err(ServiceRpcError::NotInitialized(
+            "Desktop SSH host service is not configured.".to_owned(),
+        ))
+    }
+    fn ssh_disconnect(&self, _connection_id: &str) -> Result<(), ServiceRpcError> {
+        Err(ServiceRpcError::NotInitialized(
+            "Desktop SSH host service is not configured.".to_owned(),
+        ))
+    }
 }
 
 /// Reusable hostd-backed helpers for implementing [`DesktopHostContext`] over
@@ -454,10 +475,21 @@ fn require_pr_key(payload: &Value) -> Result<(&str, i64), ServiceRpcError> {
     Ok((project_id, pr_number))
 }
 
-/// Validate and dispatch one of the 43 [`BACKEND_SERVICE_PROCEDURE_NAMES`]
-/// against `ctx`.
+/// Validate and dispatch one of the 46 [`BACKEND_SERVICE_PROCEDURE_NAMES`]
+/// against `ctx`, using the default [`DesktopHostContext`] handlers.
 pub fn dispatch_service_rpc(
     ctx: &dyn DesktopHostContext,
+    name: &str,
+    payload: &Value,
+) -> Result<Value, ServiceRpcError> {
+    dispatch_service_rpc_with_ssh(ctx, None, name, payload)
+}
+
+/// Validate and dispatch one of the 46 [`BACKEND_SERVICE_PROCEDURE_NAMES`]
+/// against `ctx`, routing SSH procedures to `managed_ssh` when supplied.
+pub fn dispatch_service_rpc_with_ssh(
+    ctx: &dyn DesktopHostContext,
+    managed_ssh: Option<&crate::managed_ssh::ManagedSshService>,
     name: &str,
     payload: &Value,
 ) -> Result<Value, ServiceRpcError> {
@@ -594,6 +626,28 @@ pub fn dispatch_service_rpc(
         "setRendererWindowPresent" => {
             let present = require_bool(payload, "present")?;
             ctx.set_renderer_window_present(present)?;
+            Ok(Value::Null)
+        }
+
+        // ── Managed SSH (3) ───────────────────────────────────────────
+        "sshDiscoverHosts" => match managed_ssh {
+            Some(ssh) => ssh.discover_hosts().map_err(ServiceRpcError::Failed),
+            None => ctx.ssh_discover_hosts(),
+        },
+        "sshConnect" => match managed_ssh {
+            Some(ssh) => ssh
+                .connect(payload.clone())
+                .map_err(ServiceRpcError::Failed),
+            None => ctx.ssh_connect(payload),
+        },
+        "sshDisconnect" => {
+            let connection_id = require_str(payload, "connectionId")?;
+            match managed_ssh {
+                Some(ssh) => ssh
+                    .disconnect(connection_id)
+                    .map_err(ServiceRpcError::Failed)?,
+                None => ctx.ssh_disconnect(connection_id)?,
+            }
             Ok(Value::Null)
         }
 
@@ -1419,14 +1473,24 @@ mod tests {
             self.record("setRendererWindowPresent", json!({ "present": present }));
             Ok(())
         }
+        fn ssh_discover_hosts(&self) -> Result<Value, ServiceRpcError> {
+            Ok(self.record("sshDiscoverHosts", json!({})))
+        }
+        fn ssh_connect(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
+            Ok(self.record("sshConnect", payload.clone()))
+        }
+        fn ssh_disconnect(&self, connection_id: &str) -> Result<(), ServiceRpcError> {
+            self.record("sshDisconnect", json!({ "connectionId": connection_id }));
+            Ok(())
+        }
     }
 
     #[test]
     fn service_procedure_lists_are_complete_and_unique() {
         assert_eq!(BACKEND_SETTINGS_PROCEDURE_NAMES.len(), 10);
-        assert_eq!(BACKEND_SERVICE_PROCEDURE_NAMES.len(), 43);
+        assert_eq!(BACKEND_SERVICE_PROCEDURE_NAMES.len(), 46);
         let unique: HashSet<&str> = BACKEND_SERVICE_PROCEDURE_NAMES.iter().copied().collect();
-        assert_eq!(unique.len(), 43);
+        assert_eq!(unique.len(), 46);
         for name in BACKEND_SETTINGS_PROCEDURE_NAMES {
             assert!(is_backend_settings_procedure(name));
             assert!(is_backend_service_procedure(name));
@@ -1434,7 +1498,7 @@ mod tests {
     }
 
     #[test]
-    fn dispatches_all_43_service_rpcs_with_validation() {
+    fn dispatches_all_46_service_rpcs_with_validation() {
         let ctx = RecordingContext::new();
         let payloads: Vec<(&str, Value)> = vec![
             ("getSharedSettings", json!({})),
@@ -1528,6 +1592,20 @@ mod tests {
                 json!({ "status": { "type": "idle" } }),
             ),
             ("setRendererWindowPresent", json!({ "present": true })),
+            ("sshDiscoverHosts", json!({})),
+            (
+                "sshConnect",
+                json!({
+                    "connection": {
+                        "id": "1a2f655a-e274-4213-9a2b-029f29062fd7",
+                        "target": "user@host"
+                    }
+                }),
+            ),
+            (
+                "sshDisconnect",
+                json!({ "connectionId": "1a2f655a-e274-4213-9a2b-029f29062fd7" }),
+            ),
         ];
         assert_eq!(payloads.len(), BACKEND_SERVICE_PROCEDURE_NAMES.len());
 
@@ -1535,7 +1613,7 @@ mod tests {
             dispatch_service_rpc(&ctx, name, payload).expect("service rpc should succeed");
         }
         let recorded = ctx.recorded_names();
-        assert_eq!(recorded.len(), 43);
+        assert_eq!(recorded.len(), 46);
         for (index, (name, _)) in payloads.iter().enumerate() {
             assert_eq!(recorded[index], *name);
         }

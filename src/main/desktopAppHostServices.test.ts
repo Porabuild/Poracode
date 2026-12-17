@@ -58,9 +58,6 @@ vi.mock("./desktopAppWindows", () => ({
   ensureMainWindow: vi.fn<() => void>(),
   focusBrowserExtractWindow: vi.fn<() => void>(),
 }));
-vi.mock("./ssh/sshEnvironmentSupervisor", () => ({
-  SshEnvironmentSupervisor: class {},
-}));
 
 import { createDesktopHostServices } from "./desktopAppHostServices";
 

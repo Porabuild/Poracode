@@ -2836,7 +2836,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             let channel = DesktopIpcChannel::from_unix_fd(fd).map_err(|e| e.to_string())?;
             serve_desktop_channel(
                 channel,
-                router,
+                Arc::clone(&router),
                 &DesktopHandshakeConfig::child_pipe(),
                 shutdown_arc,
             )
@@ -2880,6 +2880,9 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
 
     request_shutdown();
     let _ = server_thread.join();
+    let _ = poracode_hostd::desktop_ipc::protocol::DesktopIpcRequestHandler::handle_dispose(
+        router.as_ref(),
+    );
     supervisor_launcher.clean_shutdown();
     native_supervisor.clean_shutdown();
     durable.shutdown();
