@@ -44,6 +44,7 @@ const FRAME_LIMIT: FrameLimit = FrameLimit::new(MAX_EXECD_FRAME_BYTES);
 const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(20);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const SHUTDOWN_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const LEASE_RENEWAL_INTERVAL: Duration = Duration::from_secs(5);
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(6);
 const DIRECT_CLOSE_GRACE: Duration = Duration::from_secs(2);
@@ -1438,10 +1439,33 @@ impl ExecdConnection {
             .map_err(|_| "Executor service transport closed.".to_owned())
     }
 
+    fn cancel_pending_global(&self, reason: &str) {
+        let pending = {
+            let mut slot = lock_unpoisoned(&self.pending_global);
+            self.failed.store(true, Ordering::Release);
+            slot.take()
+        };
+        if let Some(pending) = pending {
+            let _ = pending.tx.send(Err(reason.to_owned()));
+        }
+    }
+
     fn request_global(&self, expected_type: &'static str, frame: &Value) -> Result<Value, String> {
+        self.request_global_with_timeout(expected_type, frame, CONTROL_REQUEST_TIMEOUT)
+    }
+
+    fn request_global_with_timeout(
+        &self,
+        expected_type: &'static str,
+        frame: &Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         let (tx, rx) = mpsc::channel();
         {
             let mut pending = lock_unpoisoned(&self.pending_global);
+            if self.failed.load(Ordering::Acquire) {
+                return Err("Executor service connection is closed.".to_owned());
+            }
             if pending.is_some() {
                 return Err("Another execd control request is already in flight.".to_owned());
             }
@@ -1451,7 +1475,7 @@ impl ExecdConnection {
             *lock_unpoisoned(&self.pending_global) = None;
             return Err(err);
         }
-        match rx.recv_timeout(CONTROL_REQUEST_TIMEOUT) {
+        match rx.recv_timeout(timeout) {
             Ok(res) => res,
             Err(_) => {
                 *lock_unpoisoned(&self.pending_global) = None;
@@ -1469,11 +1493,10 @@ impl ExecdConnection {
 
     fn fail_all(&self, reason: &str) {
         if self.failed.swap(true, Ordering::AcqRel) {
+            self.cancel_pending_global(reason);
             return;
         }
-        if let Some(pending) = lock_unpoisoned(&self.pending_global).take() {
-            let _ = pending.tx.send(Err(reason.to_owned()));
-        }
+        self.cancel_pending_global(reason);
         let slots: Vec<ExecutionSlot> = {
             let mut map = lock_unpoisoned(&self.executions);
             map.drain().map(|(_, slot)| slot).collect()
@@ -2168,7 +2191,11 @@ impl ExecdClient {
                         "authorityInstanceId": conn.authority.authority_instance_id,
                         "type": "shutdown",
                     });
-                    let _ = conn.request_global("shutdown-complete", &req);
+                    let _ = conn.request_global_with_timeout(
+                        "shutdown-complete",
+                        &req,
+                        SHUTDOWN_REQUEST_TIMEOUT,
+                    );
                 }
                 if let Some(tx) = lock_unpoisoned(&conn.cmd_tx).take() {
                     let _ = tx.send(IoCommand::Shutdown);
@@ -2562,6 +2589,15 @@ async fn run_execd_io_loop(
     init_tx: mpsc::Sender<Result<(), String>>,
 ) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct CancelPendingOnDrop(Arc<ExecdConnection>);
+    impl Drop for CancelPendingOnDrop {
+        fn drop(&mut self) {
+            self.0
+                .cancel_pending_global("Executor service I/O loop exited.");
+        }
+    }
+    let _cancel_pending_guard = CancelPendingOnDrop(Arc::clone(&conn));
 
     #[cfg(unix)]
     let stream_res = tokio::time::timeout(
@@ -3603,5 +3639,65 @@ mod tests {
         client.clean_shutdown().expect("clean_shutdown");
         let _ = server_thread.join();
         let _ = std::fs::remove_file(&sock_path);
+    }
+
+    #[test]
+    fn clean_shutdown_unblocks_promptly_when_io_loop_exits_while_stopping() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = Arc::new(ExecdConnection {
+            root_id: "root-1".to_owned(),
+            authority: ExecdAuthority {
+                root_id: "root-1".to_owned(),
+                root_epoch: 1,
+                authority_instance_id: "auth-1".to_owned(),
+            },
+            identity: ServiceIdentity {
+                from_service_ready: true,
+                endpoint: dir.path().join("sock").display().to_string(),
+                control_key: [7u8; 32],
+                executor_store_id: "store-1".to_owned(),
+                pid: 1,
+                creation_ticks: "1".to_owned(),
+                boot_id: "boot-1".to_owned(),
+                executor_instance_id: "inst-1".to_owned(),
+                highest_accepted_epoch: 0,
+                highest_admitted_operation_seq: 0,
+            },
+            barrier_items: Mutex::new(Vec::new()),
+            next_op_seq: AtomicU64::new(1),
+            cmd_tx: Mutex::new(None),
+            pending_global: Mutex::new(None),
+            executions: Mutex::new(HashMap::new()),
+            child: Mutex::new(None),
+            worker: Mutex::new(None),
+            stopping: AtomicBool::new(true),
+            failed: AtomicBool::new(false),
+        });
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        *lock_unpoisoned(&conn.cmd_tx) = Some(cmd_tx);
+        let waiter = Arc::clone(&conn);
+        let started = Instant::now();
+        let handle = thread::spawn(move || {
+            let req = json!({"type": "shutdown"});
+            waiter.request_global_with_timeout("shutdown-complete", &req, CONTROL_REQUEST_TIMEOUT)
+        });
+        // Wait until request_global_with_timeout has registered pending_global and queued the frame.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+        let _ = rt.block_on(async { cmd_rx.recv().await });
+        conn.cancel_pending_global("Executor service I/O loop exited.");
+        let result = handle.join().expect("request thread");
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(
+            conn.request_global_with_timeout(
+                "shutdown-complete",
+                &json!({"type": "shutdown"}),
+                CONTROL_REQUEST_TIMEOUT,
+            )
+            .is_err()
+        );
     }
 }

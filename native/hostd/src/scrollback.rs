@@ -627,7 +627,10 @@ impl<S: ScrollbackStore + 'static> TerminalScrollbackPersistence<S> {
         let wake_self = Arc::clone(self);
         FlushWorkerHandle {
             shutdown,
-            wake_target: Arc::new(move || wake_self.wake.notify_all()),
+            wake_target: Arc::new(move || {
+                let _guard = wake_self.lock_state();
+                wake_self.wake.notify_all();
+            }),
             handle: Some(handle),
         }
     }
@@ -1472,5 +1475,23 @@ mod tests {
         assert_eq!(appends.len(), 2);
         assert_eq!(appends[0]["data"], json!("first-"));
         assert_eq!(appends[1]["data"], json!("second"));
+    }
+
+    #[test]
+    fn flush_worker_repeated_immediate_stop_never_deadlocks() {
+        let store = Arc::new(RecordingStore::new());
+        let persistence = Arc::new(TerminalScrollbackPersistence::new(
+            store,
+            TerminalScrollbackOptions {
+                flush_interval: Duration::from_secs(60),
+                ..Default::default()
+            },
+        ));
+        let started = Instant::now();
+        for _ in 0..50 {
+            let worker = persistence.spawn_flush_worker();
+            worker.stop();
+        }
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 }
