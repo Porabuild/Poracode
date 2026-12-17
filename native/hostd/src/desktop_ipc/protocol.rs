@@ -2647,8 +2647,8 @@ mod tests {
         .expect("bind listener");
         let mut client = DesktopIpcClient::connect_tcp(
             listener.local_addr(),
-            "main",
             "host",
+            "supervisor",
             Some("secret-token-idle"),
         )
         .expect("connect client");
@@ -2733,9 +2733,13 @@ mod tests {
             }
         });
 
-        let mut client =
-            DesktopIpcClient::connect_tcp(addr, "main", "host", Some("secret-token-dispose-race"))
-                .expect("connect client");
+        let mut client = DesktopIpcClient::connect_tcp(
+            addr,
+            "host",
+            "supervisor",
+            Some("secret-token-dispose-race"),
+        )
+        .expect("connect client");
         client
             .send_request(&BackendHostRequest::Dispose {
                 id: "dispose-race".into(),
