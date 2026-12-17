@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
-import { canonicalHostPath, resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { canonicalHostPath, resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
 import { readStandaloneRuntimeMarker } from "../../scripts/server-release-install.mjs";
 import {

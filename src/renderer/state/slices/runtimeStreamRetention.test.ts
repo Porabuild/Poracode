@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { HEAD_CHARS, TAIL_CHARS, elisionNotice } from "@/shared/runtimeStreamRetentionPolicy";
-import { joinWithElision } from "@/host/db/runtimeStreamCap";
+import { joinWithElision } from "@/shared/runtimeStreamCap";
 import {
   HYDRATED_STREAM_HEAD_CHARS,
   appendRuntimeStream,

@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { hostRuntimeTarget } from "../../scripts/server-release-install.mjs";
 import { tuiBinaryTarget } from "@/shared/tuiManifest";
 import { SelfUpdateError } from "./installerPrefix";

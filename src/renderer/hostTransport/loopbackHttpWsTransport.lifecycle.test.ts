@@ -99,7 +99,10 @@ describe("managed loopback intake startup ownership", () => {
     await vi.waitFor(() => expect(isDesktopLoopbackIntakeActive()).toBe(true));
     const retired = created[0]!;
     resetDesktopLoopbackIntakeForTest();
-    install(() => bootstrapPayloadFor(server));
+    install(async () => ({
+      endpoint: server.getInfo().localHttpBaseUrl,
+      pairingUrl: await server.issuePairingUrl("replacement"),
+    }));
     await startDesktopLoopbackEventIntake();
     await vi.waitFor(() => expect(isDesktopLoopbackIntakeActive()).toBe(true));
     const activation = readManagedLoopbackActivation();

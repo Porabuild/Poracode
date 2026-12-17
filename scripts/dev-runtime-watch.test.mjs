@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
-import { lock } from "proper-lockfile";
+import { lock } from "../src/shared/atomicDirLock.ts";
 import { watchRuntime } from "./dev-runtime-watch.mjs";
 import {
   runtimeConfigurationFiles,
@@ -66,13 +66,13 @@ async function fixture() {
     join(root, "src/shared/runtimeBuildIdentity.ts"),
     `export const RUNTIME_BUILD_SOURCE_HASH=${JSON.stringify(RUNTIME_BUILD_SOURCE_HASH)};`,
   );
-  await writeFile(join(root, "src/backend/index.ts"), "export const value='initial';");
+  await writeFile(join(root, "src/server/index.ts"), "export const value='initial';");
   await writeFile(join(root, "src/supervisor/index.ts"), "export const value='supervisor';");
   await writeFile(join(root, "src/main/preload.ts"), "export const value='preload';");
   await writeFile(join(root, "src/shared/asset-name.json"), '"initial"');
   const plugin = pathToFileURL(resolve("src/build/runtimeDeclarationPlugin.ts")).href;
   const dependencies = Object.fromEntries(
-    SSH_RUNTIME_ENTRY_CONFIG.supervisor.map((name) => [name, "fixture"]),
+    SSH_RUNTIME_ENTRY_CONFIG.sidecarEntry.map((name) => [name, "fixture"]),
   );
   await writeFile(
     join(root, "tsdown.config.ts"),
@@ -80,11 +80,11 @@ async function fixture() {
 import {runtimeDeclarationPlugin} from ${JSON.stringify(plugin)};
 const root=import.meta.dirname;
 const sharedAsset='shared-'+JSON.parse(readFileSync(root+'/src/shared/asset-name.json','utf8'))+'.txt';
-export default ['backendHost','supervisor','preload'].map(name=>{
-const entryPath=name==='backendHost'?'src/backend/index.ts':name==='supervisor'?'src/supervisor/index.ts':'src/main/preload.ts';
+export default ['server','sidecarEntry','preload'].map(name=>{
+const entryPath=name==='server'?'src/server/index.ts':name==='sidecarEntry'?'src/supervisor/index.ts':'src/main/preload.ts';
 return {entry:{[name]:entryPath},format:'cjs',platform:'node',target:'node24',dts:false,clean:false,
 plugins:[{name:'fixture-delay',async buildStart(){if(existsSync(root+'/.tmp/ignore-term')){process.on('SIGTERM',()=>{});writeFileSync(root+'/.tmp/build-started',String(process.pid));await new Promise(()=>setInterval(()=>{},1000));}if(existsSync(root+'/.tmp/delay-build')){writeFileSync(root+'/.tmp/build-started',String(process.pid));await new Promise(done=>setTimeout(done,400));}},generateBundle(){this.emitFile({type:'asset',fileName:sharedAsset,source:'shared by all entries'});}},
-...(name==='preload'?[]:[runtimeDeclarationPlugin({root,entryPath,buildOptions:{fixture:true},dependencies:${JSON.stringify(dependencies)},...(name==='supervisor'?{manifestEntry:'supervisor'}:{})})])]};});`,
+...(name==='preload'?[]:[runtimeDeclarationPlugin({root,entryPath,buildOptions:{fixture:true},dependencies:${JSON.stringify(dependencies)},...(name==='sidecarEntry'?{manifestEntry:'sidecarEntry'}:{})})])]};});`,
   );
   return root;
 }
@@ -129,16 +129,16 @@ await test(
     runtime = await watchRuntime({
       root,
       beforePublish: async () => {
-        before.push(publications.length ? output(root, "backendHost").value : undefined);
+        before.push(publications.length ? output(root, "server").value : undefined);
       },
       onPublished: async ({ entries, isCurrent }) => {
         assert.ok(isCurrent());
-        const host = output(root, "backendHost");
-        const supervisor = output(root, "supervisor");
+        const host = output(root, "server");
+        const sidecar = output(root, "sidecarEntry");
         const manifest = JSON.parse(
-          await readFile(join(root, "dist/main/supervisor.ssh-runtime-manifest.json"), "utf8"),
+          await readFile(join(root, "dist/main/sidecarEntry.ssh-runtime-manifest.json"), "utf8"),
         );
-        assert.equal(host.__poracodeRuntimeSourceHash, supervisor.__poracodeRuntimeSourceHash);
+        assert.equal(host.__poracodeRuntimeSourceHash, sidecar.__poracodeRuntimeSourceHash);
         assert.equal(host.__poracodeRuntimeSourceHash, manifest.sourceHash);
         publications.push({
           entries,
@@ -153,7 +153,7 @@ await test(
     assert.equal(publications[0].entries.length, 3);
     await assert.rejects(watchRuntime({ root }), /already being held/);
 
-    const source = join(root, "src/backend/index.ts");
+    const source = join(root, "src/server/index.ts");
     await writeFile(source, "export const value='changed';");
     await waitFor(() => publications.at(-1).value === "changed");
     assert.equal(publications.at(-1).entries.length, 2);
@@ -168,7 +168,7 @@ await test(
     await writeFile(source, "export const value=;");
     await waitFor(() => errors.length > 0);
     assert.equal(publications.length, count);
-    assert.equal(output(root, "backendHost").value, "changed");
+    assert.equal(output(root, "server").value, "changed");
     await writeFile(source, "export const value='recovered';");
     await waitFor(() => publications.at(-1).value === "recovered");
 
@@ -188,11 +188,11 @@ await test(
     await waitFor(() => publications.at(-1).preload === "atomic replacement");
     assert.equal(publications.at(-1).entries.length, 3);
 
-    await writeFile(join(root, "src/backend/added.ts"), "export const value='new import';");
+    await writeFile(join(root, "src/server/added.ts"), "export const value='new import';");
     await writeFile(source, "export {value} from './added';");
     await waitFor(() => publications.at(-1).value === "new import");
     await writeFile(source, "export const value='removed import';");
-    await rm(join(root, "src/backend/added.ts"));
+    await rm(join(root, "src/server/added.ts"));
     await waitFor(() => publications.at(-1).value === "removed import");
 
     count = publications.length;
@@ -223,12 +223,12 @@ await test(
     runtime = await watchRuntime({
       root,
       onPublished: async ({ entries, changedPaths }) => {
-        const host = output(root, "backendHost");
-        const supervisor = output(root, "supervisor");
+        const host = output(root, "server");
+        const sidecar = output(root, "sidecarEntry");
         const manifest = JSON.parse(
-          await readFile(join(root, "dist/main/supervisor.ssh-runtime-manifest.json"), "utf8"),
+          await readFile(join(root, "dist/main/sidecarEntry.ssh-runtime-manifest.json"), "utf8"),
         );
-        assert.equal(host.__poracodeRuntimeSourceHash, supervisor.__poracodeRuntimeSourceHash);
+        assert.equal(host.__poracodeRuntimeSourceHash, sidecar.__poracodeRuntimeSourceHash);
         assert.equal(host.__poracodeRuntimeSourceHash, manifest.sourceHash);
         publications.push({
           entries,
@@ -405,7 +405,7 @@ await test(
     await closing;
     await assert.rejects(runtime.ready, /stopped before/);
     assert.equal(published, false);
-    assert.equal(existsSync(join(root, "dist/main/backendHost.cjs")), false);
+    assert.equal(existsSync(join(root, "dist/main/server.cjs")), false);
     const release = await lock(join(root, ".tmp/dev-runtime"));
     await release();
   },

@@ -16,10 +16,7 @@ after(() => {
 });
 
 void test("portable members pass", () => {
-  assert.deepEqual(
-    windowsMemberProblems("native-overlay/better-sqlite3/win32-x64/better_sqlite3.node"),
-    [],
-  );
+  assert.deepEqual(windowsMemberProblems("native-overlay/overlay.json"), []);
   assert.deepEqual(windowsMemberProblems("lib/console.cjs"), [], "console.cjs is not CON");
   assert.deepEqual(windowsMemberProblems("resources/skills/a-b_c.d/SKILL.md"), []);
 });

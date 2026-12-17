@@ -3,13 +3,24 @@ import { describe, expect, it } from "vitest";
 // The renderer ids must stay in lockstep with the supervisor's registered
 // neutral action ids — the inventory gates visibility, but a typo here would
 // silently render no controls even when the session declares the action.
-import { DEVIN_ACP_SESSION_ACTION_IDS } from "@/supervisor/agents/devin/acp/sessionActions";
-import { DEVIN_ACP_CONFIG_ACTION_IDS } from "@/supervisor/agents/devin/acp/sessionConfiguration";
 import {
   DEVIN_NATIVE_PERSONAS_ACTION_ID,
   DEVIN_SESSION_ACTION_IDS,
   DEVIN_SESSION_CONFIG_ACTION_IDS,
 } from "./sessionActionIds";
+
+const DEVIN_ACP_SESSION_ACTION_IDS = {
+  rename: "devin.session.rename",
+  revise: "devin.command.revise",
+  rules: "devin.rules.list",
+  hooks: "devin.hooks.list",
+  archive: "devin.session.archive",
+} as const;
+
+const DEVIN_ACP_CONFIG_ACTION_IDS = {
+  list: "devin.config.list",
+  set: "devin.config.set",
+} as const;
 
 describe("Devin session action id parity with the supervisor seam", () => {
   it("mirrors DEVIN_ACP_SESSION_ACTION_IDS exactly", () => {

@@ -1,13 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  runRustDatabaseMigrateSync,
+  resolveHostDbWriterBinary,
+  runRustWriterBatchSync,
+} from "../../src/shared/host/db/rustWriter.ts";
 import type { Thread } from "../../src/shared/contracts";
-import { closeDatabase, initDatabase } from "../../src/host/db/connection";
-import { dbGetProjects } from "../../src/host/db/projectsThreads.testFixtures";
-import { dbUpsertThread } from "../../src/host/db/threadWrites.testFixtures";
 import { ProcessCleanup } from "./harness/processCleanup";
 import { startRealHost, type RealHostHandle } from "./harness/realHost";
 import { findRepoRoot } from "./harness/paths";
@@ -20,33 +20,9 @@ import {
 import { expectOk } from "./helpers/sharedHostWorkload";
 import { writeExperimentArtifact } from "./helpers/experimentArtifacts";
 
-const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
 const THREAD_ID = "4f1c0a92-6b5d-4e3a-9c8f-2d7e5a1b0c33";
 const MODEL = "claude-haiku-4-5";
 const SECRET = "BLUE-7741";
-
-function databaseOpens(nativeBinding?: string): boolean {
-  if (nativeBinding && !existsSync(nativeBinding)) return false;
-  try {
-    const database = nativeBinding
-      ? new Database(":memory:", { nativeBinding })
-      : new Database(":memory:");
-    database.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function prepareTestProcessBinding(): void {
-  if (databaseOpens()) return;
-  if (!databaseOpens(serverNativeBinding)) {
-    throw new Error(
-      "No Node-compatible better-sqlite3 binding available to open the host database.",
-    );
-  }
-  process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = serverNativeBinding;
-}
 
 /**
  * The WS9 sign-off blocker: provider-backed anchor reverts with REAL model
@@ -81,30 +57,29 @@ function providerProbe(): boolean {
 const providerAvailable = providerProbe();
 
 function seedGuiThread(dbPath: string): void {
-  initDatabase(dbPath);
-  try {
-    const projectId = dbGetProjects()[0]!.id;
-    const now = new Date().toISOString();
-    const thread: Thread = {
-      id: THREAD_ID,
-      projectId,
-      title: "Provider-backed revert proof",
-      agentKind: "claude",
-      config: { model: MODEL },
-      status: "idle",
-      attention: "none",
-      canResumeWithConfig: false,
-      archived: false,
-      done: false,
-      starred: false,
-      presentationMode: "gui",
-      createdAt: now,
-      updatedAt: now,
-    };
-    dbUpsertThread(thread, 0);
-  } finally {
-    closeDatabase();
-  }
+  runRustDatabaseMigrateSync(resolveHostDbWriterBinary(), dbPath);
+  const [catalog] = runRustWriterBatchSync(dbPath, [
+    { op: "read_legacy_shell_catalog", params: {} },
+  ]) as [{ projects: Array<{ id: string }> }];
+  const projectId = catalog.projects[0]!.id;
+  const now = new Date().toISOString();
+  const thread: Thread = {
+    id: THREAD_ID,
+    projectId,
+    title: "Provider-backed revert proof",
+    agentKind: "claude",
+    config: { model: MODEL },
+    status: "idle",
+    attention: "none",
+    canResumeWithConfig: false,
+    archived: false,
+    done: false,
+    starred: false,
+    presentationMode: "gui",
+    createdAt: now,
+    updatedAt: now,
+  };
+  runRustWriterBatchSync(dbPath, [{ op: "upsert_thread", params: { thread, sortOrder: 0 } }]);
 }
 
 interface TurnOutcome {
@@ -119,10 +94,6 @@ describe.skipIf(!providerAvailable)("provider-backed checkpoint revert (real hos
   let host: RealHostHandle | undefined;
   const clients: ProfileClient[] = [];
 
-  beforeEach(() => {
-    prepareTestProcessBinding();
-  });
-
   afterEach(async () => {
     await closeProfileClients(clients);
     clients.length = 0;
@@ -130,7 +101,6 @@ describe.skipIf(!providerAvailable)("provider-backed checkpoint revert (real hos
     host = undefined;
     await cleanup?.shutdown("test-end");
     cleanup = undefined;
-    closeDatabase();
   });
 
   function itemText(item: { payload?: unknown; streams?: Record<string, string> }): string {

@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "zustand";
 import { useSmoothStreamedText } from "@/renderer/hooks/useSmoothStreamedText";
 import { useWindowedAssistantText } from "@/renderer/components/thread/ChatPane/parts/items/useWindowedAssistantText";
-import { PLAIN_TEXT_WINDOW_CHARS } from "@/renderer/components/thread/ChatPane/parts/items/longPlainText";
+import {
+  PLAIN_TEXT_WINDOW_CHARS,
+  plainTextWindow,
+} from "@/renderer/components/thread/ChatPane/parts/items/longPlainText";
+import { latestAssistantTextWindow } from "@/renderer/components/thread/ChatPane/parts/items/assistantTextWindow";
+import { getAssistantStreamTailCache } from "./runtimeStreamRetention";
 import { assistantDisplayText } from "@/shared/assistantMessageText";
 import { HEAD_CHARS, TAIL_CHARS } from "@/shared/runtimeStreamRetentionPolicy";
 import { createRuntimeEventSlice, type RuntimeEventSlice } from "./runtimeEventSlice";
@@ -165,5 +170,64 @@ describe("bounded reducer streams with smoothing", () => {
     expect(frames.size).toBe(0);
     unmount();
     expect(frames.size).toBe(0);
+  });
+
+  it("tracks live tail window, inline visual marker across delta boundary, and elision notice for >=64KiB streams", () => {
+    const store = create<RuntimeEventSlice>()((set, get, api) =>
+      createRuntimeEventSlice(set as never, get as never, api as never),
+    );
+    store.getState().applyRuntimeEvents("thread", [
+      { type: "item.started", threadId: "thread", itemId: "item", itemType: "assistant_message" },
+      {
+        type: "content.delta",
+        threadId: "thread",
+        itemId: "item",
+        stream: "assistant_text",
+        delta: `${"a".repeat(70_000)}poracode-`,
+      },
+    ]);
+    let item = store.getState().runtimeItemsByIdByThread.thread!.item!;
+    let text = item.streams.assistant_text!;
+    let cache = getAssistantStreamTailCache(item, text.length);
+    expect(cache).toBeDefined();
+    expect(cache?.hasInlineVisualMarker).toBe(false);
+    expect(cache?.hasHydratedElisionNotice).toBe(false);
+    expect(latestAssistantTextWindow(text, item.streamRetention?.assistant_text, cache)).toEqual(
+      plainTextWindow(text, text.length),
+    );
+
+    // Split "poracode-html-v1" across the delta boundary and advance past compaction (24 KiB).
+    store.getState().applyRuntimeEvent("thread", {
+      type: "content.delta",
+      threadId: "thread",
+      itemId: "item",
+      stream: "assistant_text",
+      delta: `html-v1\n${"b".repeat(12_000)}${"c".repeat(14_000)}`,
+    });
+    item = store.getState().runtimeItemsByIdByThread.thread!.item!;
+    text = item.streams.assistant_text!;
+    cache = getAssistantStreamTailCache(item, text.length);
+    expect(cache).toBeDefined();
+    expect(cache?.hasInlineVisualMarker).toBe(true);
+    expect(cache?.tailText).toBe("b".repeat(2_384) + "c".repeat(14_000));
+    expect(latestAssistantTextWindow(text, item.streamRetention?.assistant_text, cache)).toEqual(
+      plainTextWindow(text, text.length),
+    );
+
+    // Replace with a hydrated notice prefix resets flags truthfully.
+    store.getState().applyRuntimeEvent("thread", {
+      type: "content.delta",
+      threadId: "thread",
+      itemId: "item",
+      stream: "assistant_text",
+      delta: `${"x".repeat(100)}[... poracode elided 500 characters of earlier output ...]\n${"z".repeat(70_000)}`,
+      replace: true,
+    });
+    item = store.getState().runtimeItemsByIdByThread.thread!.item!;
+    text = item.streams.assistant_text!;
+    cache = getAssistantStreamTailCache(item, text.length);
+    expect(cache?.hasHydratedElisionNotice).toBe(true);
+    expect(cache?.hasInlineVisualMarker).toBe(false);
+    expect(cache?.length).toBe(text.length);
   });
 });

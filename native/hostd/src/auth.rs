@@ -1179,6 +1179,35 @@ impl AuthStore {
         Ok(true)
     }
 
+    /// Revoke a minted pairing credential by `pairing_id` in both memory and
+    /// disk state, rolling back the in-memory removal if persistence fails.
+    pub fn revoke_pairing_by_id(&self, pairing_id: &str) -> Result<bool, AuthError> {
+        if pairing_id.trim().is_empty() {
+            return Ok(false);
+        }
+        let now = now_ms();
+        let mut state = self.lock();
+        Self::prune(&mut state, now);
+        let Some(pos) = state
+            .file
+            .pairing_credentials
+            .iter()
+            .position(|entry| entry.id == pairing_id)
+        else {
+            return Ok(false);
+        };
+        let prior_file = state.file.clone();
+        let removed = state.file.pairing_credentials.remove(pos);
+        if !removed.ephemeral
+            && !removed.transient
+            && let Err(error) = Self::persist(&state, &self.path)
+        {
+            state.file = prior_file;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     /// Whether `session_id` is still a live paired session. Used by the WS
     /// upgrade path to close the window between ticket consumption and latch
     /// registration racing a session revocation.
@@ -1192,6 +1221,20 @@ impl AuthStore {
             .iter()
             .any(|session| session.id == session_id && session.expires_at_ms > now)
             && !Self::is_managed_denied(&state, session_id)
+    }
+
+    /// Scopes held by an active session, or empty if absent/expired.
+    pub fn session_scopes(&self, session_id: &str) -> Vec<String> {
+        let now = now_ms();
+        let mut state = self.lock();
+        Self::prune(&mut state, now);
+        state
+            .file
+            .access_sessions
+            .iter()
+            .find(|session| session.id == session_id && session.expires_at_ms > now)
+            .map(|session| session.scopes.clone())
+            .unwrap_or_default()
     }
 
     /// Issue a 30-second single-use WebSocket ticket (`lc_ws_<hex>`) for a
@@ -1415,7 +1458,25 @@ fn read_file(path: &Path) -> PersistedFile {
     let Ok(text) = std::fs::read_to_string(path) else {
         return PersistedFile::default();
     };
-    serde_json::from_str::<PersistedFile>(&text).unwrap_or_default()
+    match serde_json::from_str::<PersistedFile>(&text) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let corrupt_backup = path.with_extension(format!("json.corrupt.{}", now_ms()));
+            if let Err(backup_err) = std::fs::copy(path, &corrupt_backup) {
+                eprintln!(
+                    "poracode-hostd: malformed remote auth file at {} ({error}); failed to write backup: {backup_err}",
+                    path.display()
+                );
+            } else {
+                eprintln!(
+                    "poracode-hostd: malformed remote auth file at {} ({error}); backed up to {}",
+                    path.display(),
+                    corrupt_backup.display()
+                );
+            }
+            PersistedFile::default()
+        }
+    }
 }
 
 #[cfg(test)]

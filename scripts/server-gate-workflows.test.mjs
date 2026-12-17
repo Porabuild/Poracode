@@ -680,6 +680,8 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
   assert.match(assemble.run, /--target/u);
   assert.match(assemble.run, /assemble-server-tarball/u);
   assert.match(assemble.run, /prepare-server-native/u);
+  assert.match(assemble.run, /prepare-cli\.mjs --host-only --require/u);
+  assert.match(assemble.run, /prepare-relay\.mjs --host-only --require/u);
   assert.doesNotMatch(assemble.run, /bun run prepare:execd/u);
   assert.match(
     assemble.run,
@@ -700,16 +702,17 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
     execdIntegration.env.PORACODE_EXECD_TEST_EXECUTABLE,
     "${{ github.workspace }}/resources/execd/win32-x64/execd-v1.exe",
   );
-  assert.match(execdIntegration.run, /execdWindowsPty\.test\.ts/u);
-  assert.match(execdIntegration.run, /-t "real Windows"/u);
+  assert.match(
+    execdIntegration.run,
+    /cargo test --manifest-path native\/Cargo\.toml --locked -p poracode-execd --test windows/u,
+  );
+  assert.match(execdIntegration.run, /pty_bridge_reports_exit_when_the_shell_exits/u);
   const execdIntegrationTest = await readFile(
-    new URL("../src/supervisor/pty/execdWindowsPty.test.ts", import.meta.url),
+    new URL("../native/execd/tests/windows.rs", import.meta.url),
     "utf8",
   );
-  assert.match(
-    execdIntegrationTest,
-    /it\.runIf\(realExecutor !== undefined\)\(\s*"runs a real Windows executor and retires its ConPTY"/u,
-  );
+  assert.match(execdIntegrationTest, /PORACODE_EXECD_TEST_EXECUTABLE/u);
+  assert.match(execdIntegrationTest, /fn pty_bridge_reports_exit_when_the_shell_exits\s*\(/u);
 
   // One node script installs without a toolchain on every OS; the POSIX-only
   // bash symlink recipe is gone.
@@ -1002,10 +1005,15 @@ void test("desktop packaging ships the SSH worker and the preassembled archive",
     new URL("../scripts/build-desktop-artifact.mjs", import.meta.url),
     "utf8",
   );
-  assert.match(
+  assert.doesNotMatch(
     desktop,
     /- dist\/main\/sshEnvironmentWorker\.cjs/u,
-    "the SSH utility child must be asar-unpacked",
+    "the retired Node SSH utility child must not be shipped",
+  );
+  assert.match(
+    desktop,
+    /- from: resources\/hostd/u,
+    "poracode-hostd must ship as an extra resource for SSH and host services",
   );
   assert.match(
     desktop,
@@ -1201,6 +1209,7 @@ void test("self-contained archives are built and qualified natively from the qua
   assert.equal(build.env.TARGET, "${{ matrix.target }}");
   assert.match(build.run, /ci-server-artifact-meta\.mjs native-target/u);
   assert.match(build.run, /build-standalone-archive\.mjs/u);
+  assert.equal(qualify.name, "Qualify the zero-Node standalone archive without host Node on PATH");
   assert.match(qualify.run, /server-install-qualification\.mjs .*--standalone/u);
   assert.match(qualify.run, /poracode-cli-qualification\.mjs --runtime-tarball "\$ARCHIVE"/u);
   assert.match(
@@ -1232,9 +1241,10 @@ void test("the terminal turn command is valid in sh, cmd.exe and PowerShell and 
   const windows = terminalTurnInput("win32");
   assert.ok(posix.endsWith("\n") && windows.endsWith("\r"));
   for (const input of [posix, windows]) {
-    // The needle is computed by node, so echoed input can never contain it.
+    // The needle is computed/formatted at runtime, so echoed input can never contain it.
     assert.ok(!input.includes("pty-192-turn"));
     assert.ok(!/\$\(|`/u.test(input), "no shell-specific expansion syntax");
+    assert.ok(!/\bnode\b/u.test(input), "zero-Node standalone shells must not require node");
   }
 });
 

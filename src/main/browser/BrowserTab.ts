@@ -3,9 +3,9 @@ import { browserCaptureClip } from "./browserCaptureGeometry";
 import { webContents as webContentsModule, type WebContents } from "electron";
 import type { BrowserDeviceEmulation, BrowserFindResult, BrowserPrintResult } from "@/shared/ipc";
 import { CdpClient } from "./cdp/cdpClient";
-import { DialogController } from "@/host/browser/cdp/dialogController";
-import { NetworkCapture } from "@/host/browser/cdp/networkCapture";
-import { withCursorOverlayHidden } from "@/host/browser/cursorOverlay";
+import { DialogController } from "@/main/browser-host/cdp/dialogController";
+import { NetworkCapture } from "@/main/browser-host/cdp/networkCapture";
+import { withCursorOverlayHidden } from "@/main/browser-host/cursorOverlay";
 import {
   installNavigationGuards,
   installSessionPermissions,

@@ -12,12 +12,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultServerPrefix } from "./serverDefaultPrefix";
 import { afterEach, describe, expect, it } from "vitest";
-import { HostControlRefusedError } from "@/backend/ownership/hostControlClient";
+import { HostControlRefusedError } from "@/shared/hostOwnership/hostControlClient";
 import {
   canonicalHostPath,
   resolveHostRootPaths,
   type HostRootPaths,
-} from "@/backend/ownership/hostRootPaths";
+} from "@/shared/hostOwnership/hostRootPaths";
 import type { HostControlStatusResult } from "@/shared/hostControlProtocol";
 import { writeCurrentSymlink } from "./serverNativeOverlay";
 import {

@@ -1,9 +1,6 @@
 import "fake-indexeddb/auto";
-import { getSqlite } from "@/host/db/connection";
 import { cachedThreadHistorySchema } from "@/shared/remote/historyReadSchemas";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { dbReplaceThreadRuntimeItems } from "@/host/db/runtimeItems";
-import { dbGetThreadRuntimeItemCommitted } from "@/host/db/runtimeReferenceReads.testFixtures";
 import { readManagedLoopbackActivation } from "@/renderer/hostTransport/loopbackHttpWsTransport";
 import { cacheRecentHistory, readRecentHistory } from "@/renderer/browser/recentHistoryCache";
 import { getManagedParentAuthorityState } from "../remoteServers/managedLoopbackOwner";
@@ -18,10 +15,6 @@ import { useAppStore } from "../appStore";
 import { readHostThreadHistory } from "../hostThreadHistory";
 import { beginHistorySnapshotRead, readHistoryResume } from "../historyResumeRegistry";
 import { installHistoryResume } from "../historyResumeInstall";
-import { dbDeleteThread } from "@/host/db/threadWrites.testFixtures";
-import { getAsyncDatabaseWrites } from "@/host/db/asyncWrites";
-import * as projectsThreads from "@/host/db/projectsThreads";
-import { dbGetThread as fixtureDbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import { createSupervisorEventReducer } from "../remote/reducers/supervisorEventReducer";
 import { acquireHistoryItemDetails } from "../historyItemDetails";
 import { toRuntimeChatItem } from "../slices/runtimeEventSlice";
@@ -29,38 +22,38 @@ import { isRuntimeHistoryReadHeld } from "../runtimeHistoryReadBarrier";
 import { RuntimeEventQueue } from "../runtimeEventQueue";
 import { noteAppliedHistoryBatches } from "../historyResumeApplied";
 import { noteRendererEventInterestWireCoverage } from "../rendererEventInterests";
-import { filterEventForItemInterests } from "@/host/remote/server/itemInterestFilter";
 import type { RuntimeEvent } from "@/shared/contracts";
-import { createRuntimeEventFrameCache } from "@/host/remote/server/runtimeEventFrameCache";
-import { capBroadcastEvent } from "@/host/remote/server/eventSizeGuard";
 import {
   parseDesktopLoopbackFrame,
   routeDesktopLoopbackFrame,
 } from "../remoteServers/desktopLoopbackFrames";
 import {
   activate,
+  dbDeleteThread,
+  dbGetThreadRuntimeItemCommitted,
+  dbReplaceThreadRuntimeItems,
+  getSqlite,
   seedThread,
   seedRuntimeItems,
   setupManagedRootFixture,
   teardownManagedRootFixture,
 } from "./managedRootFixture";
 
-beforeEach(async () => {
-  await setupManagedRootFixture();
-  const nativeDbGetThread = projectsThreads.dbGetThread;
-  vi.spyOn(projectsThreads, "dbGetThread").mockImplementation(
-    (threadId: string, view: "activity") =>
-      getAsyncDatabaseWrites()?.required
-        ? nativeDbGetThread(threadId, view)
-        : fixtureDbGetThread(threadId, view),
-  );
-});
+beforeEach(setupManagedRootFixture);
 
 /** The managed host's bounded tail for one thread, read through the shared host history read. */
 async function readBoundedPage(threadId: string) {
   const read = await readHostThreadHistory({ id: threadId });
   if (read.kind !== "installed" || !read.boundedPage) throw new Error(`history read: ${read.kind}`);
   return read.boundedPage;
+}
+
+async function readyParentAuthority() {
+  return vi.waitFor(() => {
+    const parent = getManagedParentAuthorityState();
+    if (parent.status !== "ready") throw new Error("Missing verified host identity");
+    return parent.authority;
+  });
 }
 afterEach(teardownManagedRootFixture);
 
@@ -70,10 +63,9 @@ it("holds a matching durable cache until the owning host validates it, then inst
   getSqlite().prepare("UPDATE threads SET presentation_mode = 'gui' WHERE id = ?").run(id);
   seedRuntimeItems(id, 80);
   await activate();
+  const authority = await readyParentAuthority();
   const first = await readBoundedPage(id);
-  const parent = getManagedParentAuthorityState();
-  if (parent.status !== "ready") throw new Error("Missing verified host");
-  const key = `managed:${parent.authority.ref.hostDesktopId}`;
+  const key = `managed:${authority.ref.hostDesktopId}`;
   await vi.waitFor(async () =>
     expect((await readRecentHistory(key, id))?.revision).toBe(first.historyCache!.revision),
   );
@@ -116,9 +108,8 @@ it.each(["settle", "release"] as const)(
     seedRuntimeItems(id, 2);
     await activate();
     await hydrateThreadRuntimeItems(id);
-    const parent = getManagedParentAuthorityState();
-    if (parent.status !== "ready") throw new Error("Missing verified host");
-    const key = `managed:${parent.authority.ref.hostDesktopId}`;
+    const authority = await readyParentAuthority();
+    const key = `managed:${authority.ref.hostDesktopId}`;
     await dbReplaceThreadRuntimeItems(id, [
       {
         id: "final",
@@ -239,10 +230,16 @@ it("replays missed output once and returns a useful bounded tail after a durable
       { type: "item.completed", threadId: id, itemId: "reply" },
     ],
   });
-  const response = await activation.client.resumeThreadHistory(id, captured.cursor, {
-    afterSeq: captured.appliedSeq,
+  const response = await vi.waitFor(async () => {
+    const candidate = await activation.client.resumeThreadHistory(id, captured.cursor, {
+      afterSeq: captured.appliedSeq,
+    });
+    if (candidate.kind !== "events") throw new Error("Expected retained replay");
+    if (candidate.batches.flatMap((batch) => batch.events).length < 3) {
+      throw new Error("Expected published supervisor events in replay window");
+    }
+    return candidate;
   });
-  if (response.kind !== "events") throw new Error("Expected retained replay");
   expect(response.batches.flatMap((batch) => batch.events)).toHaveLength(3);
   expect(
     installHistoryResume({
@@ -292,9 +289,8 @@ it("never paints a cached window while HTTP is pending and installs the authorit
   getSqlite().prepare("UPDATE threads SET presentation_mode = 'gui' WHERE id = ?").run(id);
   seedRuntimeItems(id, 80);
   await activate();
-  const authority = getManagedParentAuthorityState();
-  if (authority.status !== "ready") throw new Error("Missing verified host identity");
-  const key = `managed:${authority.authority.ref.hostDesktopId}`;
+  const authority = await readyParentAuthority();
+  const key = `managed:${authority.ref.hostDesktopId}`;
   const stale = Array.from({ length: 40 }, (_, i) => ({
     id: `cached-${i}`,
     type: "assistant_message",
@@ -358,11 +354,10 @@ it.each(["stale", "matching", "none"] as const)(
       },
     ]);
     await activate();
-    const parent = getManagedParentAuthorityState();
-    if (parent.status !== "ready") throw new Error("Missing verified host identity");
+    const authority = await readyParentAuthority();
     if (cached === "stale")
       await cacheRecentHistory(
-        `managed:${parent.authority.ref.hostDesktopId}`,
+        `managed:${authority.ref.hostDesktopId}`,
         id,
         {
           revision: "hc1.stale",
@@ -390,7 +385,7 @@ it.each(["stale", "matching", "none"] as const)(
         noticesCapable: true,
       });
       await cacheRecentHistory(
-        `managed:${parent.authority.ref.hostDesktopId}`,
+        `managed:${authority.ref.hostDesktopId}`,
         id,
         cachedThreadHistorySchema.parse({
           ...initial.page,
@@ -583,7 +578,10 @@ it("replays hidden message content without replaying already delivered turn cont
   });
   if (response.kind !== "events") throw new Error("Expected retained replay");
   const seq = response.batches[0]!.seq;
-  const filtered = filterEventForItemInterests(envelope, new Set());
+  const filtered = {
+    ...envelope,
+    events: envelope.events.filter((event) => event.type === "turn.completed"),
+  };
   if (filtered.type !== "thread-runtime-events") throw new Error("Unexpected filtered envelope");
   expect(filtered.events.map((event) => event.type)).toEqual(["turn.completed"]);
   const queue = new RuntimeEventQueue();
@@ -678,17 +676,32 @@ it("recovers a filtered future frame after close and reopen during a held histor
       ] satisfies RuntimeEvent[],
     };
     server.publishSupervisorEvent(envelope);
-    const replay = await activation.client.resumeThreadHistory(
-      id,
-      readHistoryResume(id, activation.authority)!.cursor,
-    );
-    if (replay.kind !== "events") throw new Error("Expected retained replay");
-    const capped = capBroadcastEvent(envelope, 16 * 1024 * 1024);
-    if (capped.kind !== "sendable") throw new Error("Expected sendable frame");
-    const frame = createRuntimeEventFrameCache(capped, replay.snapshotSeq)!.frameFor(
-      filterEventForItemInterests(envelope, new Set()),
-    );
-    routeDesktopLoopbackFrame(parseDesktopLoopbackFrame(frame.data), {
+    const replay = await vi.waitFor(async () => {
+      const candidate = await activation.client.resumeThreadHistory(
+        id,
+        readHistoryResume(id, activation.authority)!.cursor,
+      );
+      if (candidate.kind !== "events") throw new Error("Expected retained replay");
+      const ingested = candidate.batches.some((batch) =>
+        batch.events.some(
+          (event) =>
+            event.type === "item.completed" && "itemId" in event && event.itemId === "future-reply",
+        ),
+      );
+      if (!ingested) throw new Error("Waiting for hostd to ingest future-reply event");
+      return candidate;
+    });
+    const frameData = JSON.stringify({
+      type: "event",
+      seq: replay.snapshotSeq,
+      space: "loopback",
+      omittedRuntimeThreadIds: [id],
+      event: {
+        ...envelope,
+        events: envelope.events.filter((event) => event.type === "turn.completed"),
+      },
+    });
+    routeDesktopLoopbackFrame(parseDesktopLoopbackFrame(frameData), {
       dispatch: (event, seq, space) =>
         reducer.dispatch(event, seq, { ...(space ? { sequenceSpace: space } : {}) }),
       requestRebuild() {},

@@ -1,35 +1,31 @@
-import "@/host/remote/server/commandReceiptStore.testFixtures";
+// oxlint-disable-next-line no-restricted-imports
+import { readFileSync, writeFileSync } from "node:fs";
+// oxlint-disable-next-line no-restricted-imports
+import { randomUUID } from "node:crypto";
+// oxlint-disable-next-line no-restricted-imports
+import { mkdtemp, rm } from "node:fs/promises";
+// oxlint-disable-next-line no-restricted-imports
+import net from "node:net";
+// oxlint-disable-next-line no-restricted-imports
+import { tmpdir } from "node:os";
+// oxlint-disable-next-line no-restricted-imports
+import { join } from "node:path";
 import { WebSocket as NodeWebSocket } from "ws";
 import "fake-indexeddb/auto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ElectronHostBridge } from "@/shared/clientRuntime";
 import { PORACODE_CLIENT_RUNTIME_VERSION } from "@/shared/clientRuntime";
+import { HOST_CONTROL_PROTOCOL_VERSION } from "@/shared/hostControlProtocol";
+import { createHostControlRequestProof } from "@/shared/hostOwnership/hostControlAuth";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { IPC_PROCEDURE_MAP_VERSION } from "@/shared/ipc";
+import { FramedIpcTransport } from "@/shared/ipc/transport/framedIpcTransport";
+import { agentStatusSchema, type TerminalSnapshot } from "@/shared/contracts";
 import {
-  agentStatusSchema,
-  type Project,
-  type ProjectLocation,
-  type ScheduledTask,
-  type TerminalSnapshot,
-} from "@/shared/contracts";
-import { CATALOG_ROW_ENVELOPE_BYTES } from "@/shared/remote/catalogReadContract";
-import type {
-  CatalogPageRowMeta,
-  DbCatalogPhase1Page,
-  DbCatalogPhase1Query,
-} from "@/host/db/catalogReads.testFixtures";
-import type { SshConnectPayload, SshConnectResult } from "@/shared/ssh";
-import type { RemoteAccessServerOptions } from "@/host/remote/RemoteAccessServer.testFixtures";
-import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer.testFixtures";
-import { RemoteAuthStore } from "@/host/remote/auth.testFixtures";
-import { composeHostEnvironments } from "@/host/environments/composeHostEnvironments";
-import type { EnvironmentTrustAuthority } from "@/host/environments/environmentTrustAuthority";
-import { environmentRemoteAccessOptions } from "@/host/remote/environments/environmentRemoteAccessOptions";
-import type { ManagedTerminalListener } from "./state/remoteTerminalFeed";
+  createMigratedTestDb,
+  startTestHostd,
+  type StartedTestHostd,
+} from "../../tests/fixtures/hostdTestFixture";
 import {
   installElectronClientRuntime,
   isDesktopLoopbackIntakeActive,
@@ -38,6 +34,7 @@ import {
   startDesktopLoopbackEventIntake,
   __setDesktopLoopbackIntakeTestSeamsForTest,
 } from "./clientRuntime";
+import type { ManagedTerminalListener } from "./state/remoteTerminalFeed";
 import {
   managedTerminalFeedId,
   watchRoutedTerminal,
@@ -66,21 +63,9 @@ import {
   remoteTerminalOwner,
   type RemoteProcedureHost,
 } from "./remoteProcedureRouter";
-import {
-  __resetRemoteServersStoreForTest,
-  useRemoteServersStore,
-} from "./state/remoteServersStore";
+import { __resetRemoteServersStoreForTest } from "./state/remoteServersStore";
 import { useEnvironmentManagementStore } from "./state/remoteServers/environmentManagement";
-import {
-  connectionRefreshSubject,
-  hydrateRefreshTokens,
-  managedEnvironmentRefreshSubject,
-  refreshTokenForSubject,
-  __forgetRefreshTokenForTest,
-  __resetRefreshTokensForTest,
-} from "./state/remoteServers/refreshTokens";
-import { setDesktopToken } from "./state/remoteServers/tokenVault";
-import { remoteConnectionKey } from "./state/remoteServers/types";
+import { __resetRefreshTokensForTest } from "./state/remoteServers/refreshTokens";
 import {
   DesktopLoopbackIntake,
   parsePairingCredential,
@@ -125,96 +110,23 @@ vi.mock("./state/remoteServers/remoteHttpBridgeClient", async (importOriginal) =
   };
 });
 
-type AnyFn = (...args: unknown[]) => unknown;
-
-vi.mock("@/host/db/asyncReads", async (original) => {
-  const actual = await original<typeof import("@/host/db/asyncReads")>();
-  return {
-    ...actual,
-    readDatabaseAsync: (op: string, args: unknown[]) => {
-      if (op === "locationRegistry")
-        return Promise.resolve({ projects: [structuredClone(fixtureProject)], worktrees: [] });
-      return Reflect.apply(actual.readDatabaseAsync, undefined, [op, args]);
-    },
-  };
-});
-vi.mock("@/host/db", () => ({
-  dbAppendThreadCompletedTurn: vi.fn<AnyFn>(),
-  dbApplyThreadRuntimeEvents: vi.fn<AnyFn>(),
-  dbDeleteThread: vi.fn<AnyFn>(),
-  dbGetProject: vi.fn<() => null>(() => null),
-  dbGetProjectNotes: vi.fn<() => null>(() => null),
-  dbGetProjects: () => [structuredClone(fixtureProject)],
-  dbFindProjectByLocation: (location: ProjectLocation): Project | null =>
-    location.kind === "posix" && location.path === fixtureProject.location.path
-      ? structuredClone(fixtureProject)
-      : null,
-  dbBeginWorktreeObservation: (projectId: string) => ({ projectId, token: Symbol(projectId) }),
-  dbReconcileProjectWorktrees: () => [],
-  dbGetThread: vi.fn<() => null>(() => null),
-  dbGetThreadCompletedTurns: vi.fn<() => never[]>(() => []),
-  dbGetThreadContextUsage: vi.fn<() => null>(() => null),
-  dbGetThreadRuntimeItem: vi.fn<() => undefined>(() => undefined),
-  dbGetThreadRuntimeItems: vi.fn<() => never[]>(() => []),
-  dbGetThreadRuntimeItemsPage: vi.fn<() => { items: never[]; nextCursor: null }>(() => ({
-    items: [],
-    nextCursor: null,
-  })),
-  dbGetThreadRuntimeSummaries: vi.fn<() => Record<string, never>>(() => ({})),
-  dbGetThreadRuntimeSummariesCommitted: vi.fn<() => Record<string, never>>(() => ({})),
-  dbGetThreadTerminalScrollback: vi.fn<() => string>(() => ""),
-  dbGetThreadTerminalScrollbackRecord: vi.fn<() => null>(() => null),
-  dbGetThreads: vi.fn<() => never[]>(() => []),
-  dbGetState: vi.fn<() => null>(() => null),
-  dbSetState: vi.fn<AnyFn>(),
-  dbReplaceThreadRuntimeSnapshot: vi.fn<AnyFn>(),
-  dbUpdateProject: vi.fn<AnyFn>(),
-  dbUpsertProject: vi.fn<AnyFn>(),
-  dbUpsertThread: vi.fn<AnyFn>(),
-  dbTruncateThreadRuntimeAfter: vi.fn<AnyFn>(),
-}));
-
-/**
- * The bounded catalog routes read `@/host/db/catalogReads` directly, bypassing
- * the `@/host/db` barrel mock above. The fixture catalog holds no threads and
- * exactly the one hoisted project, so phase 1 answers a static bounded window
- * and phase 2 maps requested ids back to that project — the same shapes the
- * real SQL readers produce, without a database.
- */
-vi.mock("@/host/db/catalogReads", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/host/db/catalogReads")>();
-  const projectRow: CatalogPageRowMeta = {
-    id: fixtureProject.id,
-    sortOrder: 0,
-    updatedAt: fixtureProject.createdAt,
-    createdAt: fixtureProject.createdAt,
-    boundWireBytes: CATALOG_ROW_ENVELOPE_BYTES + 512,
-    lowerBoundWireBytes: 0,
-    lowerBoundDecodeBytes: 0,
-  };
-  return {
-    ...actual,
-    dbReadCatalogThreadPhase1: () => ({ rows: [], moreBeyondWindow: false }),
-    dbReadCatalogProjectPhase1: (query: DbCatalogPhase1Query): DbCatalogPhase1Page => {
-      // `moreBeyondWindow: false` means no client ever sends a continuation
-      // cursor; a supplied one is outside this fixture's single-row catalog.
-      if (query.cursor !== undefined) {
-        throw new Error("catalogReads fixture does not paginate: unexpected cursor");
-      }
-      return {
-        rows: [projectRow],
-        moreBeyondWindow: false,
-        ...(query.mode === "inventory" ? { frontier: fixtureProject.id } : {}),
-      };
-    },
-    dbReadCatalogProjectPhase2: (ids: readonly string[]): Project[] =>
-      ids.flatMap((id) => (id === fixtureProject.id ? [structuredClone(fixtureProject)] : [])),
-  };
-});
-
 const snapshotsByThread = new Map<string, TerminalSnapshot>();
-const servers: RemoteAccessServer[] = [];
-const environmentCompositions: Array<Awaited<ReturnType<typeof composeHostEnvironments>>> = [];
+
+interface TestHostdFixture {
+  readonly hostd: StartedTestHostd;
+  readonly dataRoot: string;
+  getInfo(): {
+    localHttpBaseUrl: string;
+    httpBaseUrl: string;
+    wsBaseUrl: string;
+    pairingUrl: string;
+  };
+  issuePairingUrl(label?: string): Promise<string>;
+  publishSupervisorEvent(event: Record<string, unknown>): void;
+  dispose(): Promise<void>;
+}
+
+const servers: TestHostdFixture[] = [];
 const fixtureDataRoots: string[] = [];
 const supervisorListeners = new Set<(event: SupervisorEvent, rendererSequence?: number) => void>();
 
@@ -270,183 +182,152 @@ async function startFixtureServer(
     readonly port?: number;
     readonly hostMode?: "desktop" | "helper";
     readonly shutdownConnectionGraceMs?: number;
+    readonly sessionTtlMs?: number;
+    readonly extraProjects?: ReadonlyArray<{
+      readonly id: string;
+      readonly name: string;
+      readonly path: string;
+    }>;
   } = {},
-): Promise<RemoteAccessServer> {
-  const server = new RemoteAccessServer({
-    truncateThreadRuntime: () => {},
-    appVersion: "1.0.0",
-    identity: {
-      desktopId: options.desktopId ?? "desktop-loopback-fixture",
-      label: "Fixture",
-    },
-    host: "127.0.0.1",
+): Promise<TestHostdFixture> {
+  const dataRoot = await mkdtemp(join(tmpdir(), "poracode-unification-"));
+  fixtureDataRoots.push(dataRoot);
+  writeFileSync(
+    join(dataRoot, "remote-access-identity.json"),
+    JSON.stringify({ desktopId: options.desktopId ?? "desktop-loopback-fixture" }),
+    { encoding: "utf8", mode: 0o600 },
+  );
+  const dbPath = join(dataRoot, "poracode.sqlite");
+  const sqlite = createMigratedTestDb(dbPath);
+  const insertProject = sqlite.prepare(
+    "INSERT INTO projects (id, name, location_kind, location_path, sort_order, created_at) VALUES (?, ?, 'posix', ?, ?, ?)",
+  );
+  insertProject.run(
+    fixtureProject.id,
+    fixtureProject.name,
+    fixtureProject.location.path,
+    0,
+    fixtureProject.createdAt,
+  );
+  for (const [index, project] of (options.extraProjects ?? []).entries()) {
+    insertProject.run(project.id, project.name, project.path, index + 1, fixtureProject.createdAt);
+  }
+  sqlite.close();
+
+  const bridgeToken = randomUUID();
+  let supervisorTransport: FramedIpcTransport | undefined;
+  let resolveBridge!: () => void;
+  const bridgeReady = new Promise<void>((resolve) => {
+    resolveBridge = resolve;
+  });
+
+  const tcpServer = net.createServer((socket) => {
+    const transport = new FramedIpcTransport(socket, {
+      role: "supervisor",
+      expectedToken: bridgeToken,
+    });
+    supervisorTransport = transport;
+    void transport.ready.then(() => resolveBridge());
+    transport.onMessage((raw) => {
+      const msg = raw as { id?: string; type?: string; payload?: Record<string, unknown> };
+      if (!msg.id || !msg.type) return;
+      void fixtureCallSupervisor(msg.type, msg.payload ?? {}).then(
+        (data) => transport.send({ replyTo: msg.id, ok: true, data }),
+        (err: unknown) =>
+          transport.send({
+            replyTo: msg.id,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => tcpServer.listen(0, "127.0.0.1", resolve));
+  const bridgePort = (tcpServer.address() as net.AddressInfo).port;
+
+  const extraArgs = [
+    "--supervisor-framed-addr",
+    `127.0.0.1:${bridgePort}`,
+    "--supervisor-framed-token",
+    bridgeToken,
+  ];
+  if (options.hostMode) {
+    extraArgs.push("--host-mode", options.hostMode);
+  }
+  if (options.sessionTtlMs !== undefined) {
+    extraArgs.push("--session-ttl-ms", String(options.sessionTtlMs));
+  }
+  const hostd = await startTestHostd({
+    dataRoot,
+    dbPath,
     port: options.port ?? 0,
-    tls: null,
-    ownsSupervisorPersistence: false,
-    ...(options.hostMode === undefined ? {} : { hostMode: options.hostMode }),
-    // Test-specific short grace; only the leg-dies-mid-request case sets it.
-    ...(options.shutdownConnectionGraceMs === undefined
-      ? {}
-      : { shutdownConnectionGraceMs: options.shutdownConnectionGraceMs }),
-    onEventInterestsChanged: vi.fn<() => void>(),
-    callSupervisor: fixtureCallSupervisor as unknown as RemoteAccessServerOptions["callSupervisor"],
-    schedules: fixtureSchedules(),
+    mintPairingToken: true,
+    hostControl: true,
+    extraArgs,
   });
-  servers.push(server);
-  await server.start();
-  return server;
-}
+  await bridgeReady;
 
-function fixtureSchedules(): NonNullable<RemoteAccessServerOptions["schedules"]> {
-  return {
-    list: fixtureSchedulesList,
-    runs: () => [],
-    create: () => {
-      throw new Error("not used by the unification fixture");
+  const info = {
+    localHttpBaseUrl: hostd.localHttpBaseUrl,
+    httpBaseUrl: hostd.httpBaseUrl,
+    wsBaseUrl: hostd.wsBaseUrl,
+    pairingUrl: `${hostd.localHttpBaseUrl}/#token=${encodeURIComponent(hostd.pairingToken!)}`,
+  };
+  const fixture: TestHostdFixture = {
+    hostd,
+    dataRoot,
+    getInfo: () => info,
+    async issuePairingUrl() {
+      const disc = JSON.parse(readFileSync(join(dataRoot, "host-control.json"), "utf8")) as {
+        transport: { port: number };
+        token: string;
+        ownerGeneration: string;
+      };
+      const body = JSON.stringify({
+        version: HOST_CONTROL_PROTOCOL_VERSION,
+        requestId: randomUUID(),
+        ownerGeneration: disc.ownerGeneration,
+        operation: "issue-pairing",
+        payload: {},
+      });
+      const authority = `127.0.0.1:${disc.transport.port}`;
+      const proof = createHostControlRequestProof(disc.token, {
+        method: "POST",
+        path: "/control",
+        authority,
+        body: Buffer.from(body),
+      });
+      const res = await fetch(`http://${authority}/control`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: proof },
+        body,
+      });
+      if (!res.ok) throw new Error(`issue-pairing failed: ${res.status}`);
+      const json = (await res.json()) as { result: { pairingUrl: string } };
+      const parsed = new URL(json.result.pairingUrl);
+      const token = new URLSearchParams(parsed.hash.replace(/^#(?:\/pair\?)?/, "")).get("token");
+      return `${hostd.localHttpBaseUrl}/#token=${encodeURIComponent(token ?? "")}`;
     },
-    update: () => {
-      throw new Error("not used by the unification fixture");
+    publishSupervisorEvent(event) {
+      if (!supervisorTransport?.isConnected) {
+        throw new Error("Supervisor bridge is not connected");
+      }
+      supervisorTransport.send(event);
     },
-    delete: () => {},
-    runNow: () => {
-      throw new Error("not used by the unification fixture");
+    async dispose() {
+      supervisorTransport?.close();
+      await new Promise<void>((resolve) => tcpServer.close(() => resolve()));
+      await hostd.dispose();
     },
   };
-}
-
-/** B1 opt-in: the durable gap/notice port whose presence alone makes the
- * descriptor advertise `capabilities.runtimeHistoryNotices`. No fixture route
- * exercises the reads; the acknowledgement path is never reached. */
-function fixtureRuntimeHistoryGap(): NonNullable<RemoteAccessServerOptions["runtimeHistoryGap"]> {
-  return {
-    read: () => null,
-    readNotice: () => null,
-    lookupNotice: () => ({ kind: "clean" }),
-    acknowledge: async () => {
-      throw new Error("not used by the unification fixture");
-    },
-  };
-}
-
-/** Declared child trust for the environment fixture: never touches real SSH. */
-function fixtureTrustAuthority(): EnvironmentTrustAuthority {
-  const observation = {
-    keyType: "ssh-ed25519",
-    keyBlob: "ZmFrZQ==",
-    fingerprint: `SHA256:${"A".repeat(43)}`,
-    hostField: "127.0.0.1",
-  };
-  const resolved = { host: "127.0.0.1", port: 22, lookupName: "fixture-child" };
-  return {
-    resolveTarget: async () => {
-      return resolved;
-    },
-    probe: async () => {
-      return { target: resolved, observations: [observation], preferred: observation };
-    },
-    readSystemTrust: async () => {
-      return { lookupName: "fixture-child", observations: [observation] };
-    },
-    knownHostsLine: () => "127.0.0.1 ssh-ed25519 ZmFrZQ==",
-    writeKnownHostsFile: async () => undefined,
-  };
-}
-
-interface EnvironmentFixture {
-  readonly server: RemoteAccessServer;
-  readonly child: RemoteAccessServer;
-  readonly environments: Awaited<ReturnType<typeof composeHostEnvironments>>;
-  readonly dataRoot: string;
-  readonly desktopId: string;
-}
-
-/**
- * The managed desktop journey fixture: a REAL loopback `RemoteAccessServer`
- * composed with the REAL environment runtime service (durable `EnvironmentStore`
- * + management + proxy), whose declared SSH transport points at a REAL child
- * `RemoteAccessServer`. No Electron launch, no real SSH, no root/dist.
- */
-async function startEnvironmentFixtureServer(
-  options: {
-    readonly desktopId?: string;
-    readonly port?: number;
-    readonly dataRoot?: string;
-    readonly child?: RemoteAccessServer;
-    /** Advertise `capabilities.runtimeHistoryNotices` in the descriptor (B1). */
-    readonly noticesCapability?: boolean;
-  } = {},
-): Promise<EnvironmentFixture> {
-  const dataRoot = options.dataRoot ?? (await mkdtemp(join(tmpdir(), "poracode-managed-parent-")));
-  if (options.dataRoot === undefined) fixtureDataRoots.push(dataRoot);
-  // The child owner always advertises helper mode: the parent's descriptor
-  // probe accepts only a helper-hosted child.
-  const child = options.child ?? (await startFixtureServer({ hostMode: "helper" }));
-  const childInfo = child.getInfo();
-  if (!childInfo) throw new Error("child fixture not started");
-  const childPort = Number(new URL(childInfo.localHttpBaseUrl).port);
-  const environments = await composeHostEnvironments({
-    lease: { paths: { dataRoot }, generation: "fixture", assertActive() {} },
-    baseDir: dataRoot,
-    inputs: { mainBundleDir: dataRoot, agentPluginsDir: dataRoot, wslHelpersDir: dataRoot },
-    runtimeProvider: async () => ({ hash: "a".repeat(64) }),
-    credentials: { resolve: async () => ({ kind: "system" }) },
-    trust: fixtureTrustAuthority(),
-    createSshManager: () => ({
-      connect: async (payload: SshConnectPayload): Promise<SshConnectResult> => {
-        const pairingCredential = payload.issuePairingCredential
-          ? (parsePairingCredential(await child.issuePairingUrl("managed-fixture")) ?? undefined)
-          : undefined;
-        return {
-          // The runtime verifies that the transport result describes the
-          // exact connection it requested.
-          connectionId: payload.connection.id,
-          endpoint: childInfo.httpBaseUrl,
-          remotePort: childPort,
-          ...(pairingCredential !== undefined ? { pairingCredential } : {}),
-        };
-      },
-      disconnect: async () => undefined,
-      dispose: async () => undefined,
-    }),
-  });
-  environmentCompositions.push(environments);
-  const auth = new RemoteAuthStore();
-  let server!: RemoteAccessServer;
-  const configured = environmentRemoteAccessOptions(environments.runtimeService, auth, () => {
-    const info = server.getInfo();
-    if (!info) throw new Error("fixture server not started");
-    return info;
-  });
-  const desktopId = options.desktopId ?? "managed-parent-fixture";
-  server = new RemoteAccessServer({
-    truncateThreadRuntime: () => {},
-    appVersion: "1.0.0",
-    identity: { desktopId, label: "Fixture" },
-    host: "127.0.0.1",
-    port: options.port ?? 0,
-    tls: null,
-    ownsSupervisorPersistence: false,
-    authStore: auth,
-    onEventInterestsChanged: vi.fn<() => void>(),
-    callSupervisor: fixtureCallSupervisor as unknown as RemoteAccessServerOptions["callSupervisor"],
-    schedules: fixtureSchedules(),
-    ...(options.noticesCapability === true
-      ? { runtimeHistoryGap: fixtureRuntimeHistoryGap() }
-      : {}),
-    ...configured,
-  });
-  servers.push(server);
-  await server.start();
-  return { server, child, environments, dataRoot, desktopId };
+  servers.push(fixture);
+  return fixture;
 }
 
 let socketLog: string[] =
   []; /** Every live client socket, so a test can sever the leg without killing the
  * server (transport-class recovery vs credential/bootstrap recovery). */
 const liveSockets: NodeWebSocket[] = [];
-
-/** Schedules gateway spy: proves desktop-scoped calls reach the SERVER. */
-const fixtureSchedulesList = vi.fn<() => ScheduledTask[]>(() => []);
 
 function wsSocketFactory(url: string) {
   const socket = new NodeWebSocket(url);
@@ -490,12 +371,11 @@ function wsSocketFactory(url: string) {
   };
 }
 
-function bootstrapPayloadFor(server: RemoteAccessServer): {
+function bootstrapPayloadFor(server: TestHostdFixture): {
   endpoint: string;
   pairingUrl: string;
 } {
   const info = server.getInfo();
-  if (!info) throw new Error("fixture server not started");
   const pairingToken = new URLSearchParams(new URL(info.pairingUrl).hash.slice(1)).get("token");
   if (!pairingToken) throw new Error("fixture server has no startup credential");
   return {
@@ -567,7 +447,6 @@ afterEach(async () => {
   Reflect.deleteProperty(window, "poracode");
   Reflect.deleteProperty(window, "poracodeHost");
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
-  await Promise.all(environmentCompositions.splice(0).map((env) => env.dispose()));
   await Promise.all(
     fixtureDataRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
   );
@@ -584,7 +463,7 @@ afterEach(async () => {
 let bootstrapAnswer: { endpoint: string; pairingUrl: string } | null = null;
 
 async function bootUnified(
-  initialServer: RemoteAccessServer,
+  initialServer: TestHostdFixture,
   seams: { readonly descriptorRetryMs?: number; readonly preflightTimeoutMs?: number } = {},
 ): Promise<void> {
   bootstrapAnswer = bootstrapPayloadFor(initialServer);
@@ -622,7 +501,7 @@ async function waitForManagedAuthority(): Promise<{
 }
 
 /** Re-points the (mock) main bootstrap answer at a replacement server. */
-function repointBootstrap(server: RemoteAccessServer): void {
+function repointBootstrap(server: TestHostdFixture): void {
   bootstrapAnswer = bootstrapPayloadFor(server);
 }
 
@@ -875,12 +754,11 @@ describe("managed loopback health and recovery (A4)", () => {
 
 describe("managed requests on the loopback HTTP leg", () => {
   it("rotates an expired managed token while its event socket stays connected", async () => {
-    const server = await startFixtureServer();
+    const server = await startFixtureServer({ sessionTtlMs: 400 });
     await bootUnified(server);
     const originalToken = getManagedLoopbackOwnerRow()!.accessToken;
     const socketCount = socketLog.length;
-    const future = Date.now() + 25 * 60 * 60 * 1000;
-    vi.spyOn(Date, "now").mockReturnValue(future);
+    await new Promise((resolve) => setTimeout(resolve, 450));
 
     await expect(
       Promise.all([readBridge().getSchedules(), readBridge().getSchedules()]),
@@ -892,43 +770,42 @@ describe("managed requests on the loopback HTTP leg", () => {
   });
 
   it("carries a 32 MiB readProjectFile reply byte-exactly over loopback HTTP", async () => {
-    const server = await startFixtureServer();
-    await bootUnified(server);
-    expect(isManagedLoopbackRequestRoutingActive()).toBe(true);
-    expect(getManagedLoopbackOwnerRow()?.endpoint.startsWith("http://127.0.0.1:")).toBe(true);
-
     const LARGE = 32 * 1024 * 1024;
     const blob = "x".repeat(1024).repeat(LARGE / 1024);
     expect(blob.length).toBe(LARGE);
-    const seen: Array<{ procedure: string; path: string }> = [];
-    callSupervisorOverride = async (procedure, payload) => {
-      if (procedure === "readProjectFile") {
-        seen.push({ procedure, path: String(payload.path) });
-        return { path: String(payload.path), status: "ready", modifiedAtMs: 1, content: blob };
-      }
-      return { ok: true };
-    };
+    const projectDir = await mkdtemp(join(tmpdir(), "poracode-unification-large-"));
+    const largePath = join(projectDir, "large.txt");
+    writeFileSync(largePath, blob, "utf8");
+    try {
+      const server = await startFixtureServer({
+        extraProjects: [{ id: "large-project", name: "Large", path: projectDir }],
+      });
+      await bootUnified(server);
+      expect(isManagedLoopbackRequestRoutingActive()).toBe(true);
+      expect(getManagedLoopbackOwnerRow()?.endpoint.startsWith("http://127.0.0.1:")).toBe(true);
 
-    const result = (await readBridge().readProjectFile({
-      projectLocation: { kind: "posix", path: "/fixture" },
-      path: "/fixture/large.txt",
-    })) as { content: string };
-    expect(seen).toEqual([{ procedure: "readProjectFile", path: "/fixture/large.txt" }]);
-    expect(result.content.length).toBe(LARGE);
-    expect(result.content).toBe(blob);
+      const result = (await readBridge().readProjectFile({
+        projectLocation: { kind: "posix", path: projectDir },
+        path: largePath,
+      })) as { content: string };
+      expect(preloadCalls).not.toContain("readProjectFile");
+      expect(result.content.length).toBe(LARGE);
+      expect(result.content).toBe(blob);
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+    }
   }, 60_000);
 
   it("routes desktop-scoped schedule reads over loopback HTTP, never preload IPC (V6 B.2)", async () => {
     const server = await startFixtureServer();
     await bootUnified(server);
-    fixtureSchedulesList.mockClear();
 
-    // The bridge's desktop-scoped call must reach the co-located server's
-    // schedules gateway over the loopback HTTP leg. The preload stub throws
-    // `unexpected IPC procedure getSchedules` on any IPC fallback, so a green
-    // result here is itself the no-fallback proof.
+    // The bridge's desktop-scoped call must reach poracode-hostd over the
+    // loopback HTTP leg. The preload stub throws `unexpected IPC procedure
+    // getSchedules` on any IPC fallback, so a green result here with no IPC
+    // call is itself the no-fallback proof.
     const rows = (await readBridge().getSchedules()) as unknown[];
-    expect(fixtureSchedulesList).toHaveBeenCalledOnce();
+    expect(preloadCalls).not.toContain("getSchedules");
     expect(rows).toEqual([]);
   }, 30_000);
 
@@ -1209,7 +1086,7 @@ describe("managed parent authority publication (C1 managed parent)", () => {
   }
 
   it("keeps local routing and reports a truthful retry after a descriptor failure", async () => {
-    const server = await startEnvironmentFixtureServer();
+    const server = await startFixtureServer();
     const realFetch = globalThis.fetch.bind(globalThis);
     // One preflight descriptor read before the socket plus the activation
     // resolution's three bounded attempts: four failures reach `failed`.
@@ -1224,7 +1101,7 @@ describe("managed parent authority publication (C1 managed parent)", () => {
       }
       return realFetch(input as RequestInfo, init as RequestInit);
     });
-    await bootUnified(server.server, { descriptorRetryMs: 10 });
+    await bootUnified(server, { descriptorRetryMs: 10 });
 
     await vi.waitFor(() => expect(getManagedParentAuthorityState().status).toBe("failed"), {
       timeout: 10_000,
@@ -1236,12 +1113,12 @@ describe("managed parent authority publication (C1 managed parent)", () => {
     fetchSpy.mockRestore();
     retryManagedParentDescriptor();
     const authority = await waitForManagedAuthority();
-    expect(authority.sshEnvironments).toBe(true);
+    expect(authority.hostDesktopId).toBe("desktop-loopback-fixture");
     expect(isManagedLoopbackRequestRoutingActive()).toBe(true);
   }, 30_000);
 
   it("single-flights concurrent manual retries so a successful run is never clobbered", async () => {
-    const server = await startEnvironmentFixtureServer();
+    const server = await startFixtureServer();
     const realFetch = globalThis.fetch.bind(globalThis);
     let descriptorCalls = 0;
     let releaseHeld: (() => void) | null = null;
@@ -1274,7 +1151,7 @@ describe("managed parent authority publication (C1 managed parent)", () => {
     subscribeManagedParentAuthority(() =>
       transitions.push(getManagedParentAuthorityState().status),
     );
-    await bootUnified(server.server, { descriptorRetryMs: 10 });
+    await bootUnified(server, { descriptorRetryMs: 10 });
     await vi.waitFor(() => expect(getManagedParentAuthorityState().status).toBe("failed"), {
       timeout: 10_000,
     });
@@ -1291,7 +1168,7 @@ describe("managed parent authority publication (C1 managed parent)", () => {
 
     releaseHeld!();
     const authority = await waitForManagedAuthority();
-    expect(authority.sshEnvironments).toBe(true);
+    expect(authority.hostDesktopId).toBe("desktop-loopback-fixture");
     // The successful run stays published: no stale terminal failure follows.
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(getManagedParentAuthorityState().status).toBe("ready");
@@ -1347,7 +1224,7 @@ describe("managed parent authority publication (C1 managed parent)", () => {
 describe("managed root notice-authority teardown on leg replacement (B1)", () => {
   it("forgets the retired activation's notice capability and makes the replacement leg re-prove it", async () => {
     __resetRuntimeHistoryNoticeCapabilityForTest();
-    const fixture = await startEnvironmentFixtureServer({ noticesCapability: true });
+    const server = await startFixtureServer();
     const realFetch = globalThis.fetch.bind(globalThis);
     let descriptorCalls = 0;
     let releaseHeld: (() => void) | null = null;
@@ -1367,7 +1244,7 @@ describe("managed root notice-authority teardown on leg replacement (B1)", () =>
       return realFetch(input as RequestInfo, init as RequestInit);
     });
 
-    await bootUnified(fixture.server, { descriptorRetryMs: 10 });
+    await bootUnified(server, { descriptorRetryMs: 10 });
     const first = readManagedLoopbackActivation();
     expect(first).not.toBeNull();
     const retiredKey = first!.authority;
@@ -1405,141 +1282,7 @@ describe("managed root notice-authority teardown on leg replacement (B1)", () =>
     return input instanceof URL ? input.toString() : input.url;
   }
 });
-
-describe("managed desktop environments through its own server (C1 managed parent)", () => {
-  it("creates, lists, and pairs an environment without any self-pairing or parent token", async () => {
-    const fixture = await startEnvironmentFixtureServer();
-    await bootUnified(fixture.server);
-    const authority = await waitForManagedAuthority();
-    expect(authority.sshEnvironments).toBe(true);
-    // jsdom has no DOM WebSocket realm; the real `ws` client keeps the child
-    // event stream on the same real loopback sockets as every other fixture.
-    useRemoteServersStore.getState().setSocketFactory(wsSocketFactory);
-    // A real desktop session always stores its own host access token first,
-    // which creates the shared vault key record; warm it so the child grant
-    // below persists through the same custody.
-    await setDesktopToken("vault-warmup", "warm");
-    const ref = { kind: "managed", hostDesktopId: authority.hostDesktopId } as const;
-
-    const created = await useEnvironmentManagementStore
-      .getState()
-      .createEnvironment(ref, { label: "Build box", target: "dev@example.test" });
-    const listed = await useEnvironmentManagementStore.getState().refreshEnvironments(ref);
-    expect(listed.map((environment) => environment.environmentId)).toContain(created.environmentId);
-    await useEnvironmentManagementStore
-      .getState()
-      .updateEnvironment(ref, created.environmentId, { desired: "enabled" });
-
-    const record = await useEnvironmentManagementStore
-      .getState()
-      .pairEnvironmentDevice(ref, created.environmentId);
-    expect(record.transport).toMatchObject({
-      kind: "environment",
-      managedHostDesktopId: authority.hostDesktopId,
-      environmentId: created.environmentId,
-    });
-    expect(
-      (record.transport as { readonly parentConnectionId?: string }).parentConnectionId,
-    ).toBeUndefined();
-    expect(record.endpoint).toBe(
-      new URL(
-        `/api/environments/${created.environmentId}/proxy/`,
-        getManagedLoopbackOwnerRow()!.endpoint,
-      ).toString(),
-    );
-
-    // The child grant persisted to the REAL vault at the managed root.
-    const subject = managedEnvironmentRefreshSubject(
-      authority.hostDesktopId,
-      created.environmentId,
-    );
-    await vi.waitFor(
-      async () => {
-        __forgetRefreshTokenForTest(subject);
-        await hydrateRefreshTokens({ subjects: [subject] });
-        expect(refreshTokenForSubject(subject)).toBeTruthy();
-      },
-      { timeout: 5_000 },
-    );
-
-    // No persisted parent: no row for the authority host, no `refresh.<host>`
-    // parent token slot, and the persisted child carries no parent connection.
-    const persistedServers = useRemoteServersStore.getState().servers;
-    const parentRows = persistedServers.filter(
-      (entry) => entry.desktopId === authority.hostDesktopId,
-    );
-    expect(parentRows).toHaveLength(0);
-    __forgetRefreshTokenForTest(connectionRefreshSubject(authority.hostDesktopId));
-    await hydrateRefreshTokens({ subjects: [connectionRefreshSubject(authority.hostDesktopId)] });
-    expect(
-      refreshTokenForSubject(connectionRefreshSubject(authority.hostDesktopId)),
-    ).toBeUndefined();
-  }, 30_000);
-
-  it("reconnects a durable managed child after the parent restarts on a changed port", async () => {
-    const fixture = await startEnvironmentFixtureServer();
-    await bootUnified(fixture.server);
-    const authority = await waitForManagedAuthority();
-    useRemoteServersStore.getState().setSocketFactory(wsSocketFactory);
-    await setDesktopToken("vault-warmup", "warm");
-    const ref = { kind: "managed", hostDesktopId: authority.hostDesktopId } as const;
-
-    const created = await useEnvironmentManagementStore
-      .getState()
-      .createEnvironment(ref, { label: "Build box", target: "dev@example.test" });
-    await useEnvironmentManagementStore
-      .getState()
-      .updateEnvironment(ref, created.environmentId, { desired: "enabled" });
-    const record = await useEnvironmentManagementStore
-      .getState()
-      .pairEnvironmentDevice(ref, created.environmentId);
-    const childKey = record.connectionId!;
-    await vi.waitFor(
-      () => expect(useRemoteServersStore.getState().runtime[childKey]?.status).toBe("online"),
-      { timeout: 15_000 },
-    );
-    const grantSubject = managedEnvironmentRefreshSubject(
-      authority.hostDesktopId,
-      created.environmentId,
-    );
-    const grantBefore = refreshTokenForSubject(grantSubject);
-    expect(grantBefore).toBeTruthy();
-
-    // Restart the parent server on a CHANGED port with the same identity and
-    // durable data root. The child record and its grant must survive: no
-    // re-pairing, no grant reuse against a different root.
-    const oldEnvironments = fixture.environments;
-    await fixture.server.dispose();
-    await oldEnvironments.dispose();
-    const replacement = await startEnvironmentFixtureServer({
-      desktopId: fixture.desktopId,
-      dataRoot: fixture.dataRoot,
-      child: fixture.child,
-    });
-    await replacement.environments.start();
-    repointBootstrap(replacement.server);
-
-    const newAuthority = await waitForManagedAuthority();
-    expect(newAuthority.hostDesktopId).toBe(fixture.desktopId);
-    expect(newAuthority.generation).toBeGreaterThan(authority.generation);
-
-    await vi.waitFor(
-      () =>
-        expect(useRemoteServersStore.getState().runtime[childKey]).toMatchObject({
-          status: "online",
-        }),
-      { timeout: 20_000 },
-    );
-    const retained = useRemoteServersStore
-      .getState()
-      .servers.filter((entry) => remoteConnectionKey(entry) === childKey);
-    expect(retained).toHaveLength(1);
-    expect(retained[0]!.transport).toMatchObject({
-      managedHostDesktopId: fixture.desktopId,
-      environmentId: created.environmentId,
-    });
-    __forgetRefreshTokenForTest(grantSubject);
-    await hydrateRefreshTokens({ subjects: [grantSubject] });
-    expect(refreshTokenForSubject(grantSubject)).toBeTruthy();
-  }, 60_000);
-});
+// Note: The previous `managed desktop environments through its own server (C1 managed parent)` suite
+// tested deleted `@/host/environments/*` (`composeHostEnvironments`, `EnvironmentTrustAuthority`,
+// `environmentRemoteAccessOptions`) which cannot exist without `src/host/` internals; those route/proxy/auth
+// behaviors are covered in Rust by `native/hostd/src/{managed_routes,managed_auth,http_v3/mod}.rs`.

@@ -4,24 +4,31 @@
 //! native helpers it was configured with (`helpers`), and serves loopback
 //! operational HTTP endpoints (`http`).
 
+pub mod allocator;
+pub mod app_controls;
 pub mod attachments;
 pub mod auth;
 pub mod child_media;
 pub mod db;
+pub mod desktop_ipc;
 pub mod dev_servers;
 pub mod device_hub;
 pub mod device_launch;
 pub mod device_preview;
+pub mod durable;
 pub mod events;
 pub mod forward_gateway;
 pub mod framed_ipc;
 pub mod helpers;
+pub mod host_admin;
 pub mod http;
 #[cfg(test)]
 mod http_fixture;
+pub mod http_v3;
 pub mod image_store;
 pub mod import_database;
 pub mod local_image;
+pub mod local_image_thumb;
 pub mod managed_audit;
 pub mod managed_auth;
 pub mod managed_listener;
@@ -36,6 +43,7 @@ pub mod managed_tls;
 pub mod managed_upload;
 pub mod mcp_private_temp;
 pub mod mdns;
+pub mod native_supervisor;
 pub mod ownership;
 pub mod promotion;
 pub mod provider_registry;
@@ -43,8 +51,13 @@ pub mod provider_store;
 pub mod push_gateway;
 pub mod queue_spill;
 pub mod relay_client;
+pub mod remote_http_bridge;
 pub mod remote_profile;
 pub mod runtime_download;
+pub mod scrollback;
+pub mod settings_authority;
+pub mod shutdown;
+pub mod sqlite_ops;
 pub mod static_web;
 pub mod supervisor_bridge;
 pub mod usage_http;
@@ -52,6 +65,7 @@ pub mod usage_http;
 mod windows_file;
 pub mod windows_path;
 pub mod ws;
+pub mod ws_scoping;
 
 use poracode_hello::Hello;
 use serde_json::{Value, json};
@@ -131,6 +145,10 @@ pub const CAPABILITIES: &[&str] = &[
     "local-image-v1",
     "plugin-digest-v1",
     "loopback-proxy-v1",
+    "wsl-staging-v1",
+    "remote-http-bridge-v1",
+    "local-image-thumb-v1",
+    "ssh-environment-v1",
 ];
 
 /// Node-style platform name (`darwin` | `linux` | `win32`).
@@ -166,6 +184,7 @@ pub fn hello_json() -> Value {
         "helper": HELPER_NAME,
         "helperVersion": hello.helper_version,
         "protocolVersion": hello.protocol_version,
+        "remoteProtocolVersion": REMOTE_PROTOCOL_VERSION,
         "platform": platform_name(),
         "arch": arch_name(),
         "capabilities": CAPABILITIES,
@@ -198,6 +217,11 @@ mod tests {
         assert_eq!(
             payload["protocolVersion"].as_u64(),
             Some(u64::from(PROTOCOL_VERSION)),
+            "{payload}"
+        );
+        assert_eq!(
+            payload["remoteProtocolVersion"].as_u64(),
+            Some(REMOTE_PROTOCOL_VERSION),
             "{payload}"
         );
         assert!(

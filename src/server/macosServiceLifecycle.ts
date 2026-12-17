@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { probeLeaseKernelLock } from "./serverDoctorIo";
 import { serviceNodeExecutable } from "./serverStandaloneRuntime";
 import {

@@ -1,1 +1,0 @@
-export { configureSettingsTestManagedHost } from "./settingsTestManagedHost";

@@ -1,15 +1,15 @@
-import {
-  MessageChannelMain,
-  utilityProcess,
-  type ForkOptions,
-  type MessagePortMain,
-} from "electron";
+import { spawn, type SpawnOptions } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
+import { MessageChannelMain, type MessagePortMain } from "electron";
 import {
   REMOTE_HTTP_BRIDGE_PORT_CHANNEL,
+  REMOTE_HTTP_BRIDGE_PORT_LINGER_MS,
   REMOTE_HTTP_BRIDGE_VERSION,
   REMOTE_HTTP_MAX_ACTIVE_REQUESTS,
   REMOTE_HTTP_MAX_ACTIVE_REQUESTS_PER_WINDOW,
   REMOTE_HTTP_REQUEST_TIMEOUT_MS,
+  isRemoteHttpBridgePortDownstreamMessage,
+  isRemoteHttpBridgePortUpstreamMessage,
   isRemoteHttpBridgeWorkerMessage,
   type RemoteHttpBridgeOpenDescriptor,
   type RemoteHttpBridgeOpenRequest,
@@ -24,19 +24,18 @@ import {
   SPAWN_TIMEOUT_MS,
   STATS_QUERY_TIMEOUT_MS,
   clearTimer,
-  readInspectExecArgv,
   unrefTimer,
   type ActiveRecord,
+  type BridgeProcessAttempt,
+  type RemoteHttpBridgeChildProcessLike,
   type RemoteHttpBridgeRendererTarget,
   type RemoteHttpBridgeSupervisorOptions,
-  type RemoteHttpBridgeUtilityProcessLike,
-  type UtilityAttempt,
 } from "./RemoteHttpBridgeSupervisorSupport";
 
 export type {
+  RemoteHttpBridgeChildProcessLike,
   RemoteHttpBridgeRendererTarget,
   RemoteHttpBridgeSupervisorOptions,
-  RemoteHttpBridgeUtilityProcessLike,
 } from "./RemoteHttpBridgeSupervisorSupport";
 
 const IDLE_RETIREMENT_MS = 60_000;
@@ -44,14 +43,16 @@ const IDLE_RETIREMENT_MS = 60_000;
 export class RemoteHttpBridgeSupervisor {
   private readonly options: RemoteHttpBridgeSupervisorOptions;
   private readonly spawnTimeoutMs: number;
+  private readonly portLingerMs: number;
   private readonly createChannel: () => { port1: MessagePortMain; port2: MessagePortMain };
-  private readonly forkUtility: (
-    modulePath: string,
-    options: ForkOptions,
-  ) => RemoteHttpBridgeUtilityProcessLike;
+  private readonly spawnHostd: (
+    binaryPath: string,
+    args: readonly string[],
+    options: SpawnOptions,
+  ) => RemoteHttpBridgeChildProcessLike;
 
-  private child: RemoteHttpBridgeUtilityProcessLike | null = null;
-  private attempt: UtilityAttempt | null = null;
+  private child: RemoteHttpBridgeChildProcessLike | null = null;
+  private attempt: BridgeProcessAttempt | null = null;
   private currentGeneration = 0;
   private lastIssuedGeneration = 0;
   /** Bumped by shutdown; fences a start attempt that is still in flight. */
@@ -71,10 +72,11 @@ export class RemoteHttpBridgeSupervisor {
   constructor(options: RemoteHttpBridgeSupervisorOptions) {
     this.options = options;
     this.spawnTimeoutMs = options.spawnTimeoutMs ?? SPAWN_TIMEOUT_MS;
+    this.portLingerMs = options.portLingerMs ?? REMOTE_HTTP_BRIDGE_PORT_LINGER_MS;
     this.createChannel = options.createChannel ?? (() => new MessageChannelMain());
-    this.forkUtility =
-      options.forkUtility ??
-      ((modulePath, forkOptions) => utilityProcess.fork(modulePath, [], forkOptions));
+    this.spawnHostd =
+      options.spawnHostd ??
+      ((binaryPath, args, spawnOptions) => spawn(binaryPath, args, spawnOptions));
   }
 
   get generation(): number {
@@ -87,7 +89,7 @@ export class RemoteHttpBridgeSupervisor {
    * Admission reserves the record synchronously *before* awaiting the shared
    * start: the global/per-window caps therefore include pending starts, a
    * duplicate id cannot overwrite a pending record, and the record is visible
-   * to `cancel`/`abortWindow` while the utility is still spawning. The
+   * to `cancel`/`abortWindow` while the hostd bridge is still spawning. The
    * post-await revalidation is the fence that keeps a retired reservation (or a
    * document that navigated/died while starting) from ever dispatching.
    */
@@ -121,6 +123,10 @@ export class RemoteHttpBridgeSupervisor {
       state: "starting",
       cancelled: false,
       safetyTimer: null,
+      port: null,
+      lingerTimer: null,
+      terminalPosted: false,
+      detachPort: null,
     };
     this.records.set(record.requestId, record);
     this.senderCounts.set(record.senderId, (this.senderCounts.get(record.senderId) ?? 0) + 1);
@@ -132,17 +138,17 @@ export class RemoteHttpBridgeSupervisor {
     try {
       generation = await this.ensureStarted();
     } catch (error) {
-      this.releaseRecord(record);
+      this.releaseRecord(record, { closePortNow: true });
       throw error;
     }
 
     // Re-validate the authoritative lifecycle state after the await. The shared
     // start can outlive this caller's right to dispatch: a pre-port cancel or
     // window abort retires the reservation, another caller can only be here
-    // with a different record, and shutdown/utility exit fences the generation.
+    // with a different record, and shutdown/child exit fences the generation.
     const child = this.child;
     if (record.cancelled || this.records.get(record.requestId) !== record) {
-      this.releaseRecord(record);
+      this.releaseRecord(record, { closePortNow: true });
       throw new Error("The remote request was retired before it could start.");
     }
     if (
@@ -151,7 +157,7 @@ export class RemoteHttpBridgeSupervisor {
       this.shutdownEpoch !== shutdownEpoch ||
       target.isDestroyed()
     ) {
-      this.releaseRecord(record);
+      this.releaseRecord(record, { closePortNow: true });
       throw new Error("The requesting window is gone.");
     }
 
@@ -161,20 +167,18 @@ export class RemoteHttpBridgeSupervisor {
       rendererPort = port2;
       record.generation = generation;
       record.state = "active";
-      // Last-resort admission release: the utility's own 60 s deadline settles
-      // every admitted request, so this only bounds a record whose settle
-      // notification was lost (e.g. a malformed open never reaching the engine).
-      // The timer is fenced by record identity: a reused id must never let this
-      // stale timer cancel or release a newer record.
+      record.port = port1;
+      this.wirePort(record, port1);
+
       const safetyTimer = setTimeout(() => {
         if (this.records.get(record.requestId) !== record) return;
-        this.postToUtility({
+        this.postToChild({
           v: REMOTE_HTTP_BRIDGE_VERSION,
           kind: "cancel",
           generation: record.generation,
           requestId: record.requestId,
         });
-        this.releaseRecord(record);
+        this.releaseRecord(record, { closePortNow: true });
       }, REMOTE_HTTP_REQUEST_TIMEOUT_MS + 30_000);
       unrefTimer(safetyTimer);
       record.safetyTimer = safetyTimer;
@@ -200,18 +204,16 @@ export class RemoteHttpBridgeSupervisor {
         requestId: request.requestId,
         generation,
       };
-      child.postMessage(descriptor, [port1]);
+      this.postToChild(descriptor);
       target.postMessage(IPC_WINDOW_CHANNELS.remoteHttpBridgePort, envelope, [port2]);
     } catch (error) {
-      this.releaseRecord(record);
+      this.releaseRecord(record, { closePortNow: true });
       try {
         rendererPort?.close();
       } catch {
         // Already transferred or closed.
       }
-      // The utility may already hold its port half; cancel by id so it never
-      // keeps fetching for a request the renderer never received.
-      this.postToUtility({
+      this.postToChild({
         v: REMOTE_HTTP_BRIDGE_VERSION,
         kind: "cancel",
         generation,
@@ -221,6 +223,79 @@ export class RemoteHttpBridgeSupervisor {
     }
     this.openedRequests += 1;
     return { generation };
+  }
+
+  private wirePort(record: ActiveRecord, port: MessagePortMain): void {
+    const emitter = port as unknown as {
+      on?: (event: string, listener: (...args: never[]) => void) => void;
+      off?: (event: string, listener: (...args: never[]) => void) => void;
+      start?: () => void;
+    };
+    const onMessage = (event: { data?: unknown }) => {
+      if (this.records.get(record.requestId) !== record) return;
+      if (record.generation !== this.currentGeneration) return;
+      const msg: unknown = event?.data;
+      if (!isRemoteHttpBridgePortUpstreamMessage(msg) || msg.requestId !== record.requestId) return;
+      switch (msg.kind) {
+        case "upload-chunk": {
+          const dataBase64 = Buffer.from(
+            msg.data.buffer,
+            msg.data.byteOffset,
+            msg.data.byteLength,
+          ).toString("base64");
+          this.postToChild({
+            v: REMOTE_HTTP_BRIDGE_VERSION,
+            kind: "upload-chunk",
+            requestId: msg.requestId,
+            dataBase64,
+          });
+          return;
+        }
+        case "upload-end":
+          this.postToChild({
+            v: REMOTE_HTTP_BRIDGE_VERSION,
+            kind: "upload-end",
+            requestId: msg.requestId,
+          });
+          return;
+        case "credit":
+          this.postToChild({
+            v: REMOTE_HTTP_BRIDGE_VERSION,
+            kind: "credit",
+            requestId: msg.requestId,
+            bytes: msg.bytes,
+          });
+          return;
+        case "cancel":
+          this.postToChild({
+            v: REMOTE_HTTP_BRIDGE_VERSION,
+            kind: "cancel",
+            generation: record.generation,
+            requestId: msg.requestId,
+          });
+          return;
+      }
+    };
+    const onClose = () => {
+      clearTimer(record.lingerTimer);
+      record.lingerTimer = null;
+      if (this.records.get(record.requestId) !== record) return;
+      if (!record.terminalPosted && record.generation === this.currentGeneration) {
+        this.postToChild({
+          v: REMOTE_HTTP_BRIDGE_VERSION,
+          kind: "cancel",
+          generation: record.generation,
+          requestId: record.requestId,
+        });
+      }
+    };
+    emitter.on?.("message", onMessage as (...args: never[]) => void);
+    emitter.on?.("close", onClose as (...args: never[]) => void);
+    emitter.start?.();
+    record.detachPort = () => {
+      emitter.off?.("message", onMessage as (...args: never[]) => void);
+      emitter.off?.("close", onClose as (...args: never[]) => void);
+    };
   }
 
   private rejectOverload(
@@ -269,11 +344,11 @@ export class RemoteHttpBridgeSupervisor {
       // Nothing was dispatched for this reservation yet: retire it so the
       // pending open cannot dispatch or hand a port to the window afterwards.
       record.cancelled = true;
-      this.releaseRecord(record);
+      this.releaseRecord(record, { closePortNow: true });
       return;
     }
     if (record.generation !== this.currentGeneration) return;
-    this.postToUtility({
+    this.postToChild({
       v: REMOTE_HTTP_BRIDGE_VERSION,
       kind: "cancel",
       generation: record.generation,
@@ -288,10 +363,10 @@ export class RemoteHttpBridgeSupervisor {
     const dispatched = owned.some((record) => record.state === "active");
     for (const record of owned) {
       record.cancelled = true;
-      this.releaseRecord(record);
+      this.releaseRecord(record, { closePortNow: true });
     }
     if (dispatched) {
-      this.postToUtility({
+      this.postToChild({
         v: REMOTE_HTTP_BRIDGE_VERSION,
         kind: "abort-window",
         generation: this.currentGeneration,
@@ -334,7 +409,7 @@ export class RemoteHttpBridgeSupervisor {
     });
   }
 
-  /** Query the utility's payload-free counters; null when no utility is alive. */
+  /** Query the hostd bridge's payload-free counters; null when no process is alive. */
   queryStats(): Promise<RemoteHttpBridgeStats | null> {
     if (!this.child) return Promise.resolve(null);
     const queryId = ++this.statsQueryId;
@@ -348,7 +423,7 @@ export class RemoteHttpBridgeSupervisor {
         clearTimeout(timer);
         resolve(stats);
       });
-      this.postToUtility({
+      this.postToChild({
         v: REMOTE_HTTP_BRIDGE_VERSION,
         kind: "stats-query",
         generation: this.currentGeneration,
@@ -374,7 +449,7 @@ export class RemoteHttpBridgeSupervisor {
     };
   }
 
-  /** Abort all in-flight work and stop the utility (app quit). */
+  /** Abort all in-flight work and stop the hostd bridge process (app quit). */
   shutdown(): void {
     clearTimer(this.idleTimer);
     this.idleTimer = null;
@@ -384,8 +459,7 @@ export class RemoteHttpBridgeSupervisor {
     const attempt = this.attempt;
     if (attempt && !attempt.retired) {
       if (this.child === attempt.child) {
-        // Published child: tell it to abort, then cut it down.
-        this.postToUtility({
+        this.postToChild({
           v: REMOTE_HTTP_BRIDGE_VERSION,
           kind: "abort-all",
           generation: this.currentGeneration,
@@ -394,10 +468,8 @@ export class RemoteHttpBridgeSupervisor {
       if (attempt.child === this.child) {
         this.retireAttempt(attempt);
       } else {
-        // Starting child: kill it now; its pending start settles through the
-        // exit event or the bounded spawn deadline, and start() refuses to
-        // publish a retired child.
         attempt.retired = true;
+        attempt.rejectReady?.(new Error("The remote HTTP bridge was shut down while starting."));
         this.killChild(attempt.child);
       }
     }
@@ -421,29 +493,33 @@ export class RemoteHttpBridgeSupervisor {
   }
 
   private async start(): Promise<number> {
-    // Consume the generation *before* forking: every attempted fork owns a
-    // monotonically increasing generation, so a retry after any start failure
-    // can never reuse a generation a stale frame might still carry.
     const generation = this.lastIssuedGeneration + 1;
     this.lastIssuedGeneration = generation;
     const shutdownEpoch = this.shutdownEpoch;
     const env = this.options.env ?? process.env;
-    const execArgv = readInspectExecArgv(env, this.options.isPackaged ?? false);
-    const forkOptions: ForkOptions = {
+    const spawnOptions: SpawnOptions = {
       env,
-      stdio: ["ignore", "inherit", "inherit"],
-      serviceName: "Poracode Remote HTTP Bridge",
-      ...(execArgv ? { execArgv } : {}),
+      stdio: ["pipe", "pipe", "inherit"],
+      windowsHide: true,
     };
-    const child = this.forkUtility(this.options.utilityPath, forkOptions);
-    const attempt: UtilityAttempt = {
+    const child = this.spawnHostd(
+      this.options.hostdPath,
+      ["--remote-http-bridge-v1"],
+      spawnOptions,
+    );
+    const attempt: BridgeProcessAttempt = {
       child,
       generation,
       retired: false,
+      ready: false,
       spawnTimer: null,
+      resolveReady: null,
+      rejectReady: null,
       detach: null,
     };
     this.attempt = attempt;
+    this.attachChildListeners(attempt);
+
     try {
       await this.waitForSpawn(attempt);
     } catch (error) {
@@ -453,48 +529,100 @@ export class RemoteHttpBridgeSupervisor {
       }
       throw error;
     }
+
     if (attempt.retired || shutdownEpoch !== this.shutdownEpoch) {
-      // Shut down (or timed out) while this child was starting: never publish
-      // a late child.
       this.retireAttempt(attempt);
       if (this.attempt === attempt) this.attempt = null;
       throw new Error("The remote HTTP bridge was shut down while starting.");
     }
-    const onExit = (code: number | null) => this.handleExit(attempt, code);
-    const onMessage = (message: unknown) => this.handleWorkerMessage(generation, message);
-    child.on("exit", onExit);
-    child.on("message", onMessage);
-    attempt.detach = () => {
-      child.off?.("exit", onExit);
-      child.off?.("message", onMessage);
-    };
+
     this.child = child;
     this.currentGeneration = generation;
     this.utilityStarts += 1;
     this.options.log?.(
-      `[poracode] remote-http-bridge utility started generation=${generation} pid=${child.pid ?? "unknown"}`,
+      `[poracode] remote-http-bridge hostd started generation=${generation} pid=${child.pid ?? "unknown"}`,
     );
     this.scheduleIdleRetirement();
     return generation;
   }
 
-  /**
-   * Wait for one attempt's spawn with a bounded deadline. Both listeners and
-   * the timer are detached on either outcome, and a failure retires and kills
-   * the owned child so no orphan outlives a start that never published.
-   */
-  private waitForSpawn(attempt: UtilityAttempt): Promise<void> {
+  private attachChildListeners(attempt: BridgeProcessAttempt): void {
+    const { child, generation } = attempt;
+    const decoder = new StringDecoder("utf8");
+    let remainder = "";
+
+    const onStdoutData = (chunk: Buffer | string) => {
+      if (attempt.retired) return;
+      const text = typeof chunk === "string" ? chunk : decoder.write(chunk);
+      remainder += text;
+      let newlineIndex = remainder.indexOf("\n");
+      while (newlineIndex !== -1) {
+        const rawLine = remainder.slice(0, newlineIndex).replace(/\r$/, "");
+        remainder = remainder.slice(newlineIndex + 1);
+        if (rawLine.length > 0) {
+          this.handleStdoutLine(attempt, rawLine);
+        }
+        newlineIndex = remainder.indexOf("\n");
+      }
+    };
+
+    const onStdinError = () => {
+      // Ignore EPIPE on child shutdown.
+    };
+    const onStdoutError = () => {
+      // Handled via exit.
+    };
+    const onExit = (code: number | null) => {
+      if (!attempt.ready) {
+        attempt.rejectReady?.(
+          new Error(`The remote HTTP bridge utility exited before start (code ${String(code)}).`),
+        );
+      }
+      this.handleExit(attempt, code);
+    };
+    const onError = (error: Error) => {
+      if (!attempt.ready) {
+        attempt.rejectReady?.(
+          new Error(`The remote HTTP bridge utility failed to start: ${error.message}`),
+        );
+      }
+      this.handleExit(attempt, null);
+    };
+
+    child.stdin?.on("error", onStdinError);
+    child.stdout?.on("error", onStdoutError);
+    child.stdout?.on("data", onStdoutData);
+    child.on("exit", onExit);
+    child.on("error", onError);
+
+    attempt.detach = () => {
+      child.stdin?.off?.("error", onStdinError);
+      child.stdout?.off?.("error", onStdoutError);
+      child.stdout?.off?.("data", onStdoutData);
+      child.off?.("exit", onExit as (...args: unknown[]) => void);
+      child.off?.("error", onError as (...args: unknown[]) => void);
+    };
+    void generation;
+  }
+
+  private waitForSpawn(attempt: BridgeProcessAttempt): Promise<void> {
+    if (attempt.ready) return Promise.resolve();
     const { child } = attempt;
-    if (child.pid !== undefined) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
       let settled = false;
       const cleanup = () => {
-        child.off?.("spawn", onSpawn);
-        child.off?.("exit", onExit);
         clearTimer(attempt.spawnTimer);
         attempt.spawnTimer = null;
+        attempt.resolveReady = null;
+        attempt.rejectReady = null;
       };
-      const fail = (error: Error) => {
+      attempt.resolveReady = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      };
+      attempt.rejectReady = (error: Error) => {
         if (settled) return;
         settled = true;
         cleanup();
@@ -502,28 +630,116 @@ export class RemoteHttpBridgeSupervisor {
         this.killChild(child);
         reject(error);
       };
-      const onSpawn = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve();
-      };
-      const onExit = (code: number | null) => {
-        fail(
-          new Error(`The remote HTTP bridge utility exited before start (code ${String(code)}).`),
-        );
-      };
       attempt.spawnTimer = setTimeout(() => {
-        fail(new Error("The remote HTTP bridge utility did not start."));
+        attempt.rejectReady?.(new Error("The remote HTTP bridge utility did not start."));
       }, this.spawnTimeoutMs);
       unrefTimer(attempt.spawnTimer);
-      child.once("spawn", onSpawn);
-      child.on("exit", onExit);
     });
   }
 
+  private handleStdoutLine(attempt: BridgeProcessAttempt, rawLine: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawLine);
+    } catch {
+      return;
+    }
+    if (typeof parsed !== "object" || parsed === null) return;
+    const msg = parsed as Record<string, unknown>;
+    if (msg.v !== REMOTE_HTTP_BRIDGE_VERSION) return;
+
+    if (msg.kind === "ready") {
+      if (!attempt.ready && !attempt.retired) {
+        attempt.ready = true;
+        attempt.resolveReady?.();
+      }
+      return;
+    }
+
+    const generation = attempt.generation;
+    if (attempt.retired || generation !== this.currentGeneration) return;
+    if (msg.generation !== generation) return;
+
+    if (msg.kind === "stats-reply") {
+      if (!isRemoteHttpBridgeWorkerMessage(parsed) || parsed.kind !== "stats-reply") return;
+      const resolve = this.statsQueries.get(parsed.queryId);
+      if (resolve) {
+        this.statsQueries.delete(parsed.queryId);
+        resolve(parsed.stats);
+      }
+      return;
+    }
+
+    if (msg.kind === "settled") {
+      if (!isRemoteHttpBridgeWorkerMessage(parsed) || parsed.kind !== "settled") return;
+      const record = this.records.get(parsed.requestId);
+      if (!record || record.generation !== generation) return;
+      this.releaseRecord(record, { closePortNow: false });
+      this.options.onSettled?.(parsed);
+      return;
+    }
+
+    if (typeof msg.requestId !== "string") return;
+    const record = this.records.get(msg.requestId);
+    if (!record || record.generation !== generation || !record.port) return;
+
+    if (msg.kind === "chunk") {
+      if (typeof msg.dataBase64 !== "string") return;
+      const raw = Buffer.from(msg.dataBase64, "base64");
+      const data = new Uint8Array(raw.byteLength);
+      data.set(raw);
+      const downstream: RemoteHttpBridgePortDownstreamMessage = {
+        v: REMOTE_HTTP_BRIDGE_VERSION,
+        kind: "chunk",
+        requestId: msg.requestId,
+        generation,
+        data,
+      };
+      this.safePortPost(record.port, downstream);
+      return;
+    }
+
+    if (!isRemoteHttpBridgePortDownstreamMessage(msg)) return;
+    this.safePortPost(record.port, msg);
+    if (msg.kind === "end" || msg.kind === "error") {
+      record.terminalPosted = true;
+      this.schedulePortLinger(record);
+    }
+  }
+
+  private safePortPost(
+    port: MessagePortMain,
+    message: RemoteHttpBridgePortDownstreamMessage,
+  ): void {
+    try {
+      port.postMessage(message);
+    } catch {
+      // Closed port.
+    }
+  }
+
+  private schedulePortLinger(record: ActiveRecord): void {
+    const port = record.port;
+    if (!port || record.lingerTimer !== null) return;
+    const timer = setTimeout(() => {
+      record.lingerTimer = null;
+      this.safeClosePort(port);
+    }, this.portLingerMs);
+    unrefTimer(timer);
+    record.lingerTimer = timer;
+  }
+
+  private safeClosePort(port: MessagePortMain | null): void {
+    if (!port) return;
+    try {
+      port.close();
+    } catch {
+      // Already closed.
+    }
+  }
+
   /** Retire one attempt: detach listeners/timer without killing its child. */
-  private releaseAttempt(attempt: UtilityAttempt): void {
+  private releaseAttempt(attempt: BridgeProcessAttempt): void {
     attempt.retired = true;
     clearTimer(attempt.spawnTimer);
     attempt.spawnTimer = null;
@@ -538,13 +754,13 @@ export class RemoteHttpBridgeSupervisor {
   }
 
   /** Retire and kill one owned attempt (start failure, shutdown, restart). */
-  private retireAttempt(attempt: UtilityAttempt): void {
+  private retireAttempt(attempt: BridgeProcessAttempt): void {
     const alreadyRetired = attempt.retired;
     this.releaseAttempt(attempt);
     if (!alreadyRetired) this.killChild(attempt.child);
   }
 
-  private killChild(child: RemoteHttpBridgeUtilityProcessLike): void {
+  private killChild(child: RemoteHttpBridgeChildProcessLike): void {
     try {
       child.kill();
     } catch (error) {
@@ -554,7 +770,7 @@ export class RemoteHttpBridgeSupervisor {
     }
   }
 
-  private handleExit(attempt: UtilityAttempt, code: number | null): void {
+  private handleExit(attempt: BridgeProcessAttempt, code: number | null): void {
     if (this.child !== attempt.child && this.attempt !== attempt) return;
     // The child exited on its own; do not send it a redundant kill.
     this.releaseAttempt(attempt);
@@ -564,32 +780,8 @@ export class RemoteHttpBridgeSupervisor {
     for (const resolve of this.statsQueries.values()) resolve(null);
     this.statsQueries.clear();
     this.options.log?.(
-      `[poracode] remote-http-bridge utility exited generation=${attempt.generation} code=${String(code)} activeRejected=${active}`,
+      `[poracode] remote-http-bridge hostd exited generation=${attempt.generation} code=${String(code)} activeRejected=${active}`,
     );
-  }
-
-  private handleWorkerMessage(generation: number, message: unknown): void {
-    if (generation !== this.currentGeneration) return;
-    if (!isRemoteHttpBridgeWorkerMessage(message)) return;
-    // The frame must carry the generation of the child that produced it: a
-    // delayed settle for a retired generation must never release a record
-    // whose id was reused after a restart.
-    if (message.generation !== generation) return;
-    if (message.kind === "stats-reply") {
-      const resolve = this.statsQueries.get(message.queryId);
-      if (resolve) {
-        this.statsQueries.delete(message.queryId);
-        resolve(message.stats);
-      }
-      return;
-    }
-    const record = this.records.get(message.requestId);
-    // Starting reservations carry generation 0 and were never dispatched, so a
-    // settle (including a utility-side rejection notice) can only release the
-    // exact active dispatch of that generation.
-    if (!record || record.generation !== generation) return;
-    this.releaseRecord(record);
-    this.options.onSettled?.(message);
   }
 
   /**
@@ -597,12 +789,22 @@ export class RemoteHttpBridgeSupervisor {
    * a stale continuation, safety timer, or settlement path can never delete a
    * newer record that reused the same request id.
    */
-  private releaseRecord(record: ActiveRecord): void {
+  private releaseRecord(record: ActiveRecord, options: { readonly closePortNow: boolean }): void {
     if (this.records.get(record.requestId) !== record) return;
     this.records.delete(record.requestId);
     if (record.safetyTimer !== null) {
       clearTimeout(record.safetyTimer);
       record.safetyTimer = null;
+    }
+    record.detachPort?.();
+    record.detachPort = null;
+    if (options.closePortNow) {
+      clearTimer(record.lingerTimer);
+      record.lingerTimer = null;
+      this.safeClosePort(record.port);
+      record.port = null;
+    } else if (!record.terminalPosted && record.port) {
+      this.schedulePortLinger(record);
     }
     const count = (this.senderCounts.get(record.senderId) ?? 1) - 1;
     if (count <= 0) this.senderCounts.delete(record.senderId);
@@ -616,7 +818,7 @@ export class RemoteHttpBridgeSupervisor {
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       if (this.child !== child || this.records.size > 0) return;
-      this.options.log?.("[poracode] remote-http-bridge utility retired while idle");
+      this.options.log?.("[poracode] remote-http-bridge hostd retired while idle");
       this.shutdown();
     }, IDLE_RETIREMENT_MS);
     unrefTimer(this.idleTimer);
@@ -629,14 +831,22 @@ export class RemoteHttpBridgeSupervisor {
         clearTimeout(record.safetyTimer);
         record.safetyTimer = null;
       }
+      clearTimer(record.lingerTimer);
+      record.lingerTimer = null;
+      record.detachPort?.();
+      record.detachPort = null;
+      this.safeClosePort(record.port);
+      record.port = null;
     }
     this.records.clear();
     this.senderCounts.clear();
   }
 
-  private postToUtility(message: unknown): void {
+  private postToChild(message: unknown): void {
     try {
-      this.child?.postMessage(message);
+      const stdin = this.child?.stdin;
+      if (!stdin || stdin.destroyed || !stdin.writable) return;
+      stdin.write(`${JSON.stringify(message)}\n`);
     } catch (error) {
       this.options.log?.(
         `[poracode] remote-http-bridge post failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -644,7 +854,7 @@ export class RemoteHttpBridgeSupervisor {
     }
   }
 
-  /** Stats for a supervisor with no live utility (diagnostics/test fallback). */
+  /** Stats for a supervisor with no live hostd bridge (diagnostics/test fallback). */
   static emptyStats(): RemoteHttpBridgeStats {
     return { ...EMPTY_STATS };
   }

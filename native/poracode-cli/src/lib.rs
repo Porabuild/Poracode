@@ -14,6 +14,7 @@ pub mod hello;
 pub mod logs;
 pub mod resolve;
 pub mod service;
+pub mod standalone;
 pub mod status;
 
 use args::Command;
@@ -34,6 +35,8 @@ pub fn run(args: Vec<String>) -> i32 {
                         return 1;
                     }
                 }
+            } else if let Some(version) = resolve::release_version() {
+                println!("{version}");
             } else {
                 println!("{} {}", hello::HELPER_NAME, hello::HELPER_VERSION);
             }
@@ -50,6 +53,12 @@ pub fn run(args: Vec<String>) -> i32 {
         Ok(Command::Logs(options)) => logs::run(&options),
         Ok(Command::Serve(options)) => delegate::run_serve(&options),
         Ok(Command::Relay(options)) => delegate::run_relay(&options),
+        Ok(Command::Pair(options)) => standalone::run_pair(&options),
+        Ok(Command::Stop(options)) => standalone::run_stop(&options),
+        Ok(Command::Up(options)) => standalone::run_up(&options),
+        Ok(Command::Update(options)) => standalone::run_update(&options),
+        Ok(Command::Uninstall(options)) => standalone::run_uninstall(&options),
+        Ok(Command::Upgrade(options)) => standalone::run_upgrade(&options),
         Err(error) => {
             eprintln!("poracode-cli: {error}");
             eprint!("{}", args::usage());

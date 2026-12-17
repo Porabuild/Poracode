@@ -554,7 +554,7 @@ describe("ios capable-history journey ownership inputs", () => {
     const dir = tempDir();
     const entrypoint = join(dir, "server.cjs");
     writeFileSync(entrypoint, "// fixture server\n");
-    writeFileSync(join(dir, "supervisor.cjs"), "// fixture supervisor\n");
+    writeFileSync(join(dir, "sidecarEntry.cjs"), "// fixture sidecar\n");
     return {
       [IOS_CAPABLE_HISTORY_JOURNEY_ENTRYPOINT_ENV]: entrypoint,
       [IOS_CAPABLE_HISTORY_JOURNEY_ENTRYPOINT_SHA_ENV]: createHash("sha256")

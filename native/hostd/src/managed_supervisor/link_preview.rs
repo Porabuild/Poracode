@@ -20,7 +20,7 @@ const MAX_HTML_BYTES: usize = 256 * 1024;
 const MAX_REDIRECTS: usize = 2;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(super) fn fetch(
+pub(crate) fn fetch(
     value: &str,
     mut closed: tokio::sync::watch::Receiver<()>,
 ) -> Result<Value, String> {

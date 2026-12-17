@@ -1,13 +1,31 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { StringDecoder } from "node:string_decoder";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
+import {
+  REMOTE_HTTP_BRIDGE_VERSION,
+  isRemoteHttpBridgePortDownstreamMessage,
+  isRemoteHttpBridgePortUpstreamMessage,
+  type RemoteHttpBridgeOpenDescriptor,
+  type RemoteHttpBridgePortDownstreamMessage,
+  type RemoteHttpBridgeStats,
+} from "@/shared/remote/httpBridgeProtocol";
 import type { RemoteHttpBridgeClientPort } from "@/renderer/state/remoteServers/remoteHttpBridgeClient";
-import type { RemoteHttpBridgeWorkerPort } from "./remoteHttpBridgeService";
 
 /**
- * Test-only helpers shared by the bridge service, client, and e2e suites.
+ * Test-only helpers shared by the bridge client and e2e suites.
  * Never imported by a production entry.
  */
+
+export interface RemoteHttpBridgeWorkerPort {
+  postMessage(message: unknown): void;
+  start(): void;
+  close(): void;
+  onMessage(listener: (message: unknown) => void): void;
+  onClose(listener: () => void): void;
+}
 
 /** In-memory, microtask-ordered stand-in for one `MessageChannelMain` pair. */
 export interface InMemoryBridgePort {
@@ -231,6 +249,234 @@ export function toWorkerPort(end: InMemoryBridgePort): RemoteHttpBridgeWorkerPor
     start: () => end.start(),
     onMessage: (listener) => end.onMessage(listener),
     onClose: (listener) => end.onClose(listener),
+  };
+}
+
+export interface HostdRemoteHttpBridgeHandle {
+  open(
+    descriptor: RemoteHttpBridgeOpenDescriptor,
+    workerPort: RemoteHttpBridgeWorkerPort,
+  ): Promise<void>;
+  cancel(requestId: string, generation: number): Promise<void>;
+  stats(generation: number): Promise<RemoteHttpBridgeStats>;
+  close(): Promise<void>;
+}
+
+/**
+ * Spawns the real `poracode-hostd --remote-http-bridge-v1` child process and
+ * adapts its newline-delimited JSON stdio protocol to `RemoteHttpBridgeWorkerPort`
+ * instances for end-to-end tests.
+ */
+export function spawnHostdRemoteHttpBridge(
+  options: { readonly portLingerMs?: number } = {},
+): HostdRemoteHttpBridgeHandle {
+  const hostdPath = tryResolveHostdBinary();
+  if (!hostdPath) {
+    throw new Error(
+      "Could not locate the poracode-hostd binary (run `bun run prepare:hostd` first).",
+    );
+  }
+  const portLingerMs = options.portLingerMs ?? 10;
+  const child: ChildProcess = spawn(hostdPath, ["--remote-http-bridge-v1"], {
+    stdio: ["pipe", "pipe", "inherit"],
+    windowsHide: true,
+  });
+
+  const ports = new Map<string, { port: RemoteHttpBridgeWorkerPort; terminal: boolean }>();
+  const statsQueries = new Map<number, (stats: RemoteHttpBridgeStats) => void>();
+  let nextQueryId = 1;
+  let closed = false;
+  let resolveReady!: () => void;
+  let rejectReady!: (err: Error) => void;
+  const readyPromise = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+
+  const sendLine = (msg: unknown) => {
+    if (closed || !child.stdin || child.stdin.destroyed || !child.stdin.writable) return;
+    child.stdin.write(`${JSON.stringify(msg)}\n`);
+  };
+
+  child.stdin?.on("error", () => {});
+  const decoder = new StringDecoder("utf8");
+  let remainder = "";
+  child.stdout?.on("data", (chunk: Buffer) => {
+    remainder += decoder.write(chunk);
+    let idx = remainder.indexOf("\n");
+    while (idx !== -1) {
+      const line = remainder.slice(0, idx).replace(/\r$/, "");
+      remainder = remainder.slice(idx + 1);
+      if (line.length > 0) {
+        handleLine(line);
+      }
+      idx = remainder.indexOf("\n");
+    }
+  });
+
+  const handleLine = (line: string) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (typeof parsed !== "object" || parsed === null) return;
+    const msg = parsed as Record<string, unknown>;
+    if (msg.kind === "ready") {
+      resolveReady();
+      return;
+    }
+    if (msg.kind === "stats-reply" && typeof msg.queryId === "number") {
+      const resolve = statsQueries.get(msg.queryId);
+      if (resolve) {
+        statsQueries.delete(msg.queryId);
+        resolve(msg.stats as RemoteHttpBridgeStats);
+      }
+      return;
+    }
+    if (msg.kind === "settled" && typeof msg.requestId === "string") {
+      const entry = ports.get(msg.requestId);
+      if (entry) {
+        ports.delete(msg.requestId);
+        setTimeout(() => {
+          try {
+            entry.port.close();
+          } catch {
+            // Already closed.
+          }
+        }, portLingerMs);
+      }
+      return;
+    }
+    if (typeof msg.requestId !== "string") return;
+    const entry = ports.get(msg.requestId);
+    if (!entry) return;
+    if (
+      msg.kind === "chunk" &&
+      typeof msg.dataBase64 === "string" &&
+      typeof msg.generation === "number"
+    ) {
+      const raw = Buffer.from(msg.dataBase64, "base64");
+      const data = new Uint8Array(raw.byteLength);
+      data.set(raw);
+      entry.port.postMessage({
+        v: REMOTE_HTTP_BRIDGE_VERSION,
+        kind: "chunk",
+        requestId: msg.requestId,
+        generation: msg.generation,
+        data,
+      } satisfies RemoteHttpBridgePortDownstreamMessage);
+      return;
+    }
+    if (!isRemoteHttpBridgePortDownstreamMessage(msg)) return;
+    if (msg.kind === "end" || msg.kind === "error") {
+      entry.terminal = true;
+    }
+    entry.port.postMessage(msg);
+  };
+
+  child.once("exit", (code) => {
+    rejectReady(new Error(`hostd exited early with code ${String(code)}`));
+    for (const entry of ports.values()) {
+      try {
+        entry.port.close();
+      } catch {
+        // Ignore.
+      }
+    }
+    ports.clear();
+  });
+  child.once("error", (err) => rejectReady(err));
+
+  return {
+    async open(descriptor, workerPort) {
+      await readyPromise;
+      const entry = { port: workerPort, terminal: false };
+      ports.set(descriptor.requestId, entry);
+      workerPort.onMessage((msg) => {
+        if (!isRemoteHttpBridgePortUpstreamMessage(msg) || msg.requestId !== descriptor.requestId) {
+          return;
+        }
+        if (msg.kind === "upload-chunk") {
+          const dataBase64 = Buffer.from(
+            msg.data.buffer,
+            msg.data.byteOffset,
+            msg.data.byteLength,
+          ).toString("base64");
+          sendLine({
+            v: REMOTE_HTTP_BRIDGE_VERSION,
+            kind: "upload-chunk",
+            requestId: msg.requestId,
+            dataBase64,
+          });
+          return;
+        }
+        if (msg.kind === "upload-end") {
+          sendLine({ v: REMOTE_HTTP_BRIDGE_VERSION, kind: "upload-end", requestId: msg.requestId });
+          return;
+        }
+        if (msg.kind === "credit") {
+          sendLine({
+            v: REMOTE_HTTP_BRIDGE_VERSION,
+            kind: "credit",
+            requestId: msg.requestId,
+            bytes: msg.bytes,
+          });
+          return;
+        }
+        if (msg.kind === "cancel") {
+          sendLine({
+            v: REMOTE_HTTP_BRIDGE_VERSION,
+            kind: "cancel",
+            generation: descriptor.generation,
+            requestId: msg.requestId,
+          });
+        }
+      });
+      workerPort.onClose(() => {
+        if (!entry.terminal) {
+          sendLine({
+            v: REMOTE_HTTP_BRIDGE_VERSION,
+            kind: "cancel",
+            generation: descriptor.generation,
+            requestId: descriptor.requestId,
+          });
+        }
+      });
+      workerPort.start();
+      sendLine(descriptor);
+    },
+    async cancel(requestId, generation) {
+      await readyPromise;
+      sendLine({ v: REMOTE_HTTP_BRIDGE_VERSION, kind: "cancel", generation, requestId });
+    },
+    async stats(generation) {
+      await readyPromise;
+      const queryId = nextQueryId++;
+      return new Promise<RemoteHttpBridgeStats>((resolve) => {
+        statsQueries.set(queryId, resolve);
+        sendLine({ v: REMOTE_HTTP_BRIDGE_VERSION, kind: "stats-query", generation, queryId });
+      });
+    },
+    async close() {
+      if (closed) return;
+      closed = true;
+      try {
+        child.stdin?.end();
+      } catch {
+        // Ignore.
+      }
+      child.kill();
+      await new Promise<void>((resolve) => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          resolve();
+          return;
+        }
+        child.once("exit", () => resolve());
+        setTimeout(() => resolve(), 500);
+      });
+    },
   };
 }
 

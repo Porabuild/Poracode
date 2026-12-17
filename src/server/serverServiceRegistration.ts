@@ -16,7 +16,7 @@ import {
   SERVICE_LAUNCHER_PROTOCOL_VERSION,
 } from "@/shared/contracts/serverServiceLauncher";
 import { writeFileAtomic } from "@/shared/atomicFile";
-import { canonicalHostPath } from "@/backend/ownership/hostRootPaths";
+import { canonicalHostPath } from "@/shared/hostOwnership/hostRootPaths";
 import { readReleaseBuildIdentity } from "./serverUpgradeIdentity";
 import {
   readCurrentTarget,

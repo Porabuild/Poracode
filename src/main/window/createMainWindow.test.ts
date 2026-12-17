@@ -57,11 +57,6 @@ vi.mock("electron", () => ({
   },
 }));
 
-vi.mock("@/host/db", () => ({
-  dbGetState,
-  dbSetState,
-}));
-
 vi.mock("./deferredDevTools", () => ({
   openDevToolsAfterStartup,
 }));

@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { deriveLocationFromPath } from "@/shared/createProject";
 import { expect, it, vi } from "vitest";
-import { HostControlUnsupportedOperationError } from "@/backend/ownership/hostControlClient";
+import { HostControlUnsupportedOperationError } from "@/shared/hostOwnership/hostControlClient";
 import type { HostAdminCommand } from "@/shared/hostAdminProtocol";
 import {
   hostAdminRequest,

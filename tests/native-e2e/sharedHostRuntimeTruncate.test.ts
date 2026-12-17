@@ -1,15 +1,9 @@
-import { dbAppendThreadCompletedTurn } from "../../src/host/db/runtimeMutations.testFixtures";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import Database from "better-sqlite3";
 import { expect, it } from "vitest";
-import { applyThreadRuntimeEventsNow } from "../../src/host/db/runtimeItemsWriter.testFixtures.ts";
-import { executeDatabaseRead } from "../../src/host/db/databaseReadOperations.testFixtures";
-import { closeDatabase, initDatabase } from "../../src/host/db/connection.ts";
-import { dbGetThreadCompletedTurns } from "../../src/host/db/runtimeReferenceReads.testFixtures.ts";
-import { dbGetProjects } from "../../src/host/db/projectsThreads.testFixtures.ts";
-import { dbUpsertThread } from "../../src/host/db/threadWrites.testFixtures.ts";
+import { runRustWriterBatchSync } from "../../src/shared/host/db/rustWriter.ts";
+import { SqliteDatabase } from "../../src/shared/sqliteCompat.ts";
 import type { Thread } from "../../src/shared/contracts.ts";
 import { collectRuntimeEventsFromSupervisoryMessage } from "../../src/renderer/state/remote/runtimeRequests.ts";
 import { ProcessCleanup } from "./harness/processCleanup.ts";
@@ -49,33 +43,6 @@ const ARTIFACT_DIR = join("tmp", "v2-production-review", "gui-priority", "trunca
 /** Same guard as helpers/experimentArtifacts.ts — never persist credential material. */
 const SECRET_PATTERN = /lc_(pair|access|ws)_[A-Za-z0-9_-]+/u;
 
-// node_modules/better-sqlite3 may be compiled for Electron's ABI; fall back to
-// the Node-ABI binding the headless server uses (mirrors projectsThreads.test.ts).
-const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
-
-function databaseOpens(nativeBinding?: string): boolean {
-  if (nativeBinding && !existsSync(nativeBinding)) return false;
-  try {
-    const database = nativeBinding
-      ? new Database(":memory:", { nativeBinding })
-      : new Database(":memory:");
-    database.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function prepareTestProcessBinding(): void {
-  if (databaseOpens()) return;
-  if (!databaseOpens(serverNativeBinding)) {
-    throw new Error(
-      "No Node-compatible better-sqlite3 binding available to open the host database.",
-    );
-  }
-  process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = serverNativeBinding;
-}
-
 function writeTruncateArtifact(repoRoot: string, fileName: string, payload: unknown): string {
   const serialized = JSON.stringify(payload, null, 2);
   if (SECRET_PATTERN.test(serialized)) {
@@ -111,7 +78,6 @@ async function servedItemIds(client: ProfileClient, label: string): Promise<stri
 
 it("a runtime truncate on one client reaches a second connected client as runtime.truncated", async () => {
   const repoRoot = findRepoRoot();
-  prepareTestProcessBinding();
   const cleanup = new ProcessCleanup();
   const clients: ProfileClient[] = [];
   let host: RealHostHandle | undefined;
@@ -124,15 +90,16 @@ it("a runtime truncate on one client reaches a second connected client as runtim
 
     // No provider is ever started; the thread stays idle.
     const dbPath = join(host.baseDir, "state.sqlite");
-    // A fixture connection must not migrate the live database or arm a
-    // competing persistence epoch. Seed committed rows directly.
-    const fixture = initDatabase(dbPath, { schemaMode: "validate" });
+    const fixture = new SqliteDatabase(dbPath, { readonly: true });
     const itemIds = ["truncate-item-1", "truncate-item-2", "truncate-item-3", "truncate-item-4"];
     try {
       const owner = fixture.prepare("SELECT epoch,armed FROM runtime_persistence_epoch WHERE id=1");
       const original = owner.get();
       expect(original).toMatchObject({ armed: 1 });
-      const projectId = dbGetProjects()[0]!.id;
+      const [catalog] = runRustWriterBatchSync(dbPath, [
+        { op: "read_legacy_shell_catalog", params: {} },
+      ]) as [{ projects: Array<{ id: string }> }];
+      const projectId = catalog.projects[0]!.id;
       const now = new Date().toISOString();
       const thread: Thread = {
         id: THREAD_ID,
@@ -150,42 +117,57 @@ it("a runtime truncate on one client reaches a second connected client as runtim
         createdAt: now,
         updatedAt: now,
       };
-      dbUpsertThread(thread, 0);
       const messagePayload = (text: string) => ({ content: [{ kind: "text", text }] });
-      for (const [index, itemId] of itemIds.entries()) {
-        applyThreadRuntimeEventsNow(THREAD_ID, [
-          {
-            type: "item.started",
+      const [initialPage] = runRustWriterBatchSync(dbPath, [
+        { op: "upsert_thread", params: { thread, sortOrder: 0 } },
+        ...itemIds.map((itemId, index) => ({
+          op: "apply_thread_runtime_events",
+          params: {
             threadId: THREAD_ID,
-            itemId,
-            itemType: index % 2 === 0 ? "user_message" : "assistant_message",
+            events: [
+              {
+                type: "item.started",
+                threadId: THREAD_ID,
+                itemId,
+                itemType: index % 2 === 0 ? "user_message" : "assistant_message",
+              },
+              {
+                type: "item.completed",
+                threadId: THREAD_ID,
+                itemId,
+                payload: messagePayload(`${itemId} body`),
+              },
+            ],
           },
-          {
-            type: "item.completed",
+        })),
+        {
+          op: "append_thread_completed_turn",
+          params: {
             threadId: THREAD_ID,
-            itemId,
-            payload: messagePayload(`${itemId} body`),
+            turn: {
+              startedAt: "2026-09-08T00:00:00.000Z",
+              endedAt: "2026-09-08T00:01:00.000Z",
+              anchorItemId: itemIds[0]!,
+            },
           },
-        ]);
-      }
-      // One completed turn anchored on a surviving item, one anchored on an
-      // item the truncate deletes (its row is removed by the checkpoint).
-      dbAppendThreadCompletedTurn(THREAD_ID, {
-        startedAt: "2026-09-08T00:00:00.000Z",
-        endedAt: "2026-09-08T00:01:00.000Z",
-        anchorItemId: itemIds[0]!,
-      });
-      dbAppendThreadCompletedTurn(THREAD_ID, {
-        startedAt: "2026-09-08T00:02:00.000Z",
-        endedAt: "2026-09-08T00:03:00.000Z",
-        anchorItemId: itemIds[2]!,
-      });
+        },
+        {
+          op: "append_thread_completed_turn",
+          params: {
+            threadId: THREAD_ID,
+            turn: {
+              startedAt: "2026-09-08T00:02:00.000Z",
+              endedAt: "2026-09-08T00:03:00.000Z",
+              anchorItemId: itemIds[2]!,
+            },
+          },
+        },
+        { op: "read_thread_runtime_page", params: { threadId: THREAD_ID, limit: 500 } },
+      ]).slice(-1) as [{ items: Array<{ id: string }> }];
       expect(owner.get()).toEqual(original);
-      expect(
-        executeDatabaseRead("runtimePage", [THREAD_ID, undefined, 500, undefined]).items,
-      ).toHaveLength(4);
+      expect(initialPage.items).toHaveLength(4);
     } finally {
-      closeDatabase();
+      fixture.close();
     }
 
     const observerCredential = await acquireDeviceCredential(host, "truncate-observer");
@@ -297,16 +279,18 @@ it("a runtime truncate on one client reaches a second connected client as runtim
     // 3. The host database itself shows the truncation (production readers,
     // second connection): the observer-visible mutation is real, including the
     // completed-turn cleanup scoped to the removed tail.
-    initDatabase(dbPath, { schemaMode: "validate" });
+    const [pageAfter] = runRustWriterBatchSync(dbPath, [
+      { op: "read_thread_runtime_page", params: { threadId: THREAD_ID, limit: 500 } },
+    ]) as [{ items: Array<{ id: string }> }];
+    expect(pageAfter.items.map((item) => item.id)).toEqual([itemIds[0]!, itemIds[1]!]);
+    const verifyDb = new SqliteDatabase(dbPath, { readonly: true });
     try {
-      const dbItemsAfter = executeDatabaseRead("runtimePage", [
-        THREAD_ID,
-        undefined,
-        500,
-        undefined,
-      ]).items;
-      expect(dbItemsAfter.map((item) => item.id)).toEqual([itemIds[0]!, itemIds[1]!]);
-      expect(dbGetThreadCompletedTurns(THREAD_ID)).toEqual([
+      const turns = verifyDb
+        .prepare(
+          "SELECT started_at AS startedAt, ended_at AS endedAt, anchor_item_id AS anchorItemId FROM thread_completed_turns WHERE thread_id = ? ORDER BY idx ASC",
+        )
+        .all(THREAD_ID);
+      expect(turns).toEqual([
         {
           startedAt: "2026-09-08T00:00:00.000Z",
           endedAt: "2026-09-08T00:01:00.000Z",
@@ -314,7 +298,7 @@ it("a runtime truncate on one client reaches a second connected client as runtim
         },
       ]);
     } finally {
-      closeDatabase();
+      verifyDb.close();
     }
 
     // The observer can still refetch the truncated history directly.

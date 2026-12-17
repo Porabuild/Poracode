@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { join, toNamespacedPath } from "node:path";
 import { z } from "zod";
-import { canonicalHostPath } from "@/backend/ownership/hostRootPaths";
+import { canonicalHostPath } from "@/shared/hostOwnership/hostRootPaths";
 import { SERVICE_LAUNCHER_MAX_BYTES } from "@/shared/contracts/serverServiceLauncher";
 import { readBoundedRuntimeFileSync } from "@/shared/readBoundedRuntimeFile";
 import { windowsSystemTool } from "@/shared/windowsSystemTool";

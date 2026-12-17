@@ -251,8 +251,13 @@ function itemVideos(
     if (item.type === "assistant_message" && item.state === "completed") {
       const rawText = assistantDisplayText(item);
       const text = formatter ? formatter(rawText) : rawText;
-      const lower = text.toLowerCase();
-      if (text.includes("[") || lower.includes("<video") || lower.includes("<source")) {
+      const hasHtmlVideo =
+        text.includes("<") &&
+        (() => {
+          const lower = text.toLowerCase();
+          return lower.includes("<video") || lower.includes("<source");
+        })();
+      if (text.includes("](") || text.includes("]:") || hasHtmlVideo) {
         type Candidate = { offset: number; href: string; label?: string; fromVideoTag: boolean };
         const candidates: Candidate[] = [];
         const tree = parser.parse(text) as MarkdownNode;

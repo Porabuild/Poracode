@@ -157,10 +157,20 @@ describe("finite normalized taxonomy declarations", () => {
     expect(new Set(ALL_TAXONOMY_CASES.map((c) => c.item.type))).toEqual(
       new Set(canonicalItemTypeSchema.options),
     );
-    const registry = source("supervisor/crossagentMcp/toolRegistry.ts");
-    const catalog = new Set(
-      [...registry.matchAll(/(?:name:|case) "([a-z_]+)"/g)].map((m) => m[1]!),
-    );
+    const mcpServerContract = source("shared/contracts/mcpServer.ts");
+    const crossagentsBlock = /crossagents:\s*\[([\s\S]*?)\],/.exec(mcpServerContract)?.[1];
+    expect(crossagentsBlock).toBeDefined();
+    const spawnBlock = /CROSSAGENT_SPAWN_TOOL_NAMES = new Set\(\[([\s\S]*?)\]\)/.exec(
+      classification,
+    )?.[1];
+    expect(spawnBlock).toBeDefined();
+    const catalog = new Set([
+      ...[...crossagentsBlock!.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]!),
+      ...[...spawnBlock!.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]!),
+      // Legacy multi-agent aliases still recognized for historical transcripts.
+      "spawn_agents",
+      "wait_for_agents",
+    ]);
     expect(new Set(CROSSAGENT_CATALOG_NAMES)).toEqual(catalog);
     const compaction = source(
       "renderer/components/thread/ChatPane/parts/items/contextCompactionToolCall.ts",

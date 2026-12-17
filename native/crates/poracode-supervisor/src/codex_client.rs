@@ -1058,8 +1058,11 @@ fn classify_message(message: Value) -> Result<CodexMessage, CodexClientError> {
     let object = message
         .as_object()
         .ok_or_else(|| invalid("JSON-RPC message must be an object"))?;
-    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return Err(invalid("JSON-RPC message is missing jsonrpc 2.0"));
+    if object
+        .get("jsonrpc")
+        .is_some_and(|v| v.as_str() != Some("2.0"))
+    {
+        return Err(invalid("JSON-RPC message has invalid jsonrpc version"));
     }
     if let Some(raw_method) = object.get("method") {
         let method = raw_method
@@ -2086,7 +2089,7 @@ mod tests {
 
     #[test]
     fn invalid_json_rpc_envelopes_are_protocol_errors() {
-        let mut client = client_with_raw_input("{\"id\":1,\"result\":{}}\n");
+        let mut client = client_with_raw_input("{\"jsonrpc\":\"1.0\",\"id\":1,\"result\":{}}\n");
         match client.initialize(
             &CodexClientInfo::new("poracode", "0.1.0"),
             CodexClientCapabilities::default(),
@@ -2186,5 +2189,78 @@ mod tests {
             ),
             Err(CodexClientError::Closed)
         ));
+    }
+
+    #[test]
+    fn accepts_versionless_codex_app_server_responses_notifications_and_requests() {
+        let mut client = scripted(&[
+            json!({
+                "id": 1,
+                "result": { "userAgent": "codex-cli/0.178.0" }
+            }),
+            json!({
+                "id": 2,
+                "result": {
+                    "thread": { "id": "codex-thread-1" },
+                    "model": "gpt-6.3-astra"
+                }
+            }),
+            json!({
+                "id": "srv-1",
+                "method": "item/commandExecution/requestApproval",
+                "params": { "itemId": "cmd-1" }
+            }),
+            json!({
+                "method": "turn/started",
+                "params": { "threadId": "codex-thread-1", "turn": { "id": "turn-1" } }
+            }),
+            json!({
+                "method": "item/agentMessage/delta",
+                "params": {
+                    "threadId": "codex-thread-1",
+                    "turnId": "turn-1",
+                    "itemId": "msg-1",
+                    "delta": "PHASE8_SMOKE_OK"
+                }
+            }),
+            json!({
+                "id": 3,
+                "result": { "turn": { "id": "turn-1", "status": "completed" } }
+            }),
+            json!({
+                "method": "turn/completed",
+                "params": {
+                    "threadId": "codex-thread-1",
+                    "turn": { "id": "turn-1", "status": "completed" }
+                }
+            }),
+        ]);
+
+        let init = client
+            .initialize(
+                &CodexClientInfo::new("poracode", "0.1.0"),
+                CodexClientCapabilities::default(),
+            )
+            .expect("versionless initialize");
+        assert_eq!(init.user_agent, "codex-cli/0.178.0");
+
+        let thread = client
+            .thread_start(&CodexThreadStartParams::new("/work/project"))
+            .expect("versionless thread/start");
+        assert_eq!(thread.thread_id, "codex-thread-1");
+
+        let mut deltas = Vec::new();
+        let outcome = client
+            .turn_start(
+                &CodexTurnStartParams::text("codex-thread-1", "hi"),
+                &mut |notif| {
+                    if let CodexNotification::AgentMessageDelta { delta, .. } = notif {
+                        deltas.push(delta.clone());
+                    }
+                },
+            )
+            .expect("versionless turn/start");
+        assert_eq!(outcome.turn.status, "completed");
+        assert_eq!(deltas, vec!["PHASE8_SMOKE_OK"]);
     }
 }

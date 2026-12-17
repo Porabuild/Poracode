@@ -1,4 +1,6 @@
-import { type ForkOptions, type MessagePortMain } from "electron";
+import type { SpawnOptions } from "node:child_process";
+import type { Readable, Writable } from "node:stream";
+import type { MessagePortMain } from "electron";
 import type {
   RemoteHttpBridgeSettledMessage,
   RemoteHttpBridgeStats,
@@ -11,30 +13,33 @@ export interface RemoteHttpBridgeRendererTarget {
   postMessage(channel: string, message: unknown, transfer: MessagePortMain[]): void;
 }
 
-/** Structural slice of `UtilityProcess` the supervisor needs (test-injectable). */
-export interface RemoteHttpBridgeUtilityProcessLike {
+/** Structural slice of `ChildProcess` (`poracode-hostd --remote-http-bridge-v1`) the supervisor needs. */
+export interface RemoteHttpBridgeChildProcessLike {
   readonly pid?: number | undefined;
-  postMessage(message: unknown, transfer?: MessagePortMain[]): void;
+  readonly stdin: Writable | null;
+  readonly stdout: Readable | null;
   kill(): boolean;
   once(event: "spawn", listener: () => void): unknown;
   on(event: "spawn", listener: () => void): unknown;
   on(event: "exit", listener: (code: number | null) => void): unknown;
-  on(event: "message", listener: (message: unknown) => void): unknown;
-  /** Detach a listener attached with `on`/`once` (Electron returns an EventEmitter). */
-  off?(event: "spawn" | "exit" | "message", listener: (...args: never[]) => void): unknown;
+  on(event: "error", listener: (error: Error) => void): unknown;
+  off?(event: "spawn" | "exit" | "error", listener: (...args: unknown[]) => void): unknown;
 }
 
 export interface RemoteHttpBridgeSupervisorOptions {
-  readonly utilityPath: string;
+  readonly hostdPath: string;
   readonly isPackaged?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly createChannel?: () => { port1: MessagePortMain; port2: MessagePortMain };
-  readonly forkUtility?: (
-    modulePath: string,
-    options: ForkOptions,
-  ) => RemoteHttpBridgeUtilityProcessLike;
-  /** Spawn deadline for one fork attempt (tests shrink it). */
+  readonly spawnHostd?: (
+    binaryPath: string,
+    args: readonly string[],
+    options: SpawnOptions,
+  ) => RemoteHttpBridgeChildProcessLike;
+  /** Spawn deadline for one attempt (tests shrink it). */
   readonly spawnTimeoutMs?: number;
+  /** Linger delay before force-closing a settled port (tests shrink it). */
+  readonly portLingerMs?: number;
   /** Payload-free settle notification for diagnostics/live probes. */
   readonly onSettled?: (message: RemoteHttpBridgeSettledMessage) => void;
   readonly log?: (message: string) => void;
@@ -54,20 +59,27 @@ export interface ActiveRecord {
   /** Set when a pre-port cancel or window lifecycle event retires this record. */
   cancelled: boolean;
   safetyTimer: ReturnType<typeof setTimeout> | null;
+  port: MessagePortMain | null;
+  lingerTimer: ReturnType<typeof setTimeout> | null;
+  terminalPosted: boolean;
+  detachPort: (() => void) | null;
 }
 
 /**
- * One owned fork attempt. It exists from before `spawn` until the child is
- * published, retired on failure, or its exit event is handled. A retired
- * attempt is never published as the supervisor's live child, and every attempt
- * consumes a generation before forking so a retry cannot reuse one.
+ * One owned child-process attempt. It exists from before `spawn` until the
+ * child is published, retired on failure, or its exit event is handled. A
+ * retired attempt is never published as the supervisor's live child, and every
+ * attempt consumes a generation before spawning so a retry cannot reuse one.
  */
-export interface UtilityAttempt {
-  readonly child: RemoteHttpBridgeUtilityProcessLike;
+export interface BridgeProcessAttempt {
+  readonly child: RemoteHttpBridgeChildProcessLike;
   readonly generation: number;
   retired: boolean;
+  ready: boolean;
   spawnTimer: ReturnType<typeof setTimeout> | null;
-  /** Detaches the persistent exit/message listeners once the attempt is over. */
+  resolveReady: (() => void) | null;
+  rejectReady: ((error: Error) => void) | null;
+  /** Detaches the persistent exit/error/stdout listeners once the attempt is over. */
   detach: (() => void) | null;
 }
 
@@ -99,26 +111,3 @@ export function unrefTimer(timer: unknown): void {
 export function clearTimer(timer: ReturnType<typeof setTimeout> | null): void {
   if (timer !== null) clearTimeout(timer);
 }
-
-export function readInspectExecArgv(
-  env: NodeJS.ProcessEnv,
-  isPackaged: boolean,
-): string[] | undefined {
-  if (isPackaged) return undefined;
-  const raw = env.PORACODE_REMOTE_HTTP_BRIDGE_INSPECT_PORT?.trim();
-  if (!raw) return undefined;
-  const port = Number.parseInt(raw, 10);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined;
-  return [`--inspect=127.0.0.1:${port}`];
-}
-
-/**
- * Main-process owner of the off-main remote HTTP bridge (V4 F8).
- *
- * Control plane only: authenticates the invoking webContents/frame, admits
- * requests under bounded caps, lazily forks one utility process per generation,
- * hands per-request `MessageChannelMain` port halves to the utility and the
- * renderer, and routes cancellation/lifecycle. It never carries body bytes and
- * never auto-retries a dispatched request; an exited utility fences its
- * generation and the next `open` starts a fresh one.
- */

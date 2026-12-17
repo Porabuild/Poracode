@@ -1,17 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
-import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
-import { terminalScrollbackStore } from "@/host/db/terminalScrollbackStore.testFixtures";
-import {
-  buildCursorTaggedTerminalOutput,
-  readyResultFromSnapshot,
-  sliceTerminalBaselineChunks,
-} from "@/host/remote/server/terminalCursorSync";
-import { fixtureTerminalQueue } from "@/host/remote/server/terminalScrollbackPersistence.testFixtures";
-import { decodeTerminalBaseline } from "@/host/db/nativeTerminalRecovery";
 import { SupervisorIpcSender } from "@/shared/ipc/transport/supervisorIpcSender";
-import { remoteWebSocketServerMessageSchema } from "@/shared/remote";
+import { remoteWebSocketServerMessageSchema, TERMINAL_CURSOR_SYNC_VERSION } from "@/shared/remote";
 import { decodeTerminalCursorFrameMessage } from "@/shared/remote/contract/terminalCursorMachine";
 import vectors from "../../tests/fixtures/terminal-cursor/conformance.json";
 import { TranscriptBuffer } from "./transcriptBuffer";
@@ -20,38 +10,25 @@ const textFromUnits = (units: readonly number[]) => String.fromCharCode(...units
 const unitsFromText = (text: string) =>
   Array.from({ length: text.length }, (_, index) => text.charCodeAt(index));
 
-function makeStore() {
-  if (!sqliteAvailable) throw new Error("Terminal cursor fixtures require real SQLite");
-  const sqlite = new Database(
-    ":memory:",
-    nativeBindingEnv ? { nativeBinding: nativeBindingEnv } : {},
-  );
-  sqlite.exec(`
-    CREATE TABLE threads (id TEXT PRIMARY KEY);
-    INSERT INTO threads (id) VALUES ('thread');
-    CREATE TABLE thread_terminal_scrollback (
-      thread_id TEXT PRIMARY KEY, transcript TEXT NOT NULL, output_length INTEGER NOT NULL,
-      chunked INTEGER NOT NULL, stored_chars INTEGER NOT NULL, next_seq INTEGER NOT NULL,
-      column_changes TEXT, generation_boundaries TEXT
-    );
-    CREATE TABLE thread_terminal_scrollback_chunks (
-      thread_id TEXT NOT NULL, seq INTEGER NOT NULL,
-      chars INTEGER NOT NULL CHECK(chars > 0 AND chars <= 8192),
-      data BLOB NOT NULL CHECK(length(data) = chars * 2),
-      PRIMARY KEY(thread_id, seq)
-    ) WITHOUT ROWID;
-    CREATE TABLE thread_terminal_stream_ledger (
-      execution_generation_id TEXT NOT NULL,
-      stream_generation_id TEXT NOT NULL,
-      scope_key TEXT NOT NULL,
-      root_id TEXT NOT NULL,
-      committed_high_water_byte INTEGER NOT NULL CHECK(committed_high_water_byte >= 0),
-      commit_seq INTEGER NOT NULL CHECK(commit_seq > 0),
-      committed_at TEXT NOT NULL,
-      PRIMARY KEY (execution_generation_id, stream_generation_id)
-    );
-  `);
-  return { sqlite, store: terminalScrollbackStore(sqlite) };
+function buildCursorTaggedTerminalOutput(
+  terminalId: string,
+  data: string,
+  watchId: string,
+  generation: string,
+  toCursor: number,
+) {
+  return {
+    type: "terminal-output" as const,
+    id: terminalId,
+    data,
+    cursorSync: {
+      version: TERMINAL_CURSOR_SYNC_VERSION,
+      watchId,
+      generation,
+      fromCursor: Math.max(0, toCursor - data.length),
+      toCursor,
+    },
+  };
 }
 
 afterEach(() => {
@@ -91,81 +68,22 @@ describe("terminal cursor encoding fixtures", () => {
     ]);
   });
 
-  it.each(vectors.stringCases)("preserves $id in the buffer and SQLite chunks", (fixture) => {
-    const { sqlite, store } = makeStore();
-    try {
-      const transcript = new TranscriptBuffer(fixture.maxLength);
-      let cursor = fixture.startCursor;
-      let fullText = "";
-      for (const step of fixture.steps) {
-        const data = textFromUnits(step.units).repeat(step.repeat ?? 1);
-        const fromCursor = cursor;
-        cursor += data.length;
-        expect(cursor).toBe(step.toCursor);
-        transcript.append(data);
-        fullText += data;
-        if (data) store.append("thread", data, cursor);
-        const frame = buildCursorTaggedTerminalOutput("thread", data, "watch", "gen", cursor);
-        expect(frame.cursorSync?.fromCursor).toBe(fromCursor);
-        expect(remoteWebSocketServerMessageSchema.safeParse(frame).success).toBe(true);
-        expect(JSON.parse(JSON.stringify(frame))).toEqual(frame);
-      }
-
-      expect(unitsFromText(transcript.readTail(fixture.maxLength))).toEqual(fixture.tailUnits);
-      const record = store.read("thread");
-      expect(record).toEqual({ transcript: fullText, outputLength: cursor });
-      const decoded = decodeTerminalBaseline("thread", {
-        threadId: "thread",
-        utf16le: Buffer.from(record!.transcript, "utf16le").toString("base64"),
-        fromCursor: fixture.startCursor,
-        toCursor: record!.outputLength,
-      });
-      expect(readyResultFromSnapshot(decoded!)).toMatchObject({
-        status: "ready",
-        generation: null,
-        fromCursor: fixture.startCursor,
-        toCursor: cursor,
-        data: fullText,
-      });
-
-      const rows = sqlite
-        .prepare("SELECT chars, data FROM thread_terminal_scrollback_chunks ORDER BY seq")
-        .all() as { chars: number; data: Buffer }[];
-      expect(rows).toHaveLength(fixture.storageRows.length);
-      let offset = 0;
-      for (const [index, expected] of fixture.storageRows.entries()) {
-        const row = rows[index]!;
-        expect(row.chars).toBe(expected.chars);
-        expect(row.data.length).toBe(expected.chars * 2);
-        const expectedBytes = Buffer.alloc(expected.chars * 2);
-        for (let unit = 0; unit < expected.chars; unit += 1) {
-          expectedBytes.writeUInt16LE(fullText.charCodeAt(offset + unit), unit * 2);
-        }
-        expect(row.data).toEqual(expectedBytes);
-        offset += expected.chars;
-        const units = unitsFromText(row.data.toString("utf16le"));
-        expect(units.slice(0, expected.headUnits.length)).toEqual(expected.headUnits);
-        expect(units.slice(-expected.tailUnits.length)).toEqual(expected.tailUnits);
-      }
-    } finally {
-      sqlite.close();
+  it.each(vectors.stringCases)("preserves $id in the buffer and cursor frames", (fixture) => {
+    const transcript = new TranscriptBuffer(fixture.maxLength);
+    let cursor = fixture.startCursor;
+    for (const step of fixture.steps) {
+      const data = textFromUnits(step.units).repeat(step.repeat ?? 1);
+      const fromCursor = cursor;
+      cursor += data.length;
+      expect(cursor).toBe(step.toCursor);
+      transcript.append(data);
+      const frame = buildCursorTaggedTerminalOutput("thread", data, "watch", "gen", cursor);
+      expect(frame.cursorSync?.fromCursor).toBe(fromCursor);
+      expect(remoteWebSocketServerMessageSchema.safeParse(frame).success).toBe(true);
+      expect(JSON.parse(JSON.stringify(frame))).toEqual(frame);
     }
-  });
 
-  it.each(vectors.baselineCases)("slices baseline $id", (fixture) => {
-    const chunks = sliceTerminalBaselineChunks({
-      data: textFromUnits(fixture.dataUnits),
-      fromCursor: fixture.fromCursor,
-      budgetBytes: fixture.budgetBytes,
-      envelopeOverheadBytes: fixture.envelopeOverheadBytes,
-    });
-    expect(
-      chunks.map(({ data, fromCursor, toCursor }) => ({
-        fromCursor,
-        toCursor,
-        units: unitsFromText(data),
-      })),
-    ).toEqual(fixture.chunks);
+    expect(unitsFromText(transcript.readTail(fixture.maxLength))).toEqual(fixture.tailUnits);
   });
 
   it.each(vectors.rangeCases)("tags range $id", (fixture) => {
@@ -181,15 +99,9 @@ describe("terminal cursor encoding fixtures", () => {
     expect(decodeTerminalCursorFrameMessage(frame) !== null).toBe(fixture.machineAccepts);
   });
 
-  it("coalesces by generation and columns without changing the cursor text", async () => {
+  it("coalesces SupervisorIpcSender batches by generation and columns without changing the cursor text", () => {
     vi.useFakeTimers();
     const ipcBatches: typeof vectors.batchCase.ipcBatches = [];
-    const persistedBatches: typeof vectors.batchCase.persistedBatches = [];
-    const persistence = fixtureTerminalQueue({
-      append: (_threadId, data, outputLength) => {
-        persistedBatches.push({ units: unitsFromText(data), toCursor: outputLength });
-      },
-    });
     const sender = new SupervisorIpcSender({
       send: (message, callback) => {
         if ("type" in message && message.type === "thread-output") {
@@ -199,7 +111,6 @@ describe("terminal cursor encoding fixtures", () => {
             units: unitsFromText(message.data),
             toCursor: message.outputLength,
           });
-          persistence.handle(message);
         }
         callback(null);
         return true;
@@ -219,26 +130,6 @@ describe("terminal cursor encoding fixtures", () => {
       });
     }
     sender.reply({ replyTo: "flush", ok: true, data: null });
-    await persistence.drain();
     expect(ipcBatches).toEqual(vectors.batchCase.ipcBatches);
-    expect(persistedBatches).toEqual(vectors.batchCase.persistedBatches);
-  });
-
-  it("charges a split pair using the UTF-8 bytes of the joined pending string", async () => {
-    const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
-    const persistence = fixtureTerminalQueue({ append });
-    for (const [index, unit] of [55357, 56832].entries()) {
-      persistence.handle({
-        type: "thread-output",
-        threadId: "thread",
-        data: textFromUnits([unit]),
-        outputLength: index + 1,
-        terminalInstanceId: "gen",
-      });
-      expect(persistence.getPendingBytes()).toBe(index === 0 ? 3 : 4);
-    }
-    await persistence.drain();
-    expect(append).toHaveBeenCalledWith("thread", "😀", 2);
-    expect(persistence.getPendingBytes()).toBe(0);
   });
 });

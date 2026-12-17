@@ -54,25 +54,10 @@ const { supportEmail } = requireFromHere("../branding/contact.json");
 // Regenerate with `node scripts/scan-runtime-externals.mjs`.
 const RUNTIME_DEPS = [
   "@anthropic-ai/claude-agent-sdk",
-  "@modelcontextprotocol/client",
-  "@modelcontextprotocol/server",
-  "@opencode/client",
   "@sentry/electron",
   "@sentry/node",
-  "better-sqlite3",
-  "cron-parser",
-  "json5",
-  "jsonc-parser",
-  "minimatch",
-  "proper-lockfile",
   "qrcode",
-  "sharp",
-  "smol-toml",
-  "undici",
-  "vscode-jsonrpc",
   "ws",
-  "yaml",
-  "zod",
 ];
 
 // devDependencies the stage needs to run electron-builder.
@@ -731,13 +716,7 @@ export function buildElectronBuilderConfig(
     '\n  - from: resources/hostdb-writer\n    to: hostdb-writer\n    filter:\n      - "**/*"';
   const hostdResources = '\n  - from: resources/hostd\n    to: hostd\n    filter:\n      - "**/*"';
   const desktopCliUnpack = includeDesktopCli
-    ? [
-        "claudeSdkProbeWorker.mjs",
-        "cursorSdkWorker.mjs",
-        "remoteHttpBridge.cjs",
-        "sshEnvironmentWorker.cjs",
-        "wslStagingWorker.cjs",
-      ]
+    ? ["claudeSdkProbeWorker.mjs", "cursorSdkWorker.mjs", "sidecarEntry.cjs"]
         .map((file) => `\n  - dist/cli-runtime/lib/${file}`)
         .join("")
     : "";
@@ -781,11 +760,6 @@ ${packagedDistFilesYaml}${desktopCliFiles}
   # The SDK's optionalDependencies include a 200+MB precompiled \`claude\` SEA
   # binary per platform. We ship without it; users provide \`claude\` via PATH.
   - "!node_modules/@anthropic-ai/claude-agent-sdk-*/**/*"
-  # Native modules load their compiled binaries; compiler inputs and link/debug
-  # outputs are only needed while building the stage.
-  - "!node_modules/better-sqlite3/{src,deps}/**/*"
-  - "!node_modules/better-sqlite3/build/**/obj/**/*"
-  - "!node_modules/better-sqlite3/build/**/*.{iobj,ipdb,lib,pdb,exp}"
 
 extraResources:${desktopCliResources}${ptyOwnerResources}${execdResources}${credstoreResources}${hostdbWriterResources}${hostdResources}
   - from: resources/third-party
@@ -852,17 +826,9 @@ asar: true
 asarUnpack:
   # Electron resolves these through app.asar, hostd needs their physical paths.
   - dist/renderer/**/*
-  - node_modules/better-sqlite3/**/*
   - dist/main/claudeSdkProbeWorker.mjs
   - dist/main/cursorSdkWorker.mjs
-  # The remote HTTP bridge is the utility-process module path main forks; keep
-  # it outside the archive so packaged startup never depends on asar module
-  # resolution inside a utility child.
-  - dist/main/remoteHttpBridge.cjs
-  # Same rule for the SSH environment utility: main forks this file path.
-  - dist/main/sshEnvironmentWorker.cjs
-  # Same rule for the WSL staging worker: supervisor spawns ELECTRON_RUN_AS_NODE=1 on it.
-  - dist/main/wslStagingWorker.cjs
+  - dist/main/sidecarEntry.cjs
   - node_modules/@anthropic-ai/claude-agent-sdk/**/*${desktopCliUnpack}
 
 afterPack: build/after-pack.cjs

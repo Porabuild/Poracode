@@ -1,8 +1,15 @@
-import { utimesSync } from "node:fs";
+import { readFileSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { readRemoteAccessAuthFile } from "../../src/host/remote/auth.testFixtures.ts";
 import { findRepoRoot } from "./harness/paths.ts";
+
+function readRemoteAccessAuthFile(baseDir: string): {
+  accessSessions: Array<{ id: string }>;
+} {
+  return JSON.parse(readFileSync(join(baseDir, "remote-access-auth.json"), "utf8")) as {
+    accessSessions: Array<{ id: string }>;
+  };
+}
 import { ProcessCleanup } from "./harness/processCleanup.ts";
 import { startRealHost, type RealHostHandle } from "./harness/realHost.ts";
 import { ProfileClient } from "./helpers/concurrencyProfileClient.ts";

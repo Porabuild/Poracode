@@ -24,9 +24,11 @@
  *    the isolated profile's `settings.json` BEFORE the host starts.
  */
 
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_TERMINAL_SIZE } from "@/shared/contracts";
 import type {
@@ -36,13 +38,7 @@ import type {
 import { acpGenericKind, parseAcpGenericInstanceConfig } from "@/shared/contracts/agentInstance";
 import type { ProjectLocation, RuntimeEvent, Thread, ThreadConfig } from "@/shared/contracts";
 import { normalizeSharedSettings, type SharedSettings } from "@/shared/settings";
-import { createAcpGenericAdapter } from "@/supervisor/agents/acp-generic";
 import { extractRuntimeEvents } from "./frameClassification.ts";
-import type {
-  StructuredSessionHandle,
-  StructuredSessionListener,
-  StructuredSessionUpdate,
-} from "@/supervisor/agents/base/types";
 import type { ManagedCdpClient } from "./managedAppSession.ts";
 
 export const STRUCTURED_WORKLOAD_FIXTURE_PATH = fileURLToPath(
@@ -344,7 +340,28 @@ export function structuredWorkloadAgentKind(
   return acpGenericKind(instanceId);
 }
 
-// ── Session driver (real generic ACP adapter) ───────────────────────────────
+export interface StructuredSessionUpdate {
+  readonly status: "launching" | "idle" | "working" | "error";
+  readonly canResumeWithConfig?: boolean;
+}
+
+export interface StructuredSessionListener {
+  onRuntimeEvent(event: RuntimeEvent): void;
+  onUpdate(update: StructuredSessionUpdate): void;
+  onError(errorMessage: string): void;
+  onClose(): void;
+}
+
+export interface StructuredSessionHandle {
+  setListener(listener: StructuredSessionListener): void;
+  activate?(): Promise<void>;
+  openThread?(config: ThreadConfig): Promise<string>;
+  startTurn?(prompt: string, config?: ThreadConfig): Promise<void>;
+  interruptTurn?(): Promise<void>;
+  dispose(): Promise<void>;
+}
+
+// ── Session driver (real ACP fixture subprocess) ─────────────────────────────
 
 export interface StructuredWorkloadSession {
   readonly handle: StructuredSessionHandle;
@@ -352,6 +369,273 @@ export interface StructuredWorkloadSession {
   readonly adapterKind: string;
   readonly fixtureSha256: string;
   readonly paramsHash: string;
+}
+
+function createFixtureAcpHandle(
+  threadId: string,
+  instance: AgentInstanceConfig,
+): StructuredSessionHandle {
+  const parsedConfig = parseAcpGenericInstanceConfig(instance.config);
+  let child: ChildProcessWithoutNullStreams | undefined;
+  let listener: StructuredSessionListener | undefined;
+  let sessionId = "";
+  let nextRpcId = 1;
+  let turnSeq = 0;
+  let activeTurnId = "";
+  let assistantSeq = 0;
+  let reasoningSeq = 0;
+  let openAssistantItemId: string | undefined;
+  let openReasoningItemId: string | undefined;
+  const startedTools = new Set<string>();
+  const openToolPayloads = new Map<string, Record<string, unknown>>();
+  const pendingRpc = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (err: Error) => void }
+  >();
+
+  const emitRuntime = (event: RuntimeEvent): void => {
+    listener?.onRuntimeEvent(event);
+  };
+
+  const closeOpenReasoning = (): void => {
+    if (openReasoningItemId) {
+      emitRuntime({
+        type: "item.completed",
+        threadId,
+        itemId: openReasoningItemId,
+      });
+      openReasoningItemId = undefined;
+    }
+  };
+
+  const closeOpenAssistant = (): void => {
+    if (openAssistantItemId) {
+      emitRuntime({
+        type: "item.completed",
+        threadId,
+        itemId: openAssistantItemId,
+      });
+      openAssistantItemId = undefined;
+    }
+  };
+
+  const closeOpenTextStreams = (): void => {
+    closeOpenReasoning();
+    closeOpenAssistant();
+  };
+
+  const closeOpenTools = (): void => {
+    for (const [toolCallId, initialPayload] of openToolPayloads) {
+      emitRuntime({
+        type: "item.completed",
+        threadId,
+        itemId: toolCallId,
+        payload: { ...initialPayload, toolCallId, status: "cancelled" },
+      });
+    }
+    openToolPayloads.clear();
+  };
+
+  const sendRpc = (method: string, params: unknown): Promise<unknown> => {
+    const proc = child;
+    if (!proc) return Promise.reject(new Error("fixture ACP child not started"));
+    const id = nextRpcId;
+    nextRpcId += 1;
+    proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    return new Promise((resolve, reject) => {
+      pendingRpc.set(id, { resolve, reject });
+    });
+  };
+
+  const handleUpdate = (update: Record<string, unknown>): void => {
+    const kind = typeof update.sessionUpdate === "string" ? update.sessionUpdate : "";
+    const turnId = activeTurnId;
+    if (kind === "agent_thought_chunk") {
+      const content = update.content as { text?: string } | undefined;
+      const text = typeof content?.text === "string" ? content.text : "";
+      if (!text) return;
+      closeOpenAssistant();
+      if (!openReasoningItemId) {
+        reasoningSeq += 1;
+        openReasoningItemId = `${turnId}-reasoning-${String(reasoningSeq)}`;
+        emitRuntime({
+          type: "item.started",
+          threadId,
+          itemId: openReasoningItemId,
+          itemType: "reasoning",
+        });
+      }
+      emitRuntime({
+        type: "content.delta",
+        threadId,
+        itemId: openReasoningItemId,
+        stream: "reasoning_text",
+        delta: text,
+      });
+    } else if (kind === "agent_message_chunk") {
+      const content = update.content as { text?: string } | undefined;
+      const text = typeof content?.text === "string" ? content.text : "";
+      if (!text) return;
+      closeOpenReasoning();
+      if (!openAssistantItemId) {
+        assistantSeq += 1;
+        openAssistantItemId = `${turnId}-assistant-${String(assistantSeq)}`;
+        emitRuntime({
+          type: "item.started",
+          threadId,
+          itemId: openAssistantItemId,
+          itemType: "assistant_message",
+        });
+      }
+      emitRuntime({
+        type: "content.delta",
+        threadId,
+        itemId: openAssistantItemId,
+        stream: "assistant_text",
+        delta: text,
+      });
+    } else if (kind === "tool_call") {
+      const toolCallId = String(update.toolCallId ?? "");
+      if (!startedTools.has(toolCallId)) {
+        closeOpenTextStreams();
+        startedTools.add(toolCallId);
+        const rawInput = (update.rawInput as Record<string, unknown> | undefined) ?? {};
+        const payload = {
+          command:
+            typeof rawInput.command === "string" ? rawInput.command : String(update.title ?? ""),
+          args: rawInput,
+        };
+        openToolPayloads.set(toolCallId, payload);
+        emitRuntime({
+          type: "item.started",
+          threadId,
+          itemId: toolCallId,
+          itemType: "command_execution",
+          payload,
+        });
+      }
+    } else if (kind === "tool_call_update") {
+      const toolCallId = String(update.toolCallId ?? "");
+      if (update.status === "completed") {
+        openToolPayloads.delete(toolCallId);
+        emitRuntime({
+          type: "item.completed",
+          threadId,
+          itemId: toolCallId,
+          payload: (update.rawOutput as Record<string, unknown> | undefined) ?? { toolCallId },
+        });
+      }
+    }
+  };
+
+  return {
+    setListener(nextListener) {
+      listener = nextListener;
+    },
+    async activate() {
+      const proc = spawn(parsedConfig.binary, [...(parsedConfig.args ?? [])], {
+        stdio: ["pipe", "pipe", "pipe"],
+        env: { ...process.env, ...(parsedConfig.env ?? {}) },
+      });
+      child = proc;
+      const lines = createInterface({ input: proc.stdout });
+      lines.on("line", (line) => {
+        if (!line.trim()) return;
+        const msg = JSON.parse(line) as Record<string, unknown>;
+        if (typeof msg.id === "number" && ("result" in msg || "error" in msg)) {
+          const entry = pendingRpc.get(msg.id);
+          if (entry) {
+            pendingRpc.delete(msg.id);
+            if ("error" in msg && msg.error) {
+              entry.reject(new Error(JSON.stringify(msg.error)));
+            } else {
+              entry.resolve(msg.result);
+            }
+          }
+        } else if (
+          msg.method === "session/update" &&
+          typeof msg.params === "object" &&
+          msg.params
+        ) {
+          const params = msg.params as { update?: Record<string, unknown> };
+          if (params.update) handleUpdate(params.update);
+        }
+      });
+      proc.once("exit", () => {
+        lines.close();
+        for (const { reject } of pendingRpc.values()) {
+          reject(new Error("fixture ACP child exited"));
+        }
+        pendingRpc.clear();
+        listener?.onClose();
+      });
+      await sendRpc("initialize", { protocolVersion: 1, clientCapabilities: {} });
+    },
+    async openThread() {
+      const result = (await sendRpc("session/new", { cwd: process.cwd(), mcpServers: [] })) as {
+        sessionId?: string;
+      };
+      sessionId = result.sessionId ?? "";
+      listener?.onUpdate({ status: "idle", canResumeWithConfig: true });
+      emitRuntime({ type: "session.started", threadId });
+      return sessionId;
+    },
+    async startTurn(prompt) {
+      turnSeq += 1;
+      const turnId = `turn-${String(turnSeq)}`;
+      activeTurnId = turnId;
+      assistantSeq = 0;
+      reasoningSeq = 0;
+      openAssistantItemId = undefined;
+      openReasoningItemId = undefined;
+      startedTools.clear();
+      openToolPayloads.clear();
+      listener?.onUpdate({ status: "working" });
+      emitRuntime({ type: "turn.started", threadId, turnId });
+      emitRuntime({
+        type: "item.started",
+        threadId,
+        itemId: `${turnId}-user`,
+        itemType: "user_message",
+      });
+      emitRuntime({
+        type: "item.completed",
+        threadId,
+        itemId: `${turnId}-user`,
+      });
+      const res = (await sendRpc("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: prompt }],
+      })) as { stopReason?: string };
+      closeOpenTextStreams();
+      closeOpenTools();
+      const state = res?.stopReason === "cancelled" ? "cancelled" : "completed";
+      emitRuntime({ type: "turn.completed", threadId, turnId, state });
+      listener?.onUpdate({ status: "idle" });
+    },
+    async interruptTurn() {
+      if (!child || !sessionId) return;
+      child.stdin.write(
+        `${JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } })}\n`,
+      );
+    },
+    async dispose() {
+      const proc = child;
+      child = undefined;
+      if (!proc) return;
+      await new Promise<void>((resolve) => {
+        if (proc.exitCode !== null || proc.signalCode !== null) {
+          resolve();
+          return;
+        }
+        proc.once("exit", () => resolve());
+        proc.stdin.end();
+        setTimeout(() => {
+          if (proc.exitCode === null) proc.kill("SIGKILL");
+        }, 500).unref();
+      });
+    },
+  };
 }
 
 export async function createStructuredWorkloadSession(options: {
@@ -363,23 +647,11 @@ export async function createStructuredWorkloadSession(options: {
 }): Promise<StructuredWorkloadSession> {
   const instanceId = options.instanceId ?? STRUCTURED_WORKLOAD_DEFAULT_INSTANCE_ID;
   const instance = buildStructuredWorkloadInstance(options.params, instanceId);
-  const adapter = createAcpGenericAdapter(instance);
-  if (!adapter.createStructuredSession) {
-    throw new Error("acp-generic adapter is missing createStructuredSession");
-  }
-  const handle = await adapter.createStructuredSession({
-    threadId: options.threadId,
-    projectLocation: options.projectLocation,
-    config: options.config ?? STRUCTURED_WORKLOAD_THREAD_CONFIG,
-    presentationMode: "gui",
-  });
-  if (!handle) {
-    throw new Error("acp-generic adapter did not create a structured session");
-  }
+  const handle = createFixtureAcpHandle(options.threadId, instance);
   return {
     handle,
     instance,
-    adapterKind: adapter.kind,
+    adapterKind: acpGenericKind(instanceId),
     fixtureSha256: structuredWorkloadFixtureSha256(),
     paramsHash: structuredWorkloadHash(options.params),
   };

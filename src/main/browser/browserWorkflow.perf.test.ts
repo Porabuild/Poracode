@@ -6,15 +6,15 @@ import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { WebSocket } from "ws";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { CdpSession } from "@/host/browser/cdp/session";
+import type { CdpSession } from "@/main/browser-host/cdp/session";
 import type { ToolContext } from "./mcp/tools/types";
-import type { ChromeToolContext } from "@/host/browser/external/chromeTools";
+import type { ChromeToolContext } from "@/main/browser-host/external/chromeTools";
 import { dispatchTool } from "./mcp/tools/dispatch";
-import { dispatchChromeTool } from "@/host/browser/external/chromeTools";
+import { dispatchChromeTool } from "@/main/browser-host/external/chromeTools";
 
-/** The shared CDP tooling moved from `src/main/browser` to `src/host/browser`;
- *  a baseline archive may predate or postdate the move. Try the host layout
- *  first, then the historical main layout. */
+/** The shared CDP tooling moved from `src/main/browser` to `src/main/browser-host`;
+ *  a baseline archive may predate or postdate the move. Try the browser-host
+ *  layout first, then the historical main layout. */
 async function loadBaselineChromeTools(
   candidates: string[],
 ): Promise<{ dispatchChromeTool: typeof dispatchChromeTool }> {
@@ -146,7 +146,7 @@ describe.skipIf(!enabled)("real browser before/after workflows", () => {
       { encoding: "utf8", windowsHide: true },
     ).trim();
     const archive = resolve(baselineDir, "source.tar");
-    const baselinePaths = ["src/main/browser", "src/host/browser"].filter((path) => {
+    const baselinePaths = ["src/main/browser", "src/main/browser-host"].filter((path) => {
       try {
         execFileSync("git", ["cat-file", "-e", `${baselineCommit}:${path}`], { windowsHide: true });
         return true;
@@ -165,7 +165,7 @@ describe.skipIf(!enabled)("real browser before/after workflows", () => {
       .dispatchTool;
     baselineChrome = (
       await loadBaselineChromeTools([
-        resolve(baselineDir, "src/host/browser/external/chromeTools.ts"),
+        resolve(baselineDir, "src/main/browser-host/external/chromeTools.ts"),
         resolve(baselineDir, "src/main/browser/external/chromeTools.ts"),
       ])
     ).dispatchChromeTool;

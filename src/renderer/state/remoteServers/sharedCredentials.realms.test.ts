@@ -1,11 +1,7 @@
 import "fake-indexeddb/auto";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  RefreshTokenReuseError,
-  RemoteAuthStore,
-  RemoteHttpError,
-} from "@/host/remote/auth.testFixtures";
+import { randomUUID } from "node:crypto";
 import type { RemoteFetch } from "@/shared/remote/client";
 import type { RemoteServerRecord } from "./types";
 
@@ -27,46 +23,60 @@ function json(status: number, body: unknown): Response {
 }
 
 function createHost() {
-  const auth = new RemoteAuthStore();
   const stats = { rotations: 0, reuseRevocations: 0 };
   const sent: { origin: string; authorization: string | null }[] = [];
+  let generation = 0;
+  let validAccessToken: string | null = null;
+  let currentRefreshToken = `rt-${randomUUID()}`;
+  const spentRefreshTokens = new Set<string>();
+  let revoked = false;
+  const paired = {
+    accessToken: `at-expired-${randomUUID()}`,
+    refreshToken: currentRefreshToken,
+  };
   const fetchImpl: RemoteFetch = async (url, init) => {
     const target = new URL(String(url));
-    try {
-      if (target.pathname === "/oauth/token") {
-        const body = JSON.parse(String(init?.body)) as { refreshToken: string };
-        try {
-          const result = auth.refreshAccessToken({ refreshToken: body.refreshToken });
-          stats.rotations += 1;
-          return json(200, result);
-        } catch (error) {
-          if (error instanceof RefreshTokenReuseError) {
-            stats.reuseRevocations += 1;
-            auth.revokeAccessSession(error.sessionId);
-          }
-          throw error;
-        }
+    if (target.pathname === "/oauth/token") {
+      const body = JSON.parse(String(init?.body)) as { refreshToken: string };
+      if (spentRefreshTokens.has(body.refreshToken)) {
+        stats.reuseRevocations += 1;
+        revoked = true;
+        validAccessToken = null;
+        return json(401, {
+          error: { code: "invalid_grant", message: "Refresh token reuse detected." },
+        });
       }
-      const authorization = new Headers(init?.headers).get("authorization");
-      sent.push({ origin: target.origin, authorization });
-      if (target.pathname === "/api/auth/websocket-ticket") {
-        return json(
-          200,
-          auth.issueWebSocketTicket({ accessToken: (authorization ?? "").replace(/^Bearer /, "") }),
-        );
+      if (revoked || body.refreshToken !== currentRefreshToken) {
+        return json(401, { error: { code: "invalid_grant", message: "Invalid refresh token." } });
       }
-      return json(404, { error: { code: "not_found", message: target.pathname } });
-    } catch (error) {
-      if (error instanceof RemoteHttpError) {
-        return json(error.status, { error: { code: error.code, message: error.message } });
-      }
-      throw error;
+      spentRefreshTokens.add(currentRefreshToken);
+      generation += 1;
+      validAccessToken = `at-${generation}-${randomUUID()}`;
+      currentRefreshToken = `rt-${generation}-${randomUUID()}`;
+      stats.rotations += 1;
+      return json(200, {
+        tokenType: "Bearer",
+        accessToken: validAccessToken,
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        refreshToken: currentRefreshToken,
+        refreshTokenExpiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        scopes: ["session:read"],
+      });
     }
+    const authorization = new Headers(init?.headers).get("authorization");
+    sent.push({ origin: target.origin, authorization });
+    if (target.pathname === "/api/auth/websocket-ticket") {
+      if (!revoked && validAccessToken && authorization === `Bearer ${validAccessToken}`) {
+        return json(200, {
+          ticket: `ws-${randomUUID()}`,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+      }
+      return json(401, { error: { code: "unauthorized", message: "Expired access token." } });
+    }
+    return json(404, { error: { code: "not_found", message: target.pathname } });
   };
-  const { credential } = auth.issuePairingCredential();
-  // The first bearer is already expired, like a pairing older than its TTL.
-  const paired = auth.exchangePairingCredential({ credential, ttlMs: 1 });
-  return { auth, fetchImpl, stats, sent, paired };
+  return { fetchImpl, stats, sent, paired };
 }
 
 type Host = ReturnType<typeof createHost>;

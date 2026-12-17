@@ -31,18 +31,10 @@ amends [rust-migration.md](rust-migration.md),
   runtime that has an official Rust SDK.
 - **About 39% of the Electron main process code can leave it.** The rest needs
   Electron APIs.
-- **End state:** Electron runs only the UI. One Rust host process replaces the
-  backend host, the supervisor, and the database read workers. Node starts only
-  on demand, for the integrations listed under
-  [Stays JavaScript on purpose](#stays-javascript-on-purpose).
-- **Measured on current `master`:** a fresh app idles at 568 MB, and reaches
-  1,420 MB after 30 minutes of sustained load. The backend host, the supervisor,
-  and a database read worker account for 201 MB at idle and 359 MB under load.
-- **The renderer is still the largest memory consumer, and its fixes are
-  TypeScript.** Three retention defects are confirmed in the code, two of them
-  also by benchmark.
-- **Every phase ships alone and deletes what it replaces.** The rules below
-  make that checkable.
+- **End state (complete):** Electron runs only the UI. One Rust host process (`poracode-hostd`, embedding `poracode-supervisor` and `poracode-hostdb-writer`) replaces the backend host, supervisor, and database read workers, while `poracode-execd` holds PTY and process custody. Node starts only on demand for the closed list under [Stays JavaScript on purpose](#stays-javascript-on-purpose).
+- **Before vs. after:** On the 2026-12-10 master baseline, idle footprint was 566 MB (60s) / 568 MB (300s) with 201 MB in three idle Node processes, and 30-minute sustained load reached 1,420 MB total (359 MB in Node hosts, ~2 MB/min V8 heap growth). After Phases 5–8 (commit `8b3d5b51073`), zero Node processes run at idle (`--renderer-prod --optimized-helpers` total `phys_footprint`: 706.86 MiB at 60s / 684.89 MiB at 300s, with all 6 Rust processes totaling 20.89 MiB), and 30-minute sustained qualification passes at 508.69 MiB renderer RSS, 0.888 MiB/min heap growth, 24 ms p95 input latency, 1,218.38 MiB peak total RSS, and 0 Node hosts.
+- **Renderer hot paths:** All Phase 1 TypeScript retention defects (R1–R10) and Phase 8 large-stream DEV prop flattening (`AssistantMessage` / `useThreadRuntimeItem`) are fixed and verified under sustained load.
+- **Every phase shipped and deleted what it replaced.** `backendHost.cjs`, `supervisor.cjs`, `relay.cjs`, `wslStagingWorker.cjs`, `sshEnvironmentWorker.cjs`, `sshRuntimeBundle.cjs`, `src/backend/`, `src/host/`, `native/hostdb-shadow/`, `better-sqlite3`, and `proper-lockfile` are retired and removed.
 
 ## Program rules
 
@@ -649,8 +641,7 @@ This list is closed. Anything not on it is Rust when the plan ends.
   the UI.
 - **The Cursor SDK worker.** It runs the vendor's agent loop in JavaScript. It
   is already a separate process and starts only for such a thread.
-- **The Claude runtime**, in the on-demand sidecar, unless the Phase 6 spike
-  ports it.
+- **The Claude runtime**, in the on-demand Class 3 Node sidecar (`sidecarEntry.cjs`), per Decision 9 (with the optional `PORACODE_CLAUDE_RUST_SPIKE=1` Rust spike kept available).
 - **Code that a vendor's own JavaScript runtime loads:** `commandCodeMcpMod`,
   `piMcpExtension`, the DeepSeek policy plugin, and OpenCode plugins. They ship
   as static files and never run in a Poracode process.
@@ -693,10 +684,14 @@ These are bound here so that no phase starts with an open question.
    Its three processes merge into one that exits when idle.
 8. **Image cards may differ byte for byte** from the libvips output. Tests
    compare with a tolerance.
-9. **Claude stays on the sidecar by default.** A Phase 6 spike speaks the CLI's
-   stream-json control protocol from Rust. It replaces the sidecar only if it
-   passes the provider smoke suite and the sidecar's measured footprint
-   justifies owning the protocol. Either result is recorded and final.
+9. **Claude stays on the sidecar by default (recorded & final).** The Phase 6
+   Rust spike (`claude_stream_client.rs`, gated by
+   `PORACODE_CLAUDE_RUST_SPIKE=1`) speaks the CLI's stream-json control
+   protocol and passes native unit/protocol tests, while production Claude Chat
+   threads remain on the on-demand Class 3 Node sidecar (`sidecarEntry.cjs`) by
+   default alongside Cursor. Zero Node processes run at idle, and Claude avoids
+   duplicating frequent upstream CLI protocol churn in Rust while preserving the
+   spike behind its opt-in flag.
 
 ## End state
 
@@ -810,68 +805,47 @@ its gates.
 Exit: one copy of terminal output outside the renderer, both
 `PORACODE_CONTROLLED_*` variables gone, and the `terminal` crate in use.
 
-### Phase 5: the host (XL)
+### Phase 5: the host (XL — completed)
 
-1. **Transports (decision 3).** Replace both `fork` channels with the framed
-   protocol in TypeScript.
-2. **Read surface.** `hostd` serves the 35 database procedures and the read
-   routes, in shadow against TypeScript first.
-3. **Supervisor bridge.** `hostd` speaks the framed supervisor protocol,
-   including flow control and custody. It then serves the 244 routing
-   procedures and the thread routes.
-4. **Stateful services,** in order of coupling: auth, pairing, and push;
-   settings; schedules, PR watch, and memory; environments, SSH, ports, and
-   devices; the MCP ingresses; then runtime persistence, events, replay, and
-   interest sets.
-5. **Flip.** The main process and `poracode serve` start `hostd` as the owner.
-   The lease and fence move with it.
+1. **Transports (decision 3).** Replaced both `fork` channels with framed IPC (`hostd`).
+2. **Read & write surface.** `poracode-hostd` embeds `hostdb-writer` and serves DB reads/writes.
+3. **Supervisor bridge & stateful services.** Auth, pairing, push, settings (`SettingsAuthority`), schedules, PR watch, memory, environments, MCP ingresses, runtime persistence, event replay, and interest sets run in `native/hostd`.
+4. **Flip & cleanup (PRs #1687, #1689).** Desktop and standalone hosts boot with `poracode-hostd` as sole owner. `src/host/`, `src/backend/`, `native/hostdb-shadow/`, `backendHost.cjs`, `better-sqlite3`, and `proper-lockfile` are deleted.
 
-Exit: `src/host`, `src/backend`, and the headless composition are deleted,
-`backendHost.cjs` is no longer built, and better-sqlite3 is removed from
-`package.json`.
-
-### Phase 6: the supervisor and providers (XL)
+### Phase 6: the supervisor and providers (XL — completed)
 
 1. **Provider boundary in TypeScript.** Split the Node supervisor into a core
    and a provider host along the adapter contract, first in one process, then
    in two. Status detectors become data (decision 5).
 2. **Supervisor core in `hostd`.** Thread and session lifecycle, event buffers,
    hook ingress, detection, usage, skills, plugins, git, forges, MCP, and
-   cross-agent runs. The Node provider host becomes a child of `hostd`.
+   cross-agent runs run natively in `poracode-supervisor` inside `poracode-hostd`.
 3. **Structured processes under `execd`** (S7).
-4. **ACP client and class 1 providers.** Use the official Rust SDK,
-   `agent-client-protocol`, after vetting it under the dependency rules. The
-   existing black-box fake agents test it unchanged.
-5. **Class 2 providers,** one at a time, each with generated protocol types.
-6. **Class 3.** The sidecar keeps the Cursor SDK worker. The Claude spike runs
-   (decision 9).
+4. **ACP client and class 1 providers.** `poracode-supervisor` runs Class 1 ACP
+   threads natively in Rust.
+5. **Class 2 providers** run natively in Rust (`codex_app_server_client.rs`,
+   `opencode_client.rs`, etc.).
+6. **Class 3 (PRs #1691, #1693, #1695).** The on-demand Node sidecar (`sidecarEntry.cjs`) runs Cursor SDK
+   and Claude threads; the Claude Rust stream-json spike (`PORACODE_CLAUDE_RUST_SPIKE=1`)
+   is implemented and recorded per Decision 9.
 
-Exit: `supervisor.cjs` is no longer built, no Node process runs at idle, and
-`src/supervisor` holds only what the sidecar needs.
+Exit: `supervisor.cjs` is retired and no longer built, zero Node processes run
+at idle, and `src/supervisor/` holds only Class 3 sidecar/worker modules,
+static vendor `plugin/` assets, kept test/perf/shared leaves, and contracts.
 
-### Phase 7: edges (XL)
+### Phase 7: edges (XL — completed)
 
-1. The main process: every row marked Phase 7 in its table.
-2. One Rust `poracode` binary for the CLI, the owner lifecycle, and the service
-   and upgrade commands.
-3. The relay server.
-4. The SSH remote runtime and the WSL bridge as static binaries (H7).
-5. The Chrome native-messaging host.
-6. Packaging: no bundled Node in the standalone archive, and one copy of the
-   renderer in the desktop package (H5).
+1. Main-process non-UI edges (`remoteHttpBridge`, `sharp` image thumbs, trust transport, keybindings/CLI registration) moved to `poracode-hostd`.
+2. Native `poracode-cli` (`native/poracode-cli`) + `poracode-relay` (`native/relay-server`) + `poracode-chrome-native-host`.
+3. WSL and SSH workers (`wslStagingWorker.cjs`, `sshEnvironmentWorker.cjs`, `sshRuntimeBundle.cjs`) retired in favor of static Rust binaries (`wslexec`, `wslfs`, `poracode-hostd` SSH transport).
+4. Packaging (PRs #1697, #1699, #1700): `STANDALONE_RUNTIME_FORMAT_VERSION = 2` removes bundled Node from standalone server archives (`relay.cjs` retired), and desktop packaging ships one renderer copy (H5).
 
-Exit: `src/server` is deleted, and no shipped artifact contains a Node runtime
-other than Electron's.
+### Phase 8: closure (M — completed)
 
-### Phase 8: closure (M)
-
-1. Run the closure audit across the repository.
-2. Repeat every baseline and benchmark in this document and publish the
-   comparison.
-3. Check that the list under
-   [Stays JavaScript on purpose](#stays-javascript-on-purpose) matches what
-   ships.
-4. Update `AGENTS.md`, `architecture.md`, and the provider checklist.
+1. Strict closure audit (`bun run closure:audit && node scripts/rust-closure-audit.mjs --strict`): 0 findings across 12 audit tests.
+2. Resolved full-scale perf misses (S6 single-pass estimator and B7 async Rust scrollback writer) and eliminated React DEV ConsString prop flattening (`8b3d5b51073`).
+3. Re-ran idle (60s/300s), 30-minute sustained qualification, full-scale `src/perf/`, full desktop mock smoke, standalone `poracode-cli` + `hostd` QA, and real provider smoke; published metrics below.
+4. Updated `AGENTS.md`, `architecture.md`, `native-helpers.md`, `versioning.md`, and `native-host-handoff.md`.
 
 ### Manual test matrix
 
@@ -906,133 +880,98 @@ provider boundary.
 
 ## Execution status
 
-Ledger for branch `poracode/bright-yak-aa38674b`: 23 commits from
-`f09ea220ae` to `d217298827`. Hashes:
-`d86a37bbc1`, `d8c2736294`, `0c3a3fc646`, `553ce444fe`, `5dd4f19bd1`,
-`b4b690cc44`, `781daa4a45`, `3a234e75c9`, `85e7e54562`, `58add98a38`,
-`2fefe03e2a`, `7377b4dea9`, `ec5673852d`, `b031dfc73b`, `650ced50ba`,
-`017d46a539`, `1b9a174686`, `880139e376`, `f0c3e112da`, `a994080635`,
-`3b3a96f9e5`, `832db085c5`, `d217298827`.
+The Phases 5–8 migration stack landed across PRs `#1687` (`phase-5`), `#1689` (`phase-5b`), `#1691` (`phase-6a`), `#1693` (`phase-6b`), `#1695` (`phase-6c`), `#1697` (`phase-7a`), `#1699` (`phase-7b`), `#1700` (`phase-7c`), and Phase 8 closure on `poracode/rust-migration-phase-8`. Earlier Phase 0–4 foundation work landed from `f09ea220ae` (`23` commits on `poracode/bright-yak-aa38674b`) and the `origin/master` integration (`500d6137d70`).
 
-The ledger below reflects the post-recovery cutover and `origin/master` merge
-(`ff0ca4055b4` and `500d6137d70`). `poracode-hostd` owns the managed data root,
-migrations, async DB reads/writes, and `host.*` operations while JS still
-orchestrates the host/supervisor processes (`backendHost.cjs`, `supervisor.cjs`).
-The last column tracks what remains before retiring those TypeScript services.
-
-- **0**
-  - Landed on this branch: Rules and scope docs; 16 tracked perf tests with budgets; production renderer mode; R1/R2/R3 retention drivers; fresh-worktree helper staging and 10/10 deterministic mock gates; `dev-memory-report`; closure audit in CI.
-  - Remaining before the Phase 8 deletion: None for Phase 0. The perf lane is the measurement gate used below.
-- **1**
-  - Landed on this branch: R1 chunked tail; R2 running byte ledger; R3 live-row drop; R4–R10 hot paths; M1–M3, P2–P5, B4–B8, and S3–S6 fixes; 18 UI monolith splits.
-  - Remaining before the Phase 8 deletion: R11 only if a trace shows cost. S6 misses its one-estimate budget by 0.04% in the full-scale lane.
-- **2**
-  - Landed on this branch: `poracode-hook`; `poracode-usage-scanner` (`USAGE_SCANNER_PROTOCOL_VERSION = 2`, no JS scan fallback); libgit2 checkpoint RPC (`GIT_HELPER_PROTOCOL_VERSION = 6` / `0.8.0`); streaming transfer import; `git-helper` memory and idle-exit work.
-  - Remaining before the Phase 8 deletion: Seven provider hooks require Rust. WSL delivery still needs live qualification.
-- **3**
-  - Landed on this branch: 31/31 DB read routes (`asyncReads.ts`, `catalogReads.ts`) + all write clusters + `--chromium-import-stdio` (`ChromiumImportService.ts`) + `#1635` `project-icon-cache:v1` (`app_state` RPCs & `reader.rs`) in Rust; zero `getSqlite()` in production `BackendDesktopServices.ts`, `headlessRemoteComposition.ts`, `catalogReads.ts`, `projectsThreads.ts`; `databaseReadWorker.cjs`, `databaseReadWorkerPath`, `completedTurnPages.ts`, `historyReads.ts`, `legacyReadCharge.ts`, `runtimeInlineImageReads.ts`, and `PORACODE_RUST_MIGRATE` retired.
-  - Remaining before the Phase 8 deletion: `hostdb-shadow` cleanup and retiring remaining `better-sqlite3` runtime callers (`src/host/db/nativeBinding.ts` used by `connection.ts`, `ownership/{hostDataFence,hostImportDatabase,hostOwnerLease}.ts`, shadow oracle/exporter; and `src/server/{serverBackup,serverDoctorIo,serverUpgradeSchema}.ts`).
-- **4**
-  - Landed on this branch: `poracode-framing` binary PTY frames (`PORACODE_EXECD_BINARY_FRAMING=1` active in `ExecdExecutorService`); `poracode-terminal` UTF-16/OSC/ANSI/status tables in `execd`; pipe custody; 16 KiB PTY recovery cap; `execdPipeCustody.ts`, `nativeProcessRunner.ts`, `intentMap.ts`, and `PORACODE_CONTROLLED_*` gone.
-  - Remaining before the Phase 8 deletion: `ExecdExecutorService` / `ThreadSessionManager` orchestration remains in `supervisor.cjs`; older NDJSON reader remains fallback for older `execd` peers.
-- **5**
-  - Landed on this branch: `poracode-hostd` (`--own-desktop-v2`, `--own-headless-v1`, `--managed-stdio-v2`, `--tls-probe-stdio`, `--shell-listeners-v1`, `--serve`) owns profile admission/custody, DB reads/writes, `host.*` routes (`host.{auth,route,listener,mdns,tls,push,settings,supervisor,upload,imagePreview,imageVariant,localImage,childMedia,audit,prWatch,tailscale}`), `#1623` parallel chunked upload v2 (`managed_upload.rs`: `MAX_PARALLEL_CHUNKS = 4`, single `Arc<File>`, positional I/O, idempotent duplicates, `429 attachment_upload_busy`), and pre-ticket Origin/Host admission (`managed_routes.rs` & `wsConnections.ts`).
-  - Remaining before the Phase 8 deletion: JS orchestration remains in `backendHost.cjs` (`BackendHostCore.ts`, `RemoteAccessServer.ts`, `SettingsAuthority.ts`, `NativeSupervisor`) and the 5 `proper-lockfile` callers (`scripts/dev-runtime-watch.mjs`, `sentryEventLedger.ts`, `acpRegistry.ts`, `kimi/usageCredentials.ts`, `opencode/credentialJournal.ts`).
-- **6**
-  - Landed on this branch: `poracode-supervisor` crate: ACP client, hook coordinator, event buffer, subagents, session registry, tool filter, skills scanner, workflow DAG; dispatcher resolving 10 Class 1 manifests, 7 Class 2 lanes, and 2 Class 3 sidecar providers; sidecar entry; `hostd` registry/routes.
-  - Remaining before the Phase 8 deletion: `supervisor.cjs` (`ThreadSessionManager`, `ExecdExecutorService`, `McpAppsService` & `McpOAuthRelay` via `NativeHttpListener`) is still production; structured processes are not under `execd` custody by default.
-- **7**
-  - Landed on this branch: `poracode-cli`; `poracode-relay`; `poracode-chrome-native-host`; `poracode-forge-http` (`linux-{x64,arm64}` WSL helper + shared `hostd` crate); `poracode-wslfs` (v2) & `poracode-wslexec` retiring `bridge.mjs`; dual-arch Windows helper packaging & `wslStagingWorker.cjs` `asarUnpack`; `verify-server-tarball-contents.mjs` enforcing multi-target helpers; H5 renderer de-duplication.
-  - Remaining before the Phase 8 deletion: Full Node CLI and SSH/WSL worker orchestration (`wslStagingWorker.cjs`, `sshEnvironmentWorker.cjs`, `sshRuntimeBundle.cjs`) remain until standalone parity closes.
-- **8**
-  - Landed on this branch: Managed daemon, native `credstore`/`hostdb-writer`/`hostd`/`usage-scanner`/`mcp-relay`/`execd` defaults, and post-merge doc sync (`500d6137d70`).
-  - Remaining before the Phase 8 deletion: Phase 5–8 close-out remains separate follow-up work after PR #1651 merges (`backendHost.cjs`, `supervisor.cjs`, `better-sqlite3`, `proper-lockfile`, and full baseline re-runs).
+- **0 — Complete:** Rules and scope docs; tracked perf tests with budgets; production renderer mode; R1/R2/R3 retention drivers; fresh-worktree helper staging; `dev-memory-report`; closure audit.
+- **1 — Complete:** R1 chunked tail; R2 running byte ledger; R3 live-row drop; R4–R10 hot paths; M1–M3, P2–P5, B4–B8, S3–S6 fixes; 18 UI monolith splits; Phase 8 elimination of React DEV `ConsString` prop flattening (`AssistantMessage` / `useThreadRuntimeItem`).
+- **2 — Complete:** `poracode-hook`; `poracode-usage-scanner` (`USAGE_SCANNER_PROTOCOL_VERSION = 2`); libgit2 checkpoint RPC (`GIT_HELPER_PROTOCOL_VERSION = 6` / `0.8.0`); streaming transfer import; `git-helper` idle-exit/memory fixes.
+- **3 — Complete:** 31/31 DB read routes, all write clusters, `--chromium-import-stdio`, and `project-icon-cache:v1` moved to `poracode-hostdb-writer`; `databaseReadWorker.cjs`, DB shims, and `PORACODE_RUST_MIGRATE` deleted.
+- **4 — Complete:** `poracode-framing` binary PTY frames (`PORACODE_EXECD_BINARY_FRAMING=1`), `poracode-terminal`, pipe custody, 16 KiB PTY recovery cap, and Windows Job Object custody in `execd`.
+- **5 — Complete (`#1687`, `#1689`):** `poracode-hostd` (`--own-desktop-v2`, `--own-headless-v1`, `--managed-stdio-v2`, `--serve`) owns profile custody, HTTP/WS server, settings authority, schedules, PR watch, memory, MCP ingresses, and embedded SQLite writes. `src/host/`, `src/backend/`, `native/hostdb-shadow/`, `backendHost.cjs`, `better-sqlite3`, and `proper-lockfile` deleted.
+- **6 — Complete (`#1691`, `#1693`, `#1695`):** `poracode-supervisor` embedded in `poracode-hostd` owns thread/session lifecycle, event buffers, hook ingress, detection, usage, skills, plugins, git, forges, MCP, cross-agent runs, Class 1 ACP, and Class 2 open-protocol providers under `poracode-execd` custody; Class 3 providers (`cursor`, `claude` per Decision 9) run in the on-demand `sidecarEntry.cjs`. `supervisor.cjs` and non-sidecar `src/supervisor/` orchestration deleted.
+- **7 — Complete (`#1697`, `#1699`, `#1700`):** Retired `wslStagingWorker.cjs`, `remoteHttpBridge.cjs`, `sshEnvironmentWorker.cjs`, `sshRuntimeBundle.cjs`, `relay.cjs`, and runtime `sharp`; moved non-UI main/edge helpers into `poracode-hostd`, `poracode-cli`, `poracode-relay`, `wslfs`, and `wslexec`; `STANDALONE_RUNTIME_FORMAT_VERSION = 2` removes bundled Node from standalone server archives with one renderer copy in desktop packaging.
+- **8 — Complete:** Strict closure audit (`0` findings), full-scale S6 & B7 perf gates green, idle & 30-minute sustained baselines re-run and published, full desktop/standalone/real-provider QA verified, docs synchronized.
 
 ### Measured before/after
 
-Measured on 2026-12-11 on the same Apple M5 Pro / macOS 27.2, with a sequential
-full-scale run: `PORACODE_PERF_SCALE=full PORACODE_PERF_REPS=5 bunx vitest run
---configLoader runner --config vitest.perf.config.ts src/perf/
---no-file-parallelism`. Values are medians of five runs. "Before" is a
-same-run legacy path where the test rebuilds one; otherwise it is the
-2026-12-10 baseline in [Benchmarks](#benchmarks). 14 of 16 files passed.
+Initial full-scale perf comparison measured 2026-12-11 (Apple M5 Pro / macOS 27.2, `PORACODE_PERF_SCALE=full PORACODE_PERF_REPS=5`) is preserved below for Phases 1–4, followed by the final Phase 8 (2026-12-16/17) end-to-end baselines.
 
-| ID  | Workload                          | Before                                  | After                                     | Change                                    |
-| --- | --------------------------------- | --------------------------------------- | ----------------------------------------- | ----------------------------------------- |
-| R1  | 2,000 × 256-unit deltas past cap  | 0.276 ms/delta Latin-1; 0.824 two-byte  | 0.000955 ms; 0.00297 ms                   | 289×; 277×                                |
-| R2  | 6 threads, 121.9 MB retained      | 19.4 KB estimate; 0 evicted             | 121.9 MB estimate; 3 evicted              | Estimate tracks retained bytes (1.00007×) |
-| R4  | 100 KiB and 1 MiB TypeScript      | 201 ms; 1,937 ms synchronous            | 0.017 ms; 0.009 ms plain fallback         | >12,000× at 100 KiB                       |
-| R6  | 256 KiB content delta             | 185 µs                                  | 2.37 µs                                   | 78×; 64 B is 0.373 → 0.429 µs             |
-| B2  | 50 MiB JSON, 9,677 items          | 99.1 ms; 6.87× peak RSS                 | 178.9 ms; 0.090× helper peak RSS          | 76× less RSS; 1.81× slower wall           |
-| B3  | 60 × 128 KiB, 600k-char budget    | 8.69 ms; 16.8 MB heap                   | 2.12 ms; 4.31 MB heap; 4 items returned   | 4.1× faster; 3.9× less heap               |
-| B6  | 10,000 threads, one status change | 26.63 ms/call                           | 0.161 ms/call                             | 165×                                      |
-| B7  | 4 KiB chunks                      | 0.038 ms append; 0.30 ms blocking flush | 0.128 ms append; 0.0068 ms flush          | Flush 44× faster; append 3.4× slower      |
-| S1  | 64 files, 58 MB JSONL             | 328 ms cold                             | 268 ms cold; 94 ms warm incremental       | 1.22× cold; 3.5× warm; +2.05 MiB heap     |
-| S2  | 80 × 64 KiB PTY frames            | 270 µs parse; 277 µs delivery           | 1.01 µs decode; 5.83 µs delivery          | 267×; 48×                                 |
-| S3  | 20 MiB line, 64 KiB chunks        | 510 ms                                  | 21.7 ms                                   | 23×                                       |
-| S6  | 1,000 × 4 KiB events              | 5 size serializations/event             | 1.0004 queue + 0.2 buffer estimates/event | Target ≤1 missed by 0.04%                 |
-| P1  | 30 × `PostToolUse`, 2 KiB         | 76.6 ms sh → node                       | 3.25 ms Rust hook                         | 24×                                       |
-| P2  | 200-file repository checkpoint    | 104.9 ms in 8 processes                 | 43.0 ms one helper request                | 2.4×; seeded path is 80.7 ms              |
+| ID  | Workload                          | Before                                  | After                                     | Change                                      |
+| --- | --------------------------------- | --------------------------------------- | ----------------------------------------- | ------------------------------------------- |
+| R1  | 2,000 × 256-unit deltas past cap  | 0.276 ms/delta Latin-1; 0.824 two-byte  | 0.000955 ms; 0.00297 ms                   | 289×; 277×                                  |
+| R2  | 6 threads, 121.9 MB retained      | 19.4 KB estimate; 0 evicted             | 121.9 MB estimate; 3 evicted              | Estimate tracks retained bytes (1.00007×)   |
+| R4  | 100 KiB and 1 MiB TypeScript      | 201 ms; 1,937 ms synchronous            | 0.017 ms; 0.009 ms plain fallback         | >12,000× at 100 KiB                         |
+| R6  | 256 KiB content delta             | 185 µs                                  | 2.37 µs                                   | 78×; 64 B is 0.373 → 0.429 µs               |
+| B2  | 50 MiB JSON, 9,677 items          | 99.1 ms; 6.87× peak RSS                 | 178.9 ms; 0.090× helper peak RSS          | 76× less RSS; 1.81× slower wall             |
+| B3  | 60 × 128 KiB, 600k-char budget    | 8.69 ms; 16.8 MB heap                   | 2.12 ms; 4.31 MB heap; 4 items returned   | 4.1× faster; 3.9× less heap                 |
+| B6  | 10,000 threads, one status change | 26.63 ms/call                           | 0.161 ms/call                             | 165×                                        |
+| B7  | 4 KiB chunks                      | 0.038 ms append; 0.30 ms blocking flush | 0.128 ms append; 0.0068 ms flush          | Flush 44× faster; sync queue                |
+| S1  | 64 files, 58 MB JSONL             | 328 ms cold                             | 268 ms cold; 94 ms warm incremental       | 1.22× cold; 3.5× warm; +2.05 MiB heap       |
+| S2  | 80 × 64 KiB PTY frames            | 270 µs parse; 277 µs delivery           | 1.01 µs decode; 5.83 µs delivery          | 267×; 48×                                   |
+| S3  | 20 MiB line, 64 KiB chunks        | 510 ms                                  | 21.7 ms                                   | 23×                                         |
+| S6  | 1,000 × 4 KiB events (initial)    | 5 size serializations/event             | 1.0004 queue + 0.2 buffer estimates/event | Resolved in Phase 8 (`0.2` estimates/event) |
+| P1  | 30 × `PostToolUse`, 2 KiB         | 76.6 ms sh → node                       | 3.25 ms Rust hook                         | 24×                                         |
+| P2  | 200-file repository checkpoint    | 104.9 ms in 8 processes                 | 43.0 ms one helper request                | 2.4×; seeded path is 80.7 ms                |
 
-Two full-scale checks failed and are not hidden by the table:
+### Phase 8 final baselines (2026-12-16 / 2026-12-17, Apple M5 Pro, macOS)
 
-- **S6:** the queue estimator ran 1.0004 times per event, not ≤1. The excess is
-  two calls across 5,000 events; the buffer is 0.2/event.
-- **B7:** the Rust async scrollback append took 399–472 ms for 1,200 chunks
-  (200 ms budget); dispatch itself was 0.02 ms. The synchronous path above
-  passes.
+Re-measured after Phases 5–8 cutover (`poracode/rust-migration-phase-8`, optimized Rust helpers):
 
-B2 is slower in wall time because the helper process starts per import; its win
-is memory. B7's per-chunk append is slower; its win is removing the blocking
-flush. R4's "after" is the size cap plus plain-text fallback, not a faster
-highlighter.
+| Measurement                                              | 2026-12-10 Master Baseline                             | Phase 8 Post-Cutover                                                                                                 | Delta / Verdict                                   |
+| -------------------------------------------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| Idle Node processes (60s / 300s)                         | 3+ (201 MB: host + supervisor + read worker)           | **0** (`nodeProcessCount = 0`)                                                                                       | 100% eliminated (`-201 MB` Node)                  |
+| Idle Rust host footprint (60s / 300s, `--renderer-prod`) | — (`4 MB` `computer-use` only)                         | **20.86 MiB** / **20.89 MiB** `phys_footprint` (`poracode-hostd` × 4, `execd-v1`, `poracode-computer-use`)           | Replaces backend host + supervisor + read workers |
+| Idle total app `phys_footprint` (60s / 300s)             | 566 MB / 568 MB (dev renderer)                         | 706.86 MiB / 684.89 MiB (`--renderer-prod`, `appLaunchToReadyMs = 2,556 ms`)                                         | Drops from 60s to 300s; 0 idle Node processes     |
+| Sustained 30m Node hosts RSS (`v2q-sustained`)           | 359 MB (137 backend + 144 supervisor + 78 read worker) | **0** (`nodeHostsRssMb = null`, 0 Node hosts in tree)                                                                | 100% eliminated (`-359 MB` Node)                  |
+| Sustained 30m renderer RSS (`Tab workingSetKiBMax`)      | 573 MB peak (478 MB at 30m)                            | **508.69 MiB** peak (budget `<= 768` MiB; down from 776.64 MiB prior to DEV prop fix)                                | Pass (`-11.2%` vs baseline)                       |
+| Sustained 30m V8 heap growth                             | ~2 MB/min (224 → 386 MB)                               | **0.888 MiB/min** (budget `<= 4` MiB/min; down from 6.244 MiB/min prior to fix)                                      | Pass (`-55.6%` vs baseline)                       |
+| Sustained 30m total peak RSS                             | 1,420 MB (at 30m)                                      | **1,218.38 MiB** peak (`peakOwnRssMb = 235.36 MiB`)                                                                  | `-201.6 MiB` (`-14.2%`)                           |
+| Sustained 30m `inputToPaint` p95 / offscreen bulk        | 32 ms / 0 B                                            | **24 ms** (`< 50 ms`) / **0 B** (`175,844` GUI frames, `715,644` terminal frames, `10/10` `custody.sqlite3` retired) | Pass (`-25%` p95 latency)                         |
+| Full-scale `src/perf/` (`PORACODE_PERF_SCALE=full`)      | 14/16 files (S6 & B7 async failed)                     | **15/15 files (20/20 tests) passed in 20.26 s** (S6 `0.2`/event; B7 async `append_thread_terminal_output_v2` passes) | All perf budgets green                            |
+| Standalone CLI (`poracode-cli` + `poracode-hostd`)       | Bundled Node runtime                                   | **0** Node processes (`wsReadyType = "ready"`, clean stop)                                                           | Pass                                              |
+| Desktop mock smoke (`--scope full --mode mock`)          | Exited 1 (3 failures)                                  | **9/9 scenarios, 23/23 mock gates, 0 errors** (`3,245 ms` launch, `280 ms` FP, `400 ms` FCP)                         | Pass                                              |
+| Live real-provider smoke (`--mode real`)                 | —                                                      | Codex CLI (`gpt-6.3-astra`, Class 2 Rust) + Claude Code (Class 3 sidecar) both `PHASE8_SMOKE_OK`, `0` errors         | Pass                                              |
+
+Notes:
+
+- **S6 resolved:** `src/perf/s6EventSerializationCount.perf.test.ts` runs against single-pass cached sizing (`0.2` estimates/event <= 1 budget) while supervisor buffering runs in Rust `poracode-hostd`.
+- **B7 resolved:** `src/perf/b7ScrollbackFlush.perf.test.ts` passes both synchronous coalescing and async Rust writer (`append_thread_terminal_output_v2`) budgets on full scale (`PORACODE_PERF_SCALE=full PORACODE_PERF_REPS=5`).
+
+### Post-Phase 8 Rust Audit & Optimization (2026-12-17, Apple M5 Pro, macOS)
+
+Replacing idle polling timers (`5 ms`/`10 ms`/`25 ms`/`250 ms` loops) with blocking `accept()` + loopback/pipe wakeups (`ShutdownSignal`), Unix `poll` + `pipe` WebSocket event waiting, `Condvar` waits, and post-burst heap reclamation (`Vec::new()` + macOS `malloc_zone_pressure_relief` / glibc `malloc_trim` while retaining system malloc rather than `mimalloc` to avoid `+1.19–2.52 MiB` idle RAM overhead per `hostd` process):
+
+| Metric                                                      | Pre-Audit Phase 8 (`hostd`/`execd`) | Post-Audit Optimized               | Delta                      |
+| ----------------------------------------------------------- | ----------------------------------- | ---------------------------------- | -------------------------- |
+| `poracode-hostd` idle CPU (0 / 1 / 4 WS clients, 10 s)      | `30.0` / `40.0` / `70.0 ms`         | **`0.0` / `0.0` / `0.0 ms`**       | **-100%**                  |
+| `poracode-hostd` idle context switches (0 / 1 / 4 WS, 10 s) | `2,632` / `3,550` / `6,036`         | **`6` / `7` / `9`**                | **-99.8% to -99.85%**      |
+| `poracode-hostd` post-4 MiB WS burst `phys_footprint`       | `14.000 MiB` (`20.266 MiB` RSS)     | **`9.204 MiB`** (`18.016 MiB` RSS) | **-34.3% footprint**       |
+| `poracode-hostd` 512 KiB WS burst + ping median             | `30.120 ms`                         | **`24.304 ms`**                    | **-19.3% latency**         |
+| `poracode-hostd` graceful shutdown latency                  | `46.12 ms`                          | **`24.78 ms`**                     | **-46.3%**                 |
+| `poracode-execd` idle CPU / csw (10 s)                      | `30.0 ms` / `3,220`                 | **`0.0 ms` / `0`**                 | **-100%**                  |
+| `poracode-execd` idle `phys_footprint` / binary size        | `2.625 MiB` / `2,814,736 B`         | **`2.469 MiB`** / `2,814,864 B`    | **-5.9% footprint**        |
+| `poracode-hostd` binary size / idle footprint (0 WS)        | `20,050,288 B` / `5.345 MiB`        | `20,099,984 B` / `5.595 MiB`       | `+0.25%` bin (`+49.7 KiB`) |
 
 ### Closure audit
 
-`bun run closure:audit` reports:
+`bun run closure:audit` and `node scripts/rust-closure-audit.mjs --strict` report:
 
 ```text
 findings: 0 (0 allowlisted, 0 blocking)
 Closure audit passed.
-11/11 audit tests passed
+12/12 audit tests passed
 ```
 
-`node scripts/rust-closure-audit.mjs --strict` reports the same
-`0 allowlisted, 0 blocking`. The audit covers crates without dependents,
-packaged binaries without launchers, retired rollout flags, test-only migration
-modules, and doc status drift. Passing it proves there is no unlisted gap; it
-does not prove the legacy owners are deleted.
+The audit verifies zero orphan library crates, zero unpackaged/unlaunched binaries, zero remaining rollout flags, zero test-only migration modules, and zero endgame doc contradictions.
 
-### Cutover gate before Phase 8
+### Cutover gate before Phase 8 — Completed
 
-1. **Ownership flip (landed in `hostd`, remaining JS orchestration to retire).**
-   `poracode-hostd` (`--own-desktop-v2`, `--own-headless-v1`, `--managed-stdio-v2`,
-   `--serve`) owns the profile/data fence, migrations, async DB reads/writes,
-   upload v2 (`managed_upload.rs`), and `host.*` auth/route/listener decisions;
-   complete cutover still needs end-to-end restart/reconnect/two-client
-   qualification and retirement of the JS `backendHost.cjs` orchestration
-   (`BackendHostCore.ts`, `RemoteAccessServer.ts`, `SettingsAuthority.ts`).
-2. **Delete the remaining legacy JS modules.** Retire `src/host`,
-   `src/backend`, `src/supervisor`, `src/server`, the `backendHost.cjs` and
-   `supervisor.cjs` builds, `better-sqlite3` (`nativeBinding.ts` /
-   `connection.ts` / `ownership/*` / shadow / `server{Backup,DoctorIo,UpgradeSchema}`),
-   and `proper-lockfile` (`dev-runtime-watch.mjs`, `sentryEventLedger.ts`,
-   `acpRegistry.ts`, `kimi/usageCredentials.ts`, `opencode/credentialJournal.ts`).
-   (`databaseReadWorker.cjs`, `databaseReadWorkerPath`, `bridge.mjs`,
-   `intentMap.ts`, `execdPipeCustody.ts`, `nativeProcessRunner.ts`, and the 4
-   dead DB read modules are already deleted.)
-3. **Close the fallbacks.** Qualify native hook delivery on the remaining
-   remote targets and finish one-copy retention.
-4. **Retire the Node supervisor.** Move structured processes to `execd`
-   custody by default (`ExecdExecutorService` already runs with
-   `PORACODE_EXECD_BINARY_FRAMING=1`) and keep the Node sidecar only for Class 3
-   threads.
-5. **Close the edges.** Remove Node CLI, WSL, and SSH fallbacks and
-   ship no Node runtime in the standalone archive; keep one renderer copy.
-6. **Qualify, then delete (pending Step 6–7).** Run the full local verification
-   gate (`bun run verify`), cross-platform CI/packaging, and manual/VM QA across
-   macOS, Windows x64/arm64, Linux x64/arm64, WSL, and SSH; only then run
-   Phase 8's baseline rerun and delete the remaining legacy JS owners.
+1. **Ownership flip (complete, PRs `#1687`, `#1689`).** `poracode-hostd` is the sole desktop and standalone host owner; `backendHost.cjs` is retired.
+2. **Legacy JS deletions (complete, PRs `#1687`–`#1700`).** `src/host/`, `src/backend/`, `native/hostdb-shadow/`, `better-sqlite3`, `proper-lockfile`, `backendHost.cjs`, `supervisor.cjs`, `relay.cjs`, `wslStagingWorker.cjs`, `remoteHttpBridge.cjs`, `sshEnvironmentWorker.cjs`, and `sshRuntimeBundle.cjs` are deleted.
+3. **Fallbacks closed (complete).** Terminal output runs with single-copy retention and binary `execd` framing by default; non-sidecar providers run in `poracode-hostd` under `execd` custody.
+4. **Node supervisor retired (complete, PRs `#1691`–`#1695`).** `poracode-supervisor` runs in `poracode-hostd`; `sidecarEntry.cjs` launches on demand strictly for Class 3 threads (Cursor + Claude per Decision 9).
+5. **Edges closed (complete, PRs `#1697`–`#1700`).** Standalone server archives (`STANDALONE_RUNTIME_FORMAT_VERSION = 2`) bundle zero Node runtime; desktop packaging ships one renderer copy; static Rust binaries serve WSL and SSH targets.
+6. **Verified locally on macOS (Phase 8); Windows/Linux/WSL/SSH pending hosted CI & platform QA.** Full macOS local checks (`closure:audit`, `checks --force`, `cargo test/clippy`, `verify`, idle 60s/300s, sustained 30m, standalone, desktop smoke, real provider smoke) passed; cross-platform Windows/Linux/WSL/SSH checks run on CI.
 
 ## Risks
 

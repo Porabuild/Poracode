@@ -16,9 +16,9 @@ import {
   SERVER_CONFIG_FILE_NAME,
 } from "./serverConfig";
 import { parseServerCliCommand } from "./cliParse";
-import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { prepareOwnedHostRoot } from "@/backend/ownership/hostRootManifest";
+import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import { prepareOwnedHostRoot } from "@/shared/hostOwnership/hostRootManifest";
 
 const control = vi.hoisted(() =>
   vi.fn<
@@ -33,8 +33,8 @@ const control = vi.hoisted(() =>
     ) => Promise<unknown>
   >(),
 );
-vi.mock("@/backend/ownership/hostControlClient", async (original) => ({
-  ...(await original<typeof import("@/backend/ownership/hostControlClient")>()),
+vi.mock("@/shared/hostOwnership/hostControlClient", async (original) => ({
+  ...(await original<typeof import("@/shared/hostOwnership/hostControlClient")>()),
   callHostControl: control,
 }));
 

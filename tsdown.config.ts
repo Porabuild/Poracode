@@ -51,13 +51,7 @@ const deps = {
     /^@kitlangton\/hex(?:\/|$)/,
   ],
   onlyBundle: false as const,
-  neverBundle: [
-    "electron",
-    "better-sqlite3",
-    "sharp",
-    "@anthropic-ai/claude-agent-sdk",
-    "@cursor/sdk",
-  ],
+  neverBundle: ["electron", "@anthropic-ai/claude-agent-sdk", "@cursor/sdk"],
 };
 
 const shared = {
@@ -110,48 +104,20 @@ export default defineConfig(
       ...shared,
     },
     {
-      // Desktop-local backend host: owns supervisor event durability and the
-      // agent process tree outside Electron's latency-sensitive main process.
-      entry: { backendHost: "src/backend/index.ts" },
-      plugins: [runtimeDeclaration("src/backend/index.ts")],
-      clean: false,
-      ...loggedShared,
-    },
-    {
-      // Off-main remote HTTP bridge (V4 F8): a lazily forked utilityProcess
-      // entry that owns client outbound HTTP; main never sees body bytes.
-      entry: { remoteHttpBridge: "src/main/remoteHttp/remoteHttpBridgeHost.ts" },
-      clean: false,
-      ...shared,
-    },
-    {
-      // Device-local SSH environment utility (C3/A5): owns SSH discovery,
-      // runtime archive staging, remote bootstrap subprocesses and tunnels
-      // outside Electron main. Main only forks it and forwards versioned frames.
-      entry: { sshEnvironmentWorker: "src/main/ssh/sshEnvironmentWorkerHost.ts" },
-      clean: false,
-      ...shared,
-    },
-    {
       entry: { preload: "src/main/preload.ts" },
       clean: false,
       ...shared,
     },
     {
-      // The staging worker shares the supervisor build so it is part of the
-      // same runtime manifest (and therefore the standalone server tarball).
-      entry: {
-        supervisor: "src/supervisor/index.ts",
-        wslStagingWorker: "src/supervisor/wsl/staging/worker.ts",
-      },
+      // On-demand Class 3 provider sidecar entrypoint (performance-plan Phase 6.6).
+      entry: { sidecarEntry: "src/supervisor/sidecar/main.ts" },
       clean: false,
-      plugins: [runtimeDeclaration("src/supervisor/index.ts", "supervisor")],
+      plugins: [runtimeDeclaration("src/supervisor/sidecar/main.ts", "sidecarEntry")],
       ...shared,
     },
     {
-      // Standalone headless remote server (no Electron). Forks the same
-      // supervisor.cjs and reuses the same RemoteAccessServer as the desktop.
-      // See docs/REMOTE_ARCHITECTURE.md.
+      // Standalone headless remote server (no Electron). Reuses the native
+      // Rust hostd owner and RemoteAccessServer. See docs/REMOTE_ARCHITECTURE.md.
       // Both hosts use the managed Rust reader shipped with their runtime.
       entry: {
         server: "src/server/cli.ts",
@@ -159,21 +125,6 @@ export default defineConfig(
       clean: false,
       plugins: [runtimeDeclaration("src/server/cli.ts", "server")],
       ...loggedShared,
-    },
-    {
-      // Self-hostable relay for cross-network access (Phase 5). A dumb HTTP+WS
-      // tunnel between NAT'd servers and devices. See docs/REMOTE_ARCHITECTURE.md.
-      entry: { relay: "src/server/relay/cli.ts" },
-      clean: false,
-      ...loggedShared,
-    },
-    {
-      // Build-time helper used to embed the exact desktop SSH runtime in native
-      // mobile packages. It is never loaded by either application at runtime.
-      entry: { sshRuntimeBundle: "src/main/ssh/runtimeBundle.ts" },
-      plugins: [runtimeDeclaration("src/main/ssh/runtimeBundle.ts")],
-      clean: false,
-      ...shared,
     },
     {
       entry: { claudeSdkProbeWorker: "src/supervisor/agents/claude/sdkProbeWorker.ts" },

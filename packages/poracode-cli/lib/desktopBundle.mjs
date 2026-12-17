@@ -135,7 +135,7 @@ export function validateDesktopManifest(manifest) {
     `${DESKTOP_CLI_PREFIX}/package.json`,
     `${DESKTOP_CLI_PREFIX}/resources/.desktop-cli-v1`,
     `${DESKTOP_CLI_PREFIX}/lib/server.cjs`,
-    `${DESKTOP_CLI_PREFIX}/lib/supervisor.cjs`,
+    `${DESKTOP_CLI_PREFIX}/lib/sidecarEntry.cjs`,
     `desktop-cli/${manifest.commandName}${manifest.platform === "win32" ? ".cmd" : ""}`,
   ])
     if (!manifest.files.some((file) => file.path === required))

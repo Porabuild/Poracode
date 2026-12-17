@@ -8,8 +8,8 @@ import {
 
 describe("SSH runtime build manifest", () => {
   it("invalidates predecessors without declared code/source/resource identity", () => {
-    expect(SSH_RUNTIME_MANIFEST_VERSION).toBe(4);
-    expect(SSH_RUNTIME_ENTRY_CONFIG.supervisor).toContain("@opencode/client");
+    expect(SSH_RUNTIME_MANIFEST_VERSION).toBe(5);
+    expect(SSH_RUNTIME_ENTRY_CONFIG.sidecarEntry).toContain("@sentry/node");
   });
   it("retains old two-resource declarations while prior closed readers refuse the new discriminator", () => {
     const resource = (kind: string) => ({ kind, sha256: "a".repeat(64) });
@@ -31,16 +31,22 @@ describe("SSH runtime build manifest", () => {
       )
       .max(3);
     const manifest = {
-      version: 4,
-      entry: "supervisor",
+      version: 5,
+      entry: "sidecarEntry",
       sourceHash: "a".repeat(64),
       captureProtocolVersion: 1,
       settingsServiceVersion: 0,
-      files: [{ path: "supervisor.cjs", format: "commonjs", bytes: 1, sha256: "b".repeat(64) }],
+      files: [{ path: "sidecarEntry.cjs", format: "commonjs", bytes: 1, sha256: "b".repeat(64) }],
       dependencies: [],
       resources: old,
     };
     expect(sshRuntimeBuildManifestSchema.safeParse(manifest).success).toBe(true);
+    expect(
+      sshRuntimeBuildManifestSchema.safeParse({
+        ...manifest,
+        version: 4,
+      }).success,
+    ).toBe(false);
     expect(
       sshRuntimeBuildManifestSchema.safeParse({
         ...manifest,

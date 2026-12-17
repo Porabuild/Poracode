@@ -1,16 +1,10 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { WebSocket } from "ws";
-import Database from "better-sqlite3";
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "../../src/shared/remote/protocol.ts";
 import type { RuntimeEvent, Thread } from "../../src/shared/contracts.ts";
-import { executeDatabaseRead } from "../../src/host/db/databaseReadOperations.testFixtures";
-import { closeDatabase, initDatabase } from "../../src/host/db/connection.ts";
-import { applyThreadRuntimeEventsNow } from "../../src/host/db/runtimeItemsWriter.testFixtures.ts";
-import { dbGetProjects } from "../../src/host/db/projectsThreads.testFixtures.ts";
-import { dbUpsertThread } from "../../src/host/db/threadWrites.testFixtures.ts";
+import { runRustWriterBatchSync } from "../../src/shared/host/db/rustWriter.ts";
 import { collectRuntimeEventsFromSupervisoryMessage } from "../../src/renderer/state/remote/runtimeRequests.ts";
 import { LOOPBACK_HOST } from "./harness/constants.ts";
 import { detectHeadlessServerEntrypoint, findRepoRoot } from "./harness/paths.ts";
@@ -193,33 +187,6 @@ async function waitForTerminalFragment(
   }
 }
 
-/** Same server-native binding fallback as sharedHostRuntimeTruncate.test.ts —
- * node_modules may be compiled for Electron's ABI while the host runs on Node. */
-const serverNativeBinding = join(process.cwd(), "dist", "server-native", "better_sqlite3.node");
-
-function databaseOpens(nativeBinding?: string): boolean {
-  if (nativeBinding && !existsSync(nativeBinding)) return false;
-  try {
-    const database = nativeBinding
-      ? new Database(":memory:", { nativeBinding })
-      : new Database(":memory:");
-    database.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function prepareTestProcessBinding(): void {
-  if (databaseOpens()) return;
-  if (!databaseOpens(serverNativeBinding)) {
-    throw new Error(
-      "No Node-compatible better-sqlite3 binding available to open the host database.",
-    );
-  }
-  process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = serverNativeBinding;
-}
-
 interface GuiThreadFixture {
   readonly threadId: string;
   survivingItemIds: string[];
@@ -232,120 +199,64 @@ interface GuiThreadFixture {
  * and a failed close hook deliberately keeps the handle open for a retry
  * (failed-hook custody), so retry only on SQLITE_BUSY, bounded.
  */
-async function closeDatabaseWhenUnlocked(): Promise<void> {
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    try {
-      closeDatabase();
-      return;
-    } catch (error) {
-      if (!isLockContention(error) || Date.now() >= deadline) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-  }
-}
-
-function isLockContention(error: unknown): boolean {
-  for (let current: unknown = error; current; current = (current as { cause?: unknown }).cause) {
-    if ((current as { code?: unknown }).code === "SQLITE_BUSY") return true;
-    if (/database is locked/i.test(String(current))) return true;
-  }
-  return false;
-}
-
-/**
- * The side connection competes with the live server for the write lock, and
- * durable-gap bookkeeping never waits for it, so an append can be refused
- * with nothing committed. Retry the whole append on a fresh connection,
- * restoring the fixture's counters, only for lock contention and bounded.
- */
-async function appendGuiThreadItemsWhenUnlocked(
-  dbPath: string,
-  fixture: GuiThreadFixture,
-  count: number,
-): Promise<string[]> {
-  const deadline = Date.now() + 20_000;
-  for (;;) {
-    const counter = fixture.itemCounter;
-    const survivors = fixture.survivingItemIds.length;
-    try {
-      return await appendGuiThreadItems(dbPath, fixture, count);
-    } catch (error) {
-      fixture.itemCounter = counter;
-      fixture.survivingItemIds.length = survivors;
-      if (!isLockContention(error) || Date.now() >= deadline) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  }
-}
-
-/** Appends `count` completed message items to a GUI thread through the
- * production DB writers (second WAL connection, as in the truncate test). */
 async function appendGuiThreadItems(
   dbPath: string,
   fixture: GuiThreadFixture,
   count: number,
 ): Promise<string[]> {
-  initDatabase(dbPath, { schemaMode: "validate" });
-  try {
-    const appended: string[] = [];
-    const events: RuntimeEvent[] = [];
-    for (let index = 0; index < count; index += 1) {
-      fixture.itemCounter += 1;
-      const itemId = `${fixture.threadId}-item-${String(fixture.itemCounter)}`;
-      appended.push(itemId);
-      fixture.survivingItemIds.push(itemId);
-      events.push(
-        {
-          type: "item.started",
-          threadId: fixture.threadId,
-          itemId,
-          itemType: index % 2 === 0 ? "user_message" : "assistant_message",
-        },
-        {
-          type: "item.completed",
-          threadId: fixture.threadId,
-          itemId,
-          payload: { content: [{ kind: "text", text: `${itemId} body` }] },
-        },
-      );
-    }
-    applyThreadRuntimeEventsNow(fixture.threadId, events);
-    return appended;
-  } finally {
-    await closeDatabaseWhenUnlocked();
+  const appended: string[] = [];
+  const events: RuntimeEvent[] = [];
+  for (let index = 0; index < count; index += 1) {
+    fixture.itemCounter += 1;
+    const itemId = `${fixture.threadId}-item-${String(fixture.itemCounter)}`;
+    appended.push(itemId);
+    fixture.survivingItemIds.push(itemId);
+    events.push(
+      {
+        type: "item.started",
+        threadId: fixture.threadId,
+        itemId,
+        itemType: index % 2 === 0 ? "user_message" : "assistant_message",
+      },
+      {
+        type: "item.completed",
+        threadId: fixture.threadId,
+        itemId,
+        payload: { content: [{ kind: "text", text: `${itemId} body` }] },
+      },
+    );
   }
+  runRustWriterBatchSync(dbPath, [
+    { op: "apply_thread_runtime_events", params: { threadId: fixture.threadId, events } },
+  ]);
+  return appended;
 }
 
 async function seedGuiThreads(dbPath: string, projectId: string): Promise<GuiThreadFixture[]> {
-  initDatabase(dbPath, { schemaMode: "validate" });
-  try {
-    const now = new Date().toISOString();
-    const fixtures: GuiThreadFixture[] = [];
-    for (const threadId of GUI_THREAD_IDS) {
-      const thread: Thread = {
-        id: threadId,
-        projectId,
-        title: `WS5 load profile ${threadId}`,
-        agentKind: "native-e2e",
-        config: { model: "native-e2e-model" },
-        status: "idle",
-        attention: "none",
-        canResumeWithConfig: false,
-        archived: false,
-        done: false,
-        starred: false,
-        presentationMode: "gui",
-        createdAt: now,
-        updatedAt: now,
-      };
-      dbUpsertThread(thread, 0);
-      fixtures.push({ threadId, survivingItemIds: [], itemCounter: 0 });
-    }
-    return fixtures;
-  } finally {
-    closeDatabase();
-  }
+  const now = new Date().toISOString();
+  const fixtures: GuiThreadFixture[] = [];
+  const operations = GUI_THREAD_IDS.map((threadId) => {
+    const thread: Thread = {
+      id: threadId,
+      projectId,
+      title: `WS5 load profile ${threadId}`,
+      agentKind: "native-e2e",
+      config: { model: "native-e2e-model" },
+      status: "idle",
+      attention: "none",
+      canResumeWithConfig: false,
+      archived: false,
+      done: false,
+      starred: false,
+      presentationMode: "gui",
+      createdAt: now,
+      updatedAt: now,
+    };
+    fixtures.push({ threadId, survivingItemIds: [], itemCounter: 0 });
+    return { op: "upsert_thread", params: { thread, sortOrder: 0 } };
+  });
+  runRustWriterBatchSync(dbPath, operations);
+  return fixtures;
 }
 
 /** Truncates at `anchorItemId` on the acting client and measures the
@@ -450,7 +361,6 @@ describe.skipIf(!entrypoint)(
 
       // Bootstrap: discover the auto-seeded fixture project for terminal and
       // notes workload locations.
-      prepareTestProcessBinding();
       const bootstrapCredential = await acquireDeviceCredential(host, "ws5lp-bootstrap");
       const bootstrap = await ProfileClient.create({
         handle: host,
@@ -472,19 +382,15 @@ describe.skipIf(!entrypoint)(
       }
 
       const dbPath = join(host.baseDir, "state.sqlite");
-      const seededProjectId = ((): string => {
-        initDatabase(dbPath, { schemaMode: "validate" });
-        try {
-          return dbGetProjects()[0]!.id;
-        } finally {
-          closeDatabase();
-        }
-      })();
+      const [catalog] = runRustWriterBatchSync(dbPath, [
+        { op: "read_legacy_shell_catalog", params: {} },
+      ]) as [{ projects: Array<{ id: string }> }];
+      const seededProjectId = catalog.projects[0]!.id;
       assert.strictEqual(seededProjectId, project.projectId, "fixture project identity");
       guiThreadFixtures = await seedGuiThreads(dbPath, seededProjectId);
       // Initial transcript content on every GUI thread.
       for (const fixture of guiThreadFixtures) {
-        await appendGuiThreadItemsWhenUnlocked(dbPath, fixture, 4);
+        await appendGuiThreadItems(dbPath, fixture, 4);
       }
     }, 240_000);
 
@@ -630,7 +536,7 @@ describe.skipIf(!entrypoint)(
         // the load window competes with the owning host's production writer.
         const truncateAnchorIds: string[] = [];
         for (const fixture of guiThreadFixtures) {
-          const appended = await appendGuiThreadItemsWhenUnlocked(dbPath, fixture, 2);
+          const appended = await appendGuiThreadItems(dbPath, fixture, 2);
           truncateAnchorIds.push(appended[0]!);
         }
 
@@ -911,23 +817,20 @@ describe.skipIf(!entrypoint)(
             `${fixture.threadId}: served history must match the truncated survivors`,
           );
         }
-        initDatabase(dbPath);
-        try {
-          for (const fixture of guiThreadFixtures) {
-            const dbIds = executeDatabaseRead("runtimePage", [
-              fixture.threadId,
-              undefined,
-              500,
-              undefined,
-            ]).items.map((item) => item.id);
-            assert.deepStrictEqual(
-              dbIds,
-              fixture.survivingItemIds,
-              `${fixture.threadId}: host database must match the truncated survivors`,
-            );
-          }
-        } finally {
-          await closeDatabaseWhenUnlocked();
+        const pages = runRustWriterBatchSync(
+          dbPath,
+          guiThreadFixtures.map((fixture) => ({
+            op: "read_thread_runtime_page",
+            params: { threadId: fixture.threadId, limit: 500 },
+          })),
+        ) as Array<{ items: Array<{ id: string }> }>;
+        for (const [index, fixture] of guiThreadFixtures.entries()) {
+          const dbIds = pages[index]!.items.map((item) => item.id);
+          assert.deepStrictEqual(
+            dbIds,
+            fixture.survivingItemIds,
+            `${fixture.threadId}: host database must match the truncated survivors`,
+          );
         }
 
         // Production-parser check: every GUI client's received truncate frames

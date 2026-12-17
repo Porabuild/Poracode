@@ -1,19 +1,19 @@
-import { performPageActions, readPerformSteps } from "@/host/browser/mcp/tools/perform";
+import { performPageActions, readPerformSteps } from "@/main/browser-host/mcp/tools/perform";
 import {
   addInitScript,
   addInitStyle,
   evaluateOneShotStyle,
   removeInitScript,
-} from "@/host/browser/cdp/tools";
+} from "@/main/browser-host/cdp/tools";
 
-import { setCursorOverlayVisible } from "@/host/browser/cursorOverlay";
-import { clampInteger } from "@/host/browser/mcp/tools/helpers";
+import { setCursorOverlayVisible } from "@/main/browser-host/cursorOverlay";
+import { clampInteger } from "@/main/browser-host/mcp/tools/helpers";
 import { agentTabOpts, requireTab, resolveTabId } from "./helpers";
 import { runScreenshotTool } from "./screenshot";
-import { compactToolSpec, normalizeToolName, TOOLS } from "@/host/browser/mcp/tools/specs";
+import { compactToolSpec, normalizeToolName, TOOLS } from "@/main/browser-host/mcp/tools/specs";
 import type { ToolContext } from "./types";
 
-import { dispatchPageTool, PAGE_TOOL_NAMES } from "@/host/browser/mcp/tools/page";
+import { dispatchPageTool, PAGE_TOOL_NAMES } from "@/main/browser-host/mcp/tools/page";
 
 /** Raw dispatch returning JS objects. The MCP wrapper formats these into the
  *  proper content shape. */

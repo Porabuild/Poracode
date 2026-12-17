@@ -202,7 +202,15 @@ export async function downloadVerifiedArchive(input: {
 function serviceNodeNote(install: InstallerPrefix): string {
   const before = readStandaloneRuntimeMarker(install.currentDir);
   const after = readStandaloneRuntimeMarker(realpathSync(join(install.prefix, "current")));
-  if (!before || !after || before.node.version === after.node.version) return "";
+  if (!before || !after || before.formatVersion !== 1) return "";
+  if (after.formatVersion === 2) {
+    return (
+      ` The managed service still runs Node ${before.node.version} from the previous release; ` +
+      `re-register it (poracode service uninstall --prefix ${install.prefix}, then poracode up) ` +
+      `to use the native runtime.`
+    );
+  }
+  if (before.node.version === after.node.version) return "";
   return (
     ` The managed service still runs Node ${before.node.version} from the previous release; ` +
     `re-register it (poracode service uninstall --prefix ${install.prefix}, then poracode up) ` +

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { canonicalHostPath } from "@/backend/ownership/hostRootPaths";
+import { canonicalHostPath } from "@/shared/hostOwnership/hostRootPaths";
 import {
   ServerServiceRefusedError,
   readInstalledServiceRelease,

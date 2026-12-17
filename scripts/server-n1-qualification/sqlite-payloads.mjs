@@ -4,32 +4,18 @@
  * surviving row can never be one this script re-inserted after the upgrade.
  */
 
-import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+import { join } from "node:path";
 
 export function openProfileDatabase(dataRoot) {
-  let Database;
-  try {
-    Database = createRequire(join(REPO_ROOT, "package.json"))("better-sqlite3");
-  } catch (error) {
-    const failure = new Error(
-      `better-sqlite3 is not loadable from the checkout (${error?.message ?? error}); ` +
-        "install dependencies first — payload assertions must never be skipped",
-    );
-    failure.code = "SQLITE_UNAVAILABLE";
-    throw failure;
-  }
   const path = join(dataRoot, "state.sqlite");
   if (!existsSync(path)) {
     const failure = new Error(`profile database is missing at ${path}`);
     failure.code = "SQLITE_UNAVAILABLE";
     throw failure;
   }
-  return { database: new Database(path), path };
+  return { database: new DatabaseSync(path), path };
 }
 
 /**
@@ -74,9 +60,10 @@ export function seedReceipt({ database, shellId, receiptId }) {
 }
 
 /**
- * Read-only scrollback marker fingerprint. Schema 52+ ("chunked", see
- * src/host/db/terminalScrollbackStore.ts) empties the legacy transcript column
- * and stores UTF-16LE chunks ordered by seq; older schemas keep plaintext.
+ * Read-only scrollback marker fingerprint. Schema 52+ ("chunked", written by
+ * `native/hostdb-writer` via `thread_terminal_scrollback_chunks`) empties the
+ * legacy transcript column and stores UTF-16LE chunks ordered by seq; older
+ * schemas keep plaintext.
  * Recognise both, join chunks before searching (so a marker split across a
  * boundary is found), and return null when nothing is readable.
  */

@@ -6,13 +6,7 @@
  * file:line chains. Electron chains from a root are reported separately.
  */
 
-export const SHARED_BACKEND_ROOTS = Object.freeze([
-  "src/host",
-  "src/backend",
-  "src/server",
-  "src/supervisor",
-  "src/shared",
-]);
+export const SHARED_BACKEND_ROOTS = Object.freeze(["src/server", "src/supervisor", "src/shared"]);
 
 /** Roots whose runtime dependency on `src/main` is an E1 violation. */
 export const NON_MAIN_ROOTS = SHARED_BACKEND_ROOTS;
@@ -24,8 +18,7 @@ export const DEFAULT_BOUNDARY_RULES = Object.freeze([
   },
   {
     id: "shared-backend-to-main",
-    description:
-      "src/host, src/backend, src/server, src/supervisor and src/shared must not import src/main at runtime.",
+    description: "src/server, src/supervisor and src/shared must not import src/main at runtime.",
   },
 ]);
 

@@ -3,7 +3,7 @@ import { create } from "zustand";
 import type { RuntimeContentStreamKind, RuntimeEvent } from "@/shared/contracts";
 import { assistantDisplayText } from "@/shared/assistantMessageText";
 import { elisionNotice, HEAD_CHARS, TAIL_CHARS } from "@/shared/runtimeStreamRetentionPolicy";
-import { joinWithElision } from "@/host/db/runtimeStreamCap";
+import { joinWithElision } from "@/shared/runtimeStreamCap";
 import {
   collectChatMatches,
   getChatItemSearchText,

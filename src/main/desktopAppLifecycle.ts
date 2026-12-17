@@ -5,8 +5,8 @@
 import { watch } from "node:fs";
 import { app, safeStorage } from "electron";
 import { APP_QUIT_CLEANUP_TIMEOUT_MS, raceWithTimeout } from "./appQuitCleanup";
-import { joinRuntimeShutdown } from "@/backend/joinRuntimeShutdown";
-import { HostCredentialAdoptionService } from "@/backend/ownership/nativeSecretKey";
+import { joinRuntimeShutdown } from "@/shared/joinRuntimeShutdown";
+import { HostCredentialAdoptionService } from "@/shared/hostOwnership/nativeSecretKey";
 import { captureMainException } from "./diagnostics/sentry";
 import { createTray } from "./tray";
 import { getAppName } from "@/shared/appName";
@@ -17,7 +17,7 @@ import { safeStorageHealth } from "./safeStorageHealth";
 import type { BackendHostClient } from "./backend/BackendHostClient";
 import type { BackendStateStore } from "./backend/BackendStateStore";
 import { closeDesktopBackend } from "./backend/desktopBackendShutdown";
-import type { SshEnvironmentController } from "@/host/ssh/sshEnvironmentController";
+import type { SshEnvironmentController } from "@/main/ssh-host/sshEnvironmentController";
 import type { AutoUpdaterController } from "./updates/autoUpdater";
 import type { DesktopTrayFeed } from "./desktopAppBackendHost";
 import {

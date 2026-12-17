@@ -227,6 +227,7 @@ describe("native browser dispatch", () => {
       env: {},
     });
     const rejected = opening.catch((error: unknown) => error);
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
     controller.abort();
     expect(child.kill).toHaveBeenCalledOnce();
     await Promise.resolve();
@@ -249,6 +250,7 @@ describe("native browser dispatch", () => {
       platform: "linux",
       env: {},
     });
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
     child.emit("error", new Error("private-fixture-token spawn error"));
     await Promise.resolve();
     expect(server.revokePairingCredentialById).not.toHaveBeenCalled();
@@ -272,6 +274,8 @@ describe("native browser dispatch", () => {
       platform: "linux",
       env: {},
     });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spawn).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(child.kill).toHaveBeenCalledOnce();
     expect(server.revokePairingCredentialById).not.toHaveBeenCalled();

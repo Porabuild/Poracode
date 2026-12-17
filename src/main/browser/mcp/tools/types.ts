@@ -1,6 +1,6 @@
 import type { BrowserPanelManager } from "../../BrowserPanelManager";
 
-export type { McpContent, McpToolResult, ToolSpec } from "@/host/browser/mcp/tools/types";
+export type { McpContent, McpToolResult, ToolSpec } from "@/main/browser-host/mcp/tools/types";
 
 export interface ToolContext {
   manager: BrowserPanelManager;

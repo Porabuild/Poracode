@@ -1,7 +1,6 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { getSqlite } from "@/host/db/connection";
 import { HISTORY_ITEMS_SOFT_PACK_WIRE_BYTES } from "@/shared/remote/historyReadContract";
 import { useAppStore } from "@/renderer/state/appStore";
 import {
@@ -13,6 +12,7 @@ import { selectVisibleThreadTimelineEntries } from "@/renderer/components/thread
 import { useUnderfilledHistory } from "@/renderer/components/thread/ChatPane/parts/useUnderfilledHistory";
 import {
   activate,
+  getSqlite,
   seedThread,
   seedRuntimeItems,
   setupManagedRootFixture,

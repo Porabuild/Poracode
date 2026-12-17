@@ -1,9 +1,6 @@
 import { peekPendingThreadLaunch } from "@/renderer/state/threadLaunchIntents";
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getSqlite } from "@/host/db/connection";
-import { onProjectThreadDataChanged } from "@/host/db";
-import { dbGetThread } from "@/host/db/projectsThreads.testFixtures";
 import { DEFAULT_TERMINAL_SIZE, type RemoteThreadCommand } from "@/shared/contracts";
 import { RemoteClientError } from "@/shared/remote/client";
 import { readManagedLoopbackActivation } from "@/renderer/hostTransport/loopbackHttpWsTransport";
@@ -21,7 +18,10 @@ import { __resetManagedRootLaunchMetadataCapabilityForTest } from "./rootLaunchM
 import { sendManagedRootThreadCommand } from "./rootCatalogCommands";
 import {
   activate,
+  dbGetThread,
+  getSqlite,
   hostThreadRow,
+  setOnThreadRowCommitted,
   setupManagedRootFixture,
   supervisorTrace,
   teardownManagedRootFixture,
@@ -421,7 +421,7 @@ describe("worktree thread creation over the real host authority", () => {
           new Error("fixture reconciliation unavailable"),
         );
       }
-      const unsubscribe = onProjectThreadDataChanged(() => {
+      const unsubscribe = setOnThreadRowCommitted(() => {
         if (hostThreadRow(draft.threadId)) throw new Error("catalog publication failed");
       });
       try {
@@ -468,7 +468,7 @@ describe("worktree thread creation over the real host authority", () => {
         }
       },
     );
-    const unsubscribe = onProjectThreadDataChanged(() => {
+    const unsubscribe = setOnThreadRowCommitted(() => {
       if (hostThreadRow(draft.threadId)) throw new Error("catalog publication failed");
     });
     const launch = startThreadFromDraft(project, draft);
@@ -536,7 +536,7 @@ describe("worktree thread creation over the real host authority", () => {
       config: { model: "example/model" },
     };
     const options = { commandId: crypto.randomUUID() };
-    const unsubscribe = onProjectThreadDataChanged(() => {
+    const unsubscribe = setOnThreadRowCommitted(() => {
       throw new Error("catalog publication failed");
     });
     try {

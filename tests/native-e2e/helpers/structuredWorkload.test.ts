@@ -21,7 +21,7 @@ import {
   interruptThreadPayloadSchema,
   startThreadPayloadSchema,
 } from "@/shared/contracts/thread.ts";
-import { mergeManagedSharedSettings } from "@/host/sharedSettingsFile";
+import { mergeManagedSharedSettings } from "@/shared/host/sharedSettingsFile";
 import type { ProjectLocation } from "@/shared/contracts";
 import {
   agentInstanceConfigSchema,

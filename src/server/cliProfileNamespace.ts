@@ -1,5 +1,5 @@
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
-import { canonicalHostPath } from "@/backend/ownership/hostRootPaths";
+import { canonicalHostPath } from "@/shared/hostOwnership/hostRootPaths";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {

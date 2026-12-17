@@ -24,7 +24,7 @@ import {
 } from "./signals.mjs";
 import { requireRuntimeTargetKey } from "./target.mjs";
 import { CLI_COMPLETION_HELP, renderCompletion } from "./completion.mjs";
-import { standaloneRuntimeNode } from "./standalone.mjs";
+import { standaloneRuntimeSpec } from "./standalone.mjs";
 import { offerCommandInstall } from "./installOffer.mjs";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -115,33 +115,46 @@ export function execServer(input) {
   const platform = input.platform ?? process.platform;
   const entry = join(input.runtimeDir, "lib", "server.cjs");
   const childEnv = { ...input.env, PORACODE_APP_VERSION: input.version };
-  // A standalone runtime runs on its bundled Node; an ordinary one on ours.
-  const node =
-    standaloneRuntimeNode(input.runtimeDir, {
-      version: input.version,
-      ...(input.target ? { target: input.target } : {}),
-    }) ?? process.execPath;
-  const child = spawnImpl(node, [entry, ...input.args], {
+  // Native format-2 standalone runtimes run directly without Node; legacy
+  // format-1 runtimes use their bundled Node; ordinary runtimes use ours.
+  const runtimeSpec = standaloneRuntimeSpec(input.runtimeDir, {
+    version: input.version,
+    ...(input.target ? { target: input.target } : {}),
+  });
+  const isNative = runtimeSpec?.kind === "native";
+  const command = isNative ? runtimeSpec.executable : (runtimeSpec?.executable ?? process.execPath);
+  const spawnArgs = isNative ? [...input.args] : [entry, ...input.args];
+  const child = spawnImpl(command, spawnArgs, {
     stdio: "inherit",
     env: childEnv,
   });
   let childFinished = false;
+  const stopImpl =
+    input.stopServer ??
+    (isNative
+      ? (stopInput) =>
+          runServerStop({
+            ...stopInput,
+            spawnImpl: (cmd, stopArgs, opts) =>
+              spawnImpl(cmd, stopArgs[0] === entry ? stopArgs.slice(1) : stopArgs, opts),
+          })
+      : runServerStop);
   const detach = attachChildSignalHandling({
     child,
     platform,
     gracefulStop: isServeInvocation(input.args),
     hardKillDeadlineMs: windowsHardKillDeadlineMs(childEnv),
-    // `node server.cjs stop` is its own small process; keep the call behind
-    // this seam so the win32 shutdown path is testable without a real server.
+    // `node server.cjs stop` (or `poracode stop`) is its own small process;
+    // keep the call behind this seam so the win32 shutdown path is testable.
     stop: () =>
       childFinished
         ? null
-        : (input.stopServer ?? runServerStop)({
-            entry,
+        : stopImpl({
+            entry: isNative ? null : entry,
             env: childEnv,
             timeoutMs: windowsHardKillDeadlineMs(childEnv),
             expectedPid: child.pid,
-            execPath: node,
+            execPath: command,
           }),
     ...(input.processImpl ? { processImpl: input.processImpl } : {}),
     ...(input.setTimeoutImpl ? { setTimeoutImpl: input.setTimeoutImpl } : {}),

@@ -39,7 +39,9 @@ vi.mock("./sleepInhibitor", () => ({
     dispose: vi.fn<() => void>(),
   }),
 }));
-vi.mock("@/backend/ownership/nativeSecret", () => ({ HostCredentialAdoptionService: class {} }));
+vi.mock("@/shared/hostOwnership/nativeSecretKey", () => ({
+  HostCredentialAdoptionService: class {},
+}));
 vi.mock("./diagnostics/sentry", () => ({ captureMainException: vi.fn<() => void>() }));
 vi.mock("./window/createMainWindow", () => ({ saveWindowBounds: mocks.saveWindowBounds }));
 vi.mock("./window/quitUiConceal", () => ({ concealAppUiForQuit: mocks.concealAppUiForQuit }));

@@ -6,16 +6,18 @@ import {
   REMOTE_HTTP_UPLOAD_CREDIT_BYTES,
   type RemoteHttpBridgeOpenRequest,
   type RemoteHttpBridgeOpenResult,
+  type RemoteHttpBridgeStats,
 } from "@/shared/remote/httpBridgeProtocol";
-import { RemoteHttpBridgeService } from "@/main/remoteHttp/remoteHttpBridgeService";
 import {
   createInMemoryBridgePortPair,
   createQueuedCloningBridgePortPair,
   payloadOf,
   sha256Bytes,
+  spawnHostdRemoteHttpBridge,
   startLoopbackHttpServer,
   toClientPort,
   toWorkerPort,
+  type HostdRemoteHttpBridgeHandle,
   type InMemoryBridgePort,
   type LoopbackHttpServer,
   type QueuedCloningBridgePortPair,
@@ -32,20 +34,20 @@ const GENERATION = 9;
 interface E2eHarnessOptions {
   readonly createPair?: () => { client: InMemoryBridgePort; worker: InMemoryBridgePort };
   readonly openHook?: (url: string) => void;
-  readonly fetchImpl?: typeof fetch;
 }
+
+const bridges: HostdRemoteHttpBridgeHandle[] = [];
+const servers: LoopbackHttpServer[] = [];
 
 function createE2eHarness(options: E2eHarnessOptions = {}): {
   client: RemoteHttpBridgeClient;
-  service: RemoteHttpBridgeService;
+  stats: () => Promise<RemoteHttpBridgeStats>;
   opens: RemoteHttpBridgeOpenRequest[];
   cancels: string[];
 } {
   const createPair = options.createPair ?? createInMemoryBridgePortPair;
-  const service = new RemoteHttpBridgeService({
-    portLingerMs: 10,
-    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-  });
+  const bridge = spawnHostdRemoteHttpBridge({ portLingerMs: 10 });
+  bridges.push(bridge);
   const listeners = new Set<RemoteHttpBridgePortListener>();
   const opens: RemoteHttpBridgeOpenRequest[] = [];
   const cancels: string[] = [];
@@ -55,7 +57,7 @@ function createE2eHarness(options: E2eHarnessOptions = {}): {
       opens.push(request);
       options.openHook?.(request.url);
       const pair = createPair();
-      service.open(
+      await bridge.open(
         {
           v: REMOTE_HTTP_BRIDGE_VERSION,
           kind: "open",
@@ -84,7 +86,7 @@ function createE2eHarness(options: E2eHarnessOptions = {}): {
     },
     cancelRemoteHttpBridge: async ({ requestId }) => {
       cancels.push(requestId);
-      service.cancel(requestId, GENERATION);
+      await bridge.cancel(requestId, GENERATION);
     },
   };
   const client = createRemoteHttpBridgeClient({
@@ -94,12 +96,16 @@ function createE2eHarness(options: E2eHarnessOptions = {}): {
       return () => listeners.delete(listener);
     },
   });
-  return { client, service, opens, cancels };
+  return {
+    client,
+    stats: () => bridge.stats(GENERATION),
+    opens,
+    cancels,
+  };
 }
 
-const servers: LoopbackHttpServer[] = [];
-
 afterEach(async () => {
+  await Promise.all(bridges.splice(0).map((bridge) => bridge.close()));
   await Promise.all(servers.splice(0).map((server) => server.close()));
 });
 
@@ -123,11 +129,13 @@ describe("off-main remote HTTP bridge end to end", () => {
 
     expect(received.byteLength).toBe(payload.byteLength);
     expect(sha256Bytes(received)).toBe(sha256Bytes(payload));
-    expect(harness.service.stats()).toMatchObject({
-      activeRequests: 0,
-      completedRequests: 1,
-      downloadedBytes: payload.byteLength,
-    });
+    await vi.waitFor(async () =>
+      expect(await harness.stats()).toMatchObject({
+        activeRequests: 0,
+        completedRequests: 1,
+        downloadedBytes: payload.byteLength,
+      }),
+    );
     expect(server.requests).toHaveLength(1);
     // Main-side admission metadata carries no body bytes.
     expect(Object.keys(harness.opens[0]!).sort()).toEqual([
@@ -175,7 +183,7 @@ describe("off-main remote HTTP bridge end to end", () => {
 
     const slowBytes = new Uint8Array(await slowResponse.arrayBuffer());
     expect(sha256Bytes(slowBytes)).toBe(sha256Bytes(slowPayload));
-    await vi.waitFor(() => expect(harness.service.stats().activeRequests).toBe(0));
+    await vi.waitFor(async () => expect((await harness.stats()).activeRequests).toBe(0));
   });
 
   it("aborts mid-body, rejects AbortError, and closes the server socket", async () => {
@@ -197,7 +205,7 @@ describe("off-main remote HTTP bridge end to end", () => {
 
     await expect(reader.read()).rejects.toMatchObject({ name: "AbortError" });
     await vi.waitFor(() => expect(server.requests[0]?.aborted).toBe(true));
-    await vi.waitFor(() => expect(harness.service.stats().activeRequests).toBe(0));
+    await vi.waitFor(async () => expect((await harness.stats()).activeRequests).toBe(0));
   });
 
   it("cancels a body through ReadableStream.cancel and releases promptly", async () => {
@@ -211,8 +219,8 @@ describe("off-main remote HTTP bridge end to end", () => {
     await response.body!.cancel();
 
     await vi.waitFor(() => expect(server.requests[0]?.aborted).toBe(true));
-    await vi.waitFor(() => expect(harness.service.stats().activeRequests).toBe(0));
-    expect(harness.service.stats().cancelledRequests).toBe(1);
+    await vi.waitFor(async () => expect((await harness.stats()).activeRequests).toBe(0));
+    expect((await harness.stats()).cancelledRequests).toBe(1);
   });
 
   it("uploads through a cross-origin 307 replay with byte identity and no credential leakage", async () => {
@@ -253,7 +261,7 @@ describe("off-main remote HTTP bridge end to end", () => {
     expect(targetHeaders.authorization).toBeUndefined();
     expect(targetHeaders.origin).toBeUndefined();
     expect(targetHeaders.cookie).toBeUndefined();
-    expect(harness.service.stats().retainedUploadBytes).toBe(0);
+    expect((await harness.stats()).retainedUploadBytes).toBe(0);
   });
 
   it("handles HEAD/204/205/304, empty bodies, and the declared response cap", async () => {
@@ -329,14 +337,16 @@ describe("off-main remote HTTP bridge end to end", () => {
     expect(long.status).toBe(200);
     expect(long.headers.get("x-long")).toHaveLength(9000);
     expect(await long.text()).toBe("long-ok");
-    expect(harness.service.stats()).toMatchObject({
-      completedRequests: 2,
-      failedRequests: 0,
-      activeRequests: 0,
-    });
+    await vi.waitFor(async () =>
+      expect(await harness.stats()).toMatchObject({
+        completedRequests: 2,
+        failedRequests: 0,
+        activeRequests: 0,
+      }),
+    );
   });
 
-  it("holds a paused utility to the bounded upload window and completes on release", async () => {
+  it("holds a paused hostd bridge to the bounded upload window and completes on release", async () => {
     const payload = payloadOf(REMOTE_HTTP_UPLOAD_CREDIT_BYTES + 2 * REMOTE_HTTP_UPLOAD_CHUNK_BYTES);
     let receivedSha = "";
     const server = await startLoopbackHttpServer((req, res) => {
@@ -353,7 +363,7 @@ describe("off-main remote HTTP bridge end to end", () => {
     const harness = createE2eHarness({
       createPair: () => {
         pair = createQueuedCloningBridgePortPair();
-        // The utility is slow before the client ever sends: upload frames are
+        // The bridge is slow before the client ever sends: upload frames are
         // cloned into the queue but not processed.
         pair.hold("worker");
         return pair;
@@ -378,13 +388,15 @@ describe("off-main remote HTTP bridge end to end", () => {
     expect(await response.text()).toBe("uploaded");
     expect(receivedSha).toBe(sha256Bytes(payload));
     await vi.waitFor(() => expect(pair!.queuedDepth("worker")).toBe(0));
-    expect(harness.service.stats()).toMatchObject({
-      activeRequests: 0,
-      completedRequests: 1,
-      retainedUploadBytes: 0,
-      reservedUploadBytes: 0,
-      uploadAccountedBytes: 0,
-    });
+    await vi.waitFor(async () =>
+      expect(await harness.stats()).toMatchObject({
+        activeRequests: 0,
+        completedRequests: 1,
+        retainedUploadBytes: 0,
+        reservedUploadBytes: 0,
+        uploadAccountedBytes: 0,
+      }),
+    );
   });
 
   it("does not let a stalled upload block a healthy upload sibling", async () => {
@@ -439,8 +451,11 @@ describe("off-main remote HTTP bridge end to end", () => {
     slowPair!.release("worker");
     expect(await (await slow).text()).toBe("slow");
     expect(sha256Bytes(slowBody)).toBe(sha256Bytes(slowPayload));
-    expect(harness.service.stats().activeRequests).toBe(0);
-    expect(harness.service.stats().uploadAccountedBytes).toBe(0);
+    await vi.waitFor(async () => {
+      const st = await harness.stats();
+      expect(st.activeRequests).toBe(0);
+      expect(st.uploadAccountedBytes).toBe(0);
+    });
   });
 
   it("posts exact-length upload chunks for a view of a larger backing store", async () => {
@@ -452,16 +467,24 @@ describe("off-main remote HTTP bridge end to end", () => {
     const body = backing.subarray(4096, 4096 + viewBytes);
     for (let index = 0; index < body.byteLength; index += 1) body[index] = index % 251;
 
+    const server = await startLoopbackHttpServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(204);
+        res.end();
+      });
+    });
+    servers.push(server);
+
     let pair: QueuedCloningBridgePortPair | null = null;
     const harness = createE2eHarness({
       createPair: () => {
         pair = createQueuedCloningBridgePortPair();
         return pair;
       },
-      fetchImpl: async () => new Response(null, { status: 204 }),
     });
 
-    const response = await harness.client.fetch("https://host.test/upload", {
+    const response = await harness.client.fetch(`${server.origin}/upload`, {
       method: "POST",
       body,
     });
@@ -483,12 +506,14 @@ describe("off-main remote HTTP bridge end to end", () => {
       uploaded.set(chunk.data, index * REMOTE_HTTP_UPLOAD_CHUNK_BYTES);
     }
     expect(sha256Bytes(uploaded)).toBe(sha256Bytes(body));
-    expect(harness.service.stats()).toMatchObject({
-      activeRequests: 0,
-      completedRequests: 1,
-      uploadedBytes: viewBytes,
-      uploadAccountedBytes: 0,
-    });
+    await vi.waitFor(async () =>
+      expect(await harness.stats()).toMatchObject({
+        activeRequests: 0,
+        completedRequests: 1,
+        uploadedBytes: viewBytes,
+        uploadAccountedBytes: 0,
+      }),
+    );
   });
 
   it("pins the upload credit window at four chunks of bounded delivery", () => {

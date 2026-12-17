@@ -187,6 +187,7 @@ fn hello_reports_exact_contract() {
             "helper": "poracode-hostd",
             "helperVersion": env!("CARGO_PKG_VERSION"),
             "protocolVersion": 1,
+            "remoteProtocolVersion": poracode_hostd::REMOTE_PROTOCOL_VERSION,
             "platform": platform_name(),
             "arch": arch_name(),
             "capabilities": [
@@ -223,7 +224,11 @@ fn hello_reports_exact_contract() {
                 "child-media-v1",
                 "local-image-v1",
                 "plugin-digest-v1",
-                "loopback-proxy-v1"
+                "loopback-proxy-v1",
+                "wsl-staging-v1",
+                "remote-http-bridge-v1",
+                "local-image-thumb-v1",
+                "ssh-environment-v1"
             ],
         })
     );
@@ -1530,7 +1535,11 @@ fn pairing_refresh_and_authenticated_reads_return_seeded_data() {
 
     let (status, body) = http_json(&addr, "GET", "/api/snapshot", Some(&access), None);
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["schemaVersion"], 84, "{body}");
+    assert!(body["snapshotSeq"].is_u64(), "{body}");
+    assert!(body["snapshotEpoch"].is_string(), "{body}");
+    assert!(body["runtimeSummariesByThread"].is_object(), "{body}");
+    assert!(body["gitSummariesByThread"].is_object(), "{body}");
+    assert!(body["updatedAt"].is_string(), "{body}");
     assert_eq!(body["projects"].as_array().expect("projects").len(), 1);
     assert_eq!(body["threads"].as_array().expect("threads").len(), 1);
 
@@ -4207,6 +4216,16 @@ fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
         .to_owned();
     assert_eq!(descriptor["eventSeq"], json!(2), "{descriptor}");
 
+    // First WS connection on this session with a positive lastSeenSeq and no
+    // epoch must resync, not replay.
+    let (mut ws, _ready) = ws_connect(&addr, &access, "&lastSeenSeq=1");
+    let resync = read_ws_json(&mut ws);
+    assert_eq!(resync["type"], json!("resync-required"), "{resync}");
+    assert_eq!(resync["reason"], json!("missing_epoch"), "{resync}");
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    drop(ws);
+
     // Reconnect after seq 1 with the right epoch: ready, then replay seq 2.
     let (mut ws, ready) = ws_connect(&addr, &access, &format!("&afterSeq=1&epoch={epoch}"));
     assert_eq!(ready["seq"], json!(2), "{ready}");
@@ -4265,8 +4284,17 @@ fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
     let _ = ws.read_frame();
     drop(ws);
 
-    // A positive lastSeenSeq without any epoch must resync, not replay.
+    // An observed same-process session reconnecting with lastSeenSeq replays
+    // seamlessly, whereas explicit eventEpoch=v1 without lastSeenEpoch resyncs.
     let (mut ws, _ready) = ws_connect(&addr, &access, "&lastSeenSeq=1");
+    let replay = read_ws_json(&mut ws);
+    assert_eq!(replay["type"], json!("event"), "{replay}");
+    assert_eq!(replay["seq"], json!(2), "{replay}");
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    drop(ws);
+
+    let (mut ws, _ready) = ws_connect(&addr, &access, "&eventEpoch=v1&lastSeenSeq=1");
     let resync = read_ws_json(&mut ws);
     assert_eq!(resync["type"], json!("resync-required"), "{resync}");
     assert_eq!(resync["reason"], json!("missing_epoch"), "{resync}");

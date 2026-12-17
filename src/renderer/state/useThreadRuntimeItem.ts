@@ -40,17 +40,21 @@ function readIndexedRuntimeItem(threadId: string, itemId: string) {
   return lookup.get(itemId);
 }
 
-function readThreadRuntimeItem(threadId: string, itemId: string) {
+function readThreadRuntimeItem(threadId: string, itemId: string | undefined) {
+  if (itemId === undefined) return undefined;
   const item = useAppStore.getState().runtimeItemsByIdByThread[threadId]?.[itemId];
   // Dock rows can reference items that only exist in the loaded history
   // index — they have not been hydrated into the bounded runtime window.
   return item ?? readIndexedRuntimeItem(threadId, itemId);
 }
 
+const NOOP_UNSUBSCRIBE = () => {};
+
 /** Item selectors for other threads never run on a live delta for this thread. */
-export function useThreadRuntimeItem(threadId: string, itemId: string) {
+export function useThreadRuntimeItem(threadId: string, itemId: string | undefined) {
   return useSyncExternalStore(
     (notify) => {
+      if (itemId === undefined) return NOOP_UNSUBSCRIBE;
       const unsubscribeRuntime = subscribe(threadId, notify);
       const unsubscribeIndex = useThreadHistoryIndexStore.subscribe((state, previous) => {
         if (state.byThreadId[threadId] !== previous.byThreadId[threadId]) notify();
@@ -61,10 +65,14 @@ export function useThreadRuntimeItem(threadId: string, itemId: string) {
       };
     },
     () => readThreadRuntimeItem(threadId, itemId),
-    () =>
-      useAppStore.getInitialState().runtimeItemsByIdByThread[threadId]?.[itemId] ??
-      useThreadHistoryIndexStore
-        .getInitialState()
-        .byThreadId[threadId]?.items.find((candidate) => candidate.id === itemId),
+    () => {
+      if (itemId === undefined) return undefined;
+      return (
+        useAppStore.getInitialState().runtimeItemsByIdByThread[threadId]?.[itemId] ??
+        useThreadHistoryIndexStore
+          .getInitialState()
+          .byThreadId[threadId]?.items.find((candidate) => candidate.id === itemId)
+      );
+    },
   );
 }

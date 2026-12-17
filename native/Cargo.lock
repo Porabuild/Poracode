@@ -2353,6 +2353,7 @@ dependencies = [
  "aws-lc-rs",
  "base64",
  "brotli",
+ "fast_image_resize",
  "flate2",
  "form_urlencoded",
  "futures-util",
@@ -2361,6 +2362,7 @@ dependencies = [
  "httparse",
  "hyper",
  "hyper-util",
+ "image",
  "libc",
  "poracode-custody",
  "poracode-forge-http",
@@ -2386,18 +2388,6 @@ dependencies = [
  "url",
  "uuid",
  "windows 0.101.0",
-]
-
-[[package]]
-name = "poracode-hostdb-shadow"
-version = "0.1.0"
-dependencies = [
- "hex",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
 ]
 
 [[package]]

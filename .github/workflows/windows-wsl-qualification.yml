@@ -54,6 +54,20 @@ jobs:
       - name: Lab and workflow self-tests
         run: node --test scripts/ci-windows-wsl-lab.test.mjs scripts/windows-wsl-qualification-workflow.test.mjs
 
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.100.1
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          prefix-key: windows-wsl-qual
+
+      - name: Build poracode-hostd
+        run: cargo build --manifest-path native/Cargo.toml --locked -p poracode-hostd
+
       - name: Provision the WSL lab (NAT + sshd)
         env:
           WSL_LAB_EVIDENCE_DIR: ${{ runner.temp }}/windows-wsl-lab-evidence
@@ -70,6 +84,7 @@ jobs:
 
       - name: Run the real-WSL qualification suite
         env:
+          PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd.exe
           PORACODE_WSL_LAB: "1"
           PORACODE_WSL_LAB_JSON: ${{ runner.temp }}/windows-wsl-lab-evidence/lab.json
           WSL_LAB_EVIDENCE_DIR: ${{ runner.temp }}/windows-wsl-lab-evidence

@@ -42,38 +42,36 @@ function publishRelease(base, version, options = {}) {
   const stage = join(base, `stage-${version}`);
   mkdirSync(join(stage, "bin"), { recursive: true });
   mkdirSync(join(stage, "lib"), { recursive: true });
-  mkdirSync(join(stage, "runtime"), { recursive: true });
-  writeFileSync(join(stage, "runtime", "node"), '#!/bin/sh\nexec node "$@"\n', { mode: 0o755 });
+  const cliScript =
+    `#!/bin/sh\n` +
+    `if [ -n "\${PORACODE_FAKE_LOG:-}" ]; then\n` +
+    `  if [ "$1" = update ]; then printf '%s | profile=%s\\n' "$*" "\${PORACODE_BASE_DIR:-}" >> "$PORACODE_FAKE_LOG";\n` +
+    `  else printf '%s\\n' "$*" >> "$PORACODE_FAKE_LOG"; fi\n` +
+    `fi\n` +
+    `if [ "$1" = "tui" ] && [ "\${PORACODE_FAKE_TUI_FAIL:-}" = "1" ]; then exit 1; fi\n` +
+    `if [ "$1" = "--version" ]; then\n` +
+    `  if [ -n "\${PORACODE_FAKE_VERSION_FAIL:-}" ]; then\n` +
+    `    printf '%s\\n' "\${PORACODE_FAKE_VERSION_STDERR:-boom}" >&2\n` +
+    `    exit "\${PORACODE_FAKE_VERSION_EXIT:-1}"\n` +
+    `  fi\n` +
+    `  echo ${version}\n` +
+    `else echo "ran:$*"; fi\n`;
+  writeFileSync(join(stage, "bin", "poracode"), cliScript, { mode: 0o755 });
+  const cliSha = createHash("sha256").update(cliScript).digest("hex");
   writeFileSync(
     join(stage, "standalone.json"),
     `${JSON.stringify(
       {
-        formatVersion: 1,
+        formatVersion: 2,
         kind: "poracode-standalone-runtime",
         version,
         target: options.target ?? hostTarget,
-        node: { version: "26.13.0", executable: "runtime/node" },
+        launcher: "bin/poracode",
+        runtime: { kind: "native", executable: "bin/poracode", sha256: cliSha },
       },
       null,
       2,
     )}\n`,
-  );
-  writeFileSync(
-    join(stage, "bin", "poracode"),
-    `#!/bin/sh\n` +
-      `if [ -n "\${PORACODE_FAKE_LOG:-}" ]; then\n` +
-      `  if [ "$1" = update ]; then printf '%s | profile=%s\\n' "$*" "\${PORACODE_BASE_DIR:-}" >> "$PORACODE_FAKE_LOG";\n` +
-      `  else printf '%s\\n' "$*" >> "$PORACODE_FAKE_LOG"; fi\n` +
-      `fi\n` +
-      `if [ "$1" = "tui" ] && [ "\${PORACODE_FAKE_TUI_FAIL:-}" = "1" ]; then exit 1; fi\n` +
-      `if [ "$1" = "--version" ]; then\n` +
-      `  if [ -n "\${PORACODE_FAKE_VERSION_FAIL:-}" ]; then\n` +
-      `    printf '%s\\n' "\${PORACODE_FAKE_VERSION_STDERR:-boom}" >&2\n` +
-      `    exit "\${PORACODE_FAKE_VERSION_EXIT:-1}"\n` +
-      `  fi\n` +
-      `  echo ${version}\n` +
-      `else echo "ran:$*"; fi\n`,
-    { mode: 0o755 },
   );
   writeFileSync(join(stage, "lib", "server.cjs"), "\n");
   if (options.escape) writeFileSync(join(base, "escape.txt"), "outside\n");
@@ -366,7 +364,7 @@ void test("reports the runtime's own error when the downloaded CLI cannot run", 
   const context = setup();
   const { stage } = publishRelease(context.base, "2.1.0");
   const loader =
-    `${stage}/runtime/node: error while loading shared libraries: ` +
+    `${stage}/bin/poracode: error while loading shared libraries: ` +
     "libatomic.so.1: cannot open shared object file: No such file or directory";
   const result = install(context, {
     PORACODE_VERSION: "2.1.0",

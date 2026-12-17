@@ -38,10 +38,44 @@ pub const DATA_DB_FILE: &str = ".host-data.sqlite";
 pub const OWNER_JSON_FORMAT_VERSION: u64 = 1;
 /// Durable fencing-epoch counter, kept across owner releases.
 pub const FENCING_EPOCH_FILE: &str = ".host-fencing-epoch";
+/// Owned-root manifest compatible with `readHostRootManifest`.
+pub const HOST_ROOT_MANIFEST_FILE: &str = "host-root.json";
 /// Owned-root suffix shared with the TypeScript host layout: a
 /// `<namespace>.host-v1` data root pairs with the sibling TS owner lease
 /// `<namespace>.host-owner.sqlite` in the same parent directory.
 const HOST_V1_SUFFIX: &str = ".host-v1";
+
+/// Publish `host-root.json` on an owned data root when no manifest exists yet.
+/// Existing manifests (including activated offline-backup receipts) are left untouched.
+pub fn ensure_host_root_manifest(
+    root: &Path,
+    profile_namespace: Option<&str>,
+) -> std::io::Result<()> {
+    let path = root.join(HOST_ROOT_MANIFEST_FILE);
+    if std::fs::symlink_metadata(&path).is_ok() {
+        return Ok(());
+    }
+    let root_str = root.to_string_lossy();
+    let namespace = profile_namespace
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| root_str.strip_suffix(HOST_V1_SUFFIX).map(str::to_owned))
+        .unwrap_or_else(|| root_str.as_ref().to_owned());
+    let payload = json!({
+        "layoutVersion": 1,
+        "profileNamespace": namespace,
+        "dataRoot": root_str.as_ref(),
+        "createdAt": poracode_hostdb_writer::writer::now_iso(),
+        "source": {
+            "kind": "empty",
+            "activation": "ready",
+        },
+    });
+    let serialized = serde_json::to_string_pretty(&payload)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    crate::private_file::replace(&path, &format!("{serialized}\n"))
+}
 
 // SQLITE_BUSY / SQLITE_LOCKED primary result codes.
 const SQLITE_BUSY: i32 = 5;
@@ -176,7 +210,7 @@ fn classify_sqlite(error: rusqlite::Error, label: &str, path: &Path) -> Ownershi
 
 // SQLite NOFOLLOW rejects even system aliases such as /var on macOS.
 // Resolve ancestors only. Never resolve the lease itself or the owned root.
-fn lease_path(path: &Path, inside_root: bool) -> std::io::Result<PathBuf> {
+pub(crate) fn lease_path(path: &Path, inside_root: bool) -> std::io::Result<PathBuf> {
     #[cfg(unix)]
     {
         let parent = if inside_root {
@@ -215,7 +249,7 @@ fn rollback_quietly(conn: &Connection) {
     let _ = conn.execute_batch("ROLLBACK");
 }
 
-fn is_busy_or_locked(error: &rusqlite::Error) -> bool {
+pub(crate) fn is_busy_or_locked(error: &rusqlite::Error) -> bool {
     match error {
         rusqlite::Error::SqliteFailure(failure, _) => {
             let primary_code = failure.extended_code.get() & 0xff;
@@ -513,7 +547,55 @@ pub struct OwnerLease {
     writer_fence: Option<Connection>,
     root: PathBuf,
     generation: String,
+    started_at: Option<String>,
     custody: CustodyGuard,
+}
+
+fn sibling_owner_record_path(root: &Path) -> Result<Option<(PathBuf, String)>, OwnershipError> {
+    let Some(path) = namespace_file(root, OWNER_JSON_FILE)? else {
+        return Ok(None);
+    };
+    let Some(ns) = root
+        .to_str()
+        .and_then(|s| s.strip_suffix(HOST_V1_SUFFIX))
+        .map(str::to_owned)
+    else {
+        return Ok(None);
+    };
+    Ok(Some((path, ns)))
+}
+
+fn write_sibling_owner_record(
+    root: &Path,
+    generation: &str,
+    started_at: &str,
+    phase: &str,
+) -> Result<(), OwnershipError> {
+    let Some((record_path, profile_namespace)) = sibling_owner_record_path(root)? else {
+        return Ok(());
+    };
+    let Some(data_root) = root.to_str() else {
+        return Ok(());
+    };
+    let payload = json!({
+        "formatVersion": OWNER_JSON_FORMAT_VERSION,
+        "profileNamespace": profile_namespace,
+        "dataRoot": data_root,
+        "generation": generation,
+        "pid": std::process::id(),
+        "kind": "headless",
+        "phase": phase,
+        "startedAt": started_at,
+        "managedHostProtocol": 1,
+    });
+    crate::private_file::replace(
+        &record_path,
+        &format!(
+            "{}\n",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string())
+        ),
+    )
+    .map_err(OwnershipError::Io)
 }
 
 impl OwnerLease {
@@ -529,6 +611,13 @@ impl OwnerLease {
         let mut lease = Self::lock(root)?;
         lease.writer_fence = publish_epoch(writer_fence, "fence_epoch", &lease.generation)?;
         lease.namespace = publish_epoch(namespace, "owner_epoch", &lease.generation)?;
+        let started_at = poracode_hostdb_writer::writer::now_iso();
+        if let Err(err) = write_sibling_owner_record(root, &lease.generation, &started_at, "ready")
+        {
+            lease.release();
+            return Err(err);
+        }
+        lease.started_at = Some(started_at);
         Ok(lease)
     }
 
@@ -577,6 +666,7 @@ impl OwnerLease {
             writer_fence: None,
             root: root.to_path_buf(),
             generation,
+            started_at: None,
             custody,
         })
     }
@@ -594,6 +684,14 @@ impl OwnerLease {
     /// Release the lease now rather than at drop. Safe to call twice.
     pub fn release(&mut self) {
         if let Some(conn) = self.conn.take() {
+            if let Some(started_at) = self.started_at.take() {
+                let _ = write_sibling_owner_record(
+                    &self.root,
+                    &self.generation,
+                    &started_at,
+                    "stopped",
+                );
+            }
             let _ = std::fs::remove_file(self.root.join(OWNER_JSON_FILE));
             rollback_quietly(&conn);
             drop(conn);
@@ -644,6 +742,79 @@ impl DataFence {
 }
 
 impl Drop for DataFence {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// Delegated data custody for Electron desktop mode, where the Electron shell
+/// retains the outer `.host-owner.sqlite` / `.host-owner.json` lease and
+/// delegates only the exclusive data fence and generation to `poracode-hostd`.
+pub struct DelegatedCustody {
+    outer_fence: Option<Connection>,
+    inner_fence: Option<DataFence>,
+    generation: String,
+    custody: CustodyGuard,
+}
+
+impl DelegatedCustody {
+    /// Acquire the delegated data fence (optional explicit `--data-fence` path
+    /// plus `root/.host-data.sqlite`) and advance `.host-fencing-epoch` without
+    /// modifying or colliding with the caller's outer `.host-owner` lease.
+    pub fn acquire(
+        root: &Path,
+        data_fence_path: Option<&Path>,
+        owner_generation: Option<&str>,
+    ) -> Result<Self, OwnershipError> {
+        assert_root_usable(root)?;
+        std::fs::create_dir_all(root)?;
+        assert_root_usable(root)?;
+        let outer_fence = match data_fence_path {
+            Some(path) if path != root.join(DATA_DB_FILE) => {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                Some(open_exclusive(path, "delegated data fence")?)
+            }
+            _ => None,
+        };
+        let inner_fence = DataFence::lock(root)?;
+        let epoch = next_fencing_epoch(root)?;
+        let custody = CustodyGuard {
+            root: host_root_id(root),
+            epoch,
+        };
+        let generation = owner_generation
+            .filter(|g| !g.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        Ok(Self {
+            outer_fence,
+            inner_fence: Some(inner_fence),
+            generation,
+            custody,
+        })
+    }
+
+    pub fn generation(&self) -> &str {
+        &self.generation
+    }
+
+    pub fn custody(&self) -> CustodyGuard {
+        self.custody
+    }
+
+    pub fn release(&mut self) {
+        if let Some(mut fence) = self.inner_fence.take() {
+            fence.release();
+        }
+        if let Some(conn) = self.outer_fence.take() {
+            rollback_quietly(&conn);
+        }
+    }
+}
+
+impl Drop for DelegatedCustody {
     fn drop(&mut self) {
         self.release();
     }
@@ -892,5 +1063,55 @@ mod tests {
 
         let mut lease = OwnerLease::acquire(&root).expect("unlocked sibling does not block");
         lease.release();
+    }
+
+    #[test]
+    fn acquire_and_release_publish_sibling_host_owner_record() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ns = dir.path().join("demo");
+        let root = dir.path().join("demo.host-v1");
+        let record_path = dir.path().join("demo.host-owner.json");
+        let mut lease = OwnerLease::acquire(&root).expect("acquire");
+        let ready: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record_path).expect("read owner record"))
+                .expect("json");
+        assert_eq!(ready["formatVersion"], 1);
+        assert_eq!(ready["profileNamespace"], ns.to_string_lossy().as_ref());
+        assert_eq!(ready["dataRoot"], root.to_string_lossy().as_ref());
+        assert_eq!(ready["generation"], lease.generation());
+        assert_eq!(ready["kind"], "headless");
+        assert_eq!(ready["phase"], "ready");
+
+        lease.release();
+        let stopped: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record_path).expect("read stopped record"))
+                .expect("json");
+        assert_eq!(stopped["phase"], "stopped");
+        assert_eq!(stopped["generation"], lease.generation());
+    }
+
+    #[test]
+    fn ensure_host_root_manifest_writes_once_and_preserves_existing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("demo.host-v1");
+        std::fs::create_dir_all(&root).expect("create root");
+        ensure_host_root_manifest(&root, Some("/custom/ns")).expect("create manifest");
+
+        let manifest_path = root.join(HOST_ROOT_MANIFEST_FILE);
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).expect("read manifest"))
+                .expect("json");
+        assert_eq!(parsed["layoutVersion"], 1);
+        assert_eq!(parsed["profileNamespace"], "/custom/ns");
+        assert_eq!(parsed["dataRoot"], root.to_string_lossy().as_ref());
+        assert_eq!(parsed["source"]["kind"], "empty");
+        assert_eq!(parsed["source"]["activation"], "ready");
+
+        std::fs::write(&manifest_path, "{\"keep\":true}\n").expect("custom manifest");
+        ensure_host_root_manifest(&root, Some("/other/ns")).expect("preserve existing");
+        assert_eq!(
+            std::fs::read_to_string(&manifest_path).expect("read preserved"),
+            "{\"keep\":true}\n"
+        );
     }
 }

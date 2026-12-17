@@ -1,7 +1,7 @@
 import { existsSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { readStandaloneRuntimeMarker } from "../../scripts/server-release-install.mjs";
 import { defaultCliInstallPrefix } from "../../packages/poracode-cli/lib/installPaths.mjs";
 import { resolveTuiCacheRoot } from "./cliTuiDownload";

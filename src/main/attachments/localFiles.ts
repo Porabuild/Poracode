@@ -11,7 +11,7 @@ import { getProjectFsPath } from "@/shared/wsl";
 import {
   getThreadAttachmentDir,
   sanitizeAttachmentPathPart,
-} from "@/host/attachments/attachmentStorage";
+} from "@/shared/host/attachments/attachmentStorage";
 import { createLocalImageThumb } from "./localImageThumb";
 
 async function writeUniqueAttachmentFile(

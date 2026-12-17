@@ -4,7 +4,7 @@ import { join, resolve as resolvePath } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Readable, Writable } from "node:stream";
 import { normalizeProviderRuntimeSelection } from "@/shared/providerRuntimeSelection";
-import { HostControlUnsupportedOperationError } from "@/backend/ownership/hostControlClient";
+import { HostControlUnsupportedOperationError } from "@/shared/hostOwnership/hostControlClient";
 import { hostRunToolEventsCommandSchema, type HostAdminCommand } from "@/shared/hostAdminProtocol";
 import { terminalText } from "./cliPrompts";
 import { CliRunInteraction } from "./cliRunInteraction";

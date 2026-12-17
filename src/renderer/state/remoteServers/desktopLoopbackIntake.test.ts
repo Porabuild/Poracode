@@ -1,17 +1,30 @@
-import "@/host/remote/server/commandReceiptStore.testFixtures";
+// oxlint-disable-next-line no-restricted-imports
+import { randomUUID } from "node:crypto";
+// oxlint-disable-next-line no-restricted-imports
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+// oxlint-disable-next-line no-restricted-imports
+import net from "node:net";
+// oxlint-disable-next-line no-restricted-imports
+import { tmpdir } from "node:os";
+// oxlint-disable-next-line no-restricted-imports
+import { join } from "node:path";
 import { WebSocket as NodeWebSocket } from "ws";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HOST_CONTROL_PROTOCOL_VERSION } from "@/shared/hostControlProtocol";
+import { createHostControlRequestProof } from "@/shared/hostOwnership/hostControlAuth";
 import type { SupervisorEvent } from "@/shared/ipc";
-import {
-  RemoteAccessServer,
-  type RemoteAccessServerOptions,
-} from "@/host/remote/RemoteAccessServer.testFixtures";
+import { FramedIpcTransport } from "@/shared/ipc/transport/framedIpcTransport";
 import { ElectronBackendTransport, PreloadIpcTransport } from "@/renderer/hostTransport";
 import {
   __resetRendererEventInterestsForTest,
   retainRendererEventInterest,
 } from "@/renderer/state/rendererEventInterests";
 import type { ElectronHostBridge } from "@/shared/clientRuntime";
+import {
+  createMigratedTestDb,
+  startTestHostd,
+  type StartedTestHostd,
+} from "../../../../tests/fixtures/hostdTestFixture";
 import {
   DesktopLoopbackIntake,
   isLoopbackEndpoint,
@@ -21,48 +34,6 @@ import {
   type DesktopLoopbackSocket,
 } from "./desktopLoopbackIntake";
 import { boundManagedItemInterests, MANAGED_ITEM_INTERESTS_MAX } from "./desktopLoopbackInterests";
-
-vi.mock("@/host/db", () => {
-  const appState = new Map<string, string>();
-  return {
-    dbAppendThreadCompletedTurn: vi.fn<(...args: unknown[]) => void>(),
-    dbApplyThreadRuntimeEvents: vi.fn<(...args: unknown[]) => void>(),
-    dbDeleteThread: vi.fn<(threadId: string) => void>(),
-    dbGetProject: vi.fn<(projectId: string) => unknown>(() => null),
-    dbGetProjectNotes: vi.fn<(projectId: string) => unknown>(() => null),
-    dbGetProjects: vi.fn<() => unknown[]>(() => []),
-    dbGetThreadCompletedTurns: vi.fn<() => unknown[]>(() => []),
-    dbGetThreadContextUsage: vi.fn<() => null>(() => null),
-    dbGetLatestThreadGoalItem: vi.fn<() => null>(() => null),
-    dbGetLatestThreadRuntimeAnchorItemId: vi.fn<() => null>(() => null),
-    dbGetThreadRuntimeItems: vi.fn<() => unknown[]>(() => []),
-    dbGetThreadRuntimeItem: vi.fn<(...args: unknown[]) => unknown>(() => undefined),
-    dbGetThreadRuntimeItemsPage: vi.fn<() => { items: unknown[]; nextCursor: number | null }>(
-      () => ({ items: [], nextCursor: null }),
-    ),
-    dbGetThreadRuntimeSummaries: vi.fn<() => Record<string, unknown>>(() => ({})),
-    dbGetThreadTerminalScrollback: vi.fn<() => string>(() => ""),
-    dbGetThreadTerminalScrollbackRecord: vi.fn<
-      () => { transcript: string; outputLength: number } | null
-    >(() => null),
-    dbGetThread: vi.fn<(threadId: string) => unknown>(() => null),
-    dbGetThreads: vi.fn<() => unknown[]>(() => []),
-    dbReplaceThreadRuntimeSnapshot: vi.fn<(...args: unknown[]) => void>(),
-    dbUpdateProject: vi.fn<(project: unknown) => void>(),
-    dbUpsertProject: vi.fn<(project: unknown, sortOrder: number) => void>(),
-    dbDeleteProject: vi.fn<(projectId: string) => void>(),
-    dbUpsertThread: vi.fn<(thread: unknown, sortOrder: number) => void>(),
-    dbGetState: vi.fn<(key: string) => string | null>((key) => appState.get(key) ?? null),
-    dbSetState: vi.fn<(key: string, value: string) => void>((key, value) => {
-      appState.set(key, value);
-    }),
-    dbSetProjectNotes: vi.fn<(notes: unknown) => void>(),
-    dbTruncateThreadRuntimeAfter: vi.fn<(...args: unknown[]) => void>(),
-    dbGetAllUsageEvents: vi.fn<() => unknown[]>(() => []),
-    getProfileDataGeneration: vi.fn<() => number>(() => 0),
-    bumpProfileDataGeneration: vi.fn<() => void>(),
-  };
-});
 
 describe("desktop loopback intake target resolution", () => {
   it("parses the pairing credential from a pairing URL fragment", () => {
@@ -168,8 +139,20 @@ describe("ElectronBackendTransport loopback leg", () => {
   });
 });
 
-describe("desktop loopback intake composition (loopback RemoteAccessServer)", () => {
-  const servers: RemoteAccessServer[] = [];
+describe("desktop loopback intake composition (loopback poracode-hostd)", () => {
+  interface TestHostdServer {
+    start(): Promise<{
+      httpBaseUrl: string;
+      localHttpBaseUrl: string;
+      wsBaseUrl: string;
+      pairingUrl: string;
+    }>;
+    publishSupervisorEvent(event: Record<string, unknown>): void;
+    issueIndependentPairingUrl(): Promise<string>;
+    dispose(): Promise<void>;
+  }
+
+  const servers: TestHostdServer[] = [];
   const intakes: DesktopLoopbackIntake[] = [];
 
   afterEach(async () => {
@@ -178,17 +161,106 @@ describe("desktop loopback intake composition (loopback RemoteAccessServer)", ()
     vi.restoreAllMocks();
   });
 
-  function buildServer(): RemoteAccessServer {
-    const server = new RemoteAccessServer({
-      truncateThreadRuntime: () => {},
-      appVersion: "1.0.0",
-      identity: { desktopId: "desktop-test", label: "Test Desktop" },
-      host: "127.0.0.1",
-      port: 0,
-      tls: null,
-      ownsSupervisorPersistence: false,
-      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
-    });
+  function buildServer(): TestHostdServer {
+    let hostd: StartedTestHostd | undefined;
+    let supervisorTransport: FramedIpcTransport | undefined;
+    let tcpServer: net.Server | undefined;
+    let dataRoot: string | undefined;
+
+    const server: TestHostdServer = {
+      async start() {
+        dataRoot = mkdtempSync(join(tmpdir(), "poracode-intake-test-"));
+        const dbPath = join(dataRoot, "poracode.sqlite");
+        createMigratedTestDb(dbPath).close();
+        const bridgeToken = randomUUID();
+        let resolveBridge!: () => void;
+        const bridgeReady = new Promise<void>((resolve) => {
+          resolveBridge = resolve;
+        });
+
+        tcpServer = net.createServer((socket) => {
+          const transport = new FramedIpcTransport(socket, {
+            role: "supervisor",
+            expectedToken: bridgeToken,
+          });
+          supervisorTransport = transport;
+          void transport.ready.then(() => resolveBridge());
+          transport.onMessage((raw) => {
+            const msg = raw as { id?: string; type?: string };
+            if (msg.id) {
+              transport.send({ replyTo: msg.id, ok: true, data: {} });
+            }
+          });
+        });
+        await new Promise<void>((resolve) => tcpServer!.listen(0, "127.0.0.1", resolve));
+        const addr = tcpServer.address() as net.AddressInfo;
+
+        hostd = await startTestHostd({
+          dataRoot,
+          dbPath,
+          mintPairingToken: true,
+          hostControl: true,
+          extraArgs: [
+            "--supervisor-framed-addr",
+            `127.0.0.1:${addr.port}`,
+            "--supervisor-framed-token",
+            bridgeToken,
+          ],
+        });
+        await bridgeReady;
+        return {
+          httpBaseUrl: hostd.httpBaseUrl,
+          localHttpBaseUrl: hostd.localHttpBaseUrl,
+          wsBaseUrl: hostd.wsBaseUrl,
+          pairingUrl: `${hostd.httpBaseUrl}/#token=${encodeURIComponent(hostd.pairingToken!)}`,
+        };
+      },
+      publishSupervisorEvent(event) {
+        if (!supervisorTransport?.isConnected) {
+          throw new Error("Supervisor bridge is not connected");
+        }
+        supervisorTransport.send(event);
+      },
+      async issueIndependentPairingUrl() {
+        if (!dataRoot) throw new Error("Server not started");
+        const disc = JSON.parse(readFileSync(join(dataRoot, "host-control.json"), "utf8")) as {
+          transport: { port: number };
+          token: string;
+          ownerGeneration: string;
+        };
+        const body = JSON.stringify({
+          version: HOST_CONTROL_PROTOCOL_VERSION,
+          requestId: randomUUID(),
+          ownerGeneration: disc.ownerGeneration,
+          operation: "issue-pairing",
+          payload: {},
+        });
+        const authority = `127.0.0.1:${disc.transport.port}`;
+        const controlPath = "/control";
+        const proof = createHostControlRequestProof(disc.token, {
+          method: "POST",
+          path: controlPath,
+          authority,
+          body: Buffer.from(body),
+        });
+        const res = await fetch(`http://${authority}${controlPath}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: proof },
+          body,
+        });
+        if (!res.ok) throw new Error(`issue-pairing failed: ${res.status}`);
+        const json = (await res.json()) as { result: { pairingUrl: string } };
+        return json.result.pairingUrl;
+      },
+      async dispose() {
+        supervisorTransport?.close();
+        await new Promise<void>((resolve) =>
+          tcpServer ? tcpServer.close(() => resolve()) : resolve(),
+        );
+        await hostd?.dispose();
+        if (dataRoot) rmSync(dataRoot, { recursive: true, force: true });
+      },
+    };
     servers.push(server);
     return server;
   }
@@ -740,18 +812,9 @@ describe("desktop loopback intake composition (loopback RemoteAccessServer)", ()
     const lastSeq = before.at(-1)!.seq;
     interests = ["visible", "hidden-0"];
     notify!();
-    // The interest frame must be processed before the event is broadcast, or
-    // the assertion below would race the socket's message ordering.
-    const itemInterests = (
-      server as unknown as { itemInterests: Map<unknown, ReadonlySet<string>> }
-    ).itemInterests;
-    await vi.waitFor(
-      () =>
-        expect([...itemInterests.values()].some((interestSet) => interestSet.has("hidden-0"))).toBe(
-          true,
-        ),
-      { timeout: 10_000 },
-    );
+    // Wait briefly so hostd processes the thread-item-interests frame before
+    // the broadcast arrives.
+    await new Promise((resolve) => setTimeout(resolve, 100));
     server.publishSupervisorEvent(itemEvent("hidden-0"));
     await vi.waitFor(() => expect(eventFrames()).toHaveLength(before.length + 1), {
       timeout: 10_000,
@@ -776,9 +839,9 @@ describe("desktop loopback intake composition (loopback RemoteAccessServer)", ()
     const startupToken = new URLSearchParams(new URL(info.pairingUrl).hash.slice(1)).get("token");
     // `issuePairingUrl` would revoke the startup credential; the independent
     // grant coexists so both windows pair concurrently.
-    const secondToken = new URLSearchParams(
-      new URL(await server.issueIndependentPairingUrl("window-b")).hash.slice(1),
-    ).get("token");
+    const secondUrl = new URL(await server.issueIndependentPairingUrl());
+    const secondHash = secondUrl.hash.replace(/^#(?:\/pair\?)?/, "");
+    const secondToken = new URLSearchParams(secondHash).get("token");
     expect(startupToken && secondToken).toBeTruthy();
 
     type EventFrame = {

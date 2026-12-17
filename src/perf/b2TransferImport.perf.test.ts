@@ -1,9 +1,8 @@
 /**
  * B2 — thread transfer import memory.
  *
- * Baseline: `parsePackagedItems` in
- * `src/host/threads/transfer/threadTransferService.ts` (gunzip -> utf8 string
- * -> JSON.parse -> zod array), reproduced verbatim with the real schema.
+ * Baseline: in-process transfer parsing (gunzip -> utf8 string -> JSON.parse ->
+ * zod array), reproduced verbatim with the real schema (`packageFormat`).
  * RESULTS.md recorded 97 ms wall and a 6.8x RSS peak over the JSON size on a
  * 50 MiB transcript; JSON.parse was the longest synchronous step.
  *
@@ -26,8 +25,8 @@ import { createGzip, gunzip } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { persistedRuntimeItemSchema } from "@/shared/ipc/schemas";
-import { tryResolveHostDbWriterBinary } from "@/host/db/rustWriter";
-import { writeThreadTransferPackage } from "@/host/threads/transfer/packageFormat";
+import { tryResolveHostDbWriterBinary } from "@/shared/host/db/rustWriter";
+import { writeThreadTransferPackage } from "@/shared/threads/packageFormat";
 import { gc, perfReps, report, sized, stats } from "./benchUtil";
 
 const MAX_ITEMS_JSON_BYTES = 256 * 1024 * 1024;

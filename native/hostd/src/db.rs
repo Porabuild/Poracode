@@ -9,10 +9,11 @@
 //! removes the sidecars itself on the true last close — before the owner lease
 //! is released, mirroring the standalone writer's clean close.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value, json};
 
 use poracode_hostdb_writer::migrations::transforms::sqlite_value_to_json;
@@ -52,12 +53,43 @@ pub enum ProjectNotesSave {
     Saved(Value),
 }
 
+/// Built-in project id reserved for the host's Home scope (`src/shared/homeScope.ts`).
+pub const HOME_PROJECT_ID: &str = "__lightcode_home__";
+
+/// Outcome of an in-process thread fork operation.
+#[derive(Debug, Clone)]
+pub enum ForkThreadError {
+    AlreadyExists,
+    SourceNotFound,
+    ItemNotFound,
+    Invalid(String),
+    Db(String),
+}
+
+/// Outcome of an atomic `projects.mcp_servers` read-modify-write operation.
+#[derive(Debug, Clone)]
+pub enum ProjectMcpEditError<E> {
+    NotFound,
+    Database(String),
+    Caller(E),
+}
+
 /// Outcome of a single-history-item lookup.
 #[derive(Debug, Clone)]
 pub enum SingleHistoryItem {
     ThreadMissing,
     ItemMissing,
     Found(Value),
+}
+
+/// Row data needed by `acknowledge_runtime_gap`.
+#[derive(Debug, Clone)]
+pub struct RuntimeGapAckInputs {
+    pub episode_id: String,
+    pub reason: String,
+    pub refused_events: i64,
+    pub refused_bytes: i64,
+    pub current_epoch: i64,
 }
 
 /// The embedded host database: one migrated SQLite connection behind a mutex.
@@ -70,6 +102,7 @@ impl EmbeddedDb {
     /// Open (creating if needed) and migrate the database at `path`.
     pub fn open(path: &Path) -> Result<Self, String> {
         let conn = poracode_hostdb_writer::migrations::open_and_migrate(path)?;
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
         Ok(EmbeddedDb {
             conn: Mutex::new(conn),
             profile: Mutex::default(),
@@ -86,6 +119,30 @@ impl EmbeddedDb {
     pub fn schema_version(&self) -> i64 {
         let conn = self.lock();
         schema_version_locked(&conn)
+    }
+
+    /// Arm the singleton `runtime_persistence_epoch` row on startup, advancing
+    /// the epoch counter so live hosts and E2E gates observe `armed = 1`.
+    pub fn arm_runtime_persistence_epoch(&self) -> Result<i64, String> {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let conn = self.lock();
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let epoch: i64 = tx
+            .query_row(
+                "INSERT INTO runtime_persistence_epoch(id, epoch, armed, armed_at) \
+                 VALUES (1, 1, 1, ?1) \
+                 ON CONFLICT(id) DO UPDATE SET \
+                 epoch = epoch + 1, armed = 1, armed_at = excluded.armed_at \
+                 RETURNING epoch",
+                [now_ms],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(epoch)
     }
 
     /// Dispatch one writer op (the same surface the standalone
@@ -223,6 +280,499 @@ impl EmbeddedDb {
         })))
     }
 
+    /// Read current unacknowledged gap descriptor and acknowledged notice for a
+    /// thread from `thread_runtime_gaps` / `thread_runtime_gap_notices`, along
+    /// with raw ack inputs (`episode_id`, `reason`, `refused_events`,
+    /// `refused_bytes`, `current_epoch`).
+    pub fn read_runtime_gap_and_notice(
+        &self,
+        thread_id: &str,
+    ) -> Result<(Option<Value>, Option<Value>), String> {
+        let conn = self.lock();
+        let current_epoch: i64 = conn
+            .query_row(
+                "SELECT epoch FROM runtime_persistence_epoch WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("sqlite error: {e}"))?
+            .unwrap_or(0);
+        let gap_row: Option<(Option<String>, String, i64, i64, i64, i64)> = conn
+            .query_row(
+                "SELECT episode_id, reason, refused_events, refused_bytes, epoch, created_at \
+                 FROM thread_runtime_gaps WHERE thread_id = ?",
+                [thread_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        let gap = gap_row.map(
+            |(episode_id, reason, refused_events, refused_bytes, epoch, created_at)| {
+                let is_exact = episode_id.is_some() && epoch == current_epoch;
+                let token = match episode_id {
+                    Some(ep) => format!("gap2:e{ep}"),
+                    None => format!("gap2:s{epoch}"),
+                };
+                json!({
+                    "token": token,
+                    "source": if is_exact { "exact" } else { "suspect" },
+                    "reason": reason,
+                    "refusedEvents": refused_events,
+                    "refusedBytes": refused_bytes,
+                    "createdAt": created_at,
+                })
+            },
+        );
+        let notice_row: Option<(String, String, i64, i64, i64, i64, i64)> = conn
+            .query_row(
+                "SELECT source, reason, refused_events, refused_bytes, acknowledged_count, \
+                        first_acknowledged_at, last_acknowledged_at \
+                 FROM thread_runtime_gap_notices WHERE thread_id = ?",
+                [thread_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        let notice = notice_row.map(
+            |(source, reason, refused_events, refused_bytes, ack_count, first_at, last_at)| {
+                json!({
+                    "kind": "history-incomplete",
+                    "source": source,
+                    "reason": reason,
+                    "refusedEvents": refused_events,
+                    "refusedBytes": refused_bytes,
+                    "acknowledgedCount": ack_count,
+                    "firstAcknowledgedAt": first_at,
+                    "lastAcknowledgedAt": last_at,
+                })
+            },
+        );
+        Ok((gap, notice))
+    }
+
+    /// Read raw parameters needed by `acknowledge_runtime_gap` when matching the
+    /// open gap row in `thread_runtime_gaps`. Arms `runtime_persistence_epoch`
+    /// if currently unarmed so durable acknowledgement can succeed.
+    pub fn read_runtime_gap_ack_inputs(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<RuntimeGapAckInputs>, String> {
+        let conn = self.lock();
+        let row: Option<(Option<String>, String, i64, i64, i64)> = conn
+            .query_row(
+                "SELECT episode_id, reason, refused_events, refused_bytes, epoch \
+                 FROM thread_runtime_gaps WHERE thread_id = ?",
+                [thread_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        let Some((Some(episode_id), reason, refused_events, refused_bytes, gap_epoch)) = row else {
+            return Ok(None);
+        };
+        let (mut current_epoch, armed): (i64, i64) = conn
+            .query_row(
+                "SELECT epoch, armed FROM runtime_persistence_epoch WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("sqlite error: {e}"))?
+            .unwrap_or((0, 0));
+        if armed == 0 {
+            let next_epoch = current_epoch.max(gap_epoch).max(1);
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
+                .unwrap_or(0);
+            let _ = conn.execute(
+                "UPDATE runtime_persistence_epoch SET epoch = ?, armed = 1, armed_at = ? WHERE id = 1",
+                rusqlite::params![next_epoch, now_ms],
+            );
+            current_epoch = next_epoch;
+        }
+        Ok(Some(RuntimeGapAckInputs {
+            episode_id,
+            reason,
+            refused_events,
+            refused_bytes,
+            current_epoch,
+        }))
+    }
+
+    /// Update `group_id` / `group_name` on one or more threads.
+    pub fn set_thread_group(
+        &self,
+        thread_ids: &[String],
+        group_id: Option<&str>,
+        group_name: Option<&str>,
+    ) -> Result<(), String> {
+        let conn = self.lock();
+        for id in thread_ids {
+            conn.execute(
+                "UPDATE threads SET group_id = ?, group_name = ? WHERE id = ?",
+                rusqlite::params![group_id, group_name, id],
+            )
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Update `worktree_path` / `worktree_branch` on one thread.
+    pub fn set_thread_worktree(
+        &self,
+        thread_id: &str,
+        worktree_path: Option<&str>,
+        worktree_branch: Option<&str>,
+    ) -> Result<bool, String> {
+        let conn = self.lock();
+        let affected = conn
+            .execute(
+                "UPDATE threads SET worktree_path = ?, worktree_branch = ? WHERE id = ?",
+                rusqlite::params![worktree_path, worktree_branch, thread_id],
+            )
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        Ok(affected > 0)
+    }
+
+    /// Return `(id, worktree_branch)` for every thread linked to `(project_id, worktree_path)`.
+    pub fn worktree_group_threads(
+        &self,
+        project_id: &str,
+        worktree_path: &str,
+    ) -> Result<Vec<(String, Option<String>)>, String> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT id, worktree_branch FROM threads WHERE project_id = ? AND worktree_path = ?")
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        let rows = stmt
+            .query_map(rusqlite::params![project_id, worktree_path], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("sqlite error: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    /// Return `(project_id, worktree_path, worktree_branch)` for one thread if present.
+    #[allow(clippy::type_complexity)]
+    pub fn thread_worktree_info(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<(String, Option<String>, Option<String>)>, String> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT project_id, worktree_path, worktree_branch FROM threads WHERE id = ?",
+            [thread_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| format!("sqlite error: {e}"))
+    }
+
+    /// Sync optional metadata fields (`presentationMode`, `threadStatusSource`, `groupId`, etc.)
+    /// onto a thread row created by an external supervisor fixture.
+    pub fn sync_created_thread_fields(&self, thread_id: &str, body: &Value) -> Result<(), String> {
+        let conn = self.lock();
+        let mode = body
+            .get("presentationMode")
+            .and_then(Value::as_str)
+            .unwrap_or("terminal");
+        let status_source = if mode != "terminal" {
+            Some("server")
+        } else {
+            None
+        };
+        let forked_from_json: Option<String> = match body.get("forkedFrom") {
+            Some(Value::String(text)) => Some(text.clone()),
+            Some(other) if !other.is_null() => serde_json::to_string(other).ok(),
+            _ => None,
+        };
+        conn.execute(
+            "UPDATE threads SET presentation_mode = ?, \
+             thread_status_source = COALESCE(?, thread_status_source), \
+             group_id = COALESCE(?, group_id), \
+             group_name = COALESCE(?, group_name), \
+             parent_thread_id = COALESCE(?, parent_thread_id), \
+             forked_from = COALESCE(?, forked_from) \
+             WHERE id = ?",
+            rusqlite::params![
+                mode,
+                status_source,
+                body.get("groupId").and_then(Value::as_str),
+                body.get("groupName").and_then(Value::as_str),
+                body.get("parentThreadId").and_then(Value::as_str),
+                forked_from_json,
+                thread_id,
+            ],
+        )
+        .map_err(|e| format!("sqlite error: {e}"))?;
+        Ok(())
+    }
+
+    /// Thread-scoped stamp combining rowid and history revision (`rowid:inc.rev`),
+    /// changing whenever durable history mutates or the thread row is recreated.
+    pub fn thread_history_replay_stamp(&self, thread_id: &str) -> Result<Option<String>, String> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT CAST(t.rowid AS TEXT) || ':' || COALESCE(r.incarnation || '.' || r.revision, '') \
+             FROM threads t LEFT JOIN thread_history_revisions r ON r.thread_id = t.id WHERE t.id = ?",
+            [thread_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| format!("sqlite error: {e}"))
+    }
+
+    /// Read thread row, completed turns slice (`idx` descending -> returns ascending turns + `more` + `oldestIdx`), and contextUsage for bounded history replay.
+    pub fn thread_history_resume_data(
+        &self,
+        thread_id: &str,
+        completed_turns_limit: i64,
+    ) -> Result<Option<Value>, String> {
+        let conn = self.lock();
+        let thread = execute_op(&conn, "read_thread", &json!({ "id": thread_id }))
+            .map_err(|error| error.message)?;
+        if thread.is_null() {
+            return Ok(None);
+        }
+        let limit = completed_turns_limit.clamp(1, 500);
+        let mut stmt = conn
+            .prepare(
+                "SELECT idx, started_at, ended_at, anchor_item_id \
+                 FROM thread_completed_turns WHERE thread_id = ? \
+                 ORDER BY idx DESC LIMIT ?",
+            )
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        let mut desc_rows: Vec<(i64, String, String, Option<String>)> = Vec::new();
+        let mapped = stmt
+            .query_map(rusqlite::params![thread_id, limit + 1], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        for r in mapped {
+            desc_rows.push(r.map_err(|e| format!("sqlite error: {e}"))?);
+        }
+        let more = i64::try_from(desc_rows.len()).unwrap_or(0) > limit;
+        desc_rows.truncate(usize::try_from(limit).unwrap_or(500));
+        let oldest_idx = desc_rows.last().map(|r| r.0);
+        let turns: Vec<Value> = desc_rows
+            .into_iter()
+            .rev()
+            .map(|(_, started_at, ended_at, anchor_item_id)| {
+                json!({
+                    "startedAt": started_at,
+                    "endedAt": ended_at,
+                    "anchorItemId": anchor_item_id,
+                })
+            })
+            .collect();
+        let context_usage = execute_op(
+            &conn,
+            "read_context_usage",
+            &json!({ "threadId": thread_id }),
+        )
+        .unwrap_or(Value::Null);
+        Ok(Some(json!({
+            "thread": thread,
+            "turns": turns,
+            "more": more,
+            "oldestIdx": oldest_idx,
+            "contextUsage": context_usage,
+        })))
+    }
+
+    /// Persist a supervisor `thread-state` event into the durable `threads` row.
+    pub fn persist_thread_state_event(&self, event: &Value) -> Result<bool, String> {
+        let Some(thread_id) = event.get("threadId").and_then(Value::as_str) else {
+            return Ok(false);
+        };
+        let Some(status) = event.get("status").and_then(Value::as_str) else {
+            return Ok(false);
+        };
+        let Some(attention) = event.get("attention").and_then(Value::as_str) else {
+            return Ok(false);
+        };
+        let conn = self.lock();
+        struct ExistingThreadStateRow {
+            agent_kind: String,
+            status: String,
+            updated_at: String,
+            can_resume: i64,
+            config: String,
+            session_ref: Option<String>,
+            status_source: Option<String>,
+            error_message: Option<String>,
+            active_turn_started_at: Option<String>,
+            last_turn_started_at: Option<String>,
+            last_turn_ended_at: Option<String>,
+        }
+        let existing = conn
+            .query_row(
+                "SELECT agent_kind, status, updated_at, can_resume_with_config, config, session_ref, \
+                 thread_status_source, error_message, active_turn_started_at, last_turn_started_at, last_turn_ended_at \
+                 FROM threads WHERE id = ?",
+                [thread_id],
+                |row| {
+                    Ok(ExistingThreadStateRow {
+                        agent_kind: row.get(0)?,
+                        status: row.get(1)?,
+                        updated_at: row.get(2)?,
+                        can_resume: row.get(3)?,
+                        config: row.get(4)?,
+                        session_ref: row.get(5)?,
+                        status_source: row.get(6)?,
+                        error_message: row.get(7)?,
+                        active_turn_started_at: row.get(8)?,
+                        last_turn_started_at: row.get(9)?,
+                        last_turn_ended_at: row.get(10)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("sqlite error: {e}"))?;
+        let Some(ExistingThreadStateRow {
+            agent_kind: existing_agent,
+            status: existing_status,
+            updated_at: existing_updated_at,
+            can_resume: existing_resume,
+            config: existing_config,
+            session_ref: existing_session_ref,
+            status_source: existing_source,
+            error_message: existing_error,
+            active_turn_started_at: existing_active_start,
+            last_turn_started_at: existing_last_start,
+            last_turn_ended_at: existing_last_end,
+        }) = existing
+        else {
+            return Ok(false);
+        };
+        if let Some(event_agent) = event.get("agentKind").and_then(Value::as_str)
+            && event_agent != existing_agent
+        {
+            return Ok(false);
+        }
+        let now = poracode_hostdb_writer::writer::now_iso();
+        let next_updated_at = match event.get("updatedAt").and_then(Value::as_str) {
+            Some(ts) if ts > existing_updated_at.as_str() => ts.to_owned(),
+            _ if status == "working"
+                && existing_status != "working"
+                && now.as_str() > existing_updated_at.as_str() =>
+            {
+                now.clone()
+            }
+            _ => existing_updated_at,
+        };
+        let next_resume = match event.get("canResumeWithConfig").and_then(Value::as_bool) {
+            Some(true) => 1i64,
+            Some(false) => 0i64,
+            None => existing_resume,
+        };
+        let next_config = match event.get("config").filter(|v| v.is_object()) {
+            Some(cfg) => serde_json::to_string(cfg).unwrap_or(existing_config),
+            None => existing_config,
+        };
+        let next_session_ref = match event.get("sessionRef").filter(|v| v.is_object()) {
+            Some(sr) => Some(serde_json::to_string(sr).unwrap_or_default()),
+            None => existing_session_ref,
+        };
+        let next_source = match event.get("threadStatusSource") {
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(Value::Null) => None,
+            _ => existing_source,
+        };
+        let next_error = match event.get("errorMessage") {
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(Value::Null) => None,
+            _ if status != "error" => None,
+            _ => existing_error,
+        };
+        let is_active = matches!(status, "launching" | "working");
+        let (next_active_start, next_last_start, next_last_end) = if is_active {
+            if existing_active_start.is_none() {
+                (Some(now.clone()), Some(now.clone()), existing_last_end)
+            } else {
+                (
+                    existing_active_start,
+                    existing_last_start,
+                    existing_last_end,
+                )
+            }
+        } else if existing_active_start.is_some() {
+            (None, existing_last_start, Some(now.clone()))
+        } else {
+            (
+                existing_active_start,
+                existing_last_start,
+                existing_last_end,
+            )
+        };
+        conn.execute(
+            "UPDATE threads SET status = ?, attention = ?, can_resume_with_config = ?, updated_at = ?, \
+             config = ?, session_ref = ?, thread_status_source = ?, error_message = ?, \
+             active_turn_started_at = ?, last_turn_started_at = ?, last_turn_ended_at = ? \
+             WHERE id = ?",
+            rusqlite::params![
+                status,
+                attention,
+                next_resume,
+                next_updated_at,
+                next_config,
+                next_session_ref,
+                next_source,
+                next_error,
+                next_active_start,
+                next_last_start,
+                next_last_end,
+                thread_id,
+            ],
+        )
+        .map_err(|e| format!("sqlite error: {e}"))?;
+        Ok(true)
+    }
+
     /// Shared settings read from `app_state`: every key maps to its parsed
     /// JSON value when the stored text parses, else the raw string. The
     /// internal settings-version CAS key is hidden from the map and reported
@@ -256,9 +806,17 @@ impl EmbeddedDb {
             }
             settings.insert(key, value);
         }
+        let app_state = settings.clone();
+        if let Some(shared) = app_state.get(SETTINGS_KEY).and_then(Value::as_object) {
+            for (k, v) in shared {
+                if k != SETTINGS_KEY && k != SETTINGS_VERSION_KEY {
+                    settings.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
         Ok(json!({
-            "settings": Value::Object(settings.clone()),
-            "appState": Value::Object(settings),
+            "settings": Value::Object(settings),
+            "appState": Value::Object(app_state),
             "version": version,
             "settingsVersion": version,
             "schemaVersion": poracode_hostdb_writer::migrations::read_stored_schema_version(&conn),
@@ -517,6 +1075,55 @@ impl EmbeddedDb {
         Ok(existed)
     }
 
+    /// Update `agent_kind` and `config` across every PR watch belonging to
+    /// `project_id`, publishing `pr-watch-upserted` for each modified row.
+    pub fn sync_pr_watch_agent(
+        &self,
+        project_id: &str,
+        agent_kind: &str,
+        config: &Value,
+        events: &EventBus,
+    ) -> Result<usize, String> {
+        let project_id = project_id.trim();
+        let agent_kind = agent_kind.trim();
+        if project_id.is_empty() || agent_kind.is_empty() {
+            return Err("pr watch agent sync requires projectId and agentKind".to_owned());
+        }
+        if !config.is_object() {
+            return Err("pr watch agent sync config must be an object".to_owned());
+        }
+        let config_json = serde_json::to_string(config)
+            .map_err(|error| format!("failed to serialize pr watch config: {error}"))?;
+        let conn = self.lock();
+        let changed = conn
+            .execute(
+                "UPDATE pr_watches SET agent_kind = ?1, config = ?2 WHERE project_id = ?3",
+                rusqlite::params![agent_kind, config_json, project_id],
+            )
+            .map_err(|error| format!("failed to update pr watch agent config: {error}"))?;
+        if changed > 0 {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT pr_number FROM pr_watches WHERE project_id = ?1 ORDER BY pr_number ASC",
+                )
+                .map_err(|error| format!("failed to query updated pr watches: {error}"))?;
+            let pr_numbers: Vec<i64> = stmt
+                .query_map(rusqlite::params![project_id], |row| row.get(0))
+                .map_err(|error| format!("failed to read updated pr watches: {error}"))?
+                .collect::<Result<Vec<i64>, _>>()
+                .map_err(|error| format!("failed to collect updated pr watches: {error}"))?;
+            for pr_number in pr_numbers {
+                let stored = pr_watch_row_locked(&conn, project_id, pr_number);
+                events.publish(json!({
+                    "type": "pr-watch-upserted",
+                    "kind": "pr-watch-upserted",
+                    "watch": stored,
+                }));
+            }
+        }
+        Ok(changed)
+    }
+
     /// Upsert one project through the writer's `upsert_project` op, then
     /// publish `project-upserted` with the stored row under the same lock
     /// (commit order = event order).
@@ -545,6 +1152,36 @@ impl EmbeddedDb {
             "project": stored,
         }));
         Ok(stored)
+    }
+
+    /// Ensure the built-in Home project (`__lightcode_home__`) exists without
+    /// overwriting user-saved metadata or re-ordering user projects ahead of it.
+    pub fn ensure_home_project(&self, events: &EventBus) -> Result<Value, String> {
+        {
+            let conn = self.lock();
+            if let Ok(existing) =
+                execute_op(&conn, "read_project", &json!({ "id": HOME_PROJECT_ID }))
+                && !existing.is_null()
+            {
+                return Ok(existing);
+            }
+        }
+        let home_dir = resolve_home_dir().ok_or_else(|| {
+            "cannot determine user home directory from HOME/USERPROFILE".to_owned()
+        })?;
+        let kind = if cfg!(windows) { "windows" } else { "posix" };
+        let now = poracode_hostdb_writer::writer::now_iso();
+        let project = json!({
+            "id": HOME_PROJECT_ID,
+            "name": "Home",
+            "location": { "kind": kind, "path": home_dir },
+            "disabled": true,
+            "createdAt": now,
+        });
+        self.upsert_project(&project, i64::from(i32::MAX), events)?;
+        let conn = self.lock();
+        execute_op(&conn, "read_project", &json!({ "id": HOME_PROJECT_ID }))
+            .map_err(|error| error.message)
     }
 
     /// Delete one project and publish `project-deleted` when a row was
@@ -592,6 +1229,198 @@ impl EmbeddedDb {
             "type": "thread-upserted",
             "kind": "thread-upserted",
             "thread": stored,
+        }));
+        Ok(stored)
+    }
+
+    /// Fork an existing thread's metadata, runtime items (optionally truncated
+    /// inclusively at `through_item_id`), completed turns, and fork context into
+    /// a new inactive thread row, returning the stored `read_thread` record.
+    pub fn fork_thread(
+        &self,
+        thread_id: &str,
+        source_thread_id: &str,
+        title: &str,
+        through_item_id: Option<&str>,
+        sort_order: i64,
+        events: &EventBus,
+    ) -> Result<Value, ForkThreadError> {
+        if thread_id.trim().is_empty()
+            || source_thread_id.trim().is_empty()
+            || title.trim().is_empty()
+        {
+            return Err(ForkThreadError::Invalid(
+                "threadId, sourceThreadId, and title must be non-empty strings".to_owned(),
+            ));
+        }
+        let conn = self.lock();
+        if thread_row_locked(&conn, thread_id)
+            .map_err(ForkThreadError::Db)?
+            .is_some()
+        {
+            return Err(ForkThreadError::AlreadyExists);
+        }
+        let source = execute_op(&conn, "read_thread", &json!({ "id": source_thread_id }))
+            .map_err(|e| ForkThreadError::Db(e.message))?;
+        if source.is_null() {
+            return Err(ForkThreadError::SourceNotFound);
+        }
+        let source_items_val = execute_op(
+            &conn,
+            "read_thread_runtime_items",
+            &json!({ "threadId": source_thread_id }),
+        )
+        .map_err(|e| ForkThreadError::Db(e.message))?;
+        let mut kept_items = source_items_val.as_array().cloned().unwrap_or_default();
+        if let Some(target_id) = through_item_id {
+            let Some(pos) = kept_items
+                .iter()
+                .position(|item| item.get("id").and_then(Value::as_str) == Some(target_id))
+            else {
+                return Err(ForkThreadError::ItemNotFound);
+            };
+            kept_items.truncate(pos + 1);
+        }
+        for item in &mut kept_items {
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("state".to_owned(), json!("completed"));
+            }
+        }
+        let kept_ids: HashSet<String> = kept_items
+            .iter()
+            .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+
+        let source_turns_val = execute_op(
+            &conn,
+            "read_completed_turns",
+            &json!({ "threadId": source_thread_id }),
+        )
+        .map_err(|e| ForkThreadError::Db(e.message))?;
+        let mut kept_turns = source_turns_val.as_array().cloned().unwrap_or_default();
+        if through_item_id.is_some() {
+            kept_turns.retain(|turn| {
+                turn.get("anchorItemId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|anchor| kept_ids.contains(anchor))
+            });
+        }
+
+        let now = poracode_hostdb_writer::writer::now_iso();
+        let source_title = source
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Untitled");
+        let resolved_through_item_id = through_item_id
+            .map(str::to_owned)
+            .or_else(|| {
+                kept_items
+                    .last()
+                    .and_then(|item| item.get("id").and_then(Value::as_str))
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| source_thread_id.to_owned());
+        let inherited_turn_count = i64::try_from(kept_turns.len()).unwrap_or(1).max(1);
+        let forked_from = json!({
+            "version": 1,
+            "threadId": source_thread_id,
+            "title": source_title,
+            "throughItemId": resolved_through_item_id,
+            "inheritedTurnCount": inherited_turn_count,
+            "contextStrategy": "transcript",
+            "forkedAt": now,
+        });
+
+        let presentation_mode = source
+            .get("presentationMode")
+            .and_then(Value::as_str)
+            .unwrap_or("gui");
+        let mut thread_obj = Map::new();
+        thread_obj.insert("id".to_owned(), json!(thread_id));
+        thread_obj.insert(
+            "projectId".to_owned(),
+            source.get("projectId").cloned().unwrap_or(Value::Null),
+        );
+        thread_obj.insert("title".to_owned(), json!(title));
+        thread_obj.insert(
+            "agentKind".to_owned(),
+            source
+                .get("agentKind")
+                .cloned()
+                .unwrap_or_else(|| json!("claude")),
+        );
+        thread_obj.insert(
+            "config".to_owned(),
+            source.get("config").cloned().unwrap_or_else(|| json!({})),
+        );
+        thread_obj.insert("status".to_owned(), json!("inactive"));
+        thread_obj.insert("attention".to_owned(), json!("none"));
+        thread_obj.insert("canResumeWithConfig".to_owned(), json!(true));
+        thread_obj.insert("archived".to_owned(), json!(false));
+        thread_obj.insert("done".to_owned(), json!(false));
+        thread_obj.insert("starred".to_owned(), json!(false));
+        thread_obj.insert("presentationMode".to_owned(), json!(presentation_mode));
+        if presentation_mode != "terminal" {
+            thread_obj.insert("threadStatusSource".to_owned(), json!("server"));
+        }
+        for key in [
+            "agentInstanceId",
+            "workspaceId",
+            "worktreePath",
+            "worktreeBranch",
+        ] {
+            if let Some(val) = source.get(key).filter(|v| !v.is_null()) {
+                thread_obj.insert(key.to_owned(), val.clone());
+            }
+        }
+        thread_obj.insert("createdAt".to_owned(), json!(now));
+        thread_obj.insert("updatedAt".to_owned(), json!(now));
+        thread_obj.insert("forkedFrom".to_owned(), forked_from);
+
+        execute_op(
+            &conn,
+            "upsert_thread",
+            &json!({ "thread": Value::Object(thread_obj), "sortOrder": sort_order }),
+        )
+        .map_err(|e| ForkThreadError::Invalid(e.message))?;
+
+        let persist_children = || -> Result<(), ForkThreadError> {
+            execute_op(
+                &conn,
+                "replace_thread_runtime_items",
+                &json!({ "threadId": thread_id, "items": kept_items }),
+            )
+            .map_err(|e| ForkThreadError::Db(e.message))?;
+            execute_op(
+                &conn,
+                "replace_thread_completed_turns",
+                &json!({ "threadId": thread_id, "turns": kept_turns }),
+            )
+            .map_err(|e| ForkThreadError::Db(e.message))?;
+            execute_op(
+                &conn,
+                "create_thread_fork_context",
+                &json!({ "threadId": thread_id, "version": 1, "content": kept_items }),
+            )
+            .map_err(|e| ForkThreadError::Db(e.message))?;
+            Ok(())
+        };
+        if let Err(err) = persist_children() {
+            let _ = execute_op(&conn, "delete_thread", &json!({ "threadId": thread_id }));
+            return Err(err);
+        }
+
+        let stored = execute_op(&conn, "read_thread", &json!({ "id": thread_id }))
+            .map_err(|e| ForkThreadError::Db(e.message))?;
+        let row_for_event = thread_row_locked(&conn, thread_id)
+            .map_err(ForkThreadError::Db)?
+            .unwrap_or_else(|| stored.clone());
+        events.publish(json!({
+            "type": "thread-upserted",
+            "kind": "thread-upserted",
+            "thread": row_for_event,
         }));
         Ok(stored)
     }
@@ -712,13 +1541,60 @@ impl EmbeddedDb {
         project_notes_locked(&conn, project_id).map(Some)
     }
 
-    /// Scheduled tasks (`scheduled_tasks`, id order).
+    /// Scheduled tasks (`scheduled_tasks`, canonical `hostdb-writer` `read_schedules` shape).
     pub fn schedules(&self) -> Result<Value, String> {
         let conn = self.lock();
-        let rows = query_rows_opt(&conn, "SELECT * FROM scheduled_tasks ORDER BY id ASC", &[]);
-        Ok(json!({
-            "schedules": rows.iter().cloned().map(with_camel_aliases).collect::<Vec<_>>(),
-        }))
+        let rows =
+            execute_op(&conn, "read_schedules", &json!({})).map_err(|error| error.message)?;
+        let normalized = match rows {
+            Value::Array(items) => {
+                Value::Array(items.into_iter().map(normalize_schedule_for_wire).collect())
+            }
+            other => other,
+        };
+        Ok(json!({ "schedules": normalized }))
+    }
+
+    /// Atomically read-modify-write `projects.mcp_servers` under the DB mutex
+    /// without mutating ordering, draft config, or unrelated columns.
+    pub fn edit_project_mcp_servers<E, F>(
+        &self,
+        project_id: &str,
+        edit: F,
+    ) -> Result<bool, ProjectMcpEditError<E>>
+    where
+        F: FnOnce(&[Value]) -> Result<Vec<Value>, E>,
+    {
+        let conn = self.lock();
+        let existing_raw: Option<Option<String>> = conn
+            .query_row(
+                "SELECT mcp_servers FROM projects WHERE id = ?",
+                [project_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(|e| ProjectMcpEditError::Database(e.to_string()))?;
+        let Some(col_raw) = existing_raw else {
+            return Err(ProjectMcpEditError::NotFound);
+        };
+        let had_array = col_raw.is_some();
+        let before: Vec<Value> = match col_raw.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => serde_json::from_str::<Vec<Value>>(raw)
+                .map_err(|e| ProjectMcpEditError::Database(e.to_string()))?,
+            _ => Vec::new(),
+        };
+        let next = edit(&before).map_err(ProjectMcpEditError::Caller)?;
+        if next == before && had_array {
+            return Ok(false);
+        }
+        let encoded = serde_json::to_string(&next)
+            .map_err(|e| ProjectMcpEditError::Database(e.to_string()))?;
+        conn.execute(
+            "UPDATE projects SET mcp_servers = ? WHERE id = ?",
+            rusqlite::params![encoded, project_id],
+        )
+        .map_err(|e| ProjectMcpEditError::Database(e.to_string()))?;
+        Ok(true)
     }
 
     /// PR watches (`pr_watches`, project/pr order).
@@ -1149,6 +2025,22 @@ impl EmbeddedDb {
     }
 }
 
+fn resolve_home_dir() -> Option<String> {
+    resolve_home_dir_from(|key| std::env::var(key).ok())
+}
+
+fn resolve_home_dir_from<F>(get_env: F) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let non_empty = |key: &str| get_env(key).filter(|val| !val.trim().is_empty());
+    if cfg!(windows) {
+        non_empty("USERPROFILE").or_else(|| non_empty("HOME"))
+    } else {
+        non_empty("HOME").or_else(|| non_empty("USERPROFILE"))
+    }
+}
+
 /// `app_state.schema_version` read on the caller's locked connection.
 fn schema_version_locked(conn: &Connection) -> i64 {
     poracode_hostdb_writer::migrations::read_stored_schema_version(conn)
@@ -1306,17 +2198,32 @@ fn schedule_exists_locked(conn: &Connection, schedule_id: &str) -> Result<bool, 
     Ok(count > 0)
 }
 
-/// The stored scheduled task row (camelCase aliases), or `Null` when absent.
+/// Omit optional `"projectId": null` when normalizing a schedule row for wire responses,
+/// keeping project-scoped string IDs intact.
+pub(crate) fn normalize_schedule_for_wire(mut row: Value) -> Value {
+    if let Some(obj) = row.as_object_mut()
+        && obj.get("projectId").is_some_and(Value::is_null)
+    {
+        obj.remove("projectId");
+    }
+    row
+}
+
+/// The stored scheduled task row (canonical `hostdb-writer` `read_schedules` shape),
+/// or `Null` when absent.
 fn schedule_row_locked(conn: &Connection, schedule_id: &str) -> Value {
-    query_rows(
-        conn,
-        "SELECT * FROM scheduled_tasks WHERE id = ?",
-        &[schedule_id],
-    )
-    .ok()
-    .and_then(|rows| rows.into_iter().next())
-    .map(with_camel_aliases)
-    .unwrap_or(Value::Null)
+    execute_op(conn, "read_schedules", &json!({}))
+        .ok()
+        .and_then(|rows| {
+            rows.as_array().and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| item.get("id").and_then(Value::as_str) == Some(schedule_id))
+                    .cloned()
+                    .map(normalize_schedule_for_wire)
+            })
+        })
+        .unwrap_or(Value::Null)
 }
 
 /// Whether one PR watch exists on the caller's locked connection.
@@ -1408,6 +2315,22 @@ fn item_row_view(row: Value) -> Value {
         }
         if let Some(position) = map.get("position").cloned() {
             map.insert("seq".to_owned(), position);
+        }
+        if let Some(parsed) = map
+            .get("payload")
+            .or_else(|| map.get("payload_json"))
+            .and_then(Value::as_str)
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        {
+            map.insert("payload".to_owned(), parsed);
+        }
+        if let Some(parsed) = map
+            .get("streams")
+            .or_else(|| map.get("streams_json"))
+            .and_then(Value::as_str)
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        {
+            map.insert("streams".to_owned(), parsed);
         }
     }
     view
@@ -1799,5 +2722,229 @@ mod tests {
             find_forbidden_setting_key(&json!({ "theme": "dark", " nested": [{ "fontSize": 1 }] }))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn ensure_home_project_creates_once_and_preserves_existing_row() {
+        let bus = crate::events::EventBus::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");
+
+        let created = db.ensure_home_project(&bus).expect("ensure home project");
+        assert_eq!(created["id"], json!(HOME_PROJECT_ID));
+        assert_eq!(created["name"], json!("Home"));
+        assert_eq!(created["disabled"], json!(true));
+        assert!(
+            created["location"]["path"]
+                .as_str()
+                .is_some_and(|p| !p.is_empty())
+        );
+
+        // Existing row is preserved across subsequent calls and stays ordered after user projects.
+        db.upsert_project(
+            &json!({
+                "id": "p-user",
+                "name": "User Project",
+                "location": { "kind": "posix", "path": "/tmp/user-proj" },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &bus,
+        )
+        .expect("upsert user project");
+        let again = db.ensure_home_project(&bus).expect("ensure home again");
+        assert_eq!(again["id"], json!(HOME_PROJECT_ID));
+        assert_eq!(again["location"], created["location"]);
+
+        let projects = db
+            .execute_op("read_projects", &json!({}))
+            .expect("read_projects");
+        let arr = projects.as_array().expect("projects array");
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["id"], json!("p-user"));
+        assert_eq!(arr[1]["id"], json!(HOME_PROJECT_ID));
+        assert_eq!(arr[1]["disabled"], json!(true));
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn device_schedule_omits_null_project_id_and_project_schedule_keeps_it() {
+        let bus = crate::events::EventBus::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");
+        db.upsert_project(
+            &json!({
+                "id": "p1",
+                "name": "Project 1",
+                "location": { "kind": "posix", "path": "/tmp/p1" },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &bus,
+        )
+        .expect("upsert project");
+
+        let device_sched = db
+            .upsert_schedule(
+                &json!({
+                    "id": "sched-device",
+                    "name": "Device schedule",
+                    "prompt": "Check status",
+                    "agentKind": "codex",
+                    "config": { "model": "gpt-5" },
+                    "recurrence": { "kind": "once", "runAt": "2026-02-01T00:00:00.000Z" },
+                    "enabled": true,
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:00.000Z"
+                }),
+                &bus,
+            )
+            .expect("upsert device schedule");
+        assert!(
+            !device_sched
+                .as_object()
+                .expect("obj")
+                .contains_key("projectId")
+        );
+
+        let proj_sched = db
+            .upsert_schedule(
+                &json!({
+                    "id": "sched-proj",
+                    "name": "Project schedule",
+                    "prompt": "Check repo",
+                    "agentKind": "codex",
+                    "config": { "model": "gpt-5" },
+                    "recurrence": { "kind": "once", "runAt": "2026-02-01T00:00:00.000Z" },
+                    "enabled": true,
+                    "projectId": "p1",
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:00.000Z"
+                }),
+                &bus,
+            )
+            .expect("upsert project schedule");
+        assert_eq!(proj_sched["projectId"], json!("p1"));
+
+        let listed = db.schedules().expect("list schedules");
+        let arr = listed["schedules"].as_array().expect("schedules array");
+        let dev_listed = arr
+            .iter()
+            .find(|s| s["id"] == "sched-device")
+            .expect("device row");
+        assert!(
+            !dev_listed
+                .as_object()
+                .expect("obj")
+                .contains_key("projectId")
+        );
+        let proj_listed = arr
+            .iter()
+            .find(|s| s["id"] == "sched-proj")
+            .expect("proj row");
+        assert_eq!(proj_listed["projectId"], json!("p1"));
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn sync_pr_watch_agent_updates_project_watches_and_allows_zero_matches() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db");
+        let bus = EventBus::new();
+        let (_, rx) = bus.subscribe_v3(true);
+
+        db.upsert_project(
+            &json!({
+                "id": "p1",
+                "name": "Proj 1",
+                "location": { "kind": "posix", "path": "/tmp/p1" },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &bus,
+        )
+        .expect("project");
+
+        let zero = db
+            .sync_pr_watch_agent("p1", "claude", &json!({ "model": "claude-sonnet" }), &bus)
+            .expect("sync with zero watches succeeds");
+        assert_eq!(zero, 0);
+
+        db.upsert_pr_watch(
+            &json!({
+                "projectId": "p1",
+                "prNumber": 7,
+                "headBranch": "feat/test",
+                "watchEnabled": true,
+                "autoMerge": false,
+                "agentKind": "codex",
+                "config": { "model": "gpt-5" }
+            }),
+            &bus,
+        )
+        .expect("upsert pr watch");
+
+        let updated = db
+            .sync_pr_watch_agent(
+                "p1",
+                "claude",
+                &json!({ "model": "claude-sonnet", "reasoningEffort": "high" }),
+                &bus,
+            )
+            .expect("sync existing watch");
+        assert_eq!(updated, 1);
+
+        let watches = db.pr_watches().expect("pr_watches");
+        let row = &watches["prWatches"][0];
+        assert_eq!(row["agentKind"], json!("claude"));
+        assert!(
+            row["config"] == json!({ "model": "claude-sonnet", "reasoningEffort": "high" })
+                || row["config"]
+                    .as_str()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    == Some(json!({ "model": "claude-sonnet", "reasoningEffort": "high" }))
+        );
+
+        let mut saw_upserted = false;
+        while let Ok(msg) = rx.try_recv() {
+            if let crate::events::BusMessage::Shared(_, ev) = msg
+                && ev["type"] == "pr-watch-upserted"
+                && ev["watch"]["agentKind"] == "claude"
+            {
+                saw_upserted = true;
+            }
+        }
+        assert!(saw_upserted);
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn item_row_view_populates_parsed_payload_and_streams() {
+        let legacy_view = item_row_view(json!({
+            "item_id": "item-1",
+            "position": 4,
+            "payload_json": r#"{"title":"hi"}"#,
+            "streams_json": r#"{"text":"streamed body"}"#,
+        }));
+        assert_eq!(legacy_view["id"], json!("item-1"));
+        assert_eq!(legacy_view["seq"], json!(4));
+        assert_eq!(legacy_view["payloadJson"], json!(r#"{"title":"hi"}"#));
+        assert_eq!(
+            legacy_view["streamsJson"],
+            json!(r#"{"text":"streamed body"}"#)
+        );
+        assert_eq!(legacy_view["payload"], json!({ "title": "hi" }));
+        assert_eq!(legacy_view["streams"], json!({ "text": "streamed body" }));
+
+        let column_view = item_row_view(json!({
+            "item_id": "item-2",
+            "position": 5,
+            "payload": r#"{"title":"from column"}"#,
+            "streams": r#"{"text":"column stream"}"#,
+        }));
+        assert_eq!(column_view["id"], json!("item-2"));
+        assert_eq!(column_view["seq"], json!(5));
+        assert_eq!(column_view["payload"], json!({ "title": "from column" }));
+        assert_eq!(column_view["streams"], json!({ "text": "column stream" }));
     }
 }

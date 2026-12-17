@@ -1,14 +1,17 @@
 import { writeSync } from "node:fs";
 import { join } from "node:path";
 import type { HostBuildIdentity } from "@/shared/hostControlProtocol";
-import { joinRuntimeShutdown } from "@/backend/joinRuntimeShutdown";
+import { joinRuntimeShutdown } from "@/shared/joinRuntimeShutdown";
 import { connectHostAdministration } from "./cliAdmin";
 import { parseRunCli, runRunCli } from "./cliRun";
 import { installShutdown } from "./cliRuntime";
 import { terminalText } from "./cliPrompts";
 import { redactDiagnosticLine } from "./serverDoctorIo";
-import { createHeadlessRemoteHost, type HeadlessRemoteHost } from "./createHeadlessRemoteHost";
-import { HeadlessCompositionShutdownError } from "./headlessRemoteCompositionSupport";
+import {
+  createHeadlessRemoteHost,
+  HeadlessCompositionShutdownError,
+  type HeadlessRemoteHost,
+} from "./createHeadlessRemoteHost";
 import {
   resolveServerInstallLayout,
   resolveServerResourceDirs,
@@ -98,7 +101,7 @@ export async function runStandaloneCli(
           try {
             host = await createHeadlessRemoteHost({
               appVersion: version,
-              supervisorPath: join(libDir, "supervisor.cjs"),
+              supervisorPath: join(libDir, "sidecarEntry.cjs"),
               wslHelpersDir: resources.wslHelpersDir,
               ...(resources.bundledSkillsDir
                 ? { bundledSkillsDir: resources.bundledSkillsDir }

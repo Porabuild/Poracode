@@ -1,7 +1,7 @@
 import {
   RELAY_LOOPBACK_HOP_HEADER,
   relayLoopbackHopSecret,
-} from "@/host/remote/server/relayHopSecret";
+} from "@/shared/host/remote/server/relayHopSecret";
 
 const RELAY_CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 

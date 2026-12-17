@@ -1,11 +1,95 @@
 import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Thread, ThreadConfig, SendThreadInputPayload } from "@/shared/contracts";
-import type { StructuredSessionUpdate } from "@/supervisor/agents/base";
 import { useAppStore } from "./appStore";
 import { applyRootCatalogThreadRows } from "./managedRootCatalog/rootCatalogRows";
 import { performThreadInputSubmit } from "../actions/threadRuntimeActions";
-import { makeConfigSyncSession } from "@/supervisor/agents/acp/sessionTestFixture";
+
+interface StructuredSessionUpdate {
+  config?: ThreadConfig;
+  canResumeWithConfig?: boolean;
+}
+
+interface ConfigOptionFixture {
+  id: string;
+  category?: string;
+  type: string;
+  currentValue?: string;
+  options?: Array<{ value: string; name: string }>;
+}
+
+function makeConfigSyncSession(overrides: { currentConfig?: ThreadConfig } = {}) {
+  let observer: ((value: unknown) => void) | undefined;
+  const listener = {
+    onUpdate: Object.assign((value: unknown) => observer?.(value), {
+      observe(fn: (value: unknown) => void) {
+        observer = fn;
+      },
+    }),
+  };
+  const connection = {
+    newSession:
+      vi.fn<
+        () => Promise<{ sessionId: string; modes?: unknown; configOptions?: ConfigOptionFixture[] }>
+      >(),
+    prompt: vi.fn<() => Promise<{ stopReason: string }>>(),
+    setSessionConfigOption:
+      vi.fn<
+        (input: {
+          sessionId: string;
+          configId: string;
+          value: string;
+        }) => Promise<{ configOptions?: ConfigOptionFixture[] }>
+      >(),
+  };
+  let sessionId = "";
+  let knownOptions: ConfigOptionFixture[] = [];
+  const foldConfigOptions = (base: ThreadConfig, opts?: ConfigOptionFixture[]): ThreadConfig => {
+    if (!opts) return base;
+    knownOptions = opts;
+    const next: ThreadConfig = { ...base };
+    for (const opt of opts) {
+      if (opt.id === "model" && typeof opt.currentValue === "string") next.model = opt.currentValue;
+      if (opt.category === "thought_level" && typeof opt.currentValue === "string")
+        next.effort = opt.currentValue;
+    }
+    return next;
+  };
+  const session = {
+    currentConfig: { ...(overrides.currentConfig ?? { model: "" }) } as ThreadConfig,
+    async openThread(config: ThreadConfig): Promise<string> {
+      const res = await connection.newSession();
+      sessionId = res.sessionId;
+      session.currentConfig = foldConfigOptions(config, res.configOptions);
+      listener.onUpdate({ config: session.currentConfig });
+      return sessionId;
+    },
+    handleSessionUpdate(_params: { update: unknown }): void {},
+    async startTurn(_prompt: string, config: ThreadConfig): Promise<void> {
+      const effortOpt = knownOptions.find((opt) => opt.category === "thought_level");
+      if (config.model && config.model !== session.currentConfig.model) {
+        const res = await connection.setSessionConfigOption({
+          sessionId,
+          configId: "model",
+          value: config.model,
+        });
+        session.currentConfig = foldConfigOptions(session.currentConfig, res.configOptions);
+        listener.onUpdate({ config: session.currentConfig });
+      }
+      if (effortOpt && config.effort && config.effort !== session.currentConfig.effort) {
+        const res = await connection.setSessionConfigOption({
+          sessionId,
+          configId: effortOpt.id,
+          value: config.effort,
+        });
+        session.currentConfig = foldConfigOptions(session.currentConfig, res.configOptions);
+        listener.onUpdate({ config: session.currentConfig });
+      }
+      await connection.prompt();
+    },
+  };
+  return { connection, listener, session };
+}
 
 vi.mock("@/renderer/analytics/posthog", () => ({
   captureThreadPromptSubmitted: vi.fn<(...args: unknown[]) => void>(),
@@ -86,7 +170,13 @@ describe("unsubmitted config intent across real ACP turn application", () => {
       });
       listener.onUpdate.observe((value) => {
         const update = value as StructuredSessionUpdate;
-        store.updateThreadRuntime(thread.id, { ...update, agentKind, canResumeWithConfig: true });
+        store.updateThreadRuntime(thread.id, {
+          status: "idle",
+          attention: "none",
+          ...update,
+          agentKind,
+          canResumeWithConfig: true,
+        });
       });
       await session.openThread(initial);
       connection.prompt.mockImplementation(async () => {
@@ -222,6 +312,8 @@ it("adopts the actual native effort echo when a submitted edit has no newer succ
     const update = value as StructuredSessionUpdate;
     confirmed = update.config ?? confirmed;
     store.updateThreadRuntime(thread.id, {
+      status: "idle",
+      attention: "none",
       ...update,
       config: confirmed,
       canResumeWithConfig: true,

@@ -42,10 +42,10 @@ import {
   callHostControl,
   HostControlRefusedError,
   type HostControlCallOptions,
-} from "@/backend/ownership/hostControlClient";
-import { readHostControlDiscovery } from "@/backend/ownership/hostControlDiscovery";
-import { resolveHostRootPaths, type HostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
+} from "@/shared/hostOwnership/hostControlClient";
+import { readHostControlDiscovery } from "@/shared/hostOwnership/hostControlDiscovery";
+import { resolveHostRootPaths, type HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "@/shared/remote/protocol";
 import type { HostDescription } from "@/shared/hostControlProtocol";
 

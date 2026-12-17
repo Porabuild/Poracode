@@ -599,6 +599,10 @@ void describe("--hello handshake and manifest verify", () => {
     "local-image-v1",
     "plugin-digest-v1",
     "loopback-proxy-v1",
+    "wsl-staging-v1",
+    "remote-http-bridge-v1",
+    "local-image-thumb-v1",
+    "ssh-environment-v1",
   ]) {
     void it("rejects hostd binaries without " + capability, () => {
       const version = hostdSpec.expectedVersion();
@@ -643,6 +647,10 @@ void describe("--hello handshake and manifest verify", () => {
           "local-image-v1",
           "plugin-digest-v1",
           "loopback-proxy-v1",
+          "wsl-staging-v1",
+          "remote-http-bridge-v1",
+          "local-image-thumb-v1",
+          "ssh-environment-v1",
         ],
       };
       assert.doesNotThrow(() => hostdSpec.validateHello(hello, "poracode-hostd", version));

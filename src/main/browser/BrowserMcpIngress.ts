@@ -1,12 +1,12 @@
 import type { McpThreadIdentity } from "@/shared/browserMcpThread";
-import type { AgentVisionService } from "@/host/AgentVisionService";
+import type { AgentVisionTarget } from "@/shared/host/browser/types";
 import { runScreenshotTool } from "./mcp/tools/screenshot";
 import type { BrowserPanelManager } from "./BrowserPanelManager";
 import {
   StreamableHttpMcpIngress,
   type PooledMcpIdentityResolver,
   type StreamableHttpMcpIngressInfo,
-} from "@/host/mcp/StreamableHttpMcpIngress";
+} from "@/main/hostServices/StreamableHttpMcpIngress";
 import {
   ADVERTISED_TOOLS,
   BROWSER_MCP_INSTRUCTIONS,
@@ -26,14 +26,12 @@ export type BrowserMcpIngressInfo = StreamableHttpMcpIngressInfo;
  * with the computer-use ingress via {@link StreamableHttpMcpIngress}.
  */
 export class BrowserMcpIngress {
-  private vision: AgentVisionService | undefined;
+  private vision: AgentVisionTarget | undefined;
   private allowEval = false;
   private allowDataAccess = false;
   private getManager: (() => BrowserPanelManager | null) | null = null;
   private readonly ingress: StreamableHttpMcpIngress<ToolContext>;
-  constructor(
-    listenerScope: import("@/host/remote/managedListener").ShellListenerControl | string,
-  ) {
+  constructor(listenerScope: import("@/shared/host/remote/managedListener").ShellListenerControl) {
     this.ingress = new StreamableHttpMcpIngress<ToolContext>({
       listenerScope,
       serverId: "browser",
@@ -57,7 +55,7 @@ export class BrowserMcpIngress {
     this.getManager = getter;
   }
 
-  setAgentVision(vision: AgentVisionService): void {
+  setAgentVision(vision: AgentVisionTarget): void {
     this.vision = vision;
   }
 

@@ -10,12 +10,12 @@ import { fileURLToPath } from "node:url";
 import { isMain, runScript } from "./lib/native-helper-prepare.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const protocolPath = join(repoRoot, "src", "supervisor", "agents", "plugin", "hookProtocol.ts");
+const protocolPath = join(repoRoot, "native", "crates", "poracode-hook-contract", "src", "lib.rs");
 const crateManifestPath = join(repoRoot, "native", "poracode-hook", "Cargo.toml");
 
 function hookProtocolVersion() {
   const source = readFileSync(protocolPath, "utf8");
-  const match = /export const PORACODE_HOOK_PROTOCOL_VERSION = (\d+);/u.exec(source);
+  const match = /^pub const PROTOCOL_VERSION:\s*i64\s*=\s*(\d+);/mu.exec(source);
   if (!match) {
     throw new Error(`Could not read the hook protocol version from ${protocolPath}`);
   }

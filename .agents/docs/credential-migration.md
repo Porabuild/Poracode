@@ -21,12 +21,12 @@ have independent migration records and keys.
 
 ## Current inventory
 
-- [`ownedSecretKey.ts`](../../src/backend/ownership/ownedSecretKey.ts) generates
+- [`ownedSecretKey.ts`](../../src/shared/hostOwnership/ownedSecretKey.ts) generates
   a random 32-byte key. In `os-sealed` mode it persists the Electron
   `safeStorage` result as base64 in `secret-key.safe` under the owned data
   root. [`nativeCredentialCodec.ts`](../../src/main/backend/nativeCredentialCodec.ts)
   validates the key and generation, and only seals or unseals bytes; the owner
-  performs file I/O. [`hostCredentialState.ts`](../../src/backend/ownership/hostCredentialState.ts)
+  performs file I/O. [`hostCredentialState.ts`](../../src/shared/hostOwnership/hostCredentialState.ts)
   stores versioned mode, root identity, and a SHA-256 fingerprint of the key in
   `host-credentials.json`. A recorded missing, malformed, mismatched, or
   wrong-mode key is refused instead of being replaced by this owner path.
@@ -52,8 +52,8 @@ have independent migration records and keys.
   `PORACODE_SECRET_STORAGE_KEY`, and the third has no durable key and refuses
   new persistent secret ciphertext. These are existing, different custody
   policies; this proposal does not silently convert them. See
-  [`ownedSecretKey.ts`](../../src/backend/ownership/ownedSecretKey.ts) and
-  [`hostCredentialState.ts`](../../src/backend/ownership/hostCredentialState.ts).
+  [`ownedSecretKey.ts`](../../src/shared/hostOwnership/ownedSecretKey.ts) and
+  [`hostCredentialState.ts`](../../src/shared/hostOwnership/hostCredentialState.ts).
 - [`secretStorage.ts`](../../src/shared/secretStorage.ts) uses that key
   directly for AES-256-GCM values with a random IV and authentication tag;
   [`secretFormat.ts`](../../src/shared/secretFormat.ts) identifies their
@@ -61,8 +61,8 @@ have independent migration records and keys.
   values in `settings.json`, MCP client information and tokens in
   `mcp-oauth.json`, captured usage secrets in `cache/provider-secrets.json`,
   and browser passwords in the `browser-credentials-v1` SQLite state entry.
-  See [`sharedSettingsFile.ts`](../../src/host/sharedSettingsFile.ts),
-  [`McpOAuthService.ts`](../../src/supervisor/mcp/McpOAuthService.ts),
+  See [`sharedSettingsFile.ts`](../../src/shared/host/sharedSettingsFile.ts),
+  `McpOAuthService` (migrated to `native/hostd`),
   [`usageSecretStore.ts`](../../src/shared/usageSecretStore.ts), and
   [`BrowserCredentialStore.ts`](../../src/main/browser/BrowserCredentialStore.ts).
   Inventory by store and version, never by printing values. Other providers may
@@ -71,17 +71,17 @@ have independent migration records and keys.
   `.host-v1` sibling, while Electron's client state is separate. Old plain-root
   desktop state can first be promoted, with its source preserved; staged imports
   have their own activation path. See
-  [`hostRootPaths.ts`](../../src/backend/ownership/hostRootPaths.ts) and
-  [`promoteDesktopRoot.ts`](../../src/backend/ownership/promoteDesktopRoot.ts).
+  [`hostRootPaths.ts`](../../src/shared/hostOwnership/hostRootPaths.ts) and
+  [`promoteDesktopRoot.ts`](../../src/shared/hostOwnership/promoteDesktopRoot.ts).
   Chromium's own browser session/cookie database and its OS keys are separate
   from the shared-key stores above and are not migrated by rewrapping this key.
 - Existing staged adoption in
-  [`nativeSecretKey.ts`](../../src/backend/ownership/nativeSecretKey.ts) is a
+  [`nativeSecretKey.ts`](../../src/shared/hostOwnership/nativeSecretKey.ts) is a
   short-lived, authenticated, one-shot desktop unseal protocol; the staged
   activation currently adopts the key as a **headless file** and archives the
   safe blob. Its lease, nonce, peer-proof, timeout, and resume tests are useful
   precedents, but that path is not native keyring custody. See
-  [`activationHostRoot.ts`](../../src/backend/ownership/activationHostRoot.ts).
+  [`activationHostRoot.ts`](../../src/shared/hostOwnership/activationHostRoot.ts).
 
 ## Threat model and non-goals
 
@@ -161,8 +161,8 @@ credential-state fingerprint and the source key, not just item existence.
 
 During coexistence leave `host-credentials.json` at its existing v1
 `os-sealed` mode and retain `secret-key.safe` unchanged. Old
-[`ownedSecretKey.ts`](../../src/backend/ownership/ownedSecretKey.ts),
-[`stageHostImport.ts`](../../src/backend/ownership/stageHostImport.ts), and
+[`ownedSecretKey.ts`](../../src/shared/hostOwnership/ownedSecretKey.ts),
+[`stageHostImport.ts`](../../src/shared/hostOwnership/stageHostImport.ts), and
 [`serverBackup.ts`](../../src/server/serverBackup.ts) scan `secret-key.*` and
 reject or misclassify additional filenames. A sidecar avoids that particular
 collision, but old backup/import code does not understand native custody and
@@ -313,7 +313,7 @@ fence, and always before native-only cleanup, implement and test a durable
 admission fence that every unqualified older desktop and standalone entry point
 rejects **before** any key creation or data write. The candidate is a
 deliberately newer, in-place `host-root.json` layout version: old
-[`hostRootManifest.ts`](../../src/backend/ownership/hostRootManifest.ts)
+[`hostRootManifest.ts`](../../src/shared/hostOwnership/hostRootManifest.ts)
 readers reject unknown versions, and desktop promotion admission reads that
 manifest before shell initialization. This is a proposal, not proof: test each
 released entry point and any recovery/backup tool, including early startup and
@@ -380,9 +380,8 @@ matrix with synthetic secrets and real OS integration where noted:
 - **Backup and restoration**
   - Required cases: Legacy and new-version backup/import/activation, interrupted migration backup, same-machine restore, stale snapshot, copied sidecar, wrong namespace, different user/machine, unavailable source keyring, and explicit re-adoption. Old tools must not report native custody as portable.
 
-The existing [`ownedSecretKey.test.ts`](../../src/backend/ownership/ownedSecretKey.test.ts),
-[`nativeSecretKey.test.ts`](../../src/backend/ownership/nativeSecretKey.test.ts),
-[`activationHostRoot.test.ts`](../../src/backend/ownership/activationHostRoot.test.ts),
+The historical `ownedSecretKey.test.ts`, `nativeSecretKey.test.ts`,
+`activationHostRoot.test.ts`,
 and [`nativeCredentialCodec.test.ts`](../../src/main/backend/nativeCredentialCodec.test.ts)
 cover current refusal, lease, adoption, and interrupted-activation behavior; they
 are starting points, not proof that the proposed migration has been tested.

@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { canonicalHostPath } from "@/backend/ownership/hostRootPaths";
+import { canonicalHostPath } from "@/shared/hostOwnership/hostRootPaths";
 import type { ServerUpgradeJournalRead, ServerUpgradePhase } from "./serverUpgradeJournal";
 import { defaultUpgradeIo } from "./serverUpgrade";
 import { abandonServerUpgrade, resumeServerUpgrade } from "./serverUpgradeRecovery";

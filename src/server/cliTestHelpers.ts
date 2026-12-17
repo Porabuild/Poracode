@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { expect } from "vitest";
-import { HostOwnerLease, HostRootInUseError } from "@/backend/ownership/hostOwnerLease";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { HostOwnerLease, HostRootInUseError } from "@/shared/hostOwnership/hostOwnerLease";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 
 /**
  * Shared child-process/lease helpers for the CLI signal and shutdown-deadline

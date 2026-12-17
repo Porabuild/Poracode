@@ -10,7 +10,7 @@
  * strictly faster. Historical baseline (RESULTS.md, 13,300 tracked files):
  * 1,695 ms in 8 processes, dominated by `add -A` (1,329 ms).
  */
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcessByStdio } from "node:child_process";
 import {
   copyFileSync as copyFile,
   existsSync,
@@ -20,21 +20,148 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
-import {
-  CHECKPOINT_FALLBACK_IDENT_ENV,
-  buildCheckpointCommitInput,
-  buildCheckpointCommitMessage,
-  isMissingGitIdentityError,
-} from "@/supervisor/git/checkpointService";
-import { withQuotePathDisabled } from "@/supervisor/git/exec";
-import {
-  nativeGitHelperTargetId,
-  queryNativeCheckpoint,
-} from "@/supervisor/git/gitNativeHelperClient";
 import { measureAsync, perfReps, report } from "./benchUtil";
+
+const GIT_HELPER_PROTOCOL_VERSION = 6;
+const CHECKPOINT_FALLBACK_IDENT_ENV: Record<string, string> = {
+  GIT_AUTHOR_NAME: "Poracode",
+  GIT_AUTHOR_EMAIL: "checkpoints@poracode.local",
+  GIT_COMMITTER_NAME: "Poracode",
+  GIT_COMMITTER_EMAIL: "checkpoints@poracode.local",
+};
+const MISSING_IDENTITY_RE =
+  /identity unknown|unable to auto-detect email|empty ident name|no name was given|no email was given/i;
+
+function withQuotePathDisabled(args: string[]): string[] {
+  return ["-c", "core.quotepath=false", ...args];
+}
+
+function isMissingGitIdentityError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const parts = [
+    "message" in error ? String((error as { message: unknown }).message ?? "") : "",
+    "stderr" in error ? String((error as { stderr: unknown }).stderr ?? "") : "",
+  ];
+  return parts.some((part) => MISSING_IDENTITY_RE.test(part));
+}
+
+function buildCheckpointCommitMessage(metadata: unknown): string {
+  return `Poracode checkpoint\n\n${JSON.stringify(metadata)}\n`;
+}
+
+function buildCheckpointCommitInput(
+  tree: string,
+  head: string | null,
+  metadata: unknown,
+): { args: string[]; input: string } {
+  return {
+    args: ["commit-tree", tree, ...(head ? ["-p", head] : []), "-F", "-"],
+    input: buildCheckpointCommitMessage(metadata),
+  };
+}
+
+function nativeGitHelperTargetId(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string | undefined {
+  if (platform === "darwin") return "darwin-universal";
+  if (platform === "win32") {
+    return arch === "x64" || arch === "arm64" ? `win32-${arch}` : undefined;
+  }
+  if (platform === "linux") {
+    return arch === "x64" || arch === "arm64" ? `linux-${arch}` : undefined;
+  }
+  return undefined;
+}
+
+let helperProc: ChildProcessByStdio<Writable, Readable, null> | null = null;
+let helperReqId = 1;
+const helperPending = new Map<
+  number,
+  { resolve: (res: Record<string, unknown>) => void; reject: (err: Error) => void }
+>();
+let helperStdoutBuffer = "";
+
+async function queryNativeCheckpoint(args: {
+  rootPath: string;
+  refName: string;
+  message: string;
+  timeoutMs: number;
+}): Promise<{ commit: string; tree: string } | null> {
+  const target = nativeGitHelperTargetId();
+  const exe = process.platform === "win32" ? "poracode-git-helper.exe" : "poracode-git-helper";
+  const bin =
+    process.env.PORACODE_GIT_HELPER_BIN?.trim() ||
+    (target
+      ? resolvePath(process.cwd(), "resources/wsl-helpers/git-helper", target, exe)
+      : undefined);
+  if (!bin || !existsSync(bin)) return null;
+  if (!helperProc || helperProc.exitCode !== null || helperProc.killed) {
+    const child = spawn(bin, ["--serve-v3"], {
+      stdio: ["pipe", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    helperProc = child;
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      helperStdoutBuffer += chunk;
+      for (;;) {
+        const idx = helperStdoutBuffer.indexOf("\n");
+        if (idx === -1) break;
+        const line = helperStdoutBuffer.slice(0, idx).trim();
+        helperStdoutBuffer = helperStdoutBuffer.slice(idx + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line) as { id?: number } & Record<string, unknown>;
+        const id = msg.id;
+        const entry = typeof id === "number" ? helperPending.get(id) : undefined;
+        if (entry && typeof id === "number") {
+          helperPending.delete(id);
+          entry.resolve(msg);
+        }
+      }
+    });
+    child.on("close", (code) => {
+      helperProc = null;
+      for (const [, p] of helperPending) p.reject(new Error(`git-helper exited ${code}`));
+      helperPending.clear();
+    });
+  }
+  const id = helperReqId++;
+  const res = await new Promise<Record<string, unknown>>((resFn, rejFn) => {
+    const timer = setTimeout(() => {
+      helperPending.delete(id);
+      rejFn(new Error("git-helper checkpoint timed out"));
+    }, args.timeoutMs);
+    helperPending.set(id, {
+      resolve: (val) => {
+        clearTimeout(timer);
+        resFn(val);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        rejFn(err);
+      },
+    });
+    helperProc!.stdin.write(
+      `${JSON.stringify({
+        protocolVersion: GIT_HELPER_PROTOCOL_VERSION,
+        id,
+        kind: "checkpoint",
+        rootPath: args.rootPath,
+        refName: args.refName,
+        message: args.message,
+        timeoutMs: args.timeoutMs,
+      })}\n`,
+    );
+  });
+  return typeof res.commit === "string" && typeof res.tree === "string"
+    ? { commit: res.commit, tree: res.tree }
+    : null;
+}
 
 const execFileAsync = promisify(execFile);
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -200,6 +327,8 @@ afterAll(() => {
   } catch {
     // The repository is removed below anyway.
   }
+  helperProc?.kill();
+  helperProc = null;
   rmSync(repoRoot, { recursive: true, force: true });
 });
 

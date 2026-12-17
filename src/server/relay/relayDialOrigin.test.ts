@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   RELAY_LOOPBACK_HOP_HEADER,
   relayLoopbackHopSecret,
-} from "@/host/remote/server/relayHopSecret";
+} from "@/shared/host/remote/server/relayHopSecret";
 import {
   RELAY_ORIGIN_DIAL_TABLE,
   forwardedForIdentity,

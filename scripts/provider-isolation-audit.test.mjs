@@ -30,8 +30,10 @@ function fixture(files) {
   return root;
 }
 
-void test("provider ids are folders present as both a supervisor adapter and a renderer plugin", () => {
+void test("provider ids are lowercase provider folders in the renderer plugin directory", () => {
   const root = fixture({});
+  mkdirSync(join(root, "src/renderer/components/providers/common"), { recursive: true });
+  mkdirSync(join(root, "src/renderer/components/providers/settings"), { recursive: true });
   try {
     assert.deepEqual(providerIds(root), ["alpha", "beta"]);
   } finally {

@@ -20,8 +20,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{Value, json};
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
-const BACKUP_PAGES_PER_STEP: i32 = 128;
-const BACKUP_PAUSE: Duration = Duration::from_millis(10);
+pub(crate) const BACKUP_PAGES_PER_STEP: i32 = 128;
+pub(crate) const BACKUP_PAUSE: Duration = Duration::from_millis(10);
 const MAX_CUSTODY_SCHEMA_VERSION: i64 = 6;
 const MAIN_DATABASE: &str = "state.sqlite";
 const CUSTODY_DATABASE: &str = "execution-custody.sqlite";
@@ -447,7 +447,7 @@ fn metadata_links(_: &Metadata) -> u64 {
     1
 }
 
-fn create_private_destination(path: &Path) -> Result<(), String> {
+pub(crate) fn create_private_destination(path: &Path) -> Result<(), String> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -469,7 +469,7 @@ fn create_private_destination(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn set_private_permissions(path: &Path) -> Result<(), String> {
+pub(crate) fn set_private_permissions(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -481,7 +481,7 @@ fn set_private_permissions(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn ensure_no_snapshot_sidecars(path: &Path) -> Result<(), String> {
+pub(crate) fn ensure_no_snapshot_sidecars(path: &Path) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or("SQLite snapshot has no parent directory.")?;

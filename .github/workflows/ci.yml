@@ -434,33 +434,16 @@ jobs:
 
       # cargo test already builds the binary the integration suite spawns;
       # point the TypeScript transport suite at that same artifact.
-      - name: Setup Bun
-        if: runner.os == 'Linux'
-        uses: ./.github/actions/setup-bun
-        with:
-          registry-cache: bun
-
-      - name: Install dependencies
-        if: runner.os == 'Linux'
-        working-directory: .
-        run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
-
       - name: Build hostd for transport tests (native)
         if: runner.os == 'Linux'
         run: cargo build --locked -p poracode-hostd
 
       - name: MCP relay transport tests (native)
         if: runner.os == 'Linux'
-        working-directory: .
         env:
           PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
           PORACODE_MCP_RELAY_BIN: ${{ github.workspace }}/native/target/debug/poracode-mcp-relay
-        run: >-
-          bun run vitest run
-          src/supervisor/mcp/mcpHttpRelay.test.ts
-          src/supervisor/mcp/mcpStdioWorker.test.ts
-          src/supervisor/mcp/mcpSchemaProxy.test.ts
-          src/supervisor/mcp/mcpToolFilterProxy.test.ts
+        run: cargo test --locked -p poracode-hostd native_supervisor::mcp
 
   git_helper:
     name: Git helper (${{ matrix.os }})
@@ -543,13 +526,9 @@ jobs:
           PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
           PORACODE_HOSTDB_WRITER_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostdb-writer
           PORACODE_GIT_HELPER_BIN: ${{ github.workspace }}/native/target/debug/poracode-git-helper
-        run: >-
-          bun run vitest run
-          src/supervisor/git/gitNativeHelper.test.ts
-          src/supervisor/git/gitExecWorker.test.ts
-          src/supervisor/projectWatcherWorker.test.ts
-          src/supervisor/projectWatcherClient.test.ts
-          src/host/remote/server/projectWatchLeases.http.test.ts
+        run: |
+          cargo test --manifest-path native/Cargo.toml --locked -p poracode-hostd native_supervisor::git_workspace
+          bun run vitest run --configLoader runner --config vitest.perf.config.ts src/perf/p2Checkpoint.perf.test.ts src/perf/s3GitLineFraming.perf.test.ts
 
       - name: Build and verify the shipped Linux helper
         if: runner.os == 'Linux'
@@ -598,15 +577,22 @@ jobs:
       - name: Lint host services
         run: >-
           cargo clippy --locked --all-targets --all-features
-          -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner -- -D warnings
+          -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner
+          -p poracode-supervisor -p poracode-cli -p poracode-relay -p poracode-chrome-native-host -- -D warnings
+
+      - name: Build execd binary for host services integration tests
+        run: cargo build --locked -p poracode-execd
 
       - name: Test host services
-        run: cargo test --locked -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner
+        run: >-
+          cargo test --locked -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner
+          -p poracode-supervisor -p poracode-cli -p poracode-relay -p poracode-chrome-native-host
 
       - name: Check documentation
         run: >-
           cargo doc --locked --no-deps --all-features
           -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner
+          -p poracode-supervisor -p poracode-cli -p poracode-relay -p poracode-chrome-native-host
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -641,11 +627,10 @@ jobs:
         env:
           PORACODE_HOSTDB_WRITER_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostdb-writer
         run: >-
-          bun run vitest run
-          src/host/db/shadow/slice5cParity.test.ts
-          src/host/db/asyncWrites.test.ts
-          src/host/db/asyncWrites.lifecycle.test.ts
-          src/backend/quiesce/writerQuiesce.test.ts
+          bun run vitest run --configLoader runner --config vitest.perf.config.ts
+          src/perf/b2TransferImport.perf.test.ts
+          src/perf/b3TranscriptReadPeak.perf.test.ts
+          src/perf/b7ScrollbackFlush.perf.test.ts
 
   test_native_helpers:
     name: Test native helpers
@@ -679,8 +664,7 @@ jobs:
           -p poracode-hostd
           -p poracode-usage-scanner
           -p poracode-chrome-native-host
-          -p poracode-hostdb-shadow
-          -p poracode-hostd
+          -p poracode-cli
           -p poracode-credstore
           -p poracode-wslfs
           -p poracode-wslexec
@@ -700,9 +684,7 @@ jobs:
             native/target/debug/poracode-hostd
             native/target/debug/poracode-usage-scanner
             native/target/debug/poracode-chrome-native-host
-            native/target/debug/poracode-hostdb-shadow
-            native/target/debug/poracode-hostdb-writer-probe
-            native/target/debug/poracode-hostd
+            native/target/debug/poracode-cli
             native/target/debug/poracode-credstore
             native/target/debug/poracode-wslfs
             native/target/debug/poracode-wslexec
@@ -757,7 +739,7 @@ jobs:
         run: |
           chmod +x native/target/debug/poracode-*
           test -x native/target/debug/poracode-git-helper
-          test -x native/target/debug/poracode-hostdb-writer-probe
+          test -x native/target/debug/poracode-hostdb-writer
           test -x native/target/debug/poracode-hostd
           mkdir -p resources/wsl-helpers/git-helper/linux-x64
           cp native/target/debug/poracode-git-helper resources/wsl-helpers/git-helper/linux-x64/poracode-git-helper
@@ -772,7 +754,7 @@ jobs:
           PORACODE_TEST_PROJECTS: ${{ needs.changes.outputs.test_projects }}
           PORACODE_CREDSTORE_BIN: ${{ github.workspace }}/native/target/debug/poracode-credstore
           PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
-          PORACODE_HOSTDB_WRITER_PROBE_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostdb-writer-probe
+          PORACODE_HOSTDB_WRITER_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostdb-writer
         run: bun run test --shard=${{ matrix.shard }}/6
 
   test_perf:
@@ -817,6 +799,7 @@ jobs:
         env:
           PORACODE_GIT_HELPER_BIN: ${{ github.workspace }}/native/target/debug/poracode-git-helper
           PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
+          PORACODE_HOOK_BIN: ${{ github.workspace }}/native/target/debug/poracode-hook
         run: bun run test:perf:cli-hook
 
       - name: Remote protocol perf suite

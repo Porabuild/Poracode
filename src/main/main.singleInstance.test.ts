@@ -36,7 +36,7 @@ vi.mock("electron", () => ({ app: mocks.app, dialog: mocks.dialog }));
 vi.mock("@/shared/diagnostics/nodePerformanceDiagnostics", () => ({
   startNodePerformanceDiagnostics: () => null,
 }));
-vi.mock("@/host/poracodeData", () => ({}));
+vi.mock("@/shared/host/poracodeData", () => ({}));
 vi.mock("./attachments/localFiles", () => ({ registerLocalFileProtocolScheme: () => undefined }));
 vi.mock("./browser", () => ({ registerPickerProtocolScheme: () => undefined }));
 vi.mock("./diagnostics/appMetricsSample", () => ({ sampleElectronAppMetrics: () => [] }));
@@ -44,7 +44,7 @@ vi.mock("./startupFailureDialog", () => ({ handleStartupFailure: () => undefined
 vi.mock("./singleInstanceRefusal", () => ({
   reportSingleInstanceRefusal: mocks.reportSingleInstanceRefusal,
 }));
-vi.mock("@/host/sharedSettingsFile", () => ({
+vi.mock("@/shared/host/sharedSettingsFile", () => ({
   readSharedSettingsFile: () => ({ launchAtStartup: true, startMinimized: true }),
 }));
 vi.mock("./diagnostics/sentry", () => ({
@@ -53,10 +53,10 @@ vi.mock("./diagnostics/sentry", () => ({
 }));
 vi.mock("./mockKeychain", () => ({ shouldUseMockKeychain: () => false }));
 vi.mock("./processStdio", () => ({ installProcessStdioErrorHandlers: () => undefined }));
-vi.mock("@/backend/ownership/hostDataFence", () => ({}));
-vi.mock("@/backend/ownership/hostOwnerLease", () => ({}));
-vi.mock("@/backend/ownership/hostRootManifest", () => ({}));
-vi.mock("@/backend/ownership/promoteDesktopRoot", () => ({}));
+vi.mock("@/shared/hostOwnership/hostDataFence", () => ({}));
+vi.mock("@/shared/hostOwnership/hostOwnerLease", () => ({}));
+vi.mock("@/shared/hostOwnership/hostRootManifest", () => ({}));
+vi.mock("@/shared/hostOwnership/promoteDesktopRoot", () => ({}));
 vi.mock("./backend/standaloneAttachBootstrap", () => ({
   resolveDesktopBaseDir: () => "/profiles/poracode",
   shouldDeferLeaseForAttachProbe: () => true,

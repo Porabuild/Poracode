@@ -14,7 +14,7 @@ import {
   quotePowerShellLiteral,
   quotePosixShellArg,
 } from "./shellBasics";
-import type { WslBridgeClient, WslLocation, WslProcessExecResult } from "../../wsl/bridge/client";
+import type { WslBridgeClient, WslLocation, WslProcessExecResult } from "./wslCompat";
 import { detectPowerShell, isWindowsAppExecutionAlias } from "../../shellPreference";
 
 /** Default exec timeout for agent CLI probes and commands without an explicit `timeout`. */

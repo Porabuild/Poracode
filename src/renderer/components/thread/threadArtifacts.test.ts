@@ -272,4 +272,19 @@ describe("useThreadFilesAndArtifacts with the history index", () => {
     });
     expect(hook.result.current.files.map((file) => file.target)).toEqual(["new.pdf"]);
   });
+
+  it("skips markdown parsing on thousands of bracketed non-link markers while still collecting inline and reference links", () => {
+    const bracketLoad = Array.from(
+      { length: 10_000 },
+      (_, idx) => `[slw-t1-text-${idx}] xxxxxxxxxx`,
+    ).join(" ");
+    expect(collectThreadFilesAndArtifacts([message("brackets", bracketLoad)])).toEqual({
+      files: [],
+      artifacts: [],
+    });
+    const refMsg = message("ref", "See [Spec][s]\n\n[s]: docs/spec.md");
+    expect(collectThreadFilesAndArtifacts([refMsg]).artifacts.map((a) => a.target)).toEqual([
+      "docs/spec.md",
+    ]);
+  });
 });

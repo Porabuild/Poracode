@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
-import { HostOwnerLease } from "../../backend/ownership/hostOwnerLease.ts";
-import { resolveHostRootPaths } from "../../backend/ownership/hostRootPaths.ts";
+import { HostOwnerLease } from "../../shared/hostOwnership/hostOwnerLease.ts";
+import { resolveHostRootPaths } from "../../shared/hostOwnership/hostRootPaths.ts";
 
 // This owned child executes the real bundled CLI and signal helper. Only its
 // application factory and diagnostics are synthetic; the profile lease is real.

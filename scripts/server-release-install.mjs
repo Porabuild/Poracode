@@ -35,17 +35,19 @@ import {
 import { applyServerNativeOverlay, runtimePlatformKey } from "./server-native-overlay.mjs";
 
 /**
- * Self-contained ("standalone") archives are the server tarball plus an
- * installed `node_modules`, a pinned Node executable under `runtime/`, and a
- * `standalone.json` marker (written by `scripts/build-standalone-archive.mjs`).
- * They install without npm, a registry or a host Node. Format 1 is closed:
- * unknown kinds or future formats refuse before any install effect. The marker
+ * Self-contained ("standalone") archives are the server tarball plus the native
+ * `poracode-cli` binary under `bin/` and a format-2 `standalone.json` marker
+ * (written by `scripts/build-standalone-archive.mjs`), with zero bundled Node
+ * and zero `node_modules/`. Legacy format-1 markers (`node: { version,
+ * executable: "runtime/..." }`) remain readable for pre-upgrade compatibility.
+ * Unknown kinds or future formats refuse before any install effect. The marker
  * is additive to the prefix layout, so older installers still treat the
  * archive as an ordinary tarball (their npm install reconciles the tree).
  */
 export const STANDALONE_RUNTIME_FILE = "standalone.json";
 export const STANDALONE_RUNTIME_KIND = "poracode-standalone-runtime";
-export const STANDALONE_RUNTIME_FORMAT_VERSION = 1;
+export const STANDALONE_RUNTIME_LEGACY_FORMAT_VERSION = 1;
+export const STANDALONE_RUNTIME_FORMAT_VERSION = 2;
 
 export class StandaloneRuntimeError extends Error {
   constructor(message) {
@@ -78,28 +80,75 @@ export function readStandaloneRuntimeMarker(releaseDir) {
     !marker ||
     typeof marker !== "object" ||
     marker.kind !== STANDALONE_RUNTIME_KIND ||
-    marker.formatVersion !== STANDALONE_RUNTIME_FORMAT_VERSION
+    (marker.formatVersion !== STANDALONE_RUNTIME_FORMAT_VERSION &&
+      marker.formatVersion !== STANDALONE_RUNTIME_LEGACY_FORMAT_VERSION)
   ) {
     throw new StandaloneRuntimeError(
-      `${path} is not a format-${STANDALONE_RUNTIME_FORMAT_VERSION} standalone runtime marker; ` +
+      `${path} is not a format-${STANDALONE_RUNTIME_LEGACY_FORMAT_VERSION} or format-${STANDALONE_RUNTIME_FORMAT_VERSION} standalone runtime marker; ` +
         "a newer or foreign archive is never installed by this installer.",
     );
   }
-  const executable = marker.node?.executable;
   if (
     typeof marker.version !== "string" ||
+    marker.version.length === 0 ||
     typeof marker.target !== "string" ||
+    marker.target.length === 0
+  ) {
+    throw new StandaloneRuntimeError(`${path} is missing its version or target.`);
+  }
+  if (marker.formatVersion === STANDALONE_RUNTIME_FORMAT_VERSION) {
+    const executable = marker.runtime?.executable;
+    if (
+      marker.runtime?.kind !== "native" ||
+      !isContainedRelativePath(executable) ||
+      !String(executable).startsWith("bin/") ||
+      String(executable).includes("\\") ||
+      typeof marker.runtime?.sha256 !== "string" ||
+      !/^[0-9a-f]{64}$/u.test(marker.runtime.sha256)
+    ) {
+      throw new StandaloneRuntimeError(
+        `${path} is missing its native runtime executable or sha256.`,
+      );
+    }
+    if (
+      marker.launcher !== undefined &&
+      (!isContainedRelativePath(marker.launcher) ||
+        !String(marker.launcher).startsWith("bin/") ||
+        String(marker.launcher).includes("\\"))
+    ) {
+      throw new StandaloneRuntimeError(`${path} has an invalid launcher path.`);
+    }
+    return marker;
+  }
+  const executable = marker.node?.executable;
+  if (
     typeof marker.node?.version !== "string" ||
     !isContainedRelativePath(executable) ||
-    !String(executable).startsWith("runtime/")
+    !String(executable).startsWith("runtime/") ||
+    String(executable).includes("\\")
   ) {
     throw new StandaloneRuntimeError(`${path} is missing its version, target or node executable.`);
   }
   return marker;
 }
 
-/** Absolute path of the bundled Node executable a standalone release runs with. */
+/** Resolved executable spec (`native` CLI or legacy `node` runtime) for a standalone release. */
+export function standaloneRuntimeExecutable(releaseDir, marker) {
+  if (marker?.formatVersion === STANDALONE_RUNTIME_FORMAT_VERSION) {
+    return { kind: "native", path: join(releaseDir, ...marker.runtime.executable.split("/")) };
+  }
+  if (marker?.formatVersion === STANDALONE_RUNTIME_LEGACY_FORMAT_VERSION) {
+    return { kind: "node", path: join(releaseDir, ...marker.node.executable.split("/")) };
+  }
+  throw new StandaloneRuntimeError(
+    `Unsupported standalone runtime formatVersion: ${marker?.formatVersion}.`,
+  );
+}
+
+/** Absolute path of the bundled Node executable for legacy format-1 releases, or `null` for native format-2. */
 export function standaloneNodeExecutable(releaseDir, marker) {
+  if (marker?.formatVersion === STANDALONE_RUNTIME_FORMAT_VERSION) return null;
+  if (!marker?.node?.executable) return null;
   return join(releaseDir, ...marker.node.executable.split("/"));
 }
 
@@ -236,9 +285,12 @@ export function installServerRelease(options) {
           "Download the archive for this platform.",
       );
     }
-    if (!existsSync(standaloneNodeExecutable(options.releaseDir, standalone))) {
+    const execSpec = standaloneRuntimeExecutable(options.releaseDir, standalone);
+    if (!existsSync(execSpec.path)) {
       throw new StandaloneRuntimeError(
-        `The self-contained archive is missing its Node executable (${standalone.node.executable}).`,
+        execSpec.kind === "native"
+          ? `The self-contained archive is missing its CLI executable (${standalone.runtime.executable}).`
+          : `The self-contained archive is missing its Node executable (${standalone.node.executable}).`,
       );
     }
     return { releaseDir: options.releaseDir, overlayApplied: false, standalone: true };
@@ -248,7 +300,10 @@ export function installServerRelease(options) {
   }
   const overlayRoot = join(options.releaseDir, "native-overlay");
   let overlayApplied = false;
-  if (existsSync(join(overlayRoot, "better-sqlite3", "overlay.json"))) {
+  if (
+    existsSync(join(overlayRoot, "overlay.json")) ||
+    existsSync(join(overlayRoot, "better-sqlite3", "overlay.json"))
+  ) {
     applyServerNativeOverlay({ prefix: options.releaseDir, overlayRoot });
     overlayApplied = true;
   }

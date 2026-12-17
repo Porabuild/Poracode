@@ -3,7 +3,6 @@ import { toast } from "@heroui/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RemoteDesktopClient } from "@/shared/remote/client";
 import type { RemoteEnvironmentDescriptor } from "@/shared/remote";
-import { getSqlite } from "@/host/db/connection";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useDndHandlers } from "@/renderer/hooks/useDndHandlers";
 import { readManagedLoopbackActivation } from "@/renderer/hostTransport/loopbackHttpWsTransport";
@@ -14,6 +13,7 @@ import { __resetManagedRootLaunchMetadataCapabilityForTest } from "./rootLaunchM
 import {
   activate,
   externalClientFor,
+  getSqlite,
   hostManualThreadOrder,
   hostThreadRow,
   rootThreads,

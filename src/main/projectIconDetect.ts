@@ -7,4 +7,4 @@
 export {
   detectProjectIconFile,
   listProjectIconFiles,
-} from "@/host/projectIcons/discoverProjectIcon";
+} from "@/main/hostServices/discoverProjectIcon";

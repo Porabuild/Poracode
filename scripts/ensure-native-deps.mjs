@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
@@ -75,96 +74,8 @@ function ensureElectronBinary() {
   );
 }
 
-function ensureBetterSqlite3() {
-  try {
-    const Database = require("better-sqlite3");
-    new Database(":memory:").close();
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `[poracode] better-sqlite3 is unavailable: ${message}. Reinstall dependencies to restore the bundled N-API binaries.`,
-      { cause: error },
-    );
-  }
-}
-
-function hashFile(path) {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
-}
-
-function electronNativeFingerprint() {
-  const electronVersion = require("electron/package.json").version;
-  const betterSqlite3Version = require("better-sqlite3/package.json").version;
-  const platform =
-    process.platform === "linux" && !process.report.getReport().header.glibcVersionRuntime
-      ? "linuxmusl"
-      : process.platform;
-  const bindingPath = join(
-    dirname(require.resolve("better-sqlite3/package.json")),
-    "prebuilds",
-    `${platform}-${process.arch}.node`,
-  );
-  return {
-    electronVersion,
-    betterSqlite3Version,
-    platform: process.platform,
-    arch: process.arch,
-    bindingHash: existsSync(bindingPath) ? hashFile(bindingPath) : null,
-  };
-}
-
-function fingerprintsMatch(left, right) {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
-
-function validateElectronNativeDependencies() {
-  const electronPath = require("electron");
-  const validation = spawnSync(
-    electronPath,
-    [
-      "-e",
-      "const Database=require('better-sqlite3');const db=new Database(':memory:');db.close();",
-    ],
-    {
-      encoding: "utf8",
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-    },
-  );
-  return validation;
-}
-
-function ensureElectronNativeDependencies() {
-  const cacheDir = join(process.cwd(), "node_modules", ".cache", "poracode");
-  const cachePath = join(cacheDir, "electron-native.json");
-  const fingerprint = electronNativeFingerprint();
-  let cachedFingerprint;
-  try {
-    cachedFingerprint = JSON.parse(readFileSync(cachePath, "utf8"));
-  } catch {
-    // A missing or invalid cache is repaired by the runtime validation below.
-  }
-
-  if (fingerprintsMatch(cachedFingerprint, fingerprint)) {
-    console.log("[poracode] Electron native dependencies already validated");
-    return;
-  }
-
-  const validation = validateElectronNativeDependencies();
-  if (validation.status !== 0) {
-    const detail = validation.stderr?.trim() || validation.error?.message || "unknown error";
-    throw new Error(`[poracode] Electron native dependency validation failed: ${detail}`);
-  }
-
-  mkdirSync(cacheDir, { recursive: true });
-  writeFileSync(cachePath, `${JSON.stringify(electronNativeFingerprint(), null, 2)}\n`);
-}
-
 try {
   ensureElectronBinary();
-  ensureBetterSqlite3();
-  if (process.argv.includes("--electron-native")) {
-    ensureElectronNativeDependencies();
-  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exit(1);

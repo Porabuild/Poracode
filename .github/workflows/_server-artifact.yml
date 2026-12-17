@@ -9,8 +9,7 @@ name: Server artifact (reusable)
 # Matrix (plan D3): Linux glibc x64+arm64 (cross-built arm64), macOS arm64+x64
 # (the arm64 runner stages the published x64 prebuilds), native linux-arm64 and
 # native darwin-x64 qualification of the SAME uploaded bytes, and Windows x64
-# (built and qualified natively on a Windows runner; better-sqlite3 publishes
-# win32-x64 prebuilds, so there is no cross build). The linux-arm64 host
+# (built and qualified natively on a Windows runner). The linux-arm64 host
 # helpers (credstore, hostdb-writer, hostd) build natively on an arm runner and are
 # staged into the Linux leg before it assembles the tarball. A
 # target is only published when its leg produced and verified it.
@@ -113,7 +112,7 @@ jobs:
         with:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          key: linux-arm64-helpers-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-credstore.mjs', 'scripts/prepare-hostdb-writer.mjs', 'scripts/prepare-hostd.mjs', 'scripts/prepare-usage-scanner.mjs', 'scripts/prepare-hook.mjs', 'scripts/prepare-chrome-native-host.mjs', 'scripts/prepare-mcp-relay.mjs', 'scripts/prepare-git-helper.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+          key: linux-arm64-helpers-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-credstore.mjs', 'scripts/prepare-hostdb-writer.mjs', 'scripts/prepare-hostd.mjs', 'scripts/prepare-cli.mjs', 'scripts/prepare-relay.mjs', 'scripts/prepare-usage-scanner.mjs', 'scripts/prepare-hook.mjs', 'scripts/prepare-chrome-native-host.mjs', 'scripts/prepare-mcp-relay.mjs', 'scripts/prepare-git-helper.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
 
       - name: Build the linux-arm64 helpers
         run: |
@@ -121,6 +120,8 @@ jobs:
           node scripts/prepare-credstore.mjs --arch arm64 --require
           node scripts/prepare-hostdb-writer.mjs --arch arm64 --require
           node scripts/prepare-hostd.mjs --arch arm64 --require
+          node scripts/prepare-cli.mjs --arch arm64 --require
+          node scripts/prepare-relay.mjs --arch arm64 --require
           node scripts/prepare-usage-scanner.mjs --arch arm64 --require
           node scripts/prepare-hook.mjs --arch arm64 --require
           node scripts/prepare-chrome-native-host.mjs --arch arm64 --require
@@ -135,6 +136,8 @@ jobs:
             resources/credstore
             resources/hostdb-writer
             resources/hostd
+            resources/cli
+            resources/relay
             resources/wsl-helpers/usage-scanner
             resources/wsl-helpers/hook
             resources/wsl-helpers/mcp-relay
@@ -251,6 +254,8 @@ jobs:
           chmod +x resources/credstore/linux-arm64/poracode-credstore
           chmod +x resources/hostdb-writer/linux-arm64/poracode-hostdb-writer
           chmod +x resources/hostd/linux-arm64/poracode-hostd
+          chmod +x resources/cli/linux-arm64/poracode-cli
+          chmod +x resources/relay/linux-arm64/poracode-relay
           chmod +x resources/wsl-helpers/usage-scanner/linux-arm64/poracode-usage-scanner
           chmod +x resources/wsl-helpers/hook/linux-arm64/poracode-hook
           chmod +x resources/wsl-helpers/mcp-relay/linux-arm64/poracode-mcp-relay
@@ -292,6 +297,8 @@ jobs:
           bun run prepare:credstore
           bun run prepare:hostdb-writer
           bun run prepare:hostd
+          node scripts/prepare-cli.mjs --host-only --require
+          node scripts/prepare-relay.mjs --host-only --require
           if [ "${RUNNER_OS}" = "Windows" ]; then
             bun run prepare:service-launcher
             node --test scripts/prepare-service-launcher.test.mjs
@@ -332,7 +339,7 @@ jobs:
         if: ${{ runner.os == 'Windows' }}
         env:
           PORACODE_EXECD_TEST_EXECUTABLE: ${{ github.workspace }}/resources/execd/win32-x64/execd-v1.exe
-        run: node scripts/setup-bun.mjs --run run vitest run --configLoader runner src/supervisor/pty/execdWindowsPty.test.ts -t "real Windows"
+        run: cargo test --manifest-path native/Cargo.toml --locked -p poracode-execd --test windows pty_bridge_reports_exit_when_the_shell_exits
 
       - name: Verify CLI provisioning on Windows
         if: ${{ runner.os == 'Windows' }}
@@ -440,10 +447,11 @@ jobs:
         shell: bash
 
       - &qualify-standalone
-        name: Qualify the archive with its own Node and no host Node on PATH
-        # Installs the exact archive outside the checkout (no npm), then runs
-        # doctor, start, pair, a terminal turn, stop and an upgrade with the
-        # bundled Node, and the npm launcher through the same archive.
+        name: Qualify the zero-Node standalone archive without host Node on PATH
+        # Installs the exact archive outside the checkout (no npm, no bundled
+        # Node), then runs doctor, start, pair, a terminal turn, stop and an
+        # upgrade with the native CLI, and the npm launcher through the same
+        # archive.
         env:
           TARGET: ${{ matrix.target }}
           STANDALONE_DIR: dist/standalone

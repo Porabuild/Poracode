@@ -1,17 +1,17 @@
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { buildSshRuntimeArchive } from "./build-ssh-runtime-archive.mjs";
 
 const root = process.cwd();
-const modulePath = resolve(root, "dist/main/sshRuntimeBundle.cjs");
-const { ensureSshRuntimeBundle } = await import(pathToFileURL(modulePath).href);
-const bundle = ensureSshRuntimeBundle({
+const archiveOutDir = resolve(root, ".tmp/web-ssh-runtime-bundles");
+const bundle = buildSshRuntimeArchive({
   mainBundleDir: resolve(root, "dist/main"),
   agentPluginsDir: resolve(root, "resources/agent-plugins"),
   wslHelpersDir: resolve(root, "resources/wsl-helpers"),
-  bundledSkillsDir: resolve(root, "resources/skills"),
-  bundledPluginsDir: resolve(root, "resources/plugins"),
-  cacheDir: resolve(root, ".tmp/web-ssh-runtime-bundles"),
+  hostdDir: resolve(root, "resources/hostd"),
+  skillsDir: resolve(root, "resources/skills"),
+  pluginsDir: resolve(root, "resources/plugins"),
+  outDir: archiveOutDir,
 });
 const outDir = resolve(root, "resources/web-ssh-runtime");
 mkdirSync(outDir, { recursive: true });
@@ -21,4 +21,5 @@ writeFileSync(
   `${JSON.stringify({ hash: bundle.hash, archive: "runtime.bin" }, null, 2)}\n`,
   "utf8",
 );
+rmSync(archiveOutDir, { recursive: true, force: true });
 console.log(`[build-web-ssh-runtime] embedded ${bundle.hash}`);

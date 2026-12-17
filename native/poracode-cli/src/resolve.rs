@@ -35,10 +35,68 @@ pub fn binary_file_name(name: &str) -> String {
     }
 }
 
-fn executable_directory() -> Option<PathBuf> {
-    env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_path_buf))
+/// Directory containing the running binary, following symlinks when possible.
+pub fn executable_directory() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let canonical = std::fs::canonicalize(&exe).unwrap_or(exe);
+    #[cfg(windows)]
+    let canonical = {
+        let s = canonical.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{stripped}"))
+        } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            PathBuf::from(stripped)
+        } else {
+            canonical
+        }
+    };
+    canonical.parent().map(Path::to_path_buf)
+}
+
+/// Resolve the release root when running from `<release>/bin/poracode`.
+pub fn release_root() -> Option<PathBuf> {
+    let exe_dir = executable_directory()?;
+    release_root_from_exe_dir(&exe_dir)
+}
+
+pub(crate) fn release_root_from_exe_dir(exe_dir: &Path) -> Option<PathBuf> {
+    let root = exe_dir.parent()?;
+    let is_bin_dir = exe_dir.file_name().is_some_and(|name| name == "bin");
+    if root.join("standalone.json").is_file() || (is_bin_dir && root.join("package.json").is_file())
+    {
+        Some(root.to_path_buf())
+    } else {
+        None
+    }
+}
+
+/// Resolve the release version from `PORACODE_APP_VERSION` or `<release_root>/package.json`.
+pub fn release_version() -> Option<String> {
+    if let Ok(value) = env::var("PORACODE_APP_VERSION") {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    let root = release_root()?;
+    release_version_from_dir(&root)
+}
+
+pub(crate) fn release_version_from_dir(root: &Path) -> Option<String> {
+    read_version_from_manifest(&root.join("package.json"))
+        .or_else(|| read_version_from_manifest(&root.join("standalone.json")))
+}
+
+fn read_version_from_manifest(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let version = value.get("version").and_then(serde_json::Value::as_str)?;
+    let trimmed = version.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
 }
 
 /// Candidate `resources` roots, in probe order.
@@ -119,5 +177,32 @@ mod tests {
         std::fs::create_dir_all(binary.parent().expect("parent")).expect("create staged dir");
         std::fs::write(&binary, b"fixture").expect("write fixture");
         assert_eq!(resolve_helper(&spec, &[root.to_path_buf()]), Some(binary));
+    }
+
+    #[test]
+    fn release_root_requires_standalone_or_bin_package_manifest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target_debug = dir.path().join("target").join("debug");
+        std::fs::create_dir_all(&target_debug).expect("create target/debug");
+        std::fs::write(
+            dir.path().join("target").join("package.json"),
+            r#"{"version":"0.0.0"}"#,
+        )
+        .expect("write non-bin package.json");
+        assert_eq!(release_root_from_exe_dir(&target_debug), None);
+
+        let release = dir.path().join("release");
+        let bin = release.join("bin");
+        std::fs::create_dir_all(&bin).expect("create release/bin");
+        std::fs::write(
+            release.join("package.json"),
+            r#"{"version":"2.0.0-nightly.1"}"#,
+        )
+        .expect("write release package.json");
+        assert_eq!(release_root_from_exe_dir(&bin), Some(release.clone()));
+        assert_eq!(
+            release_version_from_dir(&release).as_deref(),
+            Some("2.0.0-nightly.1")
+        );
     }
 }

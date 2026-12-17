@@ -10,12 +10,90 @@ import { getTitleGenDefaults, resolveTitleGenConfig } from "../titleGen";
 import { getConflictResolverDefaults, resolveConflictResolverConfig } from "../conflictResolver";
 import { NATIVE_AGENT_REGISTRY_ENTRIES } from "@/renderer/views/SettingsOverlay/parts/agentRegistryNative";
 import { resolveProviderDraftConfig } from "../../thread/threadDraftViewHelpers";
-import type { AgentStatus, ThreadConfig } from "@/shared/contracts";
-import type { AcpProbeResult } from "@/supervisor/agents/acp";
+import type { AgentCapability, AgentStatus, ThreadConfig } from "@/shared/contracts";
 import {
-  buildDeepSeekProbeCapabilities,
-  deepSeekDefaultCapabilities,
-} from "@/supervisor/agents/deepseek/detection";
+  DEEPSEEK_ACCOUNT_FLASH_MODEL_ID,
+  DEEPSEEK_OFFICIAL_FLASH_MODEL_ID,
+} from "@/shared/agents/deepseekModels";
+
+interface AcpProbeResult {
+  models?: AgentCapability["models"];
+  subProviders?: AgentCapability["subProviders"];
+  modelSubProvider?: AgentCapability["modelSubProvider"];
+  efforts?: AgentCapability["efforts"];
+  defaultEffort?: AgentCapability["defaultEffort"];
+  modelEfforts?: AgentCapability["modelEfforts"];
+  modelDefaultEfforts?: AgentCapability["modelDefaultEfforts"];
+  thinkingModels?: AgentCapability["thinkingModels"];
+  supportsResume?: boolean;
+}
+
+const deepSeekDefaultCapabilities: AgentCapability = {
+  models: [{ id: DEEPSEEK_OFFICIAL_FLASH_MODEL_ID, label: "DeepSeek V4.1 Flash" }],
+  efforts: [],
+  modelEfforts: {},
+  modes: ["agent"],
+  approvalPolicies: [
+    { id: "default", label: "Default" },
+    { id: "auto-review", label: "Auto Review" },
+    { id: "bypassPermissions", label: "Trusted" },
+  ],
+  defaultApprovalPolicy: "bypassPermissions",
+  bypassPermissions: { approvalPolicy: "bypassPermissions" },
+  autoApproval: { approvalPolicy: "auto-review" },
+  sandboxModes: [],
+  supportsResume: true,
+  supportsOneShot: true,
+  utilityRank: 49,
+  supportsDirectInput: true,
+  readsImageAttachmentsFromHost: false,
+  liveInputMode: "server",
+  presentationMode: "gui",
+  presentationModes: ["gui"],
+  mcpScope: { gui: "launch" },
+  settingDefs: [],
+};
+
+function humanizeModelId(id: string): string {
+  return id
+    .split("-")
+    .map((seg) => (seg.length <= 1 ? seg : seg[0]!.toUpperCase() + seg.slice(1)))
+    .join(" ");
+}
+
+function buildDeepSeekProbeCapabilities(probe: AcpProbeResult | undefined) {
+  const models = probe?.models ?? [];
+  const preferred =
+    models.find((model) => model.id === DEEPSEEK_ACCOUNT_FLASH_MODEL_ID) ??
+    models.find((model) => probe?.modelSubProvider?.[model.id] === "deepseek-account") ??
+    models.find((model) => model.id === DEEPSEEK_OFFICIAL_FLASH_MODEL_ID) ??
+    models.find((model) => model.id !== '["deepseek-official","deepseek-v4-flash"]');
+  const orderedModels = preferred
+    ? [preferred, ...models.filter((model) => model !== preferred)]
+    : models;
+  return {
+    ...(orderedModels.length
+      ? {
+          models: orderedModels.map((model) => ({
+            ...model,
+            label: /^deepseek-/i.test(model.label)
+              ? humanizeModelId(model.label).replace(/^Deepseek\b/, "DeepSeek")
+              : model.label,
+          })),
+        }
+      : {}),
+    ...(probe?.subProviders ? { subProviders: probe.subProviders } : {}),
+    ...(probe?.modelSubProvider ? { modelSubProvider: probe.modelSubProvider } : {}),
+    ...(probe?.efforts ? { efforts: probe.efforts } : {}),
+    ...(probe?.defaultEffort ? { defaultEffort: probe.defaultEffort } : {}),
+    ...(probe?.modelEfforts ? { modelEfforts: probe.modelEfforts } : {}),
+    ...(probe?.modelDefaultEfforts ? { modelDefaultEfforts: probe.modelDefaultEfforts } : {}),
+    ...(probe?.thinkingModels ? { thinkingModels: probe.thinkingModels } : {}),
+    ...(probe?.supportsResume !== undefined ? { supportsResume: probe.supportsResume } : {}),
+    authMethods: [{ id: "deepseek-web-setup", name: "Login", type: "terminal" as const }],
+    preferTerminalLogin: true,
+  };
+}
 
 vi.mock("@/renderer/bridge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/renderer/bridge")>()),

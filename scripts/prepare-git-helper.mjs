@@ -10,12 +10,12 @@ import { fileURLToPath } from "node:url";
 import { isMain, runScript } from "./lib/native-helper-prepare.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const protocolPath = join(repoRoot, "src", "supervisor", "git", "gitNativeHelperProtocol.ts");
+const protocolPath = join(repoRoot, "native", "git-helper", "src", "protocol.rs");
 const crateManifestPath = join(repoRoot, "native", "git-helper", "Cargo.toml");
 
 function gitHelperProtocolVersion() {
   const source = readFileSync(protocolPath, "utf8");
-  const match = /export const GIT_HELPER_PROTOCOL_VERSION = (\d+);/u.exec(source);
+  const match = /pub const GIT_HELPER_PROTOCOL_VERSION:\s*u32\s*=\s*(\d+);/u.exec(source);
   if (!match) {
     throw new Error(`Could not read the git helper protocol version from ${protocolPath}`);
   }

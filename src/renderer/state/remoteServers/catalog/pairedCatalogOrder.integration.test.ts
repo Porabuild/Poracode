@@ -1,17 +1,24 @@
-import { closeAsyncDatabaseWrites, startManagedDatabase } from "@/host/db/asyncWrites";
-import { resolveHostDbWriterBinary } from "@/host/db/rustWriter";
+// oxlint-disable-next-line no-restricted-imports
+import { randomUUID } from "node:crypto";
+// oxlint-disable-next-line no-restricted-imports
+import { readFileSync } from "node:fs";
+// oxlint-disable-next-line no-restricted-imports
+import { mkdtemp, rm } from "node:fs/promises";
+// oxlint-disable-next-line no-restricted-imports
+import net from "node:net";
+// oxlint-disable-next-line no-restricted-imports
+import { tmpdir } from "node:os";
+// oxlint-disable-next-line no-restricted-imports
+import { join } from "node:path";
 import "fake-indexeddb/auto";
 import { WebSocket as NodeWebSocket } from "ws";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HOST_CONTROL_PROTOCOL_VERSION } from "@/shared/hostControlProtocol";
+import { createHostControlRequestProof } from "@/shared/hostOwnership/hostControlAuth";
+import { FramedIpcTransport } from "@/shared/ipc/transport/framedIpcTransport";
 import { RemoteDesktopClient } from "@/shared/remote/client";
+import type SqliteDatabase from "@/shared/sqliteCompat";
 import { exchangePairingCredential } from "@/renderer/state/remoteServers/desktopLoopbackAuth";
-import type { RemoteAccessServerOptions } from "@/host/remote/RemoteAccessServer.testFixtures";
-import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer.testFixtures";
-import { closeDatabase } from "@/host/db";
-import { initDatabase, getSqlite } from "@/host/db/connection";
 import { useAppStore } from "@/renderer/state/appStore";
 import {
   __resetRemoteServersStoreForTest,
@@ -24,6 +31,11 @@ import {
   dispatchHostProjectReorder,
   dispatchHostThreadReorder,
 } from "@/renderer/state/hostCatalogReorder";
+import {
+  createMigratedTestDb,
+  startTestHostd,
+  type StartedTestHostd,
+} from "../../../../../tests/fixtures/hostdTestFixture";
 
 /**
  * Paired bounded-catalog manual-order convergence over the REAL fixture stack
@@ -48,9 +60,25 @@ import {
  *   authoritative order through the bounded paint refresh.
  */
 
-const servers: RemoteAccessServer[] = [];
+interface TestHostdServer {
+  readonly hostd: StartedTestHostd;
+  getInfo(): { localHttpBaseUrl: string; httpBaseUrl: string; wsBaseUrl: string };
+  issuePairingUrl(): Promise<string>;
+  publishSupervisorEvent(event: Record<string, unknown>): void;
+  dispose(): Promise<void>;
+}
+
+const servers: TestHostdServer[] = [];
 const dataRoots: string[] = [];
 const liveSockets: Array<{ url: string; raw: NodeWebSocket }> = [];
+let activeSqlite: SqliteDatabase | undefined;
+let activeDataRoot = "";
+let activeDbPath = "";
+
+function getSqlite(): SqliteDatabase {
+  if (!activeSqlite) throw new Error("Test SQLite database is not initialized");
+  return activeSqlite;
+}
 
 const toastDanger = vi.hoisted(() => vi.fn<(message: string) => void>());
 vi.mock("@heroui/react", async (importOriginal) => {
@@ -122,51 +150,134 @@ function seedPrependProject(id: string): void {
     .run(id, id, `/tmp/${id}`);
 }
 
-async function startFixtureServer(): Promise<RemoteAccessServer> {
-  const server = new RemoteAccessServer({
-    truncateThreadRuntime: () => {},
-    appVersion: "1.0.0",
-    identity: { desktopId: "paired-order-fixture", label: "Paired Order Fixture" },
-    host: "127.0.0.1",
-    port: 0,
-    tls: null,
-    ownsSupervisorPersistence: false,
-    onEventInterestsChanged: vi.fn<() => void>(),
-    callSupervisor: (async (procedure: string) => {
-      if (procedure === "getAgentStatuses") return { windows: [], wsl: [] };
-      if (procedure === "dbGetLatestThreadGoalItem") return null;
-      if (procedure === "dbGetThreadContextUsage") return null;
-      if (procedure === "readTerminalScrollback") return "";
-      if (procedure === "readTerminalSize") return { cols: 80, rows: 24 };
-      if (procedure === "readThreadBackgroundTasks") return [];
-      if (procedure === "getThreadFollowUpQueue") return null;
-      return { ok: true };
-    }) as unknown as RemoteAccessServerOptions["callSupervisor"],
-    schedules: {
-      list: () => [],
-      runs: () => [],
-      create: () => {
-        throw new Error("not used");
-      },
-      update: () => {
-        throw new Error("not used");
-      },
-      delete: () => {},
-      runNow: () => {
-        throw new Error("not used");
-      },
-    },
+async function startFixtureServer(): Promise<TestHostdServer> {
+  const bridgeToken = randomUUID();
+  let supervisorTransport: FramedIpcTransport | undefined;
+  let resolveBridge!: () => void;
+  const bridgeReady = new Promise<void>((resolve) => {
+    resolveBridge = resolve;
   });
+
+  const tcpServer = net.createServer((socket) => {
+    const transport = new FramedIpcTransport(socket, {
+      role: "supervisor",
+      expectedToken: bridgeToken,
+    });
+    supervisorTransport = transport;
+    void transport.ready.then(() => resolveBridge());
+    transport.onMessage((raw) => {
+      const msg = raw as { id?: string; type?: string; payload?: Record<string, unknown> };
+      if (!msg.id || !msg.type) return;
+      const payload = msg.payload ?? {};
+      let data: unknown = { ok: true };
+      if (msg.type === "getAgentStatuses") data = { windows: [], wsl: [] };
+      else if (msg.type === "dbGetLatestThreadGoalItem") data = null;
+      else if (msg.type === "dbGetThreadContextUsage") data = null;
+      else if (msg.type === "readTerminalScrollback") data = "";
+      else if (msg.type === "readTerminalSize") data = { cols: 80, rows: 24 };
+      else if (msg.type === "readThreadBackgroundTasks") data = [];
+      else if (msg.type === "getThreadFollowUpQueue") data = null;
+      else if (msg.type === "startThread") {
+        const threadId = String(payload.threadId);
+        const projectId = String(payload.projectId);
+        const now = new Date().toISOString();
+        getSqlite()
+          .prepare(
+            `INSERT OR IGNORE INTO threads (id, project_id, title, agent_kind, config, status, attention, sort_order, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'idle', 'none', -1, ?, ?)`,
+          )
+          .run(
+            threadId,
+            projectId,
+            threadId,
+            String(payload.agentKind ?? "claude"),
+            JSON.stringify(payload.config ?? { model: "sonnet" }),
+            now,
+            now,
+          );
+        transport.send({ type: "remote-threads-changed", threadIds: [threadId] });
+        data = { threadId };
+      }
+      transport.send({ replyTo: msg.id, ok: true, data });
+    });
+  });
+  await new Promise<void>((resolve) => tcpServer.listen(0, "127.0.0.1", resolve));
+  const bridgePort = (tcpServer.address() as net.AddressInfo).port;
+
+  const hostd = await startTestHostd({
+    dataRoot: activeDataRoot,
+    dbPath: activeDbPath,
+    mintPairingToken: true,
+    hostControl: true,
+    extraArgs: [
+      "--supervisor-framed-addr",
+      `127.0.0.1:${bridgePort}`,
+      "--supervisor-framed-token",
+      bridgeToken,
+    ],
+  });
+  await bridgeReady;
+
+  const server: TestHostdServer = {
+    hostd,
+    getInfo: () => ({
+      localHttpBaseUrl: hostd.localHttpBaseUrl,
+      httpBaseUrl: hostd.httpBaseUrl,
+      wsBaseUrl: hostd.wsBaseUrl,
+    }),
+    async issuePairingUrl() {
+      const disc = JSON.parse(readFileSync(join(activeDataRoot, "host-control.json"), "utf8")) as {
+        transport: { port: number };
+        token: string;
+        ownerGeneration: string;
+      };
+      const body = JSON.stringify({
+        version: HOST_CONTROL_PROTOCOL_VERSION,
+        requestId: randomUUID(),
+        ownerGeneration: disc.ownerGeneration,
+        operation: "issue-pairing",
+        payload: {},
+      });
+      const authority = `127.0.0.1:${disc.transport.port}`;
+      const proof = createHostControlRequestProof(disc.token, {
+        method: "POST",
+        path: "/control",
+        authority,
+        body: Buffer.from(body),
+      });
+      const res = await fetch(`http://${authority}/control`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: proof },
+        body,
+      });
+      if (!res.ok) throw new Error(`issue-pairing failed: ${res.status}`);
+      const json = (await res.json()) as { result: { pairingUrl: string } };
+      const parsed = new URL(json.result.pairingUrl);
+      const token = new URLSearchParams(parsed.hash.replace(/^#(?:\/pair\?)?/, "")).get("token");
+      if (!token) throw new Error(`Missing token in pairingUrl: ${json.result.pairingUrl}`);
+      return `${hostd.localHttpBaseUrl}/#token=${encodeURIComponent(token)}`;
+    },
+    publishSupervisorEvent(event) {
+      if (!supervisorTransport?.isConnected) {
+        throw new Error("Supervisor bridge is not connected");
+      }
+      supervisorTransport.send(event);
+    },
+    async dispose() {
+      supervisorTransport?.close();
+      await new Promise<void>((resolve) => tcpServer.close(() => resolve()));
+      await hostd.dispose();
+    },
+  };
   servers.push(server);
-  await server.start();
   return server;
 }
 
-async function externalClientFor(server: RemoteAccessServer): Promise<RemoteDesktopClient> {
+async function externalClientFor(server: TestHostdServer): Promise<RemoteDesktopClient> {
   const info = server.getInfo();
-  if (!info) throw new Error("fixture server not started");
-  const pairingUrl = await server.issuePairingUrl("paired-order-external");
-  const pairingToken = new URLSearchParams(new URL(pairingUrl).hash.slice(1)).get("token");
+  const pairingUrl = await server.issuePairingUrl();
+  const parsed = new URL(pairingUrl);
+  const pairingToken = new URLSearchParams(parsed.hash.replace(/^#(?:\/pair\?)?/, "")).get("token");
   if (!pairingToken) throw new Error("fixture server issued no pairing credential");
   const tokens = await exchangePairingCredential(
     { fetchImpl: fetch, base: info.localHttpBaseUrl, timeoutMs: 10_000 },
@@ -221,10 +332,10 @@ describe("paired bounded catalog manual order over the real fixture", () => {
       .setClientFactory((endpoint, accessToken) => new RemoteDesktopClient(endpoint, accessToken));
     const dir = await mkdtemp(join(tmpdir(), "poracode-paired-order-"));
     dataRoots.push(dir);
-    const path = join(dir, "poracode.db");
-    initDatabase(path);
+    activeDataRoot = dir;
+    activeDbPath = join(dir, "poracode.sqlite");
+    activeSqlite = createMigratedTestDb(activeDbPath);
     seed();
-    await startManagedDatabase(path, resolveHostDbWriterBinary(), ["--serve", "--database", path]);
   });
 
   afterEach(async () => {
@@ -237,8 +348,8 @@ describe("paired bounded catalog manual order over the real fixture", () => {
       }
     }
     await Promise.all(servers.splice(0).map((server) => server.dispose()));
-    await closeAsyncDatabaseWrites();
-    closeDatabase();
+    activeSqlite?.close();
+    activeSqlite = undefined;
     await Promise.all(
       dataRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
     );
@@ -254,7 +365,7 @@ describe("paired bounded catalog manual order over the real fixture", () => {
 
     const record = await useRemoteServersStore.getState().pairServer({
       endpoint: info.localHttpBaseUrl,
-      token: await server.issuePairingUrl("paired-order-regression"),
+      token: await server.issuePairingUrl(),
     });
     const key = record.connectionId ?? record.desktopId;
     const localThreadIds = (): string[] =>
@@ -283,7 +394,7 @@ describe("paired bounded catalog manual order over the real fixture", () => {
     const external = await externalClientFor(server);
 
     // ── App Controls reorder, same id set (threads) ─────────────────────────
-    await server.editAppCatalog(
+    await external.sendThreadCommand(
       {
         kind: "reorder",
         threadId: "t-c",
@@ -292,7 +403,7 @@ describe("paired bounded catalog manual order over the real fixture", () => {
         targetThreadId: "t-a",
         placement: "before",
       },
-      "app-thread-order",
+      { commandId: "app-thread-order" },
     );
     expect(hostManualThreadOrder()).toEqual(["t-c", "t-a", "t-b"]);
     await vi.waitFor(() => expect(localThreadIds()).toEqual(hostManualThreadOrder()), {
@@ -300,14 +411,14 @@ describe("paired bounded catalog manual order over the real fixture", () => {
     });
 
     // ── App Controls reorder, same id set (projects) ─────────────────────────
-    await server.editAppCatalog(
+    await external.projectCommand(
       {
         kind: "reorder",
         projectId: "p-c",
         targetProjectId: "p-a",
         placement: "before",
       },
-      "app-project-order",
+      { commandId: "app-project-order" },
     );
     expect(hostManualProjectOrder()).toEqual(["p-c", "p-a", "p-b"]);
     await vi.waitFor(() => expect(localProjectIds()).toEqual(hostManualProjectOrder()), {
@@ -465,47 +576,11 @@ describe("paired bounded catalog manual order over the real fixture", () => {
       }
     })();
 
-    const server = new RemoteAccessServer({
-      truncateThreadRuntime: () => {},
-      appVersion: "1.0.0",
-      identity: { desktopId: "paired-updated-order", label: "Paired Updated Order" },
-      host: "127.0.0.1",
-      port: 0,
-      tls: null,
-      ownsSupervisorPersistence: true,
-      onEventInterestsChanged: vi.fn<() => void>(),
-      callSupervisor: (async (procedure: string) => {
-        if (procedure === "getAgentStatuses") return { windows: [], wsl: [] };
-        if (procedure === "dbGetLatestThreadGoalItem") return null;
-        if (procedure === "dbGetThreadContextUsage") return null;
-        if (procedure === "readTerminalScrollback") return "";
-        if (procedure === "readTerminalSize") return { cols: 80, rows: 24 };
-        if (procedure === "readThreadBackgroundTasks") return [];
-        if (procedure === "getThreadFollowUpQueue") return null;
-        return { ok: true };
-      }) as unknown as RemoteAccessServerOptions["callSupervisor"],
-      schedules: {
-        list: () => [],
-        runs: () => [],
-        create: () => {
-          throw new Error("not used");
-        },
-        update: () => {
-          throw new Error("not used");
-        },
-        delete: () => {},
-        runNow: () => {
-          throw new Error("not used");
-        },
-      },
-    });
-    servers.push(server);
-    await server.start();
+    const server = await startFixtureServer();
     const info = server.getInfo();
-    if (!info) throw new Error("fixture server not started");
     const record = await useRemoteServersStore.getState().pairServer({
       endpoint: info.localHttpBaseUrl,
-      token: await server.issuePairingUrl("paired-updated-order"),
+      token: await server.issuePairingUrl(),
     });
     const key = record.connectionId ?? record.desktopId;
 

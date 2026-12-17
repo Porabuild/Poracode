@@ -39,7 +39,7 @@ are a different protocol.
   policy. A v2 empty baseline completion is a separate message.
 
 The supervisor counts its raw `onData` strings before OSC/title/status parsing
-([`threadOutputPipeline.ts`](../../src/supervisor/runtime/threadOutputPipeline.ts));
+(historically `src/supervisor/runtime/threadOutputPipeline.ts`, now in `native/hostd`);
 shell output follows the same rule. Snapshots and wire validators use that
 same coordinate system. The counter is a JS number, not a byte offset.
 
@@ -146,7 +146,7 @@ quotes/backslashes as two, other BMP units as one to three, and valid pairs as
 four. A zero data budget yields one unsplit chunk; if even one scalar or lone
 unit does not fit, the chunker emits it anyway to make progress. Chunk sizes
 and boundaries are deterministic for the same inputs but are not necessarily
-maximal. See [`terminalCursorSync.ts`](../../src/host/remote/server/terminalCursorSync.ts).
+maximal. See [ws_scoping.rs](../../native/hostd/src/ws_scoping.rs).
 
 ## Fixture format
 

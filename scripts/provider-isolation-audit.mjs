@@ -7,9 +7,9 @@
  * folders. Existing uses are recorded in `provider-isolation-baseline.json`;
  * the audit fails when a file gains uses or a new file starts using them, and
  * reports files whose debt shrank so the baseline can be lowered with
- * `--update`. Provider ids are the folders that exist both as a supervisor
- * adapter and as a renderer provider plugin, so a new provider is covered
- * without editing this script.
+ * `--update`. Provider ids are the lowercase provider plugin folders under
+ * `src/renderer/components/providers/` (excluding shared subdirectories),
+ * so a new provider is covered without editing this script.
  *
  * Usage: node scripts/provider-isolation-audit.mjs [--update] [--root <dir>]
  */
@@ -41,16 +41,17 @@ function mayContainSharedSubtree(path) {
   return SHARED_AGENT_SUBTREES.some((prefix) => prefix.startsWith(normalized));
 }
 
+const SHARED_RENDERER_DIRS = new Set(["common", "settings"]);
+
 export function providerIds(root) {
-  const directories = (path) =>
-    new Set(
-      readdirSync(join(root, path), { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name),
-    );
-  const renderer = directories("src/renderer/components/providers");
-  return [...directories("src/supervisor/agents")]
-    .filter((name) => renderer.has(name) && /^[a-z][a-z0-9]*$/u.test(name))
+  return readdirSync(join(root, "src/renderer/components/providers"), { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isDirectory() &&
+        /^[a-z][a-z0-9]*$/u.test(entry.name) &&
+        !SHARED_RENDERER_DIRS.has(entry.name),
+    )
+    .map((entry) => entry.name)
     .sort();
 }
 

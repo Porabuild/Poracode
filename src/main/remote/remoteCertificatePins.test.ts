@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generateSelfSignedTlsMaterial } from "@/host/remote/server/tlsMaterial";
+import { generateSelfSignedTlsMaterial } from "@/shared/host/remote/server/tlsMaterial";
 import {
   hasRemoteCertificatePinForHost,
   matchesRemoteCertificatePin,

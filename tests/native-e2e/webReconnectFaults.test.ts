@@ -361,6 +361,13 @@ describe("fault-injected web reconnect (real host)", () => {
     if (burstError !== undefined) {
       throw burstError instanceof Error ? burstError : new Error(String(burstError));
     }
+    const finalBurstName = burstNames.at(-1)!;
+    await witness.awaitNextEvent(
+      (event) =>
+        event.type === "remote-projects-changed" &&
+        JSON.stringify(event.event).includes(finalBurstName),
+      15_000,
+    );
 
     // Every burst rename occupies exactly one seq; the declared client must
     // have received each — replayed or live, the race under test — at the seq

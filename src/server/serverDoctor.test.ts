@@ -3,16 +3,16 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import {
   HOST_CONTROL_DISCOVERY_VERSION,
   hostServiceCapabilities,
 } from "@/shared/hostControlProtocol";
-import * as control from "@/backend/ownership/hostControlClient";
+import * as control from "@/shared/hostOwnership/hostControlClient";
 import * as pairing from "./pairingControl";
-import { LATEST_SCHEMA_VERSION } from "@/host/db/migrations";
-import { resolveHostRootPaths, type HostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { LATEST_SCHEMA_VERSION } from "@/shared/host/db/databaseRegistry";
+import { resolveHostRootPaths, type HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import {
   collectServerDoctorReport,
   probeLeaseKernelLock,
@@ -561,10 +561,9 @@ describe("probeLeaseKernelLock", () => {
       process.execPath,
       [
         "-e",
-        `const Database=require("better-sqlite3");
-         const db=new Database(process.argv[1],{timeout:0});
-         db.pragma("locking_mode = EXCLUSIVE");
-         db.exec("BEGIN EXCLUSIVE");
+        `const {DatabaseSync}=require("node:sqlite");
+         const db=new DatabaseSync(process.argv[1],{timeout:0});
+         db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;");
          process.stdout.write("ready\\n");
          setInterval(()=>{},1000);`,
         fixture.paths.leasePath,

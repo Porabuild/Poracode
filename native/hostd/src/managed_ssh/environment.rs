@@ -1,0 +1,2453 @@
+//! Native device-local SSH environment utility (`--ssh-environment-v1`).
+//!
+//! Replaces the Electron utility process (`sshEnvironmentWorkerHost.ts` +
+//! `SshConnectionManager.ts`) with a single Rust JSONL service on stdin/stdout:
+//! - parses `PORACODE_SSH_ENVIRONMENT_CONFIG` once on startup, emitting
+//!   `ready` or `fatal`;
+//! - serves `discover-hosts`, `prepare-runtime`, `connect`, `disconnect`,
+//!   `cancel`, and `shutdown` with generation fencing, duplicate `requestId`
+//!   refusal, per-request cancellation, and waiter-refcounted connect dedupe;
+//! - owns loopback `ssh -T -N -L` tunnel children in isolated process trees and
+//!   joins all worker threads and tunnels before exiting on `shutdown` / EOF.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    fmt::Write as _,
+    fs::{self, File},
+    io::{self, BufRead, BufReader, BufWriter, Read, Write},
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+use url::Url;
+use uuid::Uuid;
+
+use super::{
+    Cancellation, MAX_REQUEST, bundle, configure_process_tree, drain_bounded_tail,
+    install_termination_handlers, remote_cli::probe_helper_is_compatible, run as run_ssh_op,
+    ssh_base_args, ssh_runtime_install, terminate_process_tree, valid_ssh_target,
+};
+
+const SSH_ENVIRONMENT_PROTOCOL_VERSION: u64 = 1;
+const SSH_ENVIRONMENT_CONFIG_ENV: &str = "PORACODE_SSH_ENVIRONMENT_CONFIG";
+const MAX_CONFIG_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SSH_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+const MAX_CODE_FILES: usize = 128;
+const MAX_CODE_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_CODE_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
+const SSH_RUNTIME_MANIFEST_VERSION: u64 = 5;
+const RUNTIME_CAPTURE_PROTOCOL_VERSION: u64 = 1;
+const RUNTIME_BUILD_SOURCE_HASH_UNBUILT: &str =
+    "PORACODE_RUNTIME_SOURCE_HASH_UNBUILT____________________________";
+
+const SSH_COMMAND_TIMEOUT_MS: u64 = 60_000;
+const SSH_INSTALL_TIMEOUT_MS: u64 = 600_000;
+const SSH_INSTALL_LOCK_WAIT_MS: u64 = 540_000;
+const SSH_BOOTSTRAP_LOCK_WAIT_MS: u64 = 120_000;
+const SSH_BOOTSTRAP_LAUNCH_TIMEOUT_MS: u64 = SSH_BOOTSTRAP_LOCK_WAIT_MS + SSH_COMMAND_TIMEOUT_MS;
+const SSH_EXISTING_TUNNEL_READY_TIMEOUT: Duration = Duration::from_millis(2_000);
+const SSH_TUNNEL_READY_TIMEOUT: Duration = Duration::from_millis(20_000);
+const SSH_ENDPOINT_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(1_000);
+const SSH_ENDPOINT_POLL_INTERVAL: Duration = Duration::from_millis(200);
+
+const ROOT_PACKAGE_JSON: &str = include_str!("../../../../package.json");
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EnvironmentConfig {
+    main_bundle_dir: PathBuf,
+    agent_plugins_dir: PathBuf,
+    wsl_helpers_dir: PathBuf,
+    bundled_skills_dir: Option<PathBuf>,
+    bundled_plugins_dir: Option<PathBuf>,
+    cache_dir: PathBuf,
+    ssh_command: Option<String>,
+    scp_command: Option<String>,
+    ssh_config_file: Option<PathBuf>,
+    preassembled_archive_dir: Option<PathBuf>,
+    scripts: Option<RemoteScriptsConfig>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoteScriptsConfig {
+    probe_script: String,
+    prepare_script: String,
+    install_script: String,
+    launch_script: String,
+    pair_script: String,
+}
+
+#[derive(Clone)]
+struct ConnectPayload {
+    connection: SshConnectionConfig,
+    issue_pairing_credential: bool,
+}
+
+#[derive(Clone)]
+struct SshConnectionConfig {
+    id: String,
+    target: String,
+    port: Option<u16>,
+    identity_file: Option<String>,
+    authentication: Option<String>,
+    host_key_fingerprint: Option<String>,
+}
+
+#[derive(Clone)]
+struct KnownHostsPolicy {
+    user_known_hosts_file: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+enum EnvError {
+    Plain {
+        name: &'static str,
+        message: String,
+    },
+    BootstrapRefused {
+        code: String,
+        message: String,
+        owner_app_version: Option<String>,
+        owner_protocol_version: Option<u64>,
+    },
+}
+
+impl EnvError {
+    fn plain(message: impl Into<String>) -> Self {
+        Self::Plain {
+            name: "Error",
+            message: message.into(),
+        }
+    }
+
+    fn abort(message: impl Into<String>) -> Self {
+        Self::Plain {
+            name: "AbortError",
+            message: message.into(),
+        }
+    }
+
+    fn zod(message: impl Into<String>) -> Self {
+        Self::Plain {
+            name: "ZodError",
+            message: message.into(),
+        }
+    }
+
+    fn bootstrap_refused(
+        code: String,
+        owner_app_version: Option<String>,
+        owner_protocol_version: Option<u64>,
+    ) -> Self {
+        let message = match code.as_str() {
+            "owner-unverified" => {
+                "Another Poracode process is running on the remote host, but its identity could not be verified."
+                    .to_owned()
+            }
+            "owner-unresponsive" => {
+                "The remote Poracode Helper is running, but its HTTP endpoint is unresponsive."
+                    .to_owned()
+            }
+            "owner-incompatible" => format!(
+                "The remote Poracode Helper ({}) uses an incompatible protocol version.",
+                owner_app_version.as_deref().unwrap_or("unknown")
+            ),
+            "owner-conflict" => {
+                "Another Poracode owner already holds the remote data root lock.".to_owned()
+            }
+            "owner-busy" => {
+                "Another Poracode client is starting or upgrading the remote host.".to_owned()
+            }
+            "drain-timeout" => {
+                "The previous remote Poracode Helper did not finish draining in time.".to_owned()
+            }
+            _ => "Unable to start the remote Poracode Helper.".to_owned(),
+        };
+        Self::BootstrapRefused {
+            code,
+            message,
+            owner_app_version,
+            owner_protocol_version,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Self::Plain { name, message } => json!({
+                "name": name,
+                "message": message,
+            }),
+            Self::BootstrapRefused {
+                code,
+                message,
+                owner_app_version,
+                owner_protocol_version,
+            } => json!({
+                "name": "SshBootstrapRefusedError",
+                "message": message,
+                "code": code,
+                "ownerAppVersion": owner_app_version,
+                "ownerProtocolVersion": owner_protocol_version,
+            }),
+        }
+    }
+}
+
+struct OperationEntry {
+    generation: u64,
+    cancel_flag: Arc<AtomicBool>,
+}
+
+type StderrReaderHandle = JoinHandle<Result<(Vec<u8>, bool), String>>;
+
+struct TunnelEntry {
+    config_key: String,
+    endpoint: String,
+    local_port: u16,
+    remote_port: u16,
+    runtime_hash: String,
+    child: Child,
+    stderr_reader: Option<StderrReaderHandle>,
+}
+
+struct PendingConnect {
+    id: u64,
+    config_key: String,
+    cancel_flag: Arc<AtomicBool>,
+    inner: Mutex<PendingConnectInner>,
+    condvar: Condvar,
+}
+
+struct PendingConnectInner {
+    waiters: usize,
+    cancelled: bool,
+    settled: Option<Result<ConnectSuccess, EnvError>>,
+}
+
+#[derive(Clone)]
+struct ConnectSuccess {
+    connection_id: String,
+    endpoint: String,
+    remote_port: u16,
+    pairing_credential: Option<String>,
+}
+
+impl ConnectSuccess {
+    fn to_json(&self, include_pairing: bool) -> Value {
+        let mut obj = json!({
+            "connectionId": self.connection_id,
+            "endpoint": self.endpoint,
+            "remotePort": self.remote_port,
+        });
+        if include_pairing
+            && let Some(cred) = &self.pairing_credential
+            && let Some(map) = obj.as_object_mut()
+        {
+            map.insert("pairingCredential".to_owned(), json!(cred));
+        }
+        obj
+    }
+}
+
+struct SharedState {
+    closing: bool,
+    operations: HashMap<String, OperationEntry>,
+    connecting: HashMap<String, Arc<PendingConnect>>,
+    tunnels: HashMap<String, TunnelEntry>,
+    workers: Vec<JoinHandle<()>>,
+    next_pending_id: AtomicU64,
+}
+
+impl SharedState {
+    fn new() -> Self {
+        Self {
+            closing: false,
+            operations: HashMap::new(),
+            connecting: HashMap::new(),
+            tunnels: HashMap::new(),
+            workers: Vec::new(),
+            next_pending_id: AtomicU64::new(1),
+        }
+    }
+}
+
+struct StdoutWriter {
+    writer: Mutex<BufWriter<io::Stdout>>,
+}
+
+impl StdoutWriter {
+    fn new() -> Self {
+        Self {
+            writer: Mutex::new(BufWriter::new(io::stdout())),
+        }
+    }
+
+    fn send(&self, value: &Value) {
+        let mut guard = self
+            .writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = serde_json::to_writer(&mut *guard, value);
+        let _ = guard.write_all(b"\n");
+        let _ = guard.flush();
+    }
+
+    fn send_result(&self, generation: u64, request_id: &str, outcome: Result<Value, EnvError>) {
+        let frame = match outcome {
+            Ok(result) => json!({
+                "v": SSH_ENVIRONMENT_PROTOCOL_VERSION,
+                "kind": "result",
+                "generation": generation,
+                "requestId": request_id,
+                "ok": true,
+                "result": result,
+            }),
+            Err(error) => json!({
+                "v": SSH_ENVIRONMENT_PROTOCOL_VERSION,
+                "kind": "result",
+                "generation": generation,
+                "requestId": request_id,
+                "ok": false,
+                "error": error.to_json(),
+            }),
+        };
+        self.send(&frame);
+    }
+}
+
+fn emit_fatal_and_err(stdout: &StdoutWriter, message: impl Into<String>) -> Result<(), String> {
+    let message = message.into();
+    stdout.send(&json!({
+        "v": SSH_ENVIRONMENT_PROTOCOL_VERSION,
+        "kind": "fatal",
+        "message": message,
+    }));
+    Err(message)
+}
+
+fn non_empty_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+}
+
+fn validate_config(raw: &str) -> Result<EnvironmentConfig, String> {
+    if raw.is_empty() {
+        return Err("Missing SSH environment worker configuration.".into());
+    }
+    if raw.len() > MAX_CONFIG_BYTES {
+        return Err("SSH environment worker configuration exceeds its byte limit.".into());
+    }
+    let config: EnvironmentConfig = serde_json::from_str(raw)
+        .map_err(|error| format!("Invalid SSH environment worker configuration: {error}"))?;
+    if !non_empty_path(&config.main_bundle_dir)
+        || !non_empty_path(&config.agent_plugins_dir)
+        || !non_empty_path(&config.wsl_helpers_dir)
+        || !non_empty_path(&config.cache_dir)
+        || config
+            .bundled_skills_dir
+            .as_deref()
+            .is_some_and(|p| !non_empty_path(p))
+        || config
+            .bundled_plugins_dir
+            .as_deref()
+            .is_some_and(|p| !non_empty_path(p))
+        || config.ssh_command.as_deref().is_some_and(str::is_empty)
+        || config.scp_command.as_deref().is_some_and(str::is_empty)
+        || config
+            .ssh_config_file
+            .as_deref()
+            .is_some_and(|p| !non_empty_path(p))
+        || config
+            .preassembled_archive_dir
+            .as_deref()
+            .is_some_and(|p| !non_empty_path(p))
+    {
+        return Err("Invalid SSH environment worker configuration: empty path or command.".into());
+    }
+    Ok(config)
+}
+
+/// Serve the v1 JSONL SSH environment worker protocol on stdin/stdout.
+pub fn serve_environment() -> Result<(), String> {
+    install_termination_handlers();
+    let stdout = Arc::new(StdoutWriter::new());
+    let raw_config = match std::env::var(SSH_ENVIRONMENT_CONFIG_ENV) {
+        Ok(value) => value,
+        Err(_) => {
+            return emit_fatal_and_err(&stdout, "Missing SSH environment worker configuration.");
+        }
+    };
+    let config = match validate_config(&raw_config) {
+        Ok(parsed) => Arc::new(parsed),
+        Err(message) => return emit_fatal_and_err(&stdout, message),
+    };
+
+    stdout.send(&json!({
+        "v": SSH_ENVIRONMENT_PROTOCOL_VERSION,
+        "kind": "ready",
+    }));
+
+    let state = Arc::new(Mutex::new(SharedState::new()));
+    let stdin = io::stdin();
+    let mut reader = BufReader::new(stdin.lock());
+    loop {
+        let mut line = Vec::new();
+        let read = reader
+            .by_ref()
+            .take((MAX_REQUEST + 1) as u64)
+            .read_until(b'\n', &mut line)
+            .map_err(|error| error.to_string())?;
+        if read == 0 {
+            break;
+        }
+        if line.len() > MAX_REQUEST {
+            if !line.ends_with(b"\n") {
+                drain_until_newline(&mut reader)?;
+            }
+            continue;
+        }
+        if line.iter().all(|byte| byte.is_ascii_whitespace()) {
+            continue;
+        }
+        let Ok(envelope) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        let Some(parsed) = parse_parent_envelope(&envelope) else {
+            continue;
+        };
+        match parsed.request {
+            ParentRequest::Shutdown => {
+                trigger_shutdown(&state);
+                break;
+            }
+            ParentRequest::Cancel { target_request_id } => {
+                cancel_operation(&state, parsed.generation, &target_request_id);
+            }
+            ParentRequest::DiscoverHosts => {
+                admit_operation(&state, &stdout, parsed.generation, parsed.request_id, {
+                    let config = Arc::clone(&config);
+                    move |_cancel| discover_hosts(&config).map(Value::Array)
+                });
+            }
+            ParentRequest::PrepareRuntime => {
+                admit_operation(&state, &stdout, parsed.generation, parsed.request_id, {
+                    let config = Arc::clone(&config);
+                    move |cancel| {
+                        prepare_runtime_bundle(&config, &cancel).map(|bundle| {
+                            json!({
+                                "hash": bundle.hash,
+                                "version": bundle.version,
+                                "source": bundle.source,
+                            })
+                        })
+                    }
+                });
+            }
+            ParentRequest::Connect { payload } => {
+                let state_ref = Arc::clone(&state);
+                let config_ref = Arc::clone(&config);
+                admit_operation(
+                    &state,
+                    &stdout,
+                    parsed.generation,
+                    parsed.request_id,
+                    move |cancel| connect_operation(&config_ref, &state_ref, payload, &cancel),
+                );
+            }
+            ParentRequest::Disconnect { connection_id } => {
+                let state_ref = Arc::clone(&state);
+                admit_operation(
+                    &state,
+                    &stdout,
+                    parsed.generation,
+                    parsed.request_id,
+                    move |_cancel| disconnect_operation(&state_ref, &connection_id),
+                );
+            }
+        }
+    }
+
+    join_and_cleanup_on_shutdown(&state);
+    Ok(())
+}
+
+fn drain_until_newline(reader: &mut BufReader<io::StdinLock<'_>>) -> Result<(), String> {
+    let mut discard = [0u8; 4096];
+    loop {
+        let buf = reader.fill_buf().map_err(|error| error.to_string())?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        if let Some(pos) = buf.iter().position(|byte| *byte == b'\n') {
+            let consume = pos + 1;
+            reader.consume(consume);
+            return Ok(());
+        }
+        let len = buf.len().min(discard.len());
+        discard[..len].copy_from_slice(&buf[..len]);
+        reader.consume(len);
+    }
+}
+
+enum ParentRequest {
+    DiscoverHosts,
+    PrepareRuntime,
+    Shutdown,
+    Connect { payload: Value },
+    Disconnect { connection_id: String },
+    Cancel { target_request_id: String },
+}
+
+struct ParsedEnvelope {
+    generation: u64,
+    request_id: String,
+    request: ParentRequest,
+}
+
+fn parse_parent_envelope(value: &Value) -> Option<ParsedEnvelope> {
+    let obj = value.as_object()?;
+    if obj.get("v").and_then(Value::as_u64) != Some(SSH_ENVIRONMENT_PROTOCOL_VERSION) {
+        return None;
+    }
+    let generation = obj.get("generation").and_then(Value::as_u64)?;
+    let request_id = obj
+        .get("requestId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let req = obj.get("request")?.as_object()?;
+    let kind = req.get("kind").and_then(Value::as_str)?;
+    let request = match kind {
+        "discover-hosts" => ParentRequest::DiscoverHosts,
+        "prepare-runtime" => ParentRequest::PrepareRuntime,
+        "shutdown" => ParentRequest::Shutdown,
+        "connect" => {
+            let payload = req.get("payload")?.clone();
+            if !payload.is_object() {
+                return None;
+            }
+            ParentRequest::Connect { payload }
+        }
+        "disconnect" => {
+            let connection_id = req
+                .get("connectionId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())?
+                .to_owned();
+            ParentRequest::Disconnect { connection_id }
+        }
+        "cancel" => {
+            let target_request_id = req
+                .get("requestId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())?
+                .to_owned();
+            ParentRequest::Cancel { target_request_id }
+        }
+        _ => return None,
+    };
+    Some(ParsedEnvelope {
+        generation,
+        request_id,
+        request,
+    })
+}
+
+fn lock_state(state: &Mutex<SharedState>) -> std::sync::MutexGuard<'_, SharedState> {
+    state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn admit_operation<F>(
+    state: &Arc<Mutex<SharedState>>,
+    stdout: &Arc<StdoutWriter>,
+    generation: u64,
+    request_id: String,
+    work: F,
+) where
+    F: FnOnce(Arc<AtomicBool>) -> Result<Value, EnvError> + Send + 'static,
+{
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut guard = lock_state(state);
+        guard.workers.retain(|handle| !handle.is_finished());
+        if guard.closing {
+            drop(guard);
+            stdout.send_result(
+                generation,
+                &request_id,
+                Err(EnvError::abort("The SSH utility is shutting down.")),
+            );
+            return;
+        }
+        if guard.operations.contains_key(&request_id) {
+            drop(guard);
+            stdout.send_result(
+                generation,
+                &request_id,
+                Err(EnvError::plain("Duplicate SSH utility request id.")),
+            );
+            return;
+        }
+        guard.operations.insert(
+            request_id.clone(),
+            OperationEntry {
+                generation,
+                cancel_flag: Arc::clone(&cancel_flag),
+            },
+        );
+    }
+
+    let state_ref = Arc::clone(state);
+    let stdout_ref = Arc::clone(stdout);
+    let req_id_for_thread = request_id.clone();
+    let spawn_result = thread::Builder::new()
+        .name("ssh-env-op".to_owned())
+        .spawn(move || {
+            let outcome = work(cancel_flag);
+            {
+                let mut guard = lock_state(&state_ref);
+                guard.operations.remove(&req_id_for_thread);
+            }
+            stdout_ref.send_result(generation, &req_id_for_thread, outcome);
+        });
+
+    match spawn_result {
+        Ok(handle) => {
+            let mut guard = lock_state(state);
+            guard.workers.push(handle);
+        }
+        Err(error) => {
+            let mut guard = lock_state(state);
+            guard.operations.remove(&request_id);
+            drop(guard);
+            stdout.send_result(
+                generation,
+                &request_id,
+                Err(EnvError::plain(format!(
+                    "Unable to spawn SSH operation worker: {error}"
+                ))),
+            );
+        }
+    }
+}
+
+fn cancel_operation(state: &Arc<Mutex<SharedState>>, generation: u64, target_request_id: &str) {
+    let guard = lock_state(state);
+    if let Some(entry) = guard.operations.get(target_request_id)
+        && entry.generation == generation
+    {
+        entry.cancel_flag.store(true, Ordering::Relaxed);
+    }
+}
+
+fn trigger_shutdown(state: &Arc<Mutex<SharedState>>) {
+    let pending_list = {
+        let mut guard = lock_state(state);
+        guard.closing = true;
+        for entry in guard.operations.values() {
+            entry.cancel_flag.store(true, Ordering::Relaxed);
+        }
+        let pending_list: Vec<Arc<PendingConnect>> = guard.connecting.values().cloned().collect();
+        for pending in &pending_list {
+            pending.cancel_flag.store(true, Ordering::Relaxed);
+        }
+        pending_list
+    };
+    for pending in pending_list {
+        let mut inner = pending
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.cancelled = true;
+        drop(inner);
+        pending.condvar.notify_all();
+    }
+}
+
+fn join_and_cleanup_on_shutdown(state: &Arc<Mutex<SharedState>>) {
+    trigger_shutdown(state);
+    loop {
+        let handles = {
+            let mut guard = lock_state(state);
+            std::mem::take(&mut guard.workers)
+        };
+        if handles.is_empty() {
+            break;
+        }
+        for handle in handles {
+            let _ = handle.join();
+        }
+    }
+    let tunnels = {
+        let mut guard = lock_state(state);
+        std::mem::take(&mut guard.tunnels)
+    };
+    for (_id, entry) in tunnels {
+        stop_tunnel_entry(entry);
+    }
+}
+
+fn stop_tunnel_entry(mut entry: TunnelEntry) {
+    if let Ok(None) = entry.child.try_wait() {
+        terminate_process_tree(&mut entry.child);
+    } else {
+        let _ = entry.child.wait();
+    }
+    if let Some(reader) = entry.stderr_reader.take() {
+        let _ = reader.join();
+    }
+}
+
+fn strip_ssh_config_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    for (idx, ch) in line.char_indices() {
+        if ch.is_whitespace() && bytes.get(idx + ch.len_utf8()) == Some(&b'#') {
+            return &line[..idx];
+        }
+    }
+    line
+}
+
+pub(super) fn parse_ssh_config_hosts(contents: &str) -> Vec<Value> {
+    let mut aliases = BTreeSet::new();
+    for raw_line in contents.lines() {
+        let stripped = strip_ssh_config_comment(raw_line).trim();
+        let Some((keyword, rest)) = stripped.split_once(char::is_whitespace) else {
+            continue;
+        };
+        if !keyword.eq_ignore_ascii_case("host") {
+            continue;
+        }
+        for alias in rest.split_whitespace() {
+            if alias.is_empty() || alias.contains(['*', '?', '!']) || alias.starts_with('-') {
+                continue;
+            }
+            aliases.insert(alias.to_owned());
+        }
+    }
+    aliases
+        .into_iter()
+        .map(|alias| json!({ "alias": alias }))
+        .collect()
+}
+
+fn discover_hosts(config: &EnvironmentConfig) -> Result<Vec<Value>, EnvError> {
+    let config_path = if let Some(path) = &config.ssh_config_file {
+        path.clone()
+    } else {
+        let home = if cfg!(windows) {
+            std::env::var_os("USERPROFILE")
+        } else {
+            std::env::var_os("HOME")
+        };
+        let Some(home) = home else {
+            return Ok(Vec::new());
+        };
+        PathBuf::from(home).join(".ssh").join("config")
+    };
+
+    let metadata = match fs::metadata(&config_path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(EnvError::plain(error.to_string())),
+    };
+    if metadata.len() > MAX_SSH_CONFIG_BYTES {
+        return Err(EnvError::plain("SSH config file exceeds its size limit."));
+    }
+    let file = File::open(&config_path).map_err(|error| EnvError::plain(error.to_string()))?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_SSH_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| EnvError::plain(error.to_string()))?;
+    if bytes.len() as u64 > MAX_SSH_CONFIG_BYTES {
+        return Err(EnvError::plain("SSH config file exceeds its size limit."));
+    }
+    let contents =
+        String::from_utf8(bytes).map_err(|_| EnvError::plain("SSH config is not UTF-8."))?;
+    Ok(parse_ssh_config_hosts(&contents))
+}
+
+struct PreparedBundle {
+    archive_path: String,
+    archive_sha256: String,
+    hash: String,
+    version: String,
+    source: &'static str,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RuntimeCodeFile {
+    path: String,
+    format: String,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RuntimeResourceIdentity {
+    kind: String,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SshRuntimeBuildManifest {
+    version: u64,
+    entry: String,
+    source_hash: String,
+    capture_protocol_version: u64,
+    settings_service_version: u64,
+    files: Vec<RuntimeCodeFile>,
+    dependencies: Vec<String>,
+    resources: Vec<RuntimeResourceIdentity>,
+}
+
+struct RuntimeBuildManifests {
+    source_hash: String,
+    files: Vec<RuntimeCodeFile>,
+    dependencies: Vec<String>,
+    manifest_files: Vec<String>,
+    resources: Vec<RuntimeResourceIdentity>,
+    digest: String,
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}
+
+fn is_hex_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn read_bounded_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!(
+            "Runtime file is not a regular file: {}",
+            path.display()
+        ));
+    }
+    if meta.len() > limit {
+        return Err(format!(
+            "Runtime file exceeds byte limit: {}",
+            path.display()
+        ));
+    }
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err(format!(
+            "Runtime file exceeds byte limit: {}",
+            path.display()
+        ));
+    }
+    Ok(bytes)
+}
+
+fn valid_code_file_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.len() > 1024
+        || path.starts_with('/')
+        || path.contains(['\\', '%', '?', '#', ':', '*', '<', '>', '"', '|'])
+        || path.bytes().any(|b| b <= 0x20)
+    {
+        return false;
+    }
+    if path.as_bytes().get(1) == Some(&b':') && path.as_bytes()[0].is_ascii_alphabetic() {
+        return false;
+    }
+    if !path.split('/').all(|part| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && !part.eq_ignore_ascii_case("node_modules")
+    }) {
+        return false;
+    }
+    path.ends_with(".cjs") || path.ends_with(".mjs") || path.ends_with(".js")
+}
+
+fn read_package_metadata() -> Result<(String, Value, serde_json::Map<String, Value>), String> {
+    let pkg: Value = serde_json::from_str(ROOT_PACKAGE_JSON)
+        .map_err(|error| format!("Invalid root package.json: {error}"))?;
+    let version = pkg
+        .get("version")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or("Missing version in package.json.")?
+        .to_owned();
+    let engines = pkg.get("engines").cloned().unwrap_or(Value::Null);
+    let dependencies = pkg
+        .get("dependencies")
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or("Missing dependencies in package.json.")?;
+    Ok((version, engines, dependencies))
+}
+
+fn runtime_package_json(dependency_names: &[String]) -> Result<(String, String), String> {
+    let (version, engines, avail) = read_package_metadata()?;
+    let mut deps = serde_json::Map::new();
+    for name in dependency_names {
+        let ver = avail
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("Missing remote runtime dependency {name}."))?;
+        deps.insert(name.clone(), Value::String(ver.to_owned()));
+    }
+    let mut out = serde_json::Map::new();
+    out.insert("name".into(), json!("poracode-ssh-runtime"));
+    out.insert("version".into(), json!(version));
+    out.insert("private".into(), json!(true));
+    if !engines.is_null() {
+        out.insert("engines".into(), engines);
+    }
+    out.insert("dependencies".into(), Value::Object(deps));
+    let rendered = serde_json::to_string_pretty(&Value::Object(out)).map_err(|e| e.to_string())?;
+    Ok((format!("{rendered}\n"), version))
+}
+
+fn read_preassembled_source_hash(main_bundle_dir: &Path) -> String {
+    let path = main_bundle_dir.join("server.ssh-runtime-manifest.json");
+    let Ok(bytes) = read_bounded_bytes(&path, MAX_MANIFEST_BYTES) else {
+        return RUNTIME_BUILD_SOURCE_HASH_UNBUILT.to_owned();
+    };
+    let Ok(manifest) = serde_json::from_slice::<SshRuntimeBuildManifest>(&bytes) else {
+        return RUNTIME_BUILD_SOURCE_HASH_UNBUILT.to_owned();
+    };
+    if manifest.version == SSH_RUNTIME_MANIFEST_VERSION
+        && manifest.entry == "server"
+        && is_hex_digest(&manifest.source_hash)
+    {
+        manifest.source_hash
+    } else {
+        RUNTIME_BUILD_SOURCE_HASH_UNBUILT.to_owned()
+    }
+}
+
+fn read_runtime_build_manifests(main_bundle_dir: &Path) -> Result<RuntimeBuildManifests, String> {
+    const ENTRIES: &[(&str, &str)] = &[
+        ("server", "server.cjs"),
+        ("sidecarEntry", "sidecarEntry.cjs"),
+        ("claudeSdkProbeWorker", "claudeSdkProbeWorker.mjs"),
+        ("cursorSdkWorker", "cursorSdkWorker.mjs"),
+    ];
+
+    let mut files: HashMap<String, RuntimeCodeFile> = HashMap::new();
+    let mut dependencies = BTreeSet::new();
+    let mut resources: HashMap<String, RuntimeResourceIdentity> = HashMap::new();
+    let mut manifest_files = Vec::new();
+    let mut digest = Sha256::new();
+    let mut expected_source_hash: Option<String> = None;
+
+    for (entry, entry_file) in ENTRIES {
+        let name = format!("{entry}.ssh-runtime-manifest.json");
+        let path = main_bundle_dir.join(&name);
+        let bytes = read_bounded_bytes(&path, MAX_MANIFEST_BYTES)
+            .map_err(|e| format!("Invalid SSH runtime manifest {}: {e}", path.display()))?;
+        let manifest: SshRuntimeBuildManifest = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("Invalid SSH runtime manifest {}: {e}", path.display()))?;
+        if manifest.version != SSH_RUNTIME_MANIFEST_VERSION
+            || manifest.entry != *entry
+            || manifest.capture_protocol_version != RUNTIME_CAPTURE_PROTOCOL_VERSION
+            || manifest.settings_service_version != 0
+            || !is_hex_digest(&manifest.source_hash)
+            || manifest.files.is_empty()
+            || manifest.files.len() > MAX_CODE_FILES
+            || manifest.dependencies.len() > 256
+            || manifest.resources.len() > 4
+        {
+            return Err("Runtime build declaration differs.".into());
+        }
+        match &expected_source_hash {
+            Some(existing) if existing != &manifest.source_hash => {
+                return Err("Runtime build declaration differs.".into());
+            }
+            None => expected_source_hash = Some(manifest.source_hash.clone()),
+            _ => {}
+        }
+
+        let mut seen_lower = HashSet::new();
+        let mut total_bytes = 0u64;
+        let mut has_entry = false;
+        for file in &manifest.files {
+            if !valid_code_file_path(&file.path)
+                || !is_hex_digest(&file.sha256)
+                || file.bytes > MAX_CODE_FILE_BYTES
+                || !matches!(file.format.as_str(), "commonjs" | "module")
+                || (file.path.ends_with(".cjs") && file.format != "commonjs")
+                || (file.path.ends_with(".mjs") && file.format != "module")
+                || !seen_lower.insert(file.path.to_lowercase())
+            {
+                return Err("Invalid runtime code file declaration.".into());
+            }
+            total_bytes = total_bytes.saturating_add(file.bytes);
+            if file.path == *entry_file {
+                has_entry = true;
+            }
+        }
+        if !has_entry || total_bytes > MAX_CODE_TOTAL_BYTES {
+            return Err("Runtime build declaration is incomplete or exceeds limits.".into());
+        }
+
+        for file in manifest.files {
+            if let Some(previous) = files.get(&file.path)
+                && previous != &file
+            {
+                return Err("Runtime manifests disagree about a shared chunk.".into());
+            }
+            files.insert(file.path.clone(), file);
+        }
+
+        let mut seen_res = HashSet::new();
+        for resource in manifest.resources {
+            if !matches!(
+                resource.kind.as_str(),
+                "agent-plugins" | "bundled-plugins" | "pty-job-owner" | "execd"
+            ) || !is_hex_digest(&resource.sha256)
+                || !seen_res.insert(resource.kind.clone())
+            {
+                return Err("Invalid runtime resource declaration.".into());
+            }
+            if let Some(previous) = resources.get(&resource.kind)
+                && previous.sha256 != resource.sha256
+            {
+                return Err("Runtime manifests disagree about a resource.".into());
+            }
+            resources.insert(resource.kind.clone(), resource);
+        }
+
+        for dep in manifest.dependencies {
+            if dep.is_empty() {
+                return Err("Invalid runtime dependency declaration.".into());
+            }
+            dependencies.insert(dep);
+        }
+
+        digest.update(name.as_bytes());
+        digest.update(b"\0");
+        digest.update(&bytes);
+        digest.update(b"\0");
+        manifest_files.push(name);
+    }
+
+    let mut sorted_files: Vec<RuntimeCodeFile> = files.into_values().collect();
+    sorted_files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut sorted_resources: Vec<RuntimeResourceIdentity> = resources.into_values().collect();
+    sorted_resources.sort_by(|a, b| a.kind.cmp(&b.kind));
+
+    Ok(RuntimeBuildManifests {
+        source_hash: expected_source_hash.unwrap_or_default(),
+        files: sorted_files,
+        dependencies: dependencies.into_iter().collect(),
+        manifest_files,
+        resources: sorted_resources,
+        digest: hex_bytes(digest.finalize().as_ref()),
+    })
+}
+
+fn stat_directory_signature(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    hasher: &mut Sha256,
+    cancel: &Cancellation<'_>,
+) -> Result<(), String> {
+    cancel.check()?;
+    if depth > 64 {
+        return Err("Runtime resource directory exceeds its inventory boundary.".into());
+    }
+    let mut entries = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .map(|entry| entry.map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        cancel.check()?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err("Runtime resource inventory cannot follow symbolic links.".into());
+        }
+        if meta.is_dir() {
+            stat_directory_signature(root, &path, depth + 1, hasher, cancel)?;
+        } else if meta.is_file() {
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            hasher.update(format!("{rel}\0{}\0{mtime}\0", meta.len()).as_bytes());
+        } else {
+            return Err("Runtime source is not a regular file.".into());
+        }
+    }
+    Ok(())
+}
+
+fn runtime_stat_signature(
+    roots: &[PathBuf],
+    extra: &str,
+    cancel: &Cancellation<'_>,
+) -> Result<String, String> {
+    let mut hasher = Sha256::new();
+    for root in roots {
+        cancel.check()?;
+        hasher.update(root.to_string_lossy().as_bytes());
+        hasher.update(b"\0");
+        let meta = match fs::symlink_metadata(root) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        if meta.file_type().is_symlink() {
+            return Err("Runtime source cannot be a symbolic link.".into());
+        }
+        if meta.is_dir() {
+            stat_directory_signature(root, root, 0, &mut hasher, cancel)?;
+        } else if meta.is_file() {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            hasher.update(format!("{}\0{mtime}\0", meta.len()).as_bytes());
+        } else {
+            return Err("Runtime source is not a regular file.".into());
+        }
+    }
+    hasher.update(extra.as_bytes());
+    Ok(hex_bytes(hasher.finalize().as_ref()))
+}
+
+fn prepare_runtime_bundle(
+    config: &EnvironmentConfig,
+    cancel_flag: &Arc<AtomicBool>,
+) -> Result<PreparedBundle, EnvError> {
+    let cancel = Cancellation::with_flag(cancel_flag);
+    cancel.check().map_err(EnvError::abort)?;
+
+    let (pkg_version, _, _) = read_package_metadata().map_err(EnvError::plain)?;
+    if let Some(archive_dir) = &config.preassembled_archive_dir {
+        let source_hash = read_preassembled_source_hash(&config.main_bundle_dir);
+        let pre = bundle::read_archive(&json!({
+            "archiveDir": archive_dir,
+            "sourceHash": source_hash,
+            "version": pkg_version,
+        }))
+        .map_err(EnvError::plain)?;
+        if let Some(bundle_obj) = pre.get("bundle").and_then(Value::as_object) {
+            let archive_path = bundle_obj
+                .get("archivePath")
+                .and_then(Value::as_str)
+                .ok_or_else(|| EnvError::plain("Preassembled bundle missing archivePath."))?
+                .to_owned();
+            let archive_sha256 = bundle_obj
+                .get("archiveSha256")
+                .and_then(Value::as_str)
+                .ok_or_else(|| EnvError::plain("Preassembled bundle missing archiveSha256."))?
+                .to_owned();
+            let hash = bundle_obj
+                .get("hash")
+                .and_then(Value::as_str)
+                .ok_or_else(|| EnvError::plain("Preassembled bundle missing hash."))?
+                .to_owned();
+            let version = bundle_obj
+                .get("version")
+                .and_then(Value::as_str)
+                .unwrap_or(&pkg_version)
+                .to_owned();
+            return Ok(PreparedBundle {
+                archive_path,
+                archive_sha256,
+                hash,
+                version,
+                source: "preassembled",
+            });
+        }
+    }
+
+    cancel.check().map_err(EnvError::abort)?;
+    let build = read_runtime_build_manifests(&config.main_bundle_dir).map_err(EnvError::plain)?;
+    let (runtime_package, version) =
+        runtime_package_json(&build.dependencies).map_err(EnvError::plain)?;
+
+    let pty_job_owner = build
+        .resources
+        .iter()
+        .any(|r| r.kind == "pty-job-owner")
+        .then(|| {
+            config
+                .wsl_helpers_dir
+                .parent()
+                .map(|parent| parent.join("pty-job-owner"))
+        })
+        .flatten();
+    let execd = build
+        .resources
+        .iter()
+        .any(|r| r.kind == "execd")
+        .then(|| {
+            config
+                .wsl_helpers_dir
+                .parent()
+                .map(|parent| parent.join("execd"))
+        })
+        .flatten();
+
+    let mut sig_roots: Vec<PathBuf> = Vec::new();
+    for file in &build.manifest_files {
+        sig_roots.push(config.main_bundle_dir.join(file));
+    }
+    for file in &build.files {
+        sig_roots.push(config.main_bundle_dir.join(&file.path));
+    }
+    sig_roots.push(config.agent_plugins_dir.clone());
+    sig_roots.push(config.wsl_helpers_dir.clone());
+    if let Some(p) = &pty_job_owner {
+        sig_roots.push(p.clone());
+    }
+    if let Some(p) = &execd {
+        sig_roots.push(p.clone());
+    }
+    if let Some(p) = &config.bundled_skills_dir {
+        sig_roots.push(p.clone());
+    }
+    if let Some(p) = &config.bundled_plugins_dir {
+        sig_roots.push(p.clone());
+    }
+    let signature =
+        runtime_stat_signature(&sig_roots, &runtime_package, &cancel).map_err(|err| {
+            if cancel.is_cancelled() {
+                EnvError::abort(err)
+            } else {
+                EnvError::plain(err)
+            }
+        })?;
+
+    let key = json!([
+        SSH_RUNTIME_MANIFEST_VERSION,
+        build.source_hash,
+        build.digest,
+        config.main_bundle_dir,
+        config.agent_plugins_dir,
+        config.wsl_helpers_dir,
+        config.bundled_skills_dir,
+        config.bundled_plugins_dir,
+        config.cache_dir,
+        config.preassembled_archive_dir,
+    ])
+    .to_string();
+
+    let resources_json: Vec<Value> = build
+        .resources
+        .iter()
+        .map(|res| {
+            let path: Option<&Path> = match res.kind.as_str() {
+                "agent-plugins" => Some(config.agent_plugins_dir.as_path()),
+                "bundled-plugins" => config.bundled_plugins_dir.as_deref(),
+                "pty-job-owner" => pty_job_owner.as_deref(),
+                "execd" => execd.as_deref(),
+                _ => None,
+            };
+            json!({
+                "kind": res.kind,
+                "sha256": res.sha256,
+                "path": path,
+            })
+        })
+        .collect();
+
+    let code_files_json: Vec<Value> = build
+        .files
+        .iter()
+        .map(|file| {
+            json!({
+                "source": config.main_bundle_dir.join(&file.path),
+                "path": file.path,
+                "bytes": file.bytes,
+                "sha256": file.sha256,
+            })
+        })
+        .collect();
+
+    let request = json!({
+        "cacheDir": config.cache_dir,
+        "packageJson": runtime_package,
+        "key": key,
+        "signature": signature,
+        "manifestDigest": build.digest,
+        "manifestFiles": build.manifest_files,
+        "codeFiles": code_files_json,
+        "resources": resources_json,
+        "directories": [
+            { "source": config.agent_plugins_dir, "destination": "agent-plugins", "required": true },
+            { "source": config.wsl_helpers_dir, "destination": "wsl-helpers", "required": true },
+            { "source": pty_job_owner, "destination": "pty-job-owner", "required": false },
+            { "source": execd, "destination": "execd", "required": false },
+            { "source": config.bundled_skills_dir, "destination": "skills", "required": false },
+            { "source": config.bundled_plugins_dir, "destination": "plugins", "required": false },
+        ],
+    });
+
+    let built = bundle::build(&request, &cancel).map_err(|err| {
+        if cancel.is_cancelled() {
+            EnvError::abort(err)
+        } else {
+            EnvError::plain(err)
+        }
+    })?;
+    let archive_path = built
+        .get("archivePath")
+        .and_then(Value::as_str)
+        .ok_or_else(|| EnvError::plain("Staged bundle missing archivePath."))?
+        .to_owned();
+    let archive_sha256 = built
+        .get("archiveSha256")
+        .and_then(Value::as_str)
+        .ok_or_else(|| EnvError::plain("Staged bundle missing archiveSha256."))?
+        .to_owned();
+    let hash = built
+        .get("hash")
+        .and_then(Value::as_str)
+        .ok_or_else(|| EnvError::plain("Staged bundle missing hash."))?
+        .to_owned();
+
+    Ok(PreparedBundle {
+        archive_path,
+        archive_sha256,
+        hash,
+        version,
+        source: "staged",
+    })
+}
+
+fn parse_connect_payload(raw: &Value) -> Result<ConnectPayload, EnvError> {
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| EnvError::zod("Connect payload must be an object."))?;
+    let conn = obj
+        .get("connection")
+        .and_then(Value::as_object)
+        .ok_or_else(|| EnvError::zod("Missing connection configuration."))?;
+
+    let id = conn
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| Uuid::parse_str(s).is_ok())
+        .ok_or_else(|| EnvError::zod("Invalid connection id."))?
+        .to_owned();
+    let label = conn
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 100)
+        .ok_or_else(|| EnvError::zod("Invalid connection label."))?;
+    let _ = label;
+    let target = conn
+        .get("target")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| valid_ssh_target(s))
+        .ok_or_else(|| EnvError::zod("Enter an SSH host, alias, or user@host."))?
+        .to_owned();
+    let port = match conn.get("port") {
+        None | Some(Value::Null) => None,
+        Some(val) => {
+            let p = val
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|p| *p >= 1)
+                .ok_or_else(|| EnvError::zod("Invalid SSH port."))?;
+            Some(p)
+        }
+    };
+    let identity_file = match conn.get("identityFile") {
+        None | Some(Value::Null) => None,
+        Some(val) => {
+            let s = val
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 4096)
+                .ok_or_else(|| EnvError::zod("Invalid identityFile."))?
+                .to_owned();
+            Some(s)
+        }
+    };
+    let authentication = match conn.get("authentication") {
+        None | Some(Value::Null) => None,
+        Some(val) => {
+            let s = val
+                .as_str()
+                .filter(|s| matches!(*s, "system" | "password" | "private-key"))
+                .ok_or_else(|| EnvError::zod("Invalid authentication mode."))?
+                .to_owned();
+            Some(s)
+        }
+    };
+    let host_key_fingerprint = match conn.get("hostKeyFingerprint") {
+        None | Some(Value::Null) => None,
+        Some(val) => {
+            let s = val
+                .as_str()
+                .filter(|s| valid_host_key_fingerprint(s))
+                .ok_or_else(|| EnvError::zod("Enter a valid SHA-256 SSH host key fingerprint."))?
+                .to_owned();
+            Some(s)
+        }
+    };
+    let issue_pairing_credential = match obj.get("issuePairingCredential") {
+        None | Some(Value::Null) => false,
+        Some(val) => val
+            .as_bool()
+            .ok_or_else(|| EnvError::zod("Invalid issuePairingCredential flag."))?,
+    };
+    Ok(ConnectPayload {
+        connection: SshConnectionConfig {
+            id,
+            target,
+            port,
+            identity_file,
+            authentication,
+            host_key_fingerprint,
+        },
+        issue_pairing_credential,
+    })
+}
+
+fn valid_host_key_fingerprint(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("SHA256:") else {
+        return false;
+    };
+    rest.len() == 43
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+}
+
+fn ssh_tunnel_config_key(
+    connection: &SshConnectionConfig,
+    known_hosts: Option<&KnownHostsPolicy>,
+) -> String {
+    json!({
+        "target": connection.target,
+        "port": connection.port,
+        "identityFile": connection.identity_file,
+        "authentication": connection.authentication,
+        "hostKeyFingerprint": connection.host_key_fingerprint,
+        "knownHostsFile": known_hosts.map(|kh| kh.user_known_hosts_file.to_string_lossy().into_owned()),
+    })
+    .to_string()
+}
+
+fn ssh_params_base(
+    config: &EnvironmentConfig,
+    connection: &SshConnectionConfig,
+    known_hosts: Option<&KnownHostsPolicy>,
+) -> Value {
+    let mut obj = json!({
+        "target": connection.target,
+        "sshCommand": config.ssh_command.as_deref().unwrap_or(if cfg!(windows) { "ssh.exe" } else { "ssh" }),
+        "scpCommand": config.scp_command.as_deref().unwrap_or(if cfg!(windows) { "scp.exe" } else { "scp" }),
+    });
+    if let Some(map) = obj.as_object_mut() {
+        if let Some(port) = connection.port {
+            map.insert("port".into(), json!(port));
+        }
+        if let Some(identity) = &connection.identity_file {
+            map.insert("identityFile".into(), json!(identity));
+        }
+        if let Some(fp) = &connection.host_key_fingerprint {
+            map.insert("hostKeyFingerprint".into(), json!(fp));
+        }
+        if let Some(cfg_file) = &config.ssh_config_file {
+            map.insert("sshConfigFile".into(), json!(cfg_file));
+        }
+        if let Some(kh) = known_hosts {
+            map.insert(
+                "knownHosts".into(),
+                json!({
+                    "strict": true,
+                    "userKnownHostsFile": kh.user_known_hosts_file,
+                }),
+            );
+        }
+    }
+    obj
+}
+
+fn resolve_known_hosts_policy(
+    config: &EnvironmentConfig,
+    connection: &SshConnectionConfig,
+    cancel: &Cancellation<'_>,
+) -> Result<Option<KnownHostsPolicy>, EnvError> {
+    let Some(pin) = connection.host_key_fingerprint.as_deref() else {
+        return Ok(None);
+    };
+    let mut resolve_params = json!({
+        "target": connection.target,
+        "sshCommand": config.ssh_command.as_deref().unwrap_or(if cfg!(windows) { "ssh.exe" } else { "ssh" }),
+    });
+    if let Some(map) = resolve_params.as_object_mut() {
+        if let Some(port) = connection.port {
+            map.insert("port".into(), json!(port));
+        }
+        if let Some(cfg_file) = &config.ssh_config_file {
+            map.insert("sshConfigFile".into(), json!(cfg_file));
+        }
+    }
+    let resolved =
+        run_ssh_op("host.ssh.resolveTarget", &resolve_params, cancel).map_err(|err| {
+            if cancel.is_cancelled() {
+                EnvError::abort(err)
+            } else {
+                EnvError::plain(err)
+            }
+        })?;
+    let host = resolved
+        .get("host")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            EnvError::plain("The SSH target could not be resolved to a host and port.")
+        })?;
+    let port = resolved
+        .get("port")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            EnvError::plain("The SSH target could not be resolved to a host and port.")
+        })?;
+    let lookup_name = resolved
+        .get("lookupName")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            EnvError::plain("The SSH target could not be resolved to a host and port.")
+        })?;
+
+    let system_trust = run_ssh_op(
+        "host.ssh.readSystemTrust",
+        &json!({ "lookupName": lookup_name }),
+        cancel,
+    )
+    .map_err(|err| {
+        if cancel.is_cancelled() {
+            EnvError::abort(err)
+        } else {
+            EnvError::plain(err)
+        }
+    })?;
+
+    let mut matched = find_matching_key(system_trust.get("observations"), pin);
+    if matched.is_none() {
+        let probed = run_ssh_op(
+            "host.ssh.probe",
+            &json!({ "host": host, "port": port }),
+            cancel,
+        )
+        .map_err(|err| {
+            if cancel.is_cancelled() {
+                EnvError::abort(err)
+            } else {
+                EnvError::plain(err)
+            }
+        })?;
+        matched = find_matching_key(probed.get("observations"), pin);
+    }
+    let (key_type, key_blob) = matched.ok_or_else(|| {
+        EnvError::plain("The SSH host key fingerprint does not match the pinned fingerprint.")
+    })?;
+
+    let kh_path = config
+        .cache_dir
+        .join("known-hosts")
+        .join(format!("{}.known_hosts", connection.id));
+    let line = format!("{lookup_name} {key_type} {key_blob}");
+    run_ssh_op(
+        "host.ssh.writeKnownHosts",
+        &json!({ "path": kh_path, "lines": [line] }),
+        cancel,
+    )
+    .map_err(|err| {
+        if cancel.is_cancelled() {
+            EnvError::abort(err)
+        } else {
+            EnvError::plain(err)
+        }
+    })?;
+
+    Ok(Some(KnownHostsPolicy {
+        user_known_hosts_file: kh_path,
+    }))
+}
+
+fn find_matching_key(observations: Option<&Value>, pin: &str) -> Option<(String, String)> {
+    let list = observations?.as_array()?;
+    for item in list {
+        if item.get("fingerprint").and_then(Value::as_str) == Some(pin)
+            && let (Some(key_type), Some(key_blob)) = (
+                item.get("keyType").and_then(Value::as_str),
+                item.get("keyBlob").and_then(Value::as_str),
+            )
+        {
+            return Some((key_type.to_owned(), key_blob.to_owned()));
+        }
+    }
+    None
+}
+
+fn connect_operation(
+    config: &Arc<EnvironmentConfig>,
+    state: &Arc<Mutex<SharedState>>,
+    raw_payload: Value,
+    op_cancel_flag: &Arc<AtomicBool>,
+) -> Result<Value, EnvError> {
+    let payload = parse_connect_payload(&raw_payload)?;
+    let connection_id = payload.connection.id.clone();
+
+    if let Some(identity_file) = payload.connection.identity_file.as_deref()
+        && !Path::new(identity_file).exists()
+    {
+        return Err(EnvError::plain(
+            "The selected SSH identity file does not exist on this device.",
+        ));
+    }
+
+    let op_cancel = Cancellation::with_flag(op_cancel_flag);
+    if op_cancel.is_cancelled() {
+        return Err(EnvError::abort("The SSH operation was cancelled."));
+    }
+
+    let known_hosts = resolve_known_hosts_policy(config, &payload.connection, &op_cancel)?;
+    let config_key = ssh_tunnel_config_key(&payload.connection, known_hosts.as_ref());
+
+    loop {
+        if op_cancel_flag.load(Ordering::Relaxed) {
+            return Err(EnvError::abort("The SSH operation was cancelled."));
+        }
+
+        let action = {
+            let mut guard = lock_state(state);
+            if guard.closing {
+                return Err(EnvError::abort("The SSH utility is shutting down."));
+            }
+            if let Some(existing) = guard.connecting.get(&connection_id).cloned() {
+                let mut inner = existing
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if !inner.cancelled && existing.config_key == config_key && inner.settled.is_none()
+                {
+                    inner.waiters += 1;
+                    drop(inner);
+                    ConnectSlot::JoinExisting(existing)
+                } else {
+                    existing.cancel_flag.store(true, Ordering::Relaxed);
+                    inner.cancelled = true;
+                    drop(inner);
+                    existing.condvar.notify_all();
+                    ConnectSlot::WaitSupersede(existing)
+                }
+            } else {
+                let pending = Arc::new(PendingConnect {
+                    id: guard.next_pending_id.fetch_add(1, Ordering::Relaxed),
+                    config_key: config_key.clone(),
+                    cancel_flag: Arc::new(AtomicBool::new(false)),
+                    inner: Mutex::new(PendingConnectInner {
+                        waiters: 1,
+                        cancelled: false,
+                        settled: None,
+                    }),
+                    condvar: Condvar::new(),
+                });
+                guard
+                    .connecting
+                    .insert(connection_id.clone(), Arc::clone(&pending));
+                ConnectSlot::Owner(pending)
+            }
+        };
+
+        match action {
+            ConnectSlot::WaitSupersede(existing) => {
+                wait_for_pending_settle(&existing, op_cancel_flag)?;
+                continue;
+            }
+            ConnectSlot::JoinExisting(existing) => {
+                return await_pending_connect(
+                    &existing,
+                    op_cancel_flag,
+                    payload.issue_pairing_credential,
+                );
+            }
+            ConnectSlot::Owner(pending) => {
+                spawn_connect_worker(
+                    Arc::clone(config),
+                    Arc::clone(state),
+                    Arc::clone(&pending),
+                    payload.clone(),
+                    known_hosts.clone(),
+                    config_key.clone(),
+                );
+                return await_pending_connect(
+                    &pending,
+                    op_cancel_flag,
+                    payload.issue_pairing_credential,
+                );
+            }
+        }
+    }
+}
+
+enum ConnectSlot {
+    Owner(Arc<PendingConnect>),
+    JoinExisting(Arc<PendingConnect>),
+    WaitSupersede(Arc<PendingConnect>),
+}
+
+fn wait_for_pending_settle(
+    pending: &Arc<PendingConnect>,
+    op_cancel_flag: &Arc<AtomicBool>,
+) -> Result<(), EnvError> {
+    let mut inner = pending
+        .inner
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    while inner.settled.is_none() {
+        if op_cancel_flag.load(Ordering::Relaxed) {
+            return Err(EnvError::abort("The SSH operation was cancelled."));
+        }
+        let (next, _) = pending
+            .condvar
+            .wait_timeout(inner, Duration::from_millis(20))
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner = next;
+    }
+    Ok(())
+}
+
+fn await_pending_connect(
+    pending: &Arc<PendingConnect>,
+    op_cancel_flag: &Arc<AtomicBool>,
+    include_pairing: bool,
+) -> Result<Value, EnvError> {
+    let mut inner = pending
+        .inner
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+        if let Some(outcome) = inner.settled.clone() {
+            inner.waiters = inner.waiters.saturating_sub(1);
+            if op_cancel_flag.load(Ordering::Relaxed) {
+                return Err(EnvError::abort("The SSH operation was cancelled."));
+            }
+            return outcome.map(|ok| ok.to_json(include_pairing));
+        }
+        if op_cancel_flag.load(Ordering::Relaxed) {
+            inner.waiters = inner.waiters.saturating_sub(1);
+            if inner.waiters == 0 {
+                inner.cancelled = true;
+                pending.cancel_flag.store(true, Ordering::Relaxed);
+            }
+            return Err(EnvError::abort("The SSH operation was cancelled."));
+        }
+        let (next, _) = pending
+            .condvar
+            .wait_timeout(inner, Duration::from_millis(20))
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner = next;
+    }
+}
+
+fn spawn_connect_worker(
+    config: Arc<EnvironmentConfig>,
+    state: Arc<Mutex<SharedState>>,
+    pending: Arc<PendingConnect>,
+    payload: ConnectPayload,
+    known_hosts: Option<KnownHostsPolicy>,
+    config_key: String,
+) {
+    let state_ref = Arc::clone(&state);
+    let pending_ref = Arc::clone(&pending);
+    let connection_id = payload.connection.id.clone();
+    let handle = thread::Builder::new()
+        .name("ssh-connect-worker".to_owned())
+        .spawn(move || {
+            let outcome = execute_connect_pipeline(
+                &config,
+                &state_ref,
+                &pending_ref,
+                &payload,
+                known_hosts.as_ref(),
+                &config_key,
+            );
+            {
+                let mut guard = lock_state(&state_ref);
+                if guard
+                    .connecting
+                    .get(&payload.connection.id)
+                    .is_some_and(|cur| cur.id == pending_ref.id)
+                {
+                    guard.connecting.remove(&payload.connection.id);
+                }
+            }
+            let mut inner = pending_ref
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.settled = Some(outcome);
+            drop(inner);
+            pending_ref.condvar.notify_all();
+        });
+
+    match handle {
+        Ok(join_handle) => {
+            let mut guard = lock_state(&state);
+            guard.workers.push(join_handle);
+        }
+        Err(error) => {
+            {
+                let mut guard = lock_state(&state);
+                if guard
+                    .connecting
+                    .get(&connection_id)
+                    .is_some_and(|cur| cur.id == pending.id)
+                {
+                    guard.connecting.remove(&connection_id);
+                }
+            }
+            let mut inner = pending
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.settled = Some(Err(EnvError::plain(format!(
+                "Unable to spawn SSH connect worker: {error}"
+            ))));
+            drop(inner);
+            pending.condvar.notify_all();
+        }
+    }
+}
+
+fn execute_connect_pipeline(
+    config: &EnvironmentConfig,
+    state: &Arc<Mutex<SharedState>>,
+    pending: &Arc<PendingConnect>,
+    payload: &ConnectPayload,
+    known_hosts: Option<&KnownHostsPolicy>,
+    config_key: &str,
+) -> Result<ConnectSuccess, EnvError> {
+    let cancel = Cancellation::with_flag(&pending.cancel_flag);
+    let connection = &payload.connection;
+    let check_cancelled = || -> Result<(), EnvError> {
+        let closing = lock_state(state).closing;
+        if closing || cancel.is_cancelled() {
+            Err(EnvError::abort("The SSH operation was cancelled."))
+        } else {
+            Ok(())
+        }
+    };
+
+    check_cancelled()?;
+
+    // 1. Reuse existing live tunnel if config matches and loopback endpoint answers.
+    let reusable = {
+        let mut guard = lock_state(state);
+        if let Some(entry) = guard.tunnels.get_mut(&connection.id) {
+            let alive = matches!(entry.child.try_wait(), Ok(None));
+            if alive && entry.config_key == config_key {
+                Some((
+                    entry.local_port,
+                    entry.remote_port,
+                    entry.endpoint.clone(),
+                    entry.runtime_hash.clone(),
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    if let Some((local_port, remote_port, endpoint, runtime_hash)) = reusable
+        && probe_helper_is_compatible(local_port, SSH_EXISTING_TUNNEL_READY_TIMEOUT).is_ok()
+    {
+        check_cancelled()?;
+        let pairing_credential = if payload.issue_pairing_credential {
+            let scripts = config
+                .scripts
+                .as_ref()
+                .ok_or_else(|| EnvError::plain("SSH remote scripts were not configured."))?;
+            Some(issue_remote_pairing_credential(
+                config,
+                connection,
+                known_hosts,
+                &runtime_hash,
+                &scripts.pair_script,
+                &cancel,
+            )?)
+        } else {
+            None
+        };
+        check_cancelled()?;
+        return Ok(ConnectSuccess {
+            connection_id: connection.id.clone(),
+            endpoint,
+            remote_port,
+            pairing_credential,
+        });
+    }
+
+    // Stop any stale tunnel for this connection id before opening a new one.
+    let stale = {
+        let mut guard = lock_state(state);
+        guard.tunnels.remove(&connection.id)
+    };
+    if let Some(entry) = stale {
+        stop_tunnel_entry(entry);
+    }
+    check_cancelled()?;
+
+    let scripts = config
+        .scripts
+        .as_ref()
+        .ok_or_else(|| EnvError::plain("SSH remote scripts were not configured."))?;
+
+    // 2. Prepare runtime bundle.
+    let bundle = prepare_runtime_bundle(config, &pending.cancel_flag)?;
+    check_cancelled()?;
+
+    // 3. Install runtime on remote host if needed.
+    let mut install_params = ssh_params_base(config, connection, known_hosts);
+    if let Some(map) = install_params.as_object_mut() {
+        map.insert("archivePath".into(), json!(bundle.archive_path));
+        map.insert("archiveSha256".into(), json!(bundle.archive_sha256));
+        map.insert("cacheDir".into(), json!(config.cache_dir));
+        map.insert("hash".into(), json!(bundle.hash));
+        map.insert("uploadId".into(), json!(Uuid::new_v4().to_string()));
+        map.insert("lockWaitMs".into(), json!(SSH_INSTALL_LOCK_WAIT_MS));
+        map.insert("commandTimeoutMs".into(), json!(SSH_COMMAND_TIMEOUT_MS));
+        map.insert("installTimeoutMs".into(), json!(SSH_INSTALL_TIMEOUT_MS));
+        map.insert("probeScript".into(), json!(scripts.probe_script));
+        map.insert("prepareScript".into(), json!(scripts.prepare_script));
+        map.insert("installScript".into(), json!(scripts.install_script));
+    }
+    ssh_runtime_install(&install_params, &cancel).map_err(|err| {
+        if cancel.is_cancelled() {
+            EnvError::abort(err)
+        } else {
+            EnvError::plain(err)
+        }
+    })?;
+    check_cancelled()?;
+
+    // 4. Launch remote server.
+    let mut launch_params = ssh_params_base(config, connection, known_hosts);
+    if let Some(map) = launch_params.as_object_mut() {
+        map.insert("script".into(), json!(scripts.launch_script));
+        map.insert(
+            "args".into(),
+            json!([
+                "connect",
+                connection.id,
+                bundle.hash,
+                SSH_BOOTSTRAP_LOCK_WAIT_MS.to_string(),
+            ]),
+        );
+        map.insert("timeoutMs".into(), json!(SSH_BOOTSTRAP_LAUNCH_TIMEOUT_MS));
+    }
+    let launch_result =
+        run_ssh_op("host.ssh.execScript", &launch_params, &cancel).map_err(|err| {
+            if cancel.is_cancelled() {
+                EnvError::abort(err)
+            } else {
+                EnvError::plain(err)
+            }
+        })?;
+    let launch_stdout = launch_result
+        .get("stdout")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let launch = parse_remote_launch_outcome(launch_stdout)?;
+    check_cancelled()?;
+
+    // 5. Reserve loopback port, open SSH tunnel, and optionally mint pairing credential concurrently.
+    let local_port = reserve_loopback_port().map_err(EnvError::plain)?;
+    let endpoint = format!("http://127.0.0.1:{local_port}/");
+
+    let pairing_handle = if payload.issue_pairing_credential {
+        let cfg = config.clone();
+        let conn = connection.clone();
+        let kh = known_hosts.cloned();
+        let runtime_hash = launch.owner_runtime_hash.clone();
+        let pair_script = scripts.pair_script.clone();
+        let flag = Arc::clone(&pending.cancel_flag);
+        Some(
+            thread::Builder::new()
+                .name("ssh-pair-op".to_owned())
+                .spawn(move || {
+                    let cancel = Cancellation::with_flag(&flag);
+                    issue_remote_pairing_credential(
+                        &cfg,
+                        &conn,
+                        kh.as_ref(),
+                        &runtime_hash,
+                        &pair_script,
+                        &cancel,
+                    )
+                })
+                .map_err(|e| EnvError::plain(format!("Unable to spawn SSH pair worker: {e}")))?,
+        )
+    } else {
+        None
+    };
+
+    let tunnel_result = open_ssh_tunnel(
+        config,
+        connection,
+        known_hosts,
+        local_port,
+        launch.remote_port,
+        &cancel,
+    );
+
+    let (mut child, stderr_reader) = match tunnel_result {
+        Ok(pair) => pair,
+        Err(tunnel_err) => {
+            if let Some(handle) = pairing_handle {
+                pending.cancel_flag.store(true, Ordering::Relaxed);
+                let _ = handle.join();
+            }
+            return Err(tunnel_err);
+        }
+    };
+
+    let pairing_credential = if let Some(handle) = pairing_handle {
+        match handle.join() {
+            Ok(Ok(cred)) => Some(cred),
+            Ok(Err(err)) => {
+                terminate_process_tree(&mut child);
+                let _ = stderr_reader.join();
+                return Err(err);
+            }
+            Err(_) => {
+                terminate_process_tree(&mut child);
+                let _ = stderr_reader.join();
+                return Err(EnvError::plain("SSH pairing worker failed."));
+            }
+        }
+    } else {
+        None
+    };
+
+    // 6. Verify not cancelled/superseded before registering tunnel.
+    let should_register = {
+        let guard = lock_state(state);
+        !guard.closing
+            && !pending.cancel_flag.load(Ordering::Relaxed)
+            && guard
+                .connecting
+                .get(&connection.id)
+                .is_some_and(|cur| cur.id == pending.id)
+    };
+    if !should_register {
+        terminate_process_tree(&mut child);
+        let _ = stderr_reader.join();
+        return Err(EnvError::abort("The SSH operation was cancelled."));
+    }
+
+    let entry = TunnelEntry {
+        config_key: config_key.to_owned(),
+        endpoint: endpoint.clone(),
+        local_port,
+        remote_port: launch.remote_port,
+        runtime_hash: launch.owner_runtime_hash.clone(),
+        child,
+        stderr_reader: Some(stderr_reader),
+    };
+    {
+        let mut guard = lock_state(state);
+        if let Some(old) = guard.tunnels.insert(connection.id.clone(), entry) {
+            drop(guard);
+            stop_tunnel_entry(old);
+        }
+    }
+
+    Ok(ConnectSuccess {
+        connection_id: connection.id.clone(),
+        endpoint,
+        remote_port: launch.remote_port,
+        pairing_credential,
+    })
+}
+
+fn disconnect_operation(
+    state: &Arc<Mutex<SharedState>>,
+    connection_id: &str,
+) -> Result<Value, EnvError> {
+    let pending = {
+        let guard = lock_state(state);
+        guard.connecting.get(connection_id).cloned()
+    };
+    if let Some(pending) = pending {
+        pending.cancel_flag.store(true, Ordering::Relaxed);
+        {
+            let mut inner = pending
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.cancelled = true;
+        }
+        pending.condvar.notify_all();
+        let mut inner = pending
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while inner.settled.is_none() {
+            inner = pending
+                .condvar
+                .wait(inner)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    let entry = {
+        let mut guard = lock_state(state);
+        guard.tunnels.remove(connection_id)
+    };
+    if let Some(entry) = entry {
+        stop_tunnel_entry(entry);
+    }
+    Ok(Value::Null)
+}
+
+fn issue_remote_pairing_credential(
+    config: &EnvironmentConfig,
+    connection: &SshConnectionConfig,
+    known_hosts: Option<&KnownHostsPolicy>,
+    runtime_hash: &str,
+    pair_script: &str,
+    cancel: &Cancellation<'_>,
+) -> Result<String, EnvError> {
+    let mut pair_params = ssh_params_base(config, connection, known_hosts);
+    if let Some(map) = pair_params.as_object_mut() {
+        map.insert("script".into(), json!(pair_script));
+        map.insert("args".into(), json!([connection.id, runtime_hash]));
+        map.insert("timeoutMs".into(), json!(SSH_COMMAND_TIMEOUT_MS));
+    }
+    let result = run_ssh_op("host.ssh.execScript", &pair_params, cancel).map_err(|err| {
+        if cancel.is_cancelled() {
+            EnvError::abort(err)
+        } else {
+            EnvError::plain(err)
+        }
+    })?;
+    let stdout = result.get("stdout").and_then(Value::as_str).unwrap_or("");
+    parse_pairing_credential(stdout)
+}
+
+fn reserve_loopback_port() -> Result<u16, String> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Could not reserve a local SSH tunnel port: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Could not reserve a local SSH tunnel port: {e}"))?
+        .port();
+    drop(listener);
+    if port == 0 {
+        return Err("Could not reserve a local SSH tunnel port.".into());
+    }
+    Ok(port)
+}
+
+fn open_ssh_tunnel(
+    config: &EnvironmentConfig,
+    connection: &SshConnectionConfig,
+    known_hosts: Option<&KnownHostsPolicy>,
+    local_port: u16,
+    remote_port: u16,
+    cancel: &Cancellation<'_>,
+) -> Result<(Child, StderrReaderHandle), EnvError> {
+    cancel.check().map_err(EnvError::abort)?;
+    let ssh_command =
+        config
+            .ssh_command
+            .as_deref()
+            .unwrap_or(if cfg!(windows) { "ssh.exe" } else { "ssh" });
+    let params = ssh_params_base(config, connection, known_hosts);
+    let mut args = ssh_base_args(&params, false).map_err(EnvError::plain)?;
+    args.extend([
+        "-o".into(),
+        "ExitOnForwardFailure=yes".into(),
+        "-o".into(),
+        "ServerAliveInterval=15".into(),
+        "-o".into(),
+        "ServerAliveCountMax=3".into(),
+        "-N".into(),
+        "-L".into(),
+        format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"),
+        connection.target.clone(),
+    ]);
+
+    let mut command = Command::new(ssh_command);
+    command
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    configure_process_tree(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|error| EnvError::plain(format!("Unable to start {ssh_command}: {error}")))?;
+    let Some(stderr) = child.stderr.take() else {
+        terminate_process_tree(&mut child);
+        return Err(EnvError::plain("SSH tunnel stderr was not captured."));
+    };
+    let stderr_reader = thread::spawn(move || drain_bounded_tail(stderr));
+
+    let deadline = Instant::now() + SSH_TUNNEL_READY_TIMEOUT;
+    loop {
+        if cancel.is_cancelled() {
+            terminate_process_tree(&mut child);
+            let _ = stderr_reader.join();
+            return Err(EnvError::abort("The SSH operation was cancelled."));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stderr_text = stderr_reader
+                    .join()
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|(bytes, _)| String::from_utf8_lossy(&bytes).trim().to_owned())
+                    .unwrap_or_default();
+                let msg = if stderr_text.is_empty() {
+                    format!("SSH tunnel exited with {status}.")
+                } else {
+                    stderr_text
+                };
+                return Err(EnvError::plain(msg));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                terminate_process_tree(&mut child);
+                let _ = stderr_reader.join();
+                return Err(EnvError::plain(error.to_string()));
+            }
+        }
+        match probe_helper_is_compatible(local_port, SSH_ENDPOINT_ATTEMPT_TIMEOUT) {
+            Ok(()) => return Ok((child, stderr_reader)),
+            Err(err) => {
+                if Instant::now() >= deadline {
+                    terminate_process_tree(&mut child);
+                    let _ = stderr_reader.join();
+                    return Err(EnvError::plain(err));
+                }
+            }
+        }
+        let step_deadline = (Instant::now() + SSH_ENDPOINT_POLL_INTERVAL).min(deadline);
+        while Instant::now() < step_deadline {
+            if cancel.is_cancelled() {
+                terminate_process_tree(&mut child);
+                let _ = stderr_reader.join();
+                return Err(EnvError::abort("The SSH operation was cancelled."));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+struct LaunchOutcome {
+    remote_port: u16,
+    owner_runtime_hash: String,
+}
+
+fn parse_last_json_object(stdout: &str) -> Result<Value, EnvError> {
+    for line in stdout.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<Value>(trimmed)
+            && value.is_object()
+        {
+            return Ok(value);
+        }
+    }
+    Err(EnvError::plain(
+        "Poracode Helper returned an invalid response.",
+    ))
+}
+
+fn parse_remote_launch_outcome(stdout: &str) -> Result<LaunchOutcome, EnvError> {
+    let reply = parse_last_json_object(stdout)?;
+    if reply.get("poracodeLaunchProtocol").and_then(Value::as_u64) != Some(1) {
+        return Err(EnvError::plain(
+            "Poracode Helper returned an invalid response.",
+        ));
+    }
+    match reply.get("outcome").and_then(Value::as_str) {
+        Some("ready") => {
+            let remote_port = reply
+                .get("remotePort")
+                .and_then(Value::as_u64)
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|p| *p >= 1)
+                .ok_or_else(|| EnvError::plain("Poracode Helper returned an invalid response."))?;
+            let owner_runtime_hash = reply
+                .get("ownerRuntimeHash")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+                .ok_or_else(|| EnvError::plain("Poracode Helper returned an invalid response."))?
+                .to_owned();
+            Ok(LaunchOutcome {
+                remote_port,
+                owner_runtime_hash,
+            })
+        }
+        Some("refused") => {
+            let code = reply
+                .get("code")
+                .and_then(Value::as_str)
+                .filter(|c| {
+                    matches!(
+                        *c,
+                        "owner-unverified"
+                            | "owner-unresponsive"
+                            | "owner-incompatible"
+                            | "owner-conflict"
+                            | "owner-busy"
+                            | "drain-timeout"
+                            | "launch-failed"
+                    )
+                })
+                .ok_or_else(|| EnvError::plain("Poracode Helper returned an invalid response."))?
+                .to_owned();
+            let owner_app_version = reply
+                .get("ownerAppVersion")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let owner_protocol_version = reply
+                .get("ownerProtocolVersion")
+                .and_then(Value::as_u64)
+                .filter(|v| *v > 0);
+            Err(EnvError::bootstrap_refused(
+                code,
+                owner_app_version,
+                owner_protocol_version,
+            ))
+        }
+        _ => Err(EnvError::plain(
+            "Poracode Helper returned an invalid response.",
+        )),
+    }
+}
+
+fn parse_pairing_credential(stdout: &str) -> Result<String, EnvError> {
+    let reply = parse_last_json_object(stdout)?;
+    let pairing_url = reply
+        .get("pairingUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| EnvError::plain("Poracode Helper returned an invalid response."))?;
+    let parsed = Url::parse(pairing_url.trim())
+        .map_err(|_| EnvError::plain("Poracode Helper returned an invalid response."))?;
+    let fragment = parsed
+        .fragment()
+        .ok_or_else(|| EnvError::plain("Poracode Helper returned an invalid response."))?;
+    let query_part = fragment.split_once('?').map_or(fragment, |(_, q)| q);
+    let token = url::form_urlencoded::parse(query_part.as_bytes())
+        .find(|(key, _)| key == "token")
+        .map(|(_, value)| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| EnvError::plain("Poracode Helper returned an invalid response."))?;
+    Ok(token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ssh_config_hosts_and_ignores_wildcards_and_comments() {
+        let cfg = "Host *.internal\n  User dev\nHost build staging # environments\nHost -bad ?wild\nHost build\n";
+        let hosts = parse_ssh_config_hosts(cfg);
+        assert_eq!(
+            hosts,
+            vec![json!({"alias": "build"}), json!({"alias": "staging"})]
+        );
+    }
+
+    #[test]
+    fn parses_launch_outcomes_and_refusals() -> Result<(), String> {
+        let ready = parse_remote_launch_outcome(
+            "Welcome banner\n{\"poracodeLaunchProtocol\":1,\"outcome\":\"ready\",\"remotePort\":49152,\"reused\":false,\"ownerRuntimeHash\":\"abc123\",\"ownerAppVersion\":\"2.0.0\",\"ownerProtocolVersion\":17}\n",
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(ready.remote_port, 49152);
+        assert_eq!(ready.owner_runtime_hash, "abc123");
+
+        let refused = parse_remote_launch_outcome(
+            "{\"poracodeLaunchProtocol\":1,\"outcome\":\"refused\",\"code\":\"owner-incompatible\",\"ownerAppVersion\":\"0.0.1\",\"ownerProtocolVersion\":99}\n",
+        );
+        match refused {
+            Err(EnvError::BootstrapRefused {
+                code,
+                owner_app_version,
+                owner_protocol_version,
+                ..
+            }) => {
+                assert_eq!(code, "owner-incompatible");
+                assert_eq!(owner_app_version.as_deref(), Some("0.0.1"));
+                assert_eq!(owner_protocol_version, Some(99));
+            }
+            _ => return Err("Expected BootstrapRefused".into()),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn parses_pairing_credential_from_hash_and_hash_route() -> Result<(), String> {
+        let direct = parse_pairing_credential(
+            "banner\n{\"pairingUrl\":\"http://127.0.0.1:49152/#token=tok_123\"}\n",
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(direct, "tok_123");
+
+        let hash_route = parse_pairing_credential(
+            "{\"pairingUrl\":\"http://127.0.0.1:49152/#/pair?token=tok_456\"}\n",
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(hash_route, "tok_456");
+        Ok(())
+    }
+}

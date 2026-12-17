@@ -188,10 +188,17 @@ fn creation_ticks(process: HANDLE) -> String {
     ((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)).to_string()
 }
 
+fn execd_executable() -> PathBuf {
+    std::env::var_os("PORACODE_EXECD_TEST_EXECUTABLE")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_poracode-execd")))
+}
+
 fn spawn_provisioned(dir: &Dir, mode: &str) -> (Child, Value, String, String) {
     let instance = Uuid::new_v4().to_string();
     let endpoint = format!(r"\\.\pipe\poracode-execd-{ROOT}-{instance}");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+    let mut child = Command::new(execd_executable())
         .arg("--serve")
         .arg(&dir.0)
         .stdin(Stdio::piped())
@@ -3920,7 +3927,7 @@ fn lower_epoch_offer_and_start_are_rejected_without_changing_custody() {
 /// pseudoconsole, and then end on its own.
 fn pty_bridge_exit(script: &str) -> (String, Value) {
     let mut child = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+        Command::new(execd_executable())
             .arg("--pty")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

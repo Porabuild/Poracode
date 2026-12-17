@@ -55,13 +55,13 @@ void test("tarball verification follows host and cross-target overlay manifest p
       mkdir(join(stage, "resources", "credstore", "darwin-universal"), { recursive: true }),
       mkdir(join(stage, "resources", "hostdb-writer", "darwin-universal"), { recursive: true }),
       mkdir(join(stage, "resources", "hostd", "darwin-universal"), { recursive: true }),
-      mkdir(join(overlay, "better-sqlite3"), { recursive: true }),
+      mkdir(join(stage, "resources", "cli", "darwin-universal"), { recursive: true }),
+      mkdir(join(stage, "resources", "relay", "darwin-universal"), { recursive: true }),
+      mkdir(overlay, { recursive: true }),
     ]);
     await Promise.all([
       writeFile(join(stage, "npm-shrinkwrap.json"), "{}"),
       writeFile(join(stage, "renderer", "index.html"), "ok"),
-      writeFile(join(overlay, "better_sqlite3.node"), "host"),
-      writeFile(join(overlay, "better-sqlite3", "darwin-x64.node"), "cross"),
       writeFile(join(stage, "resources", "execd", "manifest.json"), "{}"),
       writeFile(join(stage, "resources", "execd", "darwin-arm64", "execd-v1"), "host"),
       writeFile(join(stage, "resources", "execd", "darwin-x64", "execd-v1"), "cross"),
@@ -76,18 +76,22 @@ void test("tarball verification follows host and cross-target overlay manifest p
         join(stage, "resources", "hostd", "darwin-universal", "poracode-hostd"),
         "universal",
       ),
+      writeFile(join(stage, "resources", "cli", "manifest.json"), "{}"),
+      writeFile(join(stage, "resources", "cli", "darwin-universal", "poracode-cli"), "universal"),
+      writeFile(join(stage, "resources", "relay", "manifest.json"), "{}"),
+      writeFile(
+        join(stage, "resources", "relay", "darwin-universal", "poracode-relay"),
+        "universal",
+      ),
       writeFile(
         join(stage, "resources", "hostdb-writer", "darwin-universal", "poracode-hostdb-writer"),
         "universal",
       ),
       writeFile(
-        join(overlay, "better-sqlite3", "overlay.json"),
+        join(overlay, "overlay.json"),
         JSON.stringify({
           formatVersion: 1,
-          targets: [
-            { dir: "darwin-arm64", file: "better_sqlite3.node" },
-            { dir: "darwin-x64", file: "better-sqlite3/darwin-x64.node" },
-          ],
+          targets: ["darwin-arm64", "darwin-x64"],
         }),
       ),
     ]);
@@ -100,7 +104,7 @@ void test("tarball verification follows host and cross-target overlay manifest p
       }),
     );
 
-    await rm(join(overlay, "better_sqlite3.node"));
+    await rm(join(overlay, "overlay.json"));
     await execFileAsync("tar", ["-czf", tarball, "-C", stage, "."]);
     assert.throws(
       () =>
@@ -109,12 +113,18 @@ void test("tarball verification follows host and cross-target overlay manifest p
           overlayRoot: overlay,
           targets: ["darwin-arm64"],
         }),
-      /native-overlay\/better_sqlite3\.node/u,
+      /native-overlay\/overlay\.json/u,
     );
 
     // Missing host helpers must fail the release gate, not ship a server that
     // silently falls back to TypeScript migrations and file custody.
-    await writeFile(join(overlay, "better_sqlite3.node"), "host");
+    await writeFile(
+      join(overlay, "overlay.json"),
+      JSON.stringify({
+        formatVersion: 1,
+        targets: ["darwin-arm64", "darwin-x64"],
+      }),
+    );
     await rm(
       join(stage, "resources", "hostdb-writer", "darwin-universal", "poracode-hostdb-writer"),
     );
@@ -134,20 +144,19 @@ void test("tarball verification follows host and cross-target overlay manifest p
   }
 });
 
-void test("required members include nested Windows overlay names as /-separated paths", async () => {
+void test("required members include Windows server native and host helper paths", async () => {
   const overlay = await mkdtemp(join(tmpdir(), "poracode-tarball-win-members-"));
   try {
-    await mkdir(join(overlay, "better-sqlite3"), { recursive: true });
     await writeFile(
-      join(overlay, "better-sqlite3", "overlay.json"),
+      join(overlay, "overlay.json"),
       JSON.stringify({
         formatVersion: 1,
-        targets: [{ dir: "win32-x64", file: "better-sqlite3/win32-x64.node" }],
+        targets: ["win32-x64"],
       }),
     );
     const required = requiredServerTarballMembers(overlay, ["win32-x64"]);
     for (const member of [
-      "native-overlay/better-sqlite3/win32-x64.node",
+      "native-overlay/overlay.json",
       "resources/service-launcher/manifest.json",
       "resources/service-launcher/win32-x64/service-launcher-v1.exe",
       "resources/pty-job-owner/manifest.json",
@@ -160,6 +169,10 @@ void test("required members include nested Windows overlay names as /-separated 
       "resources/hostd/manifest.json",
       "resources/hostdb-writer/win32-x64/poracode-hostdb-writer.exe",
       "resources/hostd/win32-x64/poracode-hostd.exe",
+      "resources/cli/manifest.json",
+      "resources/cli/win32-x64/poracode-cli.exe",
+      "resources/relay/manifest.json",
+      "resources/relay/win32-x64/poracode-relay.exe",
       "resources/wsl-helpers/mcp-relay/manifest.json",
       "resources/wsl-helpers/mcp-relay/win32-x64/poracode-mcp-relay.exe",
       "resources/wsl-helpers/git-helper/manifest.json",

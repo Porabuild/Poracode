@@ -1,10 +1,10 @@
-import { useNativeShellListeners as createNativeShellListeners } from "@/host/nativeShellListeners.testFixtures";
+import { useNativeShellListeners as createNativeShellListeners } from "@/shared/host/nativeShellListeners.testFixtures";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it } from "vitest";
 import { BrowserMcpIngress } from "../browser/BrowserMcpIngress";
 import type { BrowserPanelManager } from "../browser/BrowserPanelManager";
-import { ChromeMcpIngress } from "@/host/browser/external/ChromeMcpIngress";
-import type { ExternalChromeConnection } from "@/host/browser/external/ExternalChromeConnection";
+import { ChromeMcpIngress } from "@/main/browser-host/external/ChromeMcpIngress";
+import type { ExternalChromeConnection } from "@/main/browser-host/external/ExternalChromeConnection";
 
 const listenerScope = createNativeShellListeners();
 

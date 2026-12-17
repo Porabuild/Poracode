@@ -1,15 +1,23 @@
+// oxlint-disable-next-line no-restricted-imports
+import { mkdtempSync, rmSync } from "node:fs";
+// oxlint-disable-next-line no-restricted-imports
+import { tmpdir } from "node:os";
+// oxlint-disable-next-line no-restricted-imports
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ImportableSession, Project, RemoteThreadCommand, Thread } from "@/shared/contracts";
-import { openNativeTestDatabase } from "@/host/db/nativeWriter.testFixtures";
-import { dbGetProjects, dbGetThreads } from "@/host/db/projectsThreads.testFixtures";
-import { dbUpsertThread } from "@/host/db/threadWrites.testFixtures";
-import { dbUpsertProject, dbUpdateProject } from "@/host/db/projectWrites.testFixtures";
-import { registerExistingProjectDirectory } from "@/host/remote/projectCommands";
-import type { RemoteServerContext } from "@/host/remote/server/context";
-import { importRemoteSession } from "@/host/remote/server/sessionImportCommand";
+import type {
+  ImportableSession,
+  Project,
+  ProjectLocation,
+  RemoteThreadCommand,
+  Thread,
+} from "@/shared/contracts";
+import { runRustWriterBatchSync } from "@/shared/host/db/rustWriter";
+import { RemoteClientError } from "@/shared/remote/client";
 import { projectLocationKey } from "@/shared/projectIdentity";
 import { useAppStore } from "@/renderer/state/appStore";
 import type { EntityHost } from "@/renderer/state/entityHost";
+import { createMigratedTestDb } from "../../../../tests/fixtures/hostdTestFixture";
 import { importSessions } from "./importSessionsActions";
 
 const supervisor = vi.hoisted(() => ({
@@ -61,16 +69,47 @@ function otherClientThread(projectId: string): Thread {
   };
 }
 
+let dbPath = "";
 let publishProject: (row: Project) => void;
 
+function dbGetProjects(): Project[] {
+  const [catalog] = runRustWriterBatchSync(dbPath, [
+    { op: "read_legacy_shell_catalog", params: {} },
+  ]) as [{ projects: Project[] }];
+  return catalog.projects;
+}
+
+function dbGetThreads(): Thread[] {
+  const [catalog] = runRustWriterBatchSync(dbPath, [
+    { op: "read_legacy_shell_catalog", params: {} },
+  ]) as [{ threads: Thread[] }];
+  return catalog.threads;
+}
+
+function dbUpsertProject(project: Project, sortOrder: number): void {
+  runRustWriterBatchSync(dbPath, [{ op: "upsert_project", params: { project, sortOrder } }]);
+}
+
+function dbUpdateProject(project: Project): void {
+  runRustWriterBatchSync(dbPath, [{ op: "upsert_project", params: { project, sortOrder: 0 } }]);
+}
+
+function dbUpsertThread(thread: Thread, sortOrder: number): void {
+  runRustWriterBatchSync(dbPath, [{ op: "upsert_thread", params: { thread, sortOrder } }]);
+}
+
+function locationFromPath(path: string): ProjectLocation {
+  return /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(path)
+    ? { kind: "windows", path }
+    : { kind: "posix", path };
+}
+
 /**
- * The real host code behind the managed host's client: project registration
- * and the `import-session` thread command, against a disposable native host database.
+ * The real native writer ops behind the managed host's client: project
+ * registration and the `import-session` thread command, against a disposable
+ * migrated SQLite database driven via `poracode-hostdb-writer`.
  */
 function connectHostOverRealCommands() {
-  const ctx = {
-    options: { callSupervisor: supervisor.importSessionTranscript },
-  } as unknown as RemoteServerContext;
   const client = {
     environment: async () => ({
       capabilities: {
@@ -79,34 +118,105 @@ function connectHostOverRealCommands() {
       },
     }),
     projectCommand: async (command: { kind: string; path?: string }) => {
-      if (command.kind !== "add-existing") throw new Error("Unexpected project command");
-      return (
-        await registerExistingProjectDirectory(
-          command as never,
-          {
-            platform: "linux",
-            now: () => new Date().toISOString(),
-            getProjects: dbGetProjects,
-            findProjectByLocation: (location) =>
-              dbGetProjects().find(
-                (row) => projectLocationKey(row.location) === projectLocationKey(location),
-              ) ?? null,
-            upsertProject: async (row) => {
-              publishProject(row);
-              return null;
-            },
-            updateProject: async (row) => {
-              dbUpdateProject(row);
-              return row;
-            },
-          },
-          { resultMode: "bounded" },
-        )
-      ).response;
+      if (command.kind !== "add-existing" || !command.path) {
+        throw new Error("Unexpected project command");
+      }
+      const location = locationFromPath(command.path);
+      const existing = dbGetProjects().find(
+        (row) => projectLocationKey(row.location) === projectLocationKey(location),
+      );
+      if (existing) {
+        return { ok: true, project: existing, created: false };
+      }
+      const now = new Date().toISOString();
+      const row: Project = {
+        id: crypto.randomUUID(),
+        name: basename(command.path) || command.path,
+        location,
+        disabled: false,
+        createdAt: now,
+      };
+      publishProject(row);
+      return { ok: true, project: row, created: true };
     },
     sendThreadCommand: async (command: RemoteThreadCommand) => {
       if (command.kind !== "import-session") throw new Error("Unexpected thread command");
-      await importRemoteSession(ctx, command);
+      const [inspected] = runRustWriterBatchSync(dbPath, [
+        {
+          op: "inspect_session_import",
+          params: {
+            projectId: command.projectId,
+            threadId: command.threadId,
+            path: command.path,
+            agentKind: command.agentKind,
+            providerSessionId: command.providerSessionId,
+          },
+        },
+      ]) as [
+        {
+          projectExists: boolean;
+          threadExists: boolean;
+          existing: { id: string; projectId: string; pending: boolean } | null;
+        },
+      ];
+      if (!inspected.projectExists) {
+        throw new RemoteClientError("Project not found", 404, "project_not_found");
+      }
+      if (inspected.threadExists || inspected.existing) {
+        throw new RemoteClientError("Thread already exists", 409, "thread_already_exists");
+      }
+      const now = new Date().toISOString();
+      const thread: Thread = {
+        id: command.threadId,
+        projectId: command.projectId,
+        title: command.title,
+        agentKind: command.agentKind,
+        config: {
+          model: command.model,
+          importedFrom: { path: command.path, importedAt: now },
+        },
+        status: "inactive",
+        attention: "none",
+        canResumeWithConfig: true,
+        sessionRef: {
+          providerSessionId: command.providerSessionId,
+          discoveredAt: now,
+        },
+        archived: false,
+        done: false,
+        starred: false,
+        presentationMode: "gui",
+        createdAt: now,
+        updatedAt: now,
+      };
+      const [saved] = runRustWriterBatchSync(dbPath, [
+        {
+          op: "catalog_save_thread",
+          params: {
+            kind: "import",
+            expected: null,
+            sortOrder: -1,
+            thread,
+          },
+        },
+      ]) as [{ owner: string }];
+      try {
+        await supervisor.importSessionTranscript();
+        runRustWriterBatchSync(dbPath, [
+          {
+            op: "settle_session_import",
+            params: { threadId: command.threadId, owner: saved.owner, action: "complete" },
+          },
+        ]);
+      } catch (error) {
+        runRustWriterBatchSync(dbPath, [
+          {
+            op: "settle_session_import",
+            params: { threadId: command.threadId, owner: saved.owner, action: "abort" },
+          },
+        ]);
+        throw error;
+      }
     },
   };
   hostHandle.current.mockReturnValue({
@@ -121,12 +231,16 @@ function connectHostOverRealCommands() {
   return client;
 }
 
-beforeEach(async () => {
-  const cleanup = await openNativeTestDatabase();
+beforeEach(() => {
+  const dir = mkdtempSync(join(tmpdir(), "poracode-import-pub-"));
+  dbPath = join(dir, "poracode.sqlite");
+  createMigratedTestDb(dbPath).close();
   publishProject = (row) => dbUpsertProject(row, 0);
   supervisor.importSessionTranscript.mockResolvedValue({ messageCount: 1 });
   connectHostOverRealCommands();
-  return cleanup;
+  return () => {
+    rmSync(dir, { recursive: true, force: true });
+  };
 });
 afterEach(() => {
   useAppStore.setState({ projects: [], threads: [], view: { kind: "home" } });

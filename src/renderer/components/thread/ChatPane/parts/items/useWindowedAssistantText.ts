@@ -1,5 +1,8 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import type { RuntimeStreamRetention } from "@/renderer/state/slices/runtimeStreamRetention";
+import type {
+  LiveStreamTailCache,
+  RuntimeStreamRetention,
+} from "@/renderer/state/slices/runtimeStreamRetention";
 import type { ChatReaderFollowSignal } from "../../chatReaderFollow";
 import {
   inspectPlainStream,
@@ -19,6 +22,7 @@ export function useWindowedAssistantText(
   isStreaming: boolean,
   retention?: RuntimeStreamRetention,
   readerFollow?: ChatReaderFollowSignal | null,
+  liveTailCache?: LiveStreamTailCache,
 ) {
   const [plain, setPlain] = useState(
     () => text.length < MAX_RICH_TEXT_CHARS && inspectPlainStream(text, null, isStreaming).plain,
@@ -52,7 +56,9 @@ export function useWindowedAssistantText(
     plain ||
     text.length >= MAX_RICH_TEXT_CHARS;
   const window = isWindowed
-    ? (currentPage ?? currentReaderPage ?? latestAssistantTextWindow(text, retention))
+    ? (currentPage ??
+      currentReaderPage ??
+      latestAssistantTextWindow(text, retention, liveTailCache))
     : null;
   const onFollowingChange = useEffectEvent((following: boolean) => {
     if (following) {

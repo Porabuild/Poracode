@@ -1,0 +1,3568 @@
+//! Remote-v3 thread, history, terminal, runtime-gap, and thread-transfer route handlers.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
+
+use base64::Engine as _;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::auth::AuthenticatedSession;
+use poracode_hostdb_writer::export_session::export_session;
+use poracode_hostdb_writer::transfer_import::{ImportMode, import_transfer};
+use poracode_hostdb_writer::writer::now_iso;
+
+use super::session::{map_catalog_read_result, resolve_catalog_caps, strip_null_keys};
+use super::{
+    REMOTE_BOUNDED_READS_DECLARATION, RUNTIME_HISTORY_NOTICES_DECLARATION, V3DispatchContext,
+    V3Request, V3Response,
+};
+
+const MAX_TRANSFER_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+const HISTORY_RESUME_REPLAY_MAX_WIRE_BYTES: usize = 1024 * 1024;
+
+fn encode_completed_turn_cursor(idx: i64) -> String {
+    let json = format!("{{\"i\":{idx}}}");
+    format!(
+        "ct1.{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json.as_bytes())
+    )
+}
+
+fn decode_completed_turn_cursor(raw: &str) -> Option<i64> {
+    let rest = raw.strip_prefix("ct1.")?;
+    if let Ok(decoded) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(rest.as_bytes())
+        && let Ok(val) = serde_json::from_slice::<Value>(&decoded)
+        && let Some(idx) = val.get("i").and_then(Value::as_i64)
+        && idx >= 0
+    {
+        return Some(idx);
+    }
+    rest.parse::<i64>().ok().filter(|idx| *idx >= 0)
+}
+
+/// Dispatch one route in the `Threads` group.
+pub fn handle(
+    route_id: &str,
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
+    match route_id {
+        "thread-list" => handle_thread_list(req, ctx),
+        "cross-host-read-relay-register" => handle_cross_host_relay_register(req, ctx, session),
+        "thread-item-presentations" => handle_item_presentations(req, ctx, params),
+        "thread-agent-vision" => handle_agent_vision(req, ctx, params),
+        "thread-history-changes" => handle_history_changes(req, ctx, params),
+        "thread-history-item" => handle_history_item(req, ctx, params),
+        "thread-history-prompts" => handle_history_prompts(ctx, params),
+        "thread-history-conversation" => handle_history_conversation(req, ctx, params),
+        "thread-history-items" => handle_history_items(req, ctx, params),
+        "thread-history" => handle_thread_history(req, ctx, params),
+        "thread-turns" => handle_thread_turns(req, ctx, params),
+        "thread-start-existing" | "thread-runtime-start" => {
+            handle_thread_start_existing(req, ctx, session)
+        }
+        "terminal-start" => handle_terminal_start(req, ctx),
+        "thread-runtime-truncate" => handle_runtime_truncate(req, ctx, params),
+        "thread-checkpoint-revert" => handle_checkpoint_revert(req, ctx, params, session),
+        "thread-command" | "thread-runtime-command" => {
+            handle_thread_command(req, ctx, params, session)
+        }
+        "thread-send" => handle_thread_send(req, ctx, params, session),
+        "thread-interrupt" => forward_thread_post(req, ctx, params, "interruptThread"),
+        "thread-goal" => forward_thread_post(req, ctx, params, "controlThreadGoal"),
+        "thread-close" => forward_thread_post(req, ctx, params, "closeThread"),
+        "thread-steer-set" => forward_thread_post(req, ctx, params, "setPendingSteer"),
+        "thread-steer-clear" => forward_thread_post(req, ctx, params, "clearPendingSteer"),
+        "terminal-write" => forward_thread_post(req, ctx, params, "writeTerminal"),
+        "terminal-resize" => forward_thread_post(req, ctx, params, "resizeTerminal"),
+        "terminal-close" => forward_thread_post(req, ctx, params, "closeThread"),
+        "request-resolve" => forward_thread_post(req, ctx, params, "resolveThreadServerRequest"),
+        "thread-runtime-gap" => handle_runtime_gap(req, ctx, params),
+        "thread-runtime-gap-acknowledge" => handle_runtime_gap_ack(req, ctx, params, session),
+        "thread-transfer-command" => handle_transfer_command(req, ctx),
+        "thread-transfer-upload" => handle_transfer_upload(req, ctx, params),
+        _ => V3Response::error(404, "not_found", "Remote endpoint not found."),
+    }
+}
+
+pub(crate) fn handle_thread_list_response(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+) -> V3Response {
+    handle_thread_list(req, ctx)
+}
+
+fn handle_thread_list(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    if let Some(reads) = req.query_param("reads") {
+        if reads != REMOTE_BOUNDED_READS_DECLARATION {
+            return V3Response::error(
+                400,
+                "invalid_bounded_read",
+                "reads must be \"bounded-v1\" when present.",
+            );
+        }
+        let mode = req.query_param("mode").unwrap_or("page");
+        let order = req.query_param("order").unwrap_or("manual");
+        let limit = req.query_i64("limit").unwrap_or(100);
+        let summaries = req
+            .query_param("summaries")
+            .is_some_and(|sum| sum == "1" || sum == "true");
+        let negotiation = json!({
+            "caps": super::session::resolve_catalog_caps(req),
+            "mode": mode,
+            "order": order,
+            "limit": limit,
+            "summaries": summaries,
+        });
+        let cursor = req
+            .query_param("cursor")
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null);
+        return match db.execute_op(
+            "read_catalog_thread_page",
+            &json!({
+                "negotiation": negotiation,
+                "projection": { "gitSummaries": {} },
+                "cursor": cursor,
+            }),
+        ) {
+            Ok(val) => super::session::map_catalog_read_result(val, false, None),
+            Err(err) => V3Response::error(400, &err.code, &err.message),
+        };
+    }
+
+    let limit = req.query_i64("limit").unwrap_or(100).clamp(1, 200);
+    let mut query = Map::new();
+    query.insert("limit".to_owned(), json!(limit));
+    if let Some(cursor) = req.query_param("cursor").filter(|s| !s.is_empty()) {
+        query.insert("cursor".to_owned(), json!(cursor));
+    }
+    if let Some(project_id) = req.query_param("projectId").filter(|s| !s.is_empty()) {
+        query.insert("projectId".to_owned(), json!(project_id));
+    }
+    match db.execute_op(
+        "read_legacy_thread_catalog",
+        &json!({ "query": Value::Object(query) }),
+    ) {
+        Ok(val) => {
+            if val.get("$poracodeReadFailure").is_some() {
+                return map_catalog_read_result(val, false, None);
+            }
+            let mut threads = val
+                .get("threads")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for thread in &mut threads {
+                strip_null_keys(thread);
+            }
+            let summaries = val
+                .get("summaries")
+                .filter(|v| v.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let next_cursor = val.get("nextCursor").cloned().unwrap_or(Value::Null);
+            let git_summaries = if let Some(durable) = ctx.durable {
+                let ids: Vec<&str> = threads
+                    .iter()
+                    .filter_map(|t| t.get("id").and_then(Value::as_str))
+                    .collect();
+                if ids.is_empty() {
+                    json!({})
+                } else {
+                    durable.git_summaries_for(&ids)
+                }
+            } else {
+                json!({})
+            };
+            V3Response::json(
+                200,
+                json!({
+                    "threads": threads,
+                    "runtimeSummariesByThread": summaries,
+                    "gitSummariesByThread": git_summaries,
+                    "nextCursor": next_cursor,
+                }),
+            )
+        }
+        Err(err) => V3Response::error(400, "invalid_thread_cursor", &err.message),
+    }
+}
+
+fn handle_cross_host_relay_register(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
+    if req.body.len() > 8_192 {
+        return V3Response::error(413, "request_body_too_large", "Request body is too large.");
+    }
+    let body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let session_id = session.map(|s| s.session_id.as_str()).unwrap_or("");
+    match ctx.call_supervisor_opt(
+        "registerCrossHostReadRelay",
+        json!({ "sessionId": session_id, "registration": body }),
+    ) {
+        Some(Ok(val)) => V3Response::json(200, val),
+        Some(Err(resp)) => {
+            let msg = resp
+                .error_message()
+                .unwrap_or_else(|| "Cross-host read relay registration failed.".to_owned());
+            V3Response::error(409, "relay_registration_refused", &msg)
+        }
+        None => V3Response::error(
+            503,
+            "relay_unavailable",
+            "Cross-host read relay is unavailable.",
+        ),
+    }
+}
+
+fn handle_item_presentations(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    if !db.thread_exists(thread_id) {
+        return V3Response::error(404, "thread_not_found", "Thread not found.");
+    }
+    let mut body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("threadId".to_owned(), json!(thread_id));
+    }
+    match db.execute_op("read_presentation_sources", &body) {
+        Ok(val) => V3Response::json(200, val),
+        Err(err) => V3Response::error(400, &err.code, &err.message),
+    }
+}
+
+fn handle_agent_vision(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    if !db.thread_exists(thread_id) {
+        return V3Response::error(404, "not_found", "Thread not found.");
+    }
+    let preview = req.query_param("preview") != Some("0");
+    if let Some(Ok(val)) = ctx.call_supervisor_opt(
+        "readAgentVision",
+        json!({ "threadId": thread_id, "preview": preview }),
+    ) {
+        return V3Response::json(200, val);
+    }
+    V3Response::json(200, Value::Null)
+}
+
+fn parse_notices_declaration(req: &V3Request<'_>) -> Result<bool, V3Response> {
+    match req.query_param("notices") {
+        None => Ok(false),
+        Some(RUNTIME_HISTORY_NOTICES_DECLARATION) => Ok(true),
+        Some(_) => Err(V3Response::error(
+            400,
+            "invalid_notices_capability",
+            "notices must be \"v1\" when present.",
+        )),
+    }
+}
+
+fn check_runtime_notice_gate(
+    db: &crate::db::EmbeddedDb,
+    thread_id: &str,
+    notices_declared: bool,
+) -> Result<Option<Value>, V3Response> {
+    let (gap, notice) = match db.read_runtime_gap_and_notice(thread_id) {
+        Ok(pair) => pair,
+        Err(_) => return Ok(None),
+    };
+    if gap.is_some() {
+        return Err(V3Response::error(
+            503,
+            "persistence_contaminated",
+            "Thread has an unacknowledged runtime history gap; acknowledge the gap before reading.",
+        ));
+    }
+    if notice.is_some() && !notices_declared {
+        return Err(V3Response::error(
+            409,
+            "runtime_history_notice_unsupported",
+            "This thread has an acknowledged history gap; only a client that declares notices=v1 can read it.",
+        ));
+    }
+    Ok(notice)
+}
+
+fn check_runtime_notice_only(
+    db: &crate::db::EmbeddedDb,
+    thread_id: &str,
+    notices_declared: bool,
+) -> Result<Option<Value>, V3Response> {
+    let (_, notice) = match db.read_runtime_gap_and_notice(thread_id) {
+        Ok(pair) => pair,
+        Err(_) => return Ok(None),
+    };
+    if notice.is_some() && !notices_declared {
+        return Err(V3Response::error(
+            409,
+            "runtime_history_notice_unsupported",
+            "This thread has an acknowledged history gap; only a client that declares notices=v1 can read it.",
+        ));
+    }
+    Ok(notice)
+}
+
+fn handle_history_changes(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let notices_declared = match parse_notices_declaration(req) {
+        Ok(flag) => flag,
+        Err(resp) => return resp,
+    };
+    if req.query_param("reads") != Some(REMOTE_BOUNDED_READS_DECLARATION) || !notices_declared {
+        return V3Response::error(
+            400,
+            "invalid_reads_request",
+            "Invalid history resume query.",
+        );
+    }
+    let Some(cursor) = req
+        .query_param("cursor")
+        .filter(|c| !c.is_empty() && c.len() <= 4096)
+    else {
+        return V3Response::error(
+            400,
+            "invalid_reads_request",
+            "Invalid history resume query.",
+        );
+    };
+    let after_seq = match req.query_param("afterSeq") {
+        None => 0u64,
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(v) => v,
+            Err(_) => {
+                return V3Response::error(
+                    400,
+                    "invalid_reads_request",
+                    "Invalid history resume query.",
+                );
+            }
+        },
+    };
+    if let Some(target_raw) = req.query_param("targetTimelineEntryCount")
+        && !matches!(target_raw.parse::<i64>(), Ok(1..=100))
+    {
+        return V3Response::error(
+            400,
+            "invalid_reads_request",
+            "Invalid history resume query.",
+        );
+    }
+    if !db.thread_exists(thread_id) {
+        return V3Response::error(404, "thread_not_found", "Thread not found.");
+    }
+    let runtime_notice = match check_runtime_notice_gate(db, thread_id, notices_declared) {
+        Ok(notice) => notice,
+        Err(resp) => return resp,
+    };
+    let caps = resolve_catalog_caps(req);
+    let max_wire = caps
+        .get("maxWireBytes")
+        .and_then(Value::as_i64)
+        .unwrap_or(32 * 1024 * 1024) as usize;
+    let max_decode = caps
+        .get("maxDecodeBytes")
+        .and_then(Value::as_i64)
+        .unwrap_or(64 * 1024 * 1024) as usize;
+    let turns_limit = req.query_i64("completedTurnsLimit").unwrap_or(200);
+    let snapshot_seq = ctx.events.current_seq();
+    let stamp = db
+        .thread_history_replay_stamp(thread_id)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+
+    if runtime_notice.is_none()
+        && let Some(replay) = ctx.events.read_thread_history_replay(
+            thread_id,
+            cursor,
+            snapshot_seq,
+            after_seq,
+            &stamp,
+        )
+        && let Ok(Some(mut data)) = db.thread_history_resume_data(thread_id, turns_limit)
+    {
+        let current_stamp = db
+            .thread_history_replay_stamp(thread_id)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let current_notice = check_runtime_notice_gate(db, thread_id, notices_declared);
+        if current_stamp == stamp
+            && ctx
+                .events
+                .is_thread_history_replay_current(thread_id, &replay.generation)
+            && matches!(current_notice, Ok(None))
+        {
+            if let Some(thread) = data.get_mut("thread") {
+                strip_null_keys(thread);
+            }
+            let more = data.get("more").and_then(Value::as_bool).unwrap_or(false);
+            let oldest_idx = data.get("oldestIdx").and_then(Value::as_i64);
+            let next_turn_cursor = match (more, oldest_idx) {
+                (true, Some(idx)) => Value::String(encode_completed_turn_cursor(idx)),
+                _ => Value::Null,
+            };
+            let batches: Vec<Value> = replay
+                .batches
+                .into_iter()
+                .map(|b| json!({ "seq": b.seq, "events": b.events }))
+                .collect();
+            let payload = json!({
+                "kind": "events",
+                "snapshotSeq": snapshot_seq,
+                "runtimeResumeCursor": replay.cursor,
+                "batches": batches,
+                "thread": data.get("thread").cloned().unwrap_or(Value::Null),
+                "runtimeStateCurrent": true,
+                "completedTurns": data.get("turns").cloned().unwrap_or_else(|| json!([])),
+                "completedTurnsNextCursor": next_turn_cursor,
+                "contextUsage": data.get("contextUsage").cloned().unwrap_or(Value::Null),
+                "backgroundTasks": [],
+                "followUpQueue": Value::Null,
+            });
+            if let Ok(serialized) = serde_json::to_string(&payload) {
+                let wire_bytes = serialized.len();
+                let decode_bytes = serialized.encode_utf16().count().saturating_mul(2);
+                if wire_bytes <= HISTORY_RESUME_REPLAY_MAX_WIRE_BYTES
+                    && wire_bytes <= max_wire
+                    && decode_bytes <= max_decode
+                {
+                    return V3Response::binary(
+                        200,
+                        "application/json",
+                        serialized.into_bytes(),
+                        Some("no-store"),
+                        Vec::new(),
+                    );
+                }
+            }
+        }
+    }
+
+    let snapshot_resp = handle_thread_history(req, ctx, params);
+    if snapshot_resp.status != 200 {
+        return snapshot_resp;
+    }
+    let snapshot: Value = serde_json::from_slice(&snapshot_resp.body).unwrap_or(Value::Null);
+    V3Response::json(200, json!({ "kind": "snapshot", "snapshot": snapshot }))
+}
+
+fn handle_history_item(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let item_id = match V3DispatchContext::path_param(params, "itemId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let notices_declared = match parse_notices_declaration(req) {
+        Ok(flag) => flag,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = check_runtime_notice_gate(db, thread_id, notices_declared) {
+        return resp;
+    }
+    let caps = resolve_catalog_caps(req);
+    match db.execute_op(
+        "read_history_detail",
+        &json!({
+            "threadId": thread_id,
+            "itemId": item_id,
+            "caps": caps,
+        }),
+    ) {
+        Ok(Value::Null) => {
+            if !db.thread_exists(thread_id) {
+                V3Response::error(404, "thread_not_found", "Thread not found.")
+            } else {
+                V3Response::error(404, "item_not_found", "History item not found.")
+            }
+        }
+        Ok(val) if val.get("$poracodeReadFailure").is_some() => {
+            map_catalog_read_result(val, false, None)
+        }
+        Ok(val) => V3Response::json(200, val),
+        Err(err) => V3Response::error(400, &err.code, &err.message),
+    }
+}
+
+fn handle_history_prompts(
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    match db.thread_prompt_index(thread_id) {
+        Ok(Some(val)) => V3Response::json(200, val),
+        Ok(None) => V3Response::error(404, "thread_not_found", "Thread not found."),
+        Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
+    }
+}
+
+fn handle_history_conversation(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    if !db.thread_exists(thread_id) {
+        return V3Response::error(404, "thread_not_found", "Thread not found.");
+    }
+    let limit = req.query_i64("limit").unwrap_or(50).clamp(1, 500);
+    let before = req.query_i64("beforePosition");
+    match db.execute_op(
+        "read_thread_conversation_page",
+        &json!({
+            "threadId": thread_id,
+            "beforePosition": before,
+            "limit": limit,
+        }),
+    ) {
+        Ok(val) => V3Response::json(200, val),
+        Err(err) => V3Response::error(400, &err.code, &err.message),
+    }
+}
+
+fn handle_history_items(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let notices_declared = match parse_notices_declaration(req) {
+        Ok(flag) => flag,
+        Err(resp) => return resp,
+    };
+    if !db.thread_exists(thread_id) {
+        return V3Response::error(404, "thread_not_found", "Thread not found.");
+    }
+    let limit = req.query_i64("limit").unwrap_or(50).clamp(1, 200);
+    let before = req
+        .query_i64("beforePosition")
+        .or_else(|| req.query_i64("beforeSeq"));
+    let runtime_notice = if before.is_none() {
+        match check_runtime_notice_gate(db, thread_id, notices_declared) {
+            Ok(notice) => notice,
+            Err(resp) => return resp,
+        }
+    } else {
+        match check_runtime_notice_only(db, thread_id, notices_declared) {
+            Ok(notice) => notice,
+            Err(resp) => return resp,
+        }
+    };
+    if let Some(reads) = req.query_param("reads") {
+        if reads != REMOTE_BOUNDED_READS_DECLARATION {
+            return V3Response::error(
+                400,
+                "invalid_bounded_read",
+                "reads must be \"bounded-v1\" when present.",
+            );
+        }
+        let compact_details = req.query_param("projection") == Some("details-v1");
+        let defer_files = req
+            .query_param("deferBodies")
+            .is_some_and(|v| v == "1" || v == "true");
+        let mut op_params = json!({
+            "input": {
+                "threadId": thread_id,
+                "limit": limit,
+                "beforePosition": before,
+                "conversationOnly": false,
+                "targetTimelineEntryCount": req.query_i64("targetTimelineEntryCount").unwrap_or(40),
+            },
+            "caps": resolve_catalog_caps(req),
+            "compactDetails": compact_details,
+            "deferFileChangeBodies": defer_files,
+        });
+        if let Some(notice) = runtime_notice
+            && let Some(obj) = op_params.as_object_mut()
+        {
+            obj.insert("runtimeNotice".to_owned(), notice);
+        }
+        return match db.execute_op("read_bounded_history_items", &op_params) {
+            Ok(val) => map_catalog_read_result(val, false, None),
+            Err(err) => V3Response::error(400, &err.code, &err.message),
+        };
+    }
+    let limit_usize = usize::try_from(limit).unwrap_or(50);
+    match db.thread_history_items_page(thread_id, limit_usize, before) {
+        Ok(Some(mut val)) => {
+            strip_null_keys(&mut val);
+            if let Some(notice) = runtime_notice
+                && let Some(obj) = val.as_object_mut()
+            {
+                obj.insert("runtimeNotice".to_owned(), notice);
+            }
+            V3Response::json(200, val)
+        }
+        Ok(None) => V3Response::error(404, "thread_not_found", "Thread not found."),
+        Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
+    }
+}
+
+fn map_completed_turns(raw: Option<&Value>) -> Vec<Value> {
+    let Some(items) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .rev()
+        .map(|turn| {
+            let mut obj = Map::new();
+            if let Some(started_at) = turn.get("startedAt") {
+                obj.insert("startedAt".to_owned(), started_at.clone());
+            }
+            if let Some(ended_at) = turn.get("endedAt") {
+                obj.insert("endedAt".to_owned(), ended_at.clone());
+            }
+            obj.insert(
+                "anchorItemId".to_owned(),
+                turn.get("anchorItemId").cloned().unwrap_or(Value::Null),
+            );
+            Value::Object(obj)
+        })
+        .collect()
+}
+
+fn handle_thread_history(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let notices_declared = match parse_notices_declaration(req) {
+        Ok(flag) => flag,
+        Err(resp) => return resp,
+    };
+    let snapshot_seq = ctx.events.current_seq();
+    let mut thread = match db.execute_op("read_thread", &json!({ "id": thread_id })) {
+        Ok(val) if !val.is_null() => val,
+        Ok(_) => return V3Response::error(404, "thread_not_found", "Thread not found."),
+        Err(_) => {
+            return V3Response::error(500, "database_error", "The host database read failed.");
+        }
+    };
+    strip_null_keys(&mut thread);
+    let runtime_notice = match check_runtime_notice_gate(db, thread_id, notices_declared) {
+        Ok(notice) => notice,
+        Err(resp) => return resp,
+    };
+    let presentation = thread
+        .get("presentationMode")
+        .and_then(Value::as_str)
+        .unwrap_or("gui");
+    let is_terminal = presentation != "gui";
+    let omit_scrollback = req
+        .query_param("omitScrollback")
+        .is_some_and(|v| v == "1" || v == "true");
+
+    if let Some(reads) = req.query_param("reads") {
+        if reads != REMOTE_BOUNDED_READS_DECLARATION {
+            return V3Response::error(
+                400,
+                "invalid_bounded_read",
+                "reads must be \"bounded-v1\" when present.",
+            );
+        }
+        let target = req.query_i64("targetTimelineEntryCount").unwrap_or(40);
+        let limit = req.query_i64("completedTurnsLimit").unwrap_or(200);
+        let compact_details = req.query_param("projection") == Some("details-v1");
+        let defer_files = req
+            .query_param("deferBodies")
+            .is_some_and(|v| v == "1" || v == "true");
+        let caps = resolve_catalog_caps(req);
+        let history_cache = req.query_param("historyCache");
+        let history_revision = req.query_param("historyRevision");
+        if history_cache.is_some_and(|c| c != "v1")
+            || history_revision
+                .is_some_and(|rev| history_cache != Some("v1") || rev.is_empty() || rev.len() > 160)
+        {
+            return V3Response::error(
+                400,
+                "invalid_reads_request",
+                "Invalid history cache declaration.",
+            );
+        }
+        let input = json!({
+            "compactDetails": compact_details,
+            "deferFileChangeBodies": defer_files,
+            "deferUnsettledFileChanges": defer_files,
+            "includeTerminalScrollback": is_terminal && !omit_scrollback,
+            "completedTurnsLimit": limit,
+            "targetTimelineEntryCount": target,
+            "caps": caps,
+        });
+        let cache_revision = if history_cache == Some("v1") && !is_terminal {
+            db.execute_op("read_history_revision", &json!({ "threadId": thread_id }))
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .map(|rev| {
+                    let digest: String = Sha256::digest(input.to_string().as_bytes())
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect();
+                    format!("hc2.{rev}.{digest}")
+                })
+        } else {
+            None
+        };
+        let unchanged = cache_revision.is_some()
+            && history_revision.is_some()
+            && cache_revision.as_deref() == history_revision;
+        let stamp = db
+            .thread_history_replay_stamp(thread_id)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let mut out = Map::new();
+        out.insert("snapshotSeq".to_owned(), json!(snapshot_seq));
+        out.insert(
+            "runtimeResumeCursor".to_owned(),
+            json!(
+                ctx.events
+                    .thread_history_cursor(thread_id, snapshot_seq, &stamp)
+            ),
+        );
+        if compact_details {
+            out.insert("historyProjection".to_owned(), json!("details-v1"));
+        }
+        out.insert("thread".to_owned(), thread);
+        out.insert("reads".to_owned(), json!(REMOTE_BOUNDED_READS_DECLARATION));
+        out.insert("backgroundTasks".to_owned(), json!([]));
+        if !is_terminal {
+            out.insert("followUpQueue".to_owned(), Value::Null);
+        }
+        if let Some(notice) = runtime_notice {
+            out.insert("runtimeNotice".to_owned(), notice);
+        }
+        if let Some(revision) = &cache_revision {
+            out.insert(
+                "historyCache".to_owned(),
+                json!({ "revision": revision, "unchanged": unchanged }),
+            );
+        }
+        if unchanged {
+            out.insert("runtimeItems".to_owned(), json!([]));
+            out.insert("runtimeNextCursor".to_owned(), Value::Null);
+            out.insert("completedTurns".to_owned(), json!([]));
+            out.insert("completedTurnsNextCursor".to_owned(), Value::Null);
+            out.insert("contextUsage".to_owned(), Value::Null);
+            out.insert("updatedAt".to_owned(), json!(now_iso()));
+            return V3Response::json(200, Value::Object(out));
+        }
+
+        let val = match db.execute_op(
+            "read_bounded_snapshot",
+            &json!({ "threadId": thread_id, "input": input }),
+        ) {
+            Ok(v) => v,
+            Err(err) => return V3Response::error(400, &err.code, &err.message),
+        };
+        if val.get("$poracodeReadFailure").is_some() {
+            return map_catalog_read_result(val, false, None);
+        }
+        let projected_desc = val
+            .get("projectedDesc")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut runtime_items: Vec<Value> = projected_desc.into_iter().rev().collect();
+        if let Some(goal) = val.get("goal").filter(|g| !g.is_null()) {
+            let goal_id = goal.get("id").and_then(Value::as_str);
+            let already = goal_id.is_some_and(|gid| {
+                runtime_items
+                    .iter()
+                    .any(|item| item.get("id").and_then(Value::as_str) == Some(gid))
+            });
+            if !already {
+                runtime_items.insert(0, goal.clone());
+            }
+        }
+        for item in &mut runtime_items {
+            strip_null_keys(item);
+        }
+        let items_omitted = val
+            .get("itemsOmitted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let kept_meta = val.get("keptMeta").and_then(Value::as_array);
+        let runtime_next_cursor = if items_omitted {
+            kept_meta
+                .and_then(|rows| rows.last())
+                .and_then(|row| row.get("position"))
+                .cloned()
+                .or_else(|| {
+                    val.get("newestCandidatePosition")
+                        .and_then(Value::as_i64)
+                        .map(|pos| json!(pos + 1))
+                })
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        let completed_turns = map_completed_turns(val.get("turnsMeta"));
+        let turns_omitted = val
+            .get("turnsOmitted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let turns_next_cursor = if turns_omitted {
+            val.get("turnsMeta")
+                .and_then(Value::as_array)
+                .and_then(|rows| rows.last())
+                .and_then(|row| row.get("idx"))
+                .and_then(Value::as_i64)
+                .map(|idx| json!(encode_completed_turn_cursor(idx)))
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        if let Some(scrollback) = val
+            .get("terminalScrollback")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            out.insert("terminalScrollback".to_owned(), json!(scrollback));
+        }
+        out.insert("runtimeItems".to_owned(), Value::Array(runtime_items));
+        out.insert("runtimeNextCursor".to_owned(), runtime_next_cursor);
+        out.insert("completedTurns".to_owned(), Value::Array(completed_turns));
+        out.insert("completedTurnsNextCursor".to_owned(), turns_next_cursor);
+        out.insert(
+            "contextUsage".to_owned(),
+            val.get("contextUsage").cloned().unwrap_or(Value::Null),
+        );
+        out.insert("updatedAt".to_owned(), json!(now_iso()));
+        return V3Response::json(200, Value::Object(out));
+    }
+
+    let runtime_page = req
+        .query_param("runtimePage")
+        .is_some_and(|v| v == "1" || v == "true");
+    let target = req.query_i64("targetTimelineEntryCount");
+    let mut snapshot_options = Map::new();
+    snapshot_options.insert("runtimePage".to_owned(), json!(runtime_page));
+    snapshot_options.insert(
+        "terminalScrollback".to_owned(),
+        json!(is_terminal && !omit_scrollback),
+    );
+    snapshot_options.insert("omitScrollback".to_owned(), json!(omit_scrollback));
+    if let Some(target_count) = target {
+        snapshot_options.insert("targetTimelineEntryCount".to_owned(), json!(target_count));
+    }
+    let val = match db.execute_op(
+        "read_committed_runtime_snapshot",
+        &json!({
+            "threadId": thread_id,
+            "options": Value::Object(snapshot_options),
+        }),
+    ) {
+        Ok(v) => v,
+        Err(err) => return V3Response::error(500, "database_error", &err.message),
+    };
+    if val.get("$poracodeReadFailure").is_some() {
+        return map_catalog_read_result(val, false, None);
+    }
+    let mut runtime_items = val
+        .get("runtimeItems")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if runtime_page && let Some(goal) = val.get("latestGoal").filter(|g| !g.is_null()) {
+        let goal_id = goal.get("id").and_then(Value::as_str);
+        let already = goal_id.is_some_and(|gid| {
+            runtime_items
+                .iter()
+                .any(|item| item.get("id").and_then(Value::as_str) == Some(gid))
+        });
+        if !already {
+            runtime_items.insert(0, goal.clone());
+        }
+    }
+    for item in &mut runtime_items {
+        strip_null_keys(item);
+    }
+    let completed_turns = val
+        .get("completedTurns")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .map(|turn| {
+                    let mut obj = Map::new();
+                    if let Some(started_at) = turn.get("startedAt") {
+                        obj.insert("startedAt".to_owned(), started_at.clone());
+                    }
+                    if let Some(ended_at) = turn.get("endedAt") {
+                        obj.insert("endedAt".to_owned(), ended_at.clone());
+                    }
+                    obj.insert(
+                        "anchorItemId".to_owned(),
+                        turn.get("anchorItemId").cloned().unwrap_or(Value::Null),
+                    );
+                    Value::Object(obj)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let context_usage = val.get("contextUsage").cloned().unwrap_or(Value::Null);
+    let mut out = Map::new();
+    out.insert("snapshotSeq".to_owned(), json!(snapshot_seq));
+    out.insert("thread".to_owned(), thread);
+    out.insert("runtimeItems".to_owned(), Value::Array(runtime_items));
+    if runtime_page {
+        let next_cursor = val
+            .get("runtimePage")
+            .and_then(|page| page.get("nextCursor"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        out.insert("runtimeNextCursor".to_owned(), next_cursor);
+    }
+    out.insert("completedTurns".to_owned(), Value::Array(completed_turns));
+    out.insert("contextUsage".to_owned(), context_usage);
+    out.insert("backgroundTasks".to_owned(), json!([]));
+    if !is_terminal {
+        out.insert("followUpQueue".to_owned(), Value::Null);
+    }
+    if let Some(scrollback) = val
+        .get("terminalScrollback")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        out.insert("terminalScrollback".to_owned(), json!(scrollback));
+    }
+    if let Some(notice) = runtime_notice {
+        out.insert("runtimeNotice".to_owned(), notice);
+    }
+    out.insert("updatedAt".to_owned(), json!(now_iso()));
+    V3Response::json(200, Value::Object(out))
+}
+
+fn handle_thread_turns(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let notices_declared = match parse_notices_declaration(req) {
+        Ok(flag) => flag,
+        Err(resp) => return resp,
+    };
+    if req.query_param("reads") != Some(REMOTE_BOUNDED_READS_DECLARATION) {
+        return V3Response::error(
+            400,
+            "invalid_bounded_read",
+            "GET /api/threads/{threadId}/turns requires reads=bounded-v1.",
+        );
+    }
+    if !db.thread_exists(thread_id) {
+        return V3Response::error(404, "thread_not_found", "Thread not found.");
+    }
+    let runtime_notice = match check_runtime_notice_gate(db, thread_id, notices_declared) {
+        Ok(notice) => notice,
+        Err(resp) => return resp,
+    };
+    let limit = req.query_i64("limit").unwrap_or(50);
+    let cursor_idx = match req.query_param("cursor") {
+        None => None,
+        Some(raw) => match decode_completed_turn_cursor(raw) {
+            Some(idx) => Some(idx),
+            None => {
+                return V3Response::error(
+                    400,
+                    "invalid_thread_cursor",
+                    "Invalid completed-turn cursor.",
+                );
+            }
+        },
+    };
+    let mut input = Map::new();
+    input.insert("threadId".to_owned(), json!(thread_id));
+    input.insert("limit".to_owned(), json!(limit));
+    input.insert("caps".to_owned(), resolve_catalog_caps(req));
+    if let Some(idx) = cursor_idx {
+        input.insert("cursorIdx".to_owned(), json!(idx));
+    }
+    if let Some(notice) = runtime_notice {
+        input.insert("runtimeNotice".to_owned(), notice);
+    }
+    match db.execute_op("read_completed_turn_page", &json!({ "input": input })) {
+        Ok(val) => map_catalog_read_result(val, false, None),
+        Err(err) if err.message.contains("not found") => {
+            V3Response::error(404, "thread_not_found", "Thread not found.")
+        }
+        Err(err) => V3Response::error(400, &err.code, &err.message),
+    }
+}
+
+fn handle_thread_start_existing(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some(thread_id) = body
+        .get("threadId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return V3Response::error(
+            400,
+            "thread_id_required",
+            "Remote thread start requires an existing thread id.",
+        );
+    };
+    if !db.thread_exists(thread_id) {
+        return V3Response::error(404, "thread_not_found", "Thread not found.");
+    }
+    let ensure_running = body
+        .get("ensureRunning")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if ensure_running {
+        if body.get("prompt").is_some_and(|v| !v.is_null())
+            || body.get("segments").is_some_and(|v| !v.is_null())
+            || body.get("providerSwitch").is_some_and(|v| !v.is_null())
+        {
+            return V3Response::error(
+                400,
+                "invalid_reopen",
+                "Thread reopen cannot include new input or a provider switch.",
+            );
+        }
+        return match ctx.call_supervisor("ensureThreadRunning", body) {
+            Ok(val) => V3Response::json(200, val),
+            Err(resp) => resp,
+        };
+    }
+    let cmd_id = match req.command_id() {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    run_receipted_supervisor_call(
+        db,
+        ctx,
+        cmd_id.as_deref(),
+        "/api/threads/start",
+        session,
+        "startThread",
+        body,
+    )
+}
+
+fn handle_terminal_start(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
+    let body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match ctx.call_supervisor("startShell", body) {
+        Ok(_) => V3Response::json(200, json!({ "ok": true })),
+        Err(resp) => resp,
+    }
+}
+
+fn handle_runtime_truncate(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let mut body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some(item_id) = body
+        .get("itemId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    else {
+        return V3Response::error(400, "invalid_request", "itemId is required.");
+    };
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("threadId".to_owned(), json!(thread_id));
+    }
+    match db.execute_op("truncate_thread_runtime_after", &body) {
+        Ok(receipt) => {
+            if receipt.get("activeStatus").is_some() {
+                return V3Response::error(
+                    409,
+                    "thread_turn_active",
+                    &format!("Thread \"{thread_id}\" cannot be truncated while a turn is active."),
+                );
+            }
+            if receipt.get("inherited").and_then(Value::as_bool) == Some(true) {
+                return V3Response::error(
+                    409,
+                    "inherited_fork_history",
+                    "Cannot truncate inherited fork history before this thread's fork point.",
+                );
+            }
+            let removed_anchors = receipt
+                .get("removedCompletedTurnAnchors")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            ctx.events.publish(json!({
+                "type": "thread-runtime-event",
+                "kind": "thread-runtime-event",
+                "threadId": thread_id,
+                "event": {
+                    "type": "runtime.truncated",
+                    "threadId": thread_id,
+                    "itemId": item_id,
+                    "removedCompletedTurnAnchors": removed_anchors,
+                },
+            }));
+            ctx.events.publish(json!({
+                "type": "remote-threads-changed",
+                "kind": "remote-threads-changed",
+                "threadIds": [thread_id],
+            }));
+            V3Response::json(200, json!({ "ok": true }))
+        }
+        Err(err) => V3Response::error(400, &err.code, &err.message),
+    }
+}
+
+fn handle_checkpoint_revert(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+    _session: Option<&AuthenticatedSession>,
+) -> V3Response {
+    use crate::desktop_ipc::protocol::RevertCheckpointHostCall;
+    use crate::desktop_ipc::supervisor_launcher::{
+        SupervisorLauncherError, execute_checkpoint_revert_http,
+    };
+
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some(checkpoint_item_id) = body
+        .get("checkpointItemId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    else {
+        return V3Response::error(400, "invalid_request", "checkpointItemId is required.");
+    };
+    let operation_key = match body
+        .get("operationKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    {
+        Some(key) => key,
+        None => match req.command_id() {
+            Ok(Some(key)) => key,
+            Ok(None) => {
+                return V3Response::error(400, "invalid_request", "operationKey is required.");
+            }
+            Err(resp) => return resp,
+        },
+    };
+
+    let input = RevertCheckpointHostCall {
+        thread_id: thread_id.to_owned(),
+        checkpoint_item_id,
+        operation_key,
+    };
+    match execute_checkpoint_revert_http(
+        db,
+        ctx.events,
+        ctx.native_supervisor,
+        ctx.supervisor_bridge,
+        &input,
+    ) {
+        Ok(result) => {
+            if result.get("truncatePhase").and_then(Value::as_str) == Some("completed") {
+                ctx.events.publish(json!({
+                    "type": "remote-threads-changed",
+                    "kind": "remote-threads-changed",
+                    "threadIds": [thread_id],
+                }));
+            }
+            V3Response::json(200, result)
+        }
+        Err(SupervisorLauncherError::CheckpointRefused { reason, message }) => {
+            V3Response::error(409, &reason.to_lowercase(), &message)
+        }
+        Err(SupervisorLauncherError::Database(msg)) => {
+            V3Response::error(500, "database_error", &msg)
+        }
+        Err(SupervisorLauncherError::Bridge(err)) => {
+            V3Response::error(502, "supervisor_bridge_error", &err.to_string())
+        }
+        Err(
+            SupervisorLauncherError::NotConfigured(msg) | SupervisorLauncherError::NotRunning(msg),
+        ) => V3Response::error(503, "supervisor_bridge_not_configured", &msg),
+        Err(SupervisorLauncherError::Disposed) => V3Response::error(
+            503,
+            "supervisor_unavailable",
+            "Supervisor is shutting down.",
+        ),
+        Err(SupervisorLauncherError::Launch(msg)) => {
+            V3Response::error(503, "supervisor_unavailable", &msg)
+        }
+    }
+}
+
+fn build_worktree_location(project_location: &Value, worktree_path: &str) -> Value {
+    match project_location.get("kind").and_then(Value::as_str) {
+        Some("wsl") => {
+            let mut loc = project_location.clone();
+            if let Some(obj) = loc.as_object_mut() {
+                obj.insert("linuxPath".to_owned(), json!(worktree_path));
+            }
+            loc
+        }
+        Some("windows") => json!({ "kind": "windows", "path": worktree_path }),
+        _ => json!({ "kind": "posix", "path": worktree_path }),
+    }
+}
+
+fn persist_and_prepare_thread_start(
+    db: &crate::db::EmbeddedDb,
+    thread_id: &str,
+    body: &Value,
+) -> Result<Value, V3Response> {
+    let project_id = body
+        .get("projectId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| V3Response::error(400, "invalid_request", "projectId is required."))?;
+    let project = db
+        .execute_op("read_project", &json!({ "id": project_id }))
+        .map_err(|e| V3Response::error(400, "invalid_project", &e.message))?;
+    if project.is_null() {
+        return Err(V3Response::error(
+            404,
+            "project_not_found",
+            "Project not found.",
+        ));
+    }
+    let saved = db
+        .execute_op("read_thread", &json!({ "id": thread_id }))
+        .ok()
+        .filter(|v| !v.is_null());
+
+    let now = now_iso();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
+        .unwrap_or(0);
+    let agent_kind = body
+        .get("agentKind")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            saved
+                .as_ref()
+                .and_then(|s| s.get("agentKind").and_then(Value::as_str))
+        })
+        .unwrap_or("claude");
+    let config = body
+        .get("config")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .or_else(|| saved.as_ref().and_then(|s| s.get("config").cloned()))
+        .unwrap_or_else(|| json!({}));
+    let presentation_mode = body
+        .get("presentationMode")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            saved
+                .as_ref()
+                .and_then(|s| s.get("presentationMode").and_then(Value::as_str))
+        })
+        .unwrap_or("terminal");
+    let title = body
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            saved
+                .as_ref()
+                .and_then(|s| s.get("title").and_then(Value::as_str).map(str::to_owned))
+        })
+        .or_else(|| {
+            body.get("prompt")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(60).collect())
+        })
+        .unwrap_or_else(|| "New thread".to_owned());
+    let worktree_path = saved
+        .as_ref()
+        .and_then(|s| s.get("worktreePath").and_then(Value::as_str))
+        .or_else(|| body.get("worktreePath").and_then(Value::as_str))
+        .map(str::to_owned);
+    let worktree_branch = saved
+        .as_ref()
+        .and_then(|s| s.get("worktreeBranch").and_then(Value::as_str))
+        .or_else(|| body.get("worktreeBranch").and_then(Value::as_str))
+        .map(str::to_owned);
+    let session_ref = saved
+        .as_ref()
+        .and_then(|s| s.get("sessionRef").cloned())
+        .filter(|v| !v.is_null());
+    let created_at = saved
+        .as_ref()
+        .and_then(|s| s.get("createdAt").and_then(Value::as_str))
+        .map(str::to_owned)
+        .unwrap_or_else(|| now.clone());
+
+    let mut thread_obj = Map::new();
+    thread_obj.insert("id".to_owned(), json!(thread_id));
+    thread_obj.insert("projectId".to_owned(), json!(project_id));
+    thread_obj.insert("title".to_owned(), json!(title));
+    thread_obj.insert("agentKind".to_owned(), json!(agent_kind));
+    if let Some(inst) = body
+        .get("agentInstanceId")
+        .or_else(|| saved.as_ref().and_then(|s| s.get("agentInstanceId")))
+        .filter(|v| !v.is_null())
+    {
+        thread_obj.insert("agentInstanceId".to_owned(), inst.clone());
+    }
+    thread_obj.insert("config".to_owned(), config.clone());
+    if let Some(sref) = &session_ref {
+        thread_obj.insert("sessionRef".to_owned(), sref.clone());
+    }
+    thread_obj.insert("status".to_owned(), json!("launching"));
+    thread_obj.insert("attention".to_owned(), json!("none"));
+    thread_obj.insert("canResumeWithConfig".to_owned(), json!(false));
+    thread_obj.insert("archived".to_owned(), json!(false));
+    thread_obj.insert("done".to_owned(), json!(false));
+    thread_obj.insert("starred".to_owned(), json!(false));
+    thread_obj.insert("presentationMode".to_owned(), json!(presentation_mode));
+    if presentation_mode != "terminal" {
+        thread_obj.insert("threadStatusSource".to_owned(), json!("server"));
+    }
+    for key in [
+        "groupId",
+        "groupName",
+        "parentThreadId",
+        "prNumber",
+        "workspaceId",
+        "forkedFrom",
+    ] {
+        if let Some(val) = body
+            .get(key)
+            .or_else(|| saved.as_ref().and_then(|s| s.get(key)))
+            .filter(|v| !v.is_null())
+        {
+            thread_obj.insert(key.to_owned(), val.clone());
+        }
+    }
+    if let Some(ref wp) = worktree_path {
+        thread_obj.insert("worktreePath".to_owned(), json!(wp));
+    }
+    if let Some(ref wb) = worktree_branch {
+        thread_obj.insert("worktreeBranch".to_owned(), json!(wb));
+    }
+    thread_obj.insert("createdAt".to_owned(), json!(created_at));
+    thread_obj.insert("updatedAt".to_owned(), json!(now));
+    thread_obj.insert("activeTurnStartedAt".to_owned(), json!(now));
+
+    db.execute_op(
+        "upsert_thread",
+        &json!({ "thread": Value::Object(thread_obj), "sortOrder": -now_ms }),
+    )
+    .map_err(|e| V3Response::error(400, "invalid_thread", &e.message))?;
+
+    let project_location = match &worktree_path {
+        Some(wp) => build_worktree_location(&project["location"], wp),
+        None => project["location"].clone(),
+    };
+    let mut launch = Map::new();
+    launch.insert("threadId".to_owned(), json!(thread_id));
+    launch.insert("projectId".to_owned(), json!(project_id));
+    launch.insert("projectLocation".to_owned(), project_location);
+    launch.insert("agentKind".to_owned(), json!(agent_kind));
+    launch.insert("config".to_owned(), config);
+    launch.insert("presentationMode".to_owned(), json!(presentation_mode));
+    launch.insert("title".to_owned(), json!(title));
+    launch.insert(
+        "initialSize".to_owned(),
+        body.get("initialSize")
+            .filter(|v| !v.is_null())
+            .cloned()
+            .unwrap_or_else(|| json!({ "cols": 120, "rows": 30 })),
+    );
+    for key in [
+        "agentInstanceId",
+        "prompt",
+        "segments",
+        "userMessageItemId",
+        "automaticPrompt",
+        "clientContext",
+    ] {
+        if let Some(val) = body.get(key).filter(|v| !v.is_null()) {
+            launch.insert(key.to_owned(), val.clone());
+        }
+    }
+    if let Some(sref) = session_ref {
+        launch.insert("sessionRef".to_owned(), sref);
+    }
+    Ok(Value::Object(launch))
+}
+
+fn parse_fork_command_params(
+    body: &Value,
+) -> Result<(&str, &str, Option<&str>), (&'static str, &'static str)> {
+    let source_thread_id = body
+        .get("sourceThreadId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(("invalid_request", "sourceThreadId is required."))?;
+    let title = body
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(("invalid_request", "title is required."))?;
+    let through_item_id = match body.get("throughItemId").filter(|v| !v.is_null()) {
+        Some(v) => Some(v.as_str().filter(|s| !s.trim().is_empty()).ok_or((
+            "invalid_request",
+            "throughItemId must be a non-empty string.",
+        ))?),
+        None => None,
+    };
+    Ok((source_thread_id, title, through_item_id))
+}
+
+fn handle_thread_command(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let mut body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("threadId".to_owned(), json!(thread_id));
+    }
+    let Some(kind) = body.get("kind").and_then(Value::as_str).map(str::to_owned) else {
+        return V3Response::error(400, "invalid_request", "Thread command kind is required.");
+    };
+
+    let is_catalog_kind = matches!(
+        kind.as_str(),
+        "create" | "fork" | "reorder" | "reorder-flat" | "set-workspace"
+    );
+    let cmd_id = if is_catalog_kind {
+        match req.require_command_id(&kind) {
+            Ok(id) => Some(id),
+            Err(resp) => return resp,
+        }
+    } else {
+        match req.command_id() {
+            Ok(id) => id,
+            Err(resp) => return resp,
+        }
+    };
+
+    match kind.as_str() {
+        "start" => {
+            if body.get("providerSwitch").is_some_and(|v| !v.is_null()) {
+                return V3Response::error(
+                    400,
+                    "provider_switch_route_invalid",
+                    "Provider switches must use the existing-thread start endpoint.",
+                );
+            }
+            let digest_source = body.clone();
+            if let Some(ref cid) = cmd_id {
+                let digest: String = Sha256::digest(digest_source.to_string().as_bytes())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let principal_id = session.map(|s| json!(s.session_id)).unwrap_or(Value::Null);
+                match db.execute_op(
+                    "claim_remote_command",
+                    &json!({
+                        "commandId": cid,
+                        "route": req.path,
+                        "principalId": principal_id,
+                        "requestDigest": digest,
+                    }),
+                ) {
+                    Ok(val) => match val.get("state").and_then(Value::as_str) {
+                        Some("claimed") => {}
+                        Some("completed") => {
+                            return V3Response::json(
+                                200,
+                                val.get("response")
+                                    .cloned()
+                                    .unwrap_or_else(|| json!({ "ok": true })),
+                            );
+                        }
+                        Some("in_progress") => {
+                            return V3Response::error(
+                                409,
+                                "command_in_progress",
+                                "This command is already running.",
+                            );
+                        }
+                        Some("conflict") => {
+                            return V3Response::error(
+                                409,
+                                "command_id_conflict",
+                                "Command ID already used for a different request.",
+                            );
+                        }
+                        Some("uncertain") => {
+                            return V3Response::error(
+                                409,
+                                "command_outcome_uncertain",
+                                "Previous attempt outcome is uncertain.",
+                            );
+                        }
+                        Some("failed") => {
+                            return V3Response::error(
+                                409,
+                                "command_failed",
+                                "Previous command execution failed.",
+                            );
+                        }
+                        _ => {}
+                    },
+                    Err(err) => return V3Response::error(500, "database_error", &err.message),
+                }
+            }
+            let launch = match persist_and_prepare_thread_start(db, thread_id, &body) {
+                Ok(l) => l,
+                Err(resp) => {
+                    if let Some(ref cid) = cmd_id {
+                        let _ = db.execute_op(
+                            "fail_remote_command",
+                            &json!({ "commandId": cid, "response": json!({ "status": resp.status }) }),
+                        );
+                    }
+                    return resp;
+                }
+            };
+            ctx.events.publish(json!({
+                "type": "remote-threads-changed",
+                "threadIds": [thread_id],
+            }));
+            match ctx.call_supervisor("startThread", launch) {
+                Ok(_) => {
+                    let result = json!({ "ok": true });
+                    if let Some(ref cid) = cmd_id {
+                        let _ = db.execute_op(
+                            "complete_remote_command",
+                            &json!({ "commandId": cid, "response": result }),
+                        );
+                    }
+                    V3Response::json(200, result)
+                }
+                Err(_) => {
+                    if let Some(ref cid) = cmd_id {
+                        let _ = db.execute_op(
+                            "mark_remote_command_uncertain",
+                            &json!({ "commandId": cid }),
+                        );
+                    }
+                    V3Response::error(
+                        409,
+                        "command_outcome_uncertain",
+                        "Thread start failed after dispatch; outcome is uncertain.",
+                    )
+                }
+            }
+        }
+        "rename" | "acknowledge" | "set-done" | "set-starred" | "archive" | "unarchive"
+        | "set-archived" => {
+            let change = match kind.as_str() {
+                "rename" => {
+                    let title = body
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    json!({ "kind": "rename", "title": title })
+                }
+                "acknowledge" => json!({ "kind": "acknowledge" }),
+                "set-done" => json!({
+                    "kind": "set-done",
+                    "done": body.get("done").and_then(Value::as_bool).unwrap_or(false),
+                }),
+                "set-starred" => json!({
+                    "kind": "set-starred",
+                    "starred": body.get("starred").and_then(Value::as_bool).unwrap_or(false),
+                }),
+                "archive" => json!({ "kind": "archive" }),
+                "unarchive" => json!({ "kind": "unarchive" }),
+                "set-archived" => {
+                    if body
+                        .get("archived")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        json!({ "kind": "archive" })
+                    } else {
+                        json!({ "kind": "unarchive" })
+                    }
+                }
+                _ => json!({ "kind": "acknowledge" }),
+            };
+            let res = db.execute_op(
+                "catalog_thread_edit",
+                &json!({
+                    "threadId": thread_id,
+                    "changes": [change],
+                    "now": now_iso(),
+                }),
+            );
+            match res {
+                Ok(Value::Bool(false)) => {
+                    V3Response::error(404, "thread_not_found", "Thread not found.")
+                }
+                Ok(_) => {
+                    if kind == "rename" {
+                        let _ = ctx.call_supervisor_opt("threadCommand", body.clone());
+                    }
+                    ctx.events.publish(json!({
+                        "type": "remote-threads-changed",
+                        "threadIds": [thread_id],
+                    }));
+                    V3Response::json(200, json!({ "ok": true }))
+                }
+                Err(err) => V3Response::error(400, "invalid_thread", &err.message),
+            }
+        }
+        "delete" => match db.delete_thread(thread_id, ctx.events) {
+            Ok(_) => {
+                ctx.events.publish(json!({
+                    "type": "remote-threads-changed",
+                    "threadIds": [thread_id],
+                    "deleted": true,
+                }));
+                V3Response::json(200, json!({ "ok": true }))
+            }
+            Err(msg) => V3Response::error(400, "invalid_thread", &msg),
+        },
+        "reorder" | "reorder-flat" => {
+            let Some(project_id) = body.get("projectId").and_then(Value::as_str) else {
+                return V3Response::error(400, "invalid_request", "projectId is required.");
+            };
+            let Some(target_thread_id) = body.get("targetThreadId").and_then(Value::as_str) else {
+                return V3Response::error(400, "invalid_request", "targetThreadId is required.");
+            };
+            let Some(placement) = body.get("placement").and_then(Value::as_str) else {
+                return V3Response::error(400, "invalid_request", "placement is required.");
+            };
+            let thread_ids = if kind == "reorder-flat" {
+                json!([thread_id])
+            } else {
+                body.get("threadIds")
+                    .cloned()
+                    .unwrap_or_else(|| json!([thread_id]))
+            };
+            let scope = if kind == "reorder-flat" {
+                "catalog"
+            } else {
+                "project"
+            };
+            match db.execute_op(
+                "catalog_intent_v2",
+                &json!({
+                    "kind": "reorder-threads",
+                    "projectId": project_id,
+                    "anchorThreadId": thread_id,
+                    "threadIds": thread_ids,
+                    "targetThreadId": target_thread_id,
+                    "placement": placement,
+                    "scope": scope,
+                }),
+            ) {
+                Ok(val) => match val.get("status").and_then(Value::as_str) {
+                    Some("applied") | Some("noop") | None => {
+                        ctx.events.publish(json!({
+                            "type": "remote-threads-changed",
+                            "threadIds": [thread_id],
+                        }));
+                        V3Response::json(200, json!({ "ok": true }))
+                    }
+                    Some("project_missing") => {
+                        V3Response::error(404, "project_not_found", "Project not found.")
+                    }
+                    Some("thread_missing") => {
+                        V3Response::error(404, "thread_not_found", "Thread not found.")
+                    }
+                    Some("project_mismatch") => V3Response::error(
+                        409,
+                        "thread_project_mismatch",
+                        "Thread is not part of this project.",
+                    ),
+                    Some("block_duplicate") => V3Response::error(
+                        400,
+                        "invalid_request",
+                        "Reorder block contains duplicate thread ids.",
+                    ),
+                    Some("anchor_mismatch") => V3Response::error(
+                        400,
+                        "invalid_request",
+                        "Reorder anchor must be the first thread id in the block.",
+                    ),
+                    Some(other) => V3Response::error(
+                        400,
+                        "invalid_request",
+                        &format!("Unexpected reorder outcome: {other}"),
+                    ),
+                },
+                Err(err) => V3Response::error(400, &err.code, &err.message),
+            }
+        }
+        "set-workspace" => {
+            let workspace_id = body.get("workspaceId").cloned().unwrap_or(Value::Null);
+            match db.execute_op(
+                "catalog_intent_v2",
+                &json!({
+                    "kind": "thread-workspace",
+                    "threadId": thread_id,
+                    "workspaceId": workspace_id,
+                }),
+            ) {
+                Ok(val) => {
+                    if val.get("status").and_then(Value::as_str) == Some("missing") {
+                        return V3Response::error(404, "thread_not_found", "Thread not found.");
+                    }
+                    ctx.events.publish(json!({
+                        "type": "remote-threads-changed",
+                        "threadIds": [thread_id],
+                    }));
+                    V3Response::json(200, json!({ "ok": true }))
+                }
+                Err(err) => V3Response::error(400, &err.code, &err.message),
+            }
+        }
+        "remove-threads" => {
+            let ids: Vec<String> = body
+                .get("threadIds")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_else(|| vec![thread_id.to_owned()]);
+            if ids.first().map(String::as_str) != Some(thread_id) {
+                return V3Response::error(
+                    400,
+                    "invalid_request",
+                    "Bulk thread removal anchor must be the first thread id.",
+                );
+            }
+            let archive_only = body.get("action").and_then(Value::as_str) == Some("archive");
+            if archive_only {
+                let now = now_iso();
+                for id in &ids {
+                    if let Err(err) = db.execute_op(
+                        "catalog_thread_edit",
+                        &json!({
+                            "threadId": id,
+                            "changes": [{ "kind": "archive" }],
+                            "now": now,
+                        }),
+                    ) {
+                        return V3Response::error(400, "invalid_thread", &err.message);
+                    }
+                }
+                ctx.events.publish(json!({
+                    "type": "remote-threads-changed",
+                    "threadIds": ids,
+                }));
+            } else {
+                let target_set: HashSet<String> = ids.iter().cloned().collect();
+                let mut deleted_ids: Vec<String> = Vec::new();
+                let mut skipped_ids: HashSet<String> = HashSet::new();
+                let mut first_worktree_error: Option<String> = None;
+
+                if body.get("removeOwnedWorktrees").and_then(Value::as_bool) == Some(true) {
+                    let mut groups: BTreeMap<(String, String), String> = BTreeMap::new();
+                    for id in &ids {
+                        if let Ok(Some((proj_id, Some(wp), _))) = db.thread_worktree_info(id) {
+                            groups.entry((proj_id, wp)).or_insert_with(|| id.clone());
+                        }
+                    }
+                    for ((proj_id, wp), _) in groups {
+                        let Ok(siblings) = db.worktree_group_threads(&proj_id, &wp) else {
+                            continue;
+                        };
+                        if siblings.is_empty()
+                            || !siblings.iter().all(|(sid, _)| target_set.contains(sid))
+                        {
+                            continue;
+                        }
+                        let sibling_ids: Vec<String> =
+                            siblings.iter().map(|(sid, _)| sid.clone()).collect();
+                        let branch = siblings.iter().find_map(|(_, b)| b.clone());
+                        for sid in &sibling_ids {
+                            let _ =
+                                ctx.call_supervisor_opt("closeThread", json!({ "threadId": sid }));
+                        }
+                        let removal_res: Result<(), String> = if ctx.has_supervisor() {
+                            let project = db
+                                .execute_op("read_project", &json!({ "id": proj_id }))
+                                .ok()
+                                .filter(|v| !v.is_null());
+                            if let Some(proj) = project {
+                                let mut payload = json!({
+                                    "projectLocation": proj["location"],
+                                    "path": wp,
+                                    "force": true,
+                                    "deleteBranch": false,
+                                });
+                                if let Some(ref b) = branch
+                                    && let Some(obj) = payload.as_object_mut()
+                                {
+                                    obj.insert("expectedBranch".to_owned(), json!(b));
+                                }
+                                match ctx.call_supervisor_opt("gitRemoveWorktree", payload) {
+                                    Some(Ok(_)) | None => Ok(()),
+                                    Some(Err(resp)) => Err(resp
+                                        .error_message()
+                                        .unwrap_or_else(|| "Worktree removal failed.".to_owned())),
+                                }
+                            } else {
+                                Ok(())
+                            }
+                        } else {
+                            Ok(())
+                        };
+                        match removal_res {
+                            Ok(()) => {
+                                for sid in sibling_ids {
+                                    if let Err(msg) = db.delete_thread(&sid, ctx.events) {
+                                        return V3Response::error(400, "invalid_thread", &msg);
+                                    }
+                                    deleted_ids.push(sid);
+                                }
+                            }
+                            Err(msg) => {
+                                if first_worktree_error.is_none() {
+                                    first_worktree_error = Some(msg);
+                                }
+                                for sid in sibling_ids {
+                                    skipped_ids.insert(sid);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let deleted_set: HashSet<String> = deleted_ids.iter().cloned().collect();
+                for id in &ids {
+                    if skipped_ids.contains(id) || deleted_set.contains(id) {
+                        continue;
+                    }
+                    let _ = ctx.call_supervisor_opt("closeThread", json!({ "threadId": id }));
+                    if let Err(msg) = db.delete_thread(id, ctx.events) {
+                        return V3Response::error(400, "invalid_thread", &msg);
+                    }
+                    deleted_ids.push(id.clone());
+                }
+                if !deleted_ids.is_empty() {
+                    ctx.events.publish(json!({
+                        "type": "remote-threads-changed",
+                        "threadIds": deleted_ids,
+                        "deleted": true,
+                    }));
+                }
+                if let Some(msg) = first_worktree_error {
+                    return V3Response::error(500, "worktree_remove_failed", &msg);
+                }
+            }
+            V3Response::json(200, json!({ "ok": true }))
+        }
+        "set-group" | "clear-group" => {
+            let ids: Vec<String> = body
+                .get("threadIds")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .filter(|v: &Vec<String>| !v.is_empty())
+                .unwrap_or_else(|| vec![thread_id.to_owned()]);
+            let (gid, gname) = if kind == "set-group" {
+                (
+                    body.get("groupId").and_then(Value::as_str),
+                    body.get("groupName").and_then(Value::as_str),
+                )
+            } else {
+                (None, None)
+            };
+            match db.set_thread_group(&ids, gid, gname) {
+                Ok(()) => {
+                    ctx.events.publish(json!({
+                        "type": "remote-threads-changed",
+                        "threadIds": ids,
+                    }));
+                    V3Response::json(200, json!({ "ok": true }))
+                }
+                Err(msg) => V3Response::error(400, "invalid_thread", &msg),
+            }
+        }
+        "set-worktree" => {
+            let wp = body.get("worktreePath").and_then(Value::as_str);
+            let wb = body.get("worktreeBranch").and_then(Value::as_str);
+            match db.set_thread_worktree(thread_id, wp, wb) {
+                Ok(true) => {
+                    ctx.events.publish(json!({
+                        "type": "remote-threads-changed",
+                        "threadIds": [thread_id],
+                    }));
+                    V3Response::json(200, json!({ "ok": true }))
+                }
+                Ok(false) => V3Response::error(404, "thread_not_found", "Thread not found."),
+                Err(msg) => V3Response::error(400, "invalid_thread", &msg),
+            }
+        }
+        "delete-worktree-group" => {
+            let Some(project_id) = body.get("projectId").and_then(Value::as_str) else {
+                return V3Response::error(400, "invalid_request", "projectId is required.");
+            };
+            let Some(worktree_path) = body.get("worktreePath").and_then(Value::as_str) else {
+                return V3Response::error(400, "invalid_request", "worktreePath is required.");
+            };
+            if !db.project_exists(project_id) {
+                return V3Response::error(404, "project_not_found", "Project not found.");
+            }
+            let ids: Vec<String> = body
+                .get("threadIds")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_else(|| vec![thread_id.to_owned()]);
+            if let Ok(siblings) = db.worktree_group_threads(project_id, worktree_path) {
+                let expected: HashSet<&str> = ids.iter().map(String::as_str).collect();
+                let actual: HashSet<&str> = siblings.iter().map(|(id, _)| id.as_str()).collect();
+                if actual != expected {
+                    return V3Response::error(
+                        409,
+                        "worktree_threads_changed",
+                        "The threads linked to this worktree changed. Refresh and try again.",
+                    );
+                }
+            }
+            for id in &ids {
+                let _ = ctx.call_supervisor_opt("closeThread", json!({ "threadId": id }));
+            }
+            if ctx.has_supervisor() {
+                let project = db
+                    .execute_op("read_project", &json!({ "id": project_id }))
+                    .ok()
+                    .filter(|v| !v.is_null());
+                if let Some(proj) = project {
+                    let mut payload = json!({
+                        "projectLocation": proj["location"],
+                        "path": worktree_path,
+                        "force": true,
+                        "deleteBranch": false,
+                    });
+                    if let Some(branch) = body.get("worktreeBranch").and_then(Value::as_str)
+                        && let Some(obj) = payload.as_object_mut()
+                    {
+                        obj.insert("expectedBranch".to_owned(), json!(branch));
+                    }
+                    if let Some(Err(resp)) = ctx.call_supervisor_opt("gitRemoveWorktree", payload) {
+                        let msg = resp
+                            .error_message()
+                            .unwrap_or_else(|| "Worktree removal failed.".to_owned());
+                        return V3Response::error(500, "worktree_remove_failed", &msg);
+                    }
+                }
+            }
+            for id in &ids {
+                if let Err(msg) = db.delete_thread(id, ctx.events) {
+                    return V3Response::error(400, "invalid_thread", &msg);
+                }
+            }
+            ctx.events.publish(json!({
+                "type": "remote-threads-changed",
+                "threadIds": ids,
+                "deleted": true,
+            }));
+            V3Response::json(200, json!({ "ok": true }))
+        }
+        "create" | "fork" | "import-session" => {
+            if let Some(ref cid) = cmd_id {
+                let digest: String = Sha256::digest(body.to_string().as_bytes())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let principal_id = session.map(|s| json!(s.session_id)).unwrap_or(Value::Null);
+                match db.execute_op(
+                    "claim_remote_command",
+                    &json!({
+                        "commandId": cid,
+                        "route": req.path,
+                        "principalId": principal_id,
+                        "requestDigest": digest,
+                    }),
+                ) {
+                    Ok(val) => match val.get("state").and_then(Value::as_str) {
+                        Some("claimed") => {}
+                        Some("completed") => {
+                            return V3Response::json(
+                                200,
+                                val.get("response")
+                                    .cloned()
+                                    .unwrap_or_else(|| json!({ "ok": true })),
+                            );
+                        }
+                        Some("in_progress") => {
+                            return V3Response::error(
+                                409,
+                                "command_in_progress",
+                                "This command is already running.",
+                            );
+                        }
+                        Some("conflict") => {
+                            return V3Response::error(
+                                409,
+                                "command_id_conflict",
+                                "Command ID already used for a different request.",
+                            );
+                        }
+                        Some("uncertain") => {
+                            return V3Response::error(
+                                409,
+                                "command_outcome_uncertain",
+                                "Previous attempt outcome is uncertain.",
+                            );
+                        }
+                        Some("failed") => {
+                            return V3Response::error(
+                                409,
+                                "command_failed",
+                                "Previous command execution failed.",
+                            );
+                        }
+                        _ => {}
+                    },
+                    Err(err) => return V3Response::error(500, "database_error", &err.message),
+                }
+            }
+            let fail_cmd = |status: u16| {
+                if let Some(ref cid) = cmd_id {
+                    let _ = db.execute_op(
+                        "fail_remote_command",
+                        &json!({ "commandId": cid, "response": json!({ "status": status }) }),
+                    );
+                }
+            };
+            if kind == "create" {
+                let Some(project_id) = body.get("projectId").and_then(Value::as_str) else {
+                    fail_cmd(400);
+                    return V3Response::error(400, "invalid_request", "projectId is required.");
+                };
+                if !db.project_exists(project_id) {
+                    fail_cmd(404);
+                    return V3Response::error(404, "project_not_found", "Project not found.");
+                }
+                if db.thread_exists(thread_id) {
+                    fail_cmd(409);
+                    return V3Response::error(
+                        409,
+                        "thread_already_exists",
+                        "A thread with this id already exists.",
+                    );
+                }
+            } else if kind == "fork" {
+                let (source_thread_id, _, _) = match parse_fork_command_params(&body) {
+                    Ok(parsed) => parsed,
+                    Err((code, msg)) => {
+                        fail_cmd(400);
+                        return V3Response::error(400, code, msg);
+                    }
+                };
+                if db.thread_exists(thread_id) {
+                    fail_cmd(409);
+                    return V3Response::error(
+                        409,
+                        "thread_already_exists",
+                        "A thread with this id already exists.",
+                    );
+                }
+                if !db.thread_exists(source_thread_id) {
+                    fail_cmd(404);
+                    return V3Response::error(404, "thread_not_found", "Source thread not found.");
+                }
+            }
+            if let Some(mut dispatch_res) = ctx.call_supervisor_opt("threadCommand", body.clone()) {
+                if kind == "create" {
+                    for attempt in 0..5u64 {
+                        match &dispatch_res {
+                            Err(resp)
+                                if String::from_utf8_lossy(&resp.body)
+                                    .contains("database is locked")
+                                    || String::from_utf8_lossy(&resp.body)
+                                        .contains("SQLITE_BUSY") =>
+                            {
+                                std::thread::sleep(std::time::Duration::from_millis(
+                                    15 * (attempt + 1),
+                                ));
+                                if let Some(next_res) =
+                                    ctx.call_supervisor_opt("threadCommand", body.clone())
+                                {
+                                    dispatch_res = next_res;
+                                } else {
+                                    break;
+                                }
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+                match dispatch_res {
+                    Ok(val) => {
+                        if kind == "create" {
+                            let _ = db.sync_created_thread_fields(thread_id, &body);
+                        }
+                        if let Some(ref cid) = cmd_id {
+                            let _ = db.execute_op(
+                                "complete_remote_command",
+                                &json!({ "commandId": cid, "response": val }),
+                            );
+                        }
+                        ctx.events.publish(json!({
+                            "type": "remote-threads-changed",
+                            "threadIds": [thread_id],
+                        }));
+                        return V3Response::json(200, val);
+                    }
+                    Err(err_resp) => {
+                        if kind == "create" && cmd_id.is_some() {
+                            if db.thread_exists(thread_id) {
+                                let _ = db.sync_created_thread_fields(thread_id, &body);
+                            }
+                            if let Some(ref cid) = cmd_id {
+                                let _ = db.execute_op(
+                                    "mark_remote_command_uncertain",
+                                    &json!({ "commandId": cid }),
+                                );
+                            }
+                            return V3Response::error(
+                                409,
+                                "command_outcome_uncertain",
+                                "Thread creation outcome is uncertain.",
+                            );
+                        }
+                        if let Some(ref cid) = cmd_id {
+                            let _ = db.execute_op(
+                                "fail_remote_command",
+                                &json!({ "commandId": cid, "response": json!({ "status": err_resp.status }) }),
+                            );
+                        }
+                        return err_resp;
+                    }
+                }
+            }
+            if kind == "create" {
+                let now = now_iso();
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
+                    .unwrap_or(0);
+                let mode = body
+                    .get("presentationMode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("terminal");
+                let mut thread_obj = json!({
+                    "id": thread_id,
+                    "projectId": body.get("projectId").cloned().unwrap_or(Value::Null),
+                    "title": body.get("title").and_then(Value::as_str).unwrap_or("New thread"),
+                    "agentKind": body.get("agentKind").and_then(Value::as_str).unwrap_or("claude"),
+                    "config": body.get("config").cloned().unwrap_or_else(|| json!({})),
+                    "status": "inactive",
+                    "attention": "none",
+                    "canResumeWithConfig": false,
+                    "archived": false,
+                    "done": false,
+                    "starred": false,
+                    "presentationMode": mode,
+                    "createdAt": now,
+                    "updatedAt": now,
+                });
+                if mode != "terminal"
+                    && let Some(obj) = thread_obj.as_object_mut()
+                {
+                    obj.insert("threadStatusSource".to_owned(), json!("server"));
+                }
+                for key in [
+                    "agentInstanceId",
+                    "groupId",
+                    "groupName",
+                    "parentThreadId",
+                    "worktreePath",
+                    "worktreeBranch",
+                    "forkedFrom",
+                ] {
+                    if let Some(v) = body.get(key).filter(|v| !v.is_null())
+                        && let Some(obj) = thread_obj.as_object_mut()
+                    {
+                        obj.insert(key.to_owned(), v.clone());
+                    }
+                }
+                match db.upsert_thread(&thread_obj, -now_ms, ctx.events) {
+                    Ok(_) => {
+                        let out = json!({ "ok": true });
+                        if let Some(ref cid) = cmd_id {
+                            let _ = db.execute_op(
+                                "complete_remote_command",
+                                &json!({ "commandId": cid, "response": out }),
+                            );
+                        }
+                        ctx.events.publish(json!({
+                            "type": "remote-threads-changed",
+                            "threadIds": [thread_id],
+                        }));
+                        return V3Response::json(200, out);
+                    }
+                    Err(msg) => {
+                        fail_cmd(400);
+                        return V3Response::error(400, "invalid_thread", &msg);
+                    }
+                }
+            }
+            if kind == "fork" {
+                let (source_thread_id, title, through_item_id) =
+                    match parse_fork_command_params(&body) {
+                        Ok(parsed) => parsed,
+                        Err((code, msg)) => {
+                            fail_cmd(400);
+                            return V3Response::error(400, code, msg);
+                        }
+                    };
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
+                    .unwrap_or(0);
+                match db.fork_thread(
+                    thread_id,
+                    source_thread_id,
+                    title,
+                    through_item_id,
+                    -now_ms,
+                    ctx.events,
+                ) {
+                    Ok(stored) => {
+                        let out = json!({ "ok": true, "thread": stored });
+                        if let Some(ref cid) = cmd_id {
+                            let _ = db.execute_op(
+                                "complete_remote_command",
+                                &json!({ "commandId": cid, "response": out }),
+                            );
+                        }
+                        ctx.events.publish(json!({
+                            "type": "remote-threads-changed",
+                            "threadIds": [thread_id],
+                        }));
+                        return V3Response::json(200, out);
+                    }
+                    Err(crate::db::ForkThreadError::AlreadyExists) => {
+                        fail_cmd(409);
+                        return V3Response::error(
+                            409,
+                            "thread_already_exists",
+                            "A thread with this id already exists.",
+                        );
+                    }
+                    Err(crate::db::ForkThreadError::SourceNotFound) => {
+                        fail_cmd(404);
+                        return V3Response::error(
+                            404,
+                            "thread_not_found",
+                            "Source thread not found.",
+                        );
+                    }
+                    Err(crate::db::ForkThreadError::ItemNotFound) => {
+                        fail_cmd(404);
+                        return V3Response::error(
+                            404,
+                            "item_not_found",
+                            "Target fork item was not found in source thread.",
+                        );
+                    }
+                    Err(crate::db::ForkThreadError::Invalid(msg)) => {
+                        fail_cmd(400);
+                        return V3Response::error(400, "invalid_thread", &msg);
+                    }
+                    Err(crate::db::ForkThreadError::Db(msg)) => {
+                        fail_cmd(500);
+                        return V3Response::error(500, "database_error", &msg);
+                    }
+                }
+            }
+            if let Some(thread_obj) = body.get("thread") {
+                let sort_order = body.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
+                match db.upsert_thread(thread_obj, sort_order, ctx.events) {
+                    Ok(_) => V3Response::json(200, json!({ "ok": true })),
+                    Err(msg) => V3Response::error(400, "invalid_thread", &msg),
+                }
+            } else {
+                V3Response::error(
+                    503,
+                    "supervisor_unavailable",
+                    "Supervisor bridge is not attached.",
+                )
+            }
+        }
+        _ => match ctx.call_supervisor("threadCommand", body) {
+            Ok(_) => V3Response::json(200, json!({ "ok": true })),
+            Err(resp) => resp,
+        },
+    }
+}
+
+fn handle_thread_send(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let cmd_id = match req.command_id() {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let mut body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("threadId".to_owned(), json!(thread_id));
+    }
+    run_receipted_supervisor_call(
+        db,
+        ctx,
+        cmd_id.as_deref(),
+        req.path,
+        session,
+        "sendThreadInput",
+        body,
+    )
+}
+
+fn forward_thread_post(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+    supervisor_method: &str,
+) -> V3Response {
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let mut body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("threadId".to_owned(), json!(thread_id));
+    }
+    match ctx.call_supervisor(supervisor_method, body) {
+        Ok(_) => V3Response::json(200, json!({ "ok": true })),
+        Err(resp) => resp,
+    }
+}
+
+fn handle_runtime_gap(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+) -> V3Response {
+    if let Err(resp) = parse_notices_declaration(req).and_then(|ok| {
+        if ok {
+            Ok(())
+        } else {
+            Err(V3Response::error(
+                400,
+                "invalid_notices_capability",
+                "notices=v1 is required on this route.",
+            ))
+        }
+    }) {
+        return resp;
+    }
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    if !db.thread_exists(thread_id) {
+        return V3Response::error(404, "thread_not_found", "Thread not found.");
+    }
+    match db.read_runtime_gap_and_notice(thread_id) {
+        Ok((gap, notice)) => V3Response::json(200, json!({ "gap": gap, "notice": notice })),
+        Err(_) => V3Response::error(500, "database_error", "Failed reading runtime gap state."),
+    }
+}
+
+fn handle_runtime_gap_ack(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
+    if let Err(resp) = parse_notices_declaration(req).and_then(|ok| {
+        if ok {
+            Ok(())
+        } else {
+            Err(V3Response::error(
+                400,
+                "invalid_notices_capability",
+                "notices=v1 is required on this route.",
+            ))
+        }
+    }) {
+        return resp;
+    }
+    let cmd_id = match req.require_command_id("runtime-gap-acknowledge") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    if !db.thread_exists(thread_id) {
+        return V3Response::error(404, "thread_not_found", "Thread not found.");
+    }
+    let body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some(token) = body.get("episodeToken").and_then(Value::as_str) else {
+        return V3Response::error(400, "invalid_request", "episodeToken is required.");
+    };
+    let digest: String = Sha256::digest(body.to_string().as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let principal_id = session.map(|s| json!(s.session_id)).unwrap_or(Value::Null);
+    if let Ok(claim) = db.execute_op(
+        "claim_remote_command",
+        &json!({
+            "commandId": cmd_id,
+            "route": req.path,
+            "principalId": principal_id,
+            "requestDigest": digest,
+        }),
+    ) {
+        match claim.get("state").and_then(Value::as_str) {
+            Some("completed") => {
+                return V3Response::json(
+                    200,
+                    claim
+                        .get("response")
+                        .cloned()
+                        .unwrap_or_else(|| json!({ "ok": true })),
+                );
+            }
+            Some("conflict") => {
+                return V3Response::error(
+                    409,
+                    "command_id_conflict",
+                    "Command ID already used for a different request.",
+                );
+            }
+            Some("uncertain") => {
+                return V3Response::error(
+                    409,
+                    "command_outcome_uncertain",
+                    "Previous attempt outcome is uncertain.",
+                );
+            }
+            _ => {}
+        }
+    }
+    let Some(episode_id) = token.strip_prefix("gap2:e") else {
+        let (gap, notice) = db
+            .read_runtime_gap_and_notice(thread_id)
+            .unwrap_or((None, None));
+        let res = if let Some(notice) = notice {
+            json!({ "outcome": "already", "notice": notice })
+        } else {
+            json!({ "outcome": "stale", "current": gap })
+        };
+        let _ = db.execute_op(
+            "complete_remote_command",
+            &json!({ "commandId": cmd_id, "response": res }),
+        );
+        return V3Response::json(200, res);
+    };
+    let (pre_gap, _) = db
+        .read_runtime_gap_and_notice(thread_id)
+        .unwrap_or((None, None));
+    let Ok(Some(ack_inputs)) = db.read_runtime_gap_ack_inputs(thread_id) else {
+        let (gap, notice) = db
+            .read_runtime_gap_and_notice(thread_id)
+            .unwrap_or((None, None));
+        let res = if let Some(notice) = notice {
+            json!({ "outcome": "already", "notice": notice })
+        } else {
+            json!({ "outcome": "stale", "current": gap })
+        };
+        let _ = db.execute_op(
+            "complete_remote_command",
+            &json!({ "commandId": cmd_id, "response": res }),
+        );
+        return V3Response::json(200, res);
+    };
+    if !ack_inputs.episode_id.eq_ignore_ascii_case(episode_id) {
+        let res = json!({ "outcome": "stale", "current": pre_gap });
+        let _ = db.execute_op(
+            "complete_remote_command",
+            &json!({ "commandId": cmd_id, "response": res }),
+        );
+        return V3Response::json(200, res);
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    let ack_params = json!({
+        "threadId": thread_id,
+        "episodeId": ack_inputs.episode_id,
+        "currentEpoch": ack_inputs.current_epoch,
+        "reason": ack_inputs.reason,
+        "refusedEvents": ack_inputs.refused_events,
+        "refusedBytes": ack_inputs.refused_bytes,
+        "extraEvents": 0,
+        "extraBytes": 0,
+        "now": now,
+    });
+    match db.execute_op("acknowledge_runtime_gap", &ack_params) {
+        Ok(val) if val.is_null() => {
+            let (gap, notice) = db
+                .read_runtime_gap_and_notice(thread_id)
+                .unwrap_or((None, None));
+            let res = if let Some(notice) = notice {
+                json!({ "outcome": "already", "notice": notice })
+            } else {
+                json!({ "outcome": "stale", "current": gap })
+            };
+            let _ = db.execute_op(
+                "complete_remote_command",
+                &json!({ "commandId": cmd_id, "response": res }),
+            );
+            V3Response::json(200, res)
+        }
+        Ok(_) => {
+            let (_, notice) = db
+                .read_runtime_gap_and_notice(thread_id)
+                .unwrap_or((None, None));
+            let res = json!({
+                "outcome": "applied",
+                "notice": notice.unwrap_or(Value::Null),
+                "descriptor": pre_gap.unwrap_or(Value::Null),
+                "supersededAcceptedEvents": 0,
+            });
+            let _ = db.execute_op(
+                "complete_remote_command",
+                &json!({ "commandId": cmd_id, "response": res }),
+            );
+            V3Response::json(200, res)
+        }
+        Err(err) => {
+            let _ = db.execute_op(
+                "fail_remote_command",
+                &json!({ "commandId": cmd_id, "response": json!({ "error": err.message }) }),
+            );
+            V3Response::error(400, &err.code, &err.message)
+        }
+    }
+}
+
+fn handle_transfer_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some(action) = body
+        .get("kind")
+        .or_else(|| body.get("action"))
+        .and_then(Value::as_str)
+    else {
+        return V3Response::error(400, "invalid_request", "Transfer command kind is required.");
+    };
+    match action {
+        "describe" => {
+            let thread_id = body.get("threadId").and_then(Value::as_str).unwrap_or("");
+            match db.execute_op("read_transfer_source", &json!({ "threadId": thread_id })) {
+                Ok(val) => V3Response::json(200, val),
+                Err(err) => V3Response::error(404, &err.code, &err.message),
+            }
+        }
+        "export" => {
+            let Some(base_dir) = ctx.base_dir else {
+                return V3Response::error(
+                    503,
+                    "transfer_unavailable",
+                    "Host base directory is not configured.",
+                );
+            };
+            let thread_id = body.get("threadId").and_then(Value::as_str).unwrap_or("");
+            if !db.thread_exists(thread_id) {
+                return V3Response::error(404, "thread_not_found", "Thread not found.");
+            }
+            let db_path = base_dir.join("state.sqlite");
+            let transfer_id = uuid::Uuid::new_v4().to_string();
+            let export_dir = base_dir.join("transfers");
+            if std::fs::create_dir_all(&export_dir).is_err() {
+                return V3Response::error(
+                    500,
+                    "transfer_failed",
+                    "Cannot create transfers directory.",
+                );
+            }
+            let out_path = export_dir.join(format!("{transfer_id}.json"));
+            let Ok(mut file) = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&out_path)
+            else {
+                return V3Response::error(
+                    500,
+                    "transfer_failed",
+                    "Cannot create transfer export file.",
+                );
+            };
+            let mut stderr_sink = std::io::sink();
+            match export_session(&db_path, thread_id, None, &mut file, &mut stderr_sink) {
+                Ok(summary) => V3Response::json(
+                    200,
+                    json!({
+                        "transferId": transfer_id,
+                        "bytes": summary.bytes,
+                        "sha256": summary.sha256,
+                    }),
+                ),
+                Err(err) => V3Response::error(400, &err.code, &err.message),
+            }
+        }
+        "commit" => {
+            let Some(base_dir) = ctx.base_dir else {
+                return V3Response::error(
+                    503,
+                    "transfer_unavailable",
+                    "Host base directory is not configured.",
+                );
+            };
+            let Some(transfer_id) = body.get("transferId").and_then(Value::as_str) else {
+                return V3Response::error(400, "invalid_request", "transferId is required.");
+            };
+            let pkg_path = transfer_package_path(base_dir, transfer_id);
+            let Ok(pkg_path) = pkg_path else {
+                return V3Response::error(400, "invalid_request", "Invalid transferId.");
+            };
+            let db_path = base_dir.join("state.sqlite");
+            let thread_file = base_dir
+                .join("transfers")
+                .join(format!("{transfer_id}.thread.json"));
+            let thread_json = body.get("thread").cloned().unwrap_or_else(|| json!({}));
+            if std::fs::write(&thread_file, thread_json.to_string()).is_err() {
+                return V3Response::error(
+                    500,
+                    "transfer_failed",
+                    "Failed writing transfer thread metadata.",
+                );
+            }
+            let mut out_sink = std::io::sink();
+            let res = import_transfer(
+                &pkg_path,
+                ImportMode::Database {
+                    database: &db_path,
+                    thread_file: &thread_file,
+                },
+                &mut out_sink,
+            );
+            let _ = std::fs::remove_file(&thread_file);
+            match res {
+                Ok(summary) => {
+                    ctx.events.publish(json!({
+                        "type": "remote-threads-changed",
+                        "kind": "remote-threads-changed",
+                        "threadIds": [],
+                    }));
+                    V3Response::json(200, summary.to_json())
+                }
+                Err(err) => V3Response::error(400, err.code, &err.message),
+            }
+        }
+        "abort" | "release" => {
+            if let Some(base_dir) = ctx.base_dir
+                && let Some(transfer_id) = body.get("transferId").and_then(Value::as_str)
+                && let Ok(path) = transfer_package_path(base_dir, transfer_id)
+            {
+                let _ = std::fs::remove_file(path);
+            }
+            V3Response::json(200, json!({ "ok": true }))
+        }
+        _ => V3Response::error(
+            400,
+            "invalid_request",
+            "Unsupported thread transfer command.",
+        ),
+    }
+}
+
+fn handle_transfer_upload(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+) -> V3Response {
+    let Some(base_dir) = ctx.base_dir else {
+        return V3Response::error(
+            503,
+            "transfer_unavailable",
+            "Host base directory is not configured.",
+        );
+    };
+    let transfer_id = match V3DispatchContext::path_param(params, "transferId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let Ok(pkg_path) = transfer_package_path(base_dir, transfer_id) else {
+        return V3Response::error(400, "invalid_request", "Invalid transferId.");
+    };
+    if req.body.len() > MAX_TRANSFER_CHUNK_BYTES {
+        return V3Response::error(
+            413,
+            "thread_transfer_chunk_too_large",
+            "Upload chunk is too large.",
+        );
+    }
+    let offset = req.query_i64("offset").unwrap_or(0);
+    if offset < 0 {
+        return V3Response::error(400, "invalid_request", "Invalid upload offset.");
+    }
+    if let Some(expected_sha) = req.query_param("sha256") {
+        let actual_sha: String = Sha256::digest(req.body)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+            return V3Response::error(400, "checksum_mismatch", "Chunk SHA-256 mismatch.");
+        }
+    }
+    if let Some(parent) = pkg_path.parent()
+        && std::fs::create_dir_all(parent).is_err()
+    {
+        return V3Response::error(500, "transfer_failed", "Cannot create transfers directory.");
+    }
+    use std::io::Seek;
+    let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&pkg_path)
+    else {
+        return V3Response::error(500, "transfer_failed", "Cannot open transfer package file.");
+    };
+    let Ok(off_u64) = u64::try_from(offset) else {
+        return V3Response::error(400, "invalid_request", "Invalid upload offset.");
+    };
+    if file.seek(std::io::SeekFrom::Start(off_u64)).is_err() || file.write_all(req.body).is_err() {
+        return V3Response::error(500, "transfer_failed", "Failed writing transfer chunk.");
+    }
+    let received = off_u64.saturating_add(u64::try_from(req.body.len()).unwrap_or(0));
+    V3Response::json(200, json!({ "received": received }))
+}
+
+fn transfer_package_path(base_dir: &std::path::Path, transfer_id: &str) -> Result<PathBuf, ()> {
+    if transfer_id.is_empty()
+        || transfer_id.len() > 128
+        || !transfer_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(());
+    }
+    Ok(base_dir
+        .join("transfers")
+        .join(format!("{transfer_id}.pkg")))
+}
+
+fn run_receipted_supervisor_call(
+    db: &crate::db::EmbeddedDb,
+    ctx: &V3DispatchContext<'_>,
+    command_id: Option<&str>,
+    route: &str,
+    session: Option<&AuthenticatedSession>,
+    method: &str,
+    payload: Value,
+) -> V3Response {
+    if let Some(cmd_id) = command_id {
+        let digest: String = Sha256::digest(payload.to_string().as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let principal_id = session.map(|s| json!(s.session_id)).unwrap_or(Value::Null);
+        match db.execute_op(
+            "claim_remote_command",
+            &json!({
+                "commandId": cmd_id,
+                "route": route,
+                "principalId": principal_id,
+                "requestDigest": digest,
+            }),
+        ) {
+            Ok(val) => match val.get("state").and_then(Value::as_str) {
+                Some("claimed") => {}
+                Some("completed") => {
+                    return V3Response::json(
+                        200,
+                        val.get("response")
+                            .cloned()
+                            .unwrap_or_else(|| json!({ "ok": true })),
+                    );
+                }
+                Some("in_progress") => {
+                    return V3Response::error(
+                        409,
+                        "command_in_progress",
+                        "This command is already running.",
+                    );
+                }
+                Some("conflict") => {
+                    return V3Response::error(
+                        409,
+                        "command_id_conflict",
+                        "Command ID already used for a different request.",
+                    );
+                }
+                Some("uncertain") => {
+                    return V3Response::error(
+                        409,
+                        "command_outcome_uncertain",
+                        "Previous attempt outcome is uncertain.",
+                    );
+                }
+                Some("failed") => {
+                    return V3Response::error(
+                        409,
+                        "command_failed",
+                        "Previous command execution failed.",
+                    );
+                }
+                _ => {}
+            },
+            Err(err) => return V3Response::error(500, "database_error", &err.message),
+        }
+    }
+    match ctx.call_supervisor(method, payload) {
+        Ok(result) => {
+            if let Some(cmd_id) = command_id {
+                let _ = db.execute_op(
+                    "complete_remote_command",
+                    &json!({ "commandId": cmd_id, "response": result }),
+                );
+            }
+            V3Response::json(200, result)
+        }
+        Err(resp) => {
+            if let Some(cmd_id) = command_id {
+                let _ = db.execute_op(
+                    "mark_remote_command_uncertain",
+                    &json!({ "commandId": cmd_id }),
+                );
+            }
+            resp
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+    use crate::auth::{AuthStore, OPERATOR_SCOPES};
+    use crate::db::EmbeddedDb;
+    use crate::events::EventBus;
+    use crate::http_v3::{
+        REMOTE_COMMAND_ID_HEADER, REMOTE_PROTOCOL_VERSION_HEADER, dispatch_v3_api,
+    };
+
+    #[test]
+    fn history_caps_cursor_detail_and_thread_commands_conform_to_remote_v3() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&tmp.path().join("auth.json"));
+        let events = EventBus::new();
+
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .expect("mint");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        db.upsert_project(
+            &json!({
+                "id": "p1",
+                "name": "Repo",
+                "location": { "kind": "posix", "path": "/tmp/repo" },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("project");
+        for (tid, order) in [("t1", 0), ("t2", 1)] {
+            db.upsert_thread(
+                &json!({
+                    "id": tid,
+                    "projectId": "p1",
+                    "title": tid,
+                    "agentKind": "claude",
+                    "config": { "model": "sonnet" },
+                    "status": "idle",
+                    "attention": "none",
+                    "canResumeWithConfig": false,
+                    "archived": false,
+                    "done": false,
+                    "starred": false,
+                    "presentationMode": "gui",
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:00.000Z"
+                }),
+                order,
+                &events,
+            )
+            .expect("thread");
+        }
+        db.apply_thread_runtime_events(
+            "t1",
+            &[
+                json!({
+                    "type": "item.started",
+                    "threadId": "t1",
+                    "itemId": "cmd-item-1",
+                    "itemType": "command_execution",
+                    "payload": { "command": "echo hi" }
+                }),
+                json!({
+                    "type": "content.delta",
+                    "threadId": "t1",
+                    "itemId": "cmd-item-1",
+                    "stream": "stdout",
+                    "delta": "hi\n"
+                }),
+                json!({
+                    "type": "item.completed",
+                    "threadId": "t1",
+                    "itemId": "cmd-item-1"
+                }),
+            ],
+            &events,
+        )
+        .expect("runtime item");
+
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Host",
+            host_mode: "desktop",
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            db: Some(&db),
+            auth: Some(&auth),
+            events: &events,
+            native_supervisor: None,
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            settings: None,
+            base_dir: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+        };
+
+        let headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+
+        // History snapshot carries ct1/hr1 cursor and reads=bounded-v1.
+        let history_query = vec![
+            ("reads".to_owned(), "bounded-v1".to_owned()),
+            ("notices".to_owned(), "v1".to_owned()),
+        ];
+        let hist = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/threads/t1/history",
+                query: &history_query,
+                headers: &headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("history matched");
+        assert_eq!(hist.status, 200);
+        let hist_json: Value = serde_json::from_slice(&hist.body).expect("hist json");
+        assert_eq!(hist_json["reads"], json!("bounded-v1"));
+        assert!(
+            hist_json["runtimeResumeCursor"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("hr1."))
+        );
+
+        // Item detail preserves item.streams object.
+        let detail_query = vec![("notices".to_owned(), "v1".to_owned())];
+        let detail = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/threads/t1/history/items/cmd-item-1",
+                query: &detail_query,
+                headers: &headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("detail matched");
+        assert_eq!(detail.status, 200);
+        let detail_json: Value = serde_json::from_slice(&detail.body).expect("detail json");
+        assert!(detail_json["item"]["streams"].is_object());
+
+        // Thread reorder via catalog_intent_v2 succeeds.
+        let mut cmd_headers = headers.clone();
+        cmd_headers.push((
+            REMOTE_COMMAND_ID_HEADER.to_owned(),
+            "cmd-reord-1".to_owned(),
+        ));
+        let reorder_body = serde_json::to_vec(&json!({
+            "kind": "reorder",
+            "projectId": "p1",
+            "targetThreadId": "t1",
+            "placement": "before"
+        }))
+        .expect("reorder json");
+        let reorder = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/threads/t2/command",
+                query: &[],
+                headers: &cmd_headers,
+                body: &reorder_body,
+            },
+            &ctx,
+        )
+        .expect("reorder matched");
+        assert_eq!(reorder.status, 200);
+
+        // Idempotent delete returns 200 { ok: true } even when thread is absent.
+        let del_body = serde_json::to_vec(&json!({ "kind": "delete" })).expect("del json");
+        let del = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/threads/absent-thread/command",
+                query: &[],
+                headers: &headers,
+                body: &del_body,
+            },
+            &ctx,
+        )
+        .expect("delete matched");
+        assert_eq!(del.status, 200);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&del.body).unwrap(),
+            json!({ "ok": true })
+        );
+    }
+
+    #[test]
+    fn completed_turn_cursor_round_trips_base64url_json() {
+        let encoded = encode_completed_turn_cursor(250);
+        assert!(encoded.starts_with("ct1."));
+        assert_eq!(decode_completed_turn_cursor(&encoded), Some(250));
+        assert_eq!(decode_completed_turn_cursor("ct1.42"), Some(42));
+        assert_eq!(decode_completed_turn_cursor("bad"), None);
+    }
+
+    #[test]
+    fn thread_command_fork_truncates_items_and_turns_and_preserves_source() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&tmp.path().join("auth.json"));
+        let events = EventBus::new();
+
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .expect("mint");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        db.upsert_project(
+            &json!({
+                "id": "p1",
+                "name": "Repo",
+                "location": { "kind": "posix", "path": "/tmp/repo" },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("project");
+        db.upsert_thread(
+            &json!({
+                "id": "smoke-fork-source",
+                "projectId": "p1",
+                "title": "Fork smoke source",
+                "agentKind": "codex",
+                "config": { "model": "smoke-model" },
+                "status": "inactive",
+                "attention": "none",
+                "canResumeWithConfig": true,
+                "sessionRef": { "providerSessionId": "sess-src" },
+                "archived": false,
+                "done": false,
+                "starred": false,
+                "presentationMode": "gui",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("source thread");
+        db.execute_op(
+            "replace_thread_runtime_items",
+            &json!({
+                "threadId": "smoke-fork-source",
+                "items": [
+                    {
+                        "id": "fork-user-1",
+                        "type": "user_message",
+                        "state": "completed",
+                        "payload": { "content": [{ "kind": "text", "text": "First source prompt" }] },
+                        "streams": {}
+                    },
+                    {
+                        "id": "fork-answer-1",
+                        "type": "assistant_message",
+                        "state": "completed",
+                        "streams": { "assistant_text": "First source answer" }
+                    },
+                    {
+                        "id": "fork-user-2",
+                        "type": "user_message",
+                        "state": "completed",
+                        "payload": { "content": [{ "kind": "text", "text": "Later source prompt" }] },
+                        "streams": {}
+                    },
+                    {
+                        "id": "fork-answer-2",
+                        "type": "assistant_message",
+                        "state": "completed",
+                        "streams": { "assistant_text": "Later source answer" }
+                    }
+                ]
+            }),
+        )
+        .expect("seed items");
+        db.execute_op(
+            "replace_thread_completed_turns",
+            &json!({
+                "threadId": "smoke-fork-source",
+                "turns": [
+                    {
+                        "startedAt": "2026-10-20T10:01:00.000Z",
+                        "endedAt": "2026-10-20T10:01:02.000Z",
+                        "anchorItemId": "fork-answer-1"
+                    },
+                    {
+                        "startedAt": "2026-10-20T10:02:00.000Z",
+                        "endedAt": "2026-10-20T10:02:02.000Z",
+                        "anchorItemId": "fork-answer-2"
+                    }
+                ]
+            }),
+        )
+        .expect("seed turns");
+
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Host",
+            host_mode: "desktop",
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            db: Some(&db),
+            auth: Some(&auth),
+            events: &events,
+            native_supervisor: None,
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            settings: None,
+            base_dir: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+        };
+
+        let headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+            (REMOTE_COMMAND_ID_HEADER.to_owned(), "cmd-fork-1".to_owned()),
+        ];
+        let fork_body = serde_json::to_vec(&json!({
+            "kind": "fork",
+            "sourceThreadId": "smoke-fork-source",
+            "throughItemId": "fork-answer-1",
+            "title": "Forked from answer 1"
+        }))
+        .expect("fork json");
+        let fork_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/threads/fork-thread-1/command",
+                query: &[],
+                headers: &headers,
+                body: &fork_body,
+            },
+            &ctx,
+        )
+        .expect("fork matched");
+        assert_eq!(
+            fork_resp.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&fork_resp.body)
+        );
+        let fork_json: Value = serde_json::from_slice(&fork_resp.body).expect("fork resp json");
+        assert_eq!(fork_json["ok"], json!(true));
+        assert_eq!(
+            fork_json["thread"]["forkedFrom"]["threadId"],
+            json!("smoke-fork-source")
+        );
+        assert_eq!(
+            fork_json["thread"]["forkedFrom"]["throughItemId"],
+            json!("fork-answer-1")
+        );
+        assert_eq!(
+            fork_json["thread"]["forkedFrom"]["inheritedTurnCount"],
+            json!(1)
+        );
+        assert_eq!(fork_json["thread"]["canResumeWithConfig"], json!(true));
+        assert!(fork_json["thread"].get("sessionRef").is_none());
+
+        // Idempotent replay returns the same 200 response.
+        let replay_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/threads/fork-thread-1/command",
+                query: &[],
+                headers: &headers,
+                body: &fork_body,
+            },
+            &ctx,
+        )
+        .expect("replay matched");
+        assert_eq!(replay_resp.status, 200);
+        assert_eq!(replay_resp.body, fork_resp.body);
+
+        // Verify forked history has only the kept prefix and source history is unchanged.
+        let hist_headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+        let hist_query = vec![
+            ("reads".to_owned(), "bounded-v1".to_owned()),
+            ("notices".to_owned(), "v1".to_owned()),
+        ];
+        let fork_hist = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/threads/fork-thread-1/history",
+                query: &hist_query,
+                headers: &hist_headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("fork hist matched");
+        assert_eq!(fork_hist.status, 200);
+        let fork_hist_json: Value = serde_json::from_slice(&fork_hist.body).expect("fork hist");
+        let fork_item_ids: Vec<&str> = fork_hist_json["runtimeItems"]
+            .as_array()
+            .expect("fork items")
+            .iter()
+            .filter_map(|i| i.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(fork_item_ids, vec!["fork-user-1", "fork-answer-1"]);
+        assert_eq!(
+            fork_hist_json["completedTurns"]
+                .as_array()
+                .expect("fork turns")
+                .len(),
+            1
+        );
+
+        let src_hist = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/threads/smoke-fork-source/history",
+                query: &hist_query,
+                headers: &hist_headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("src hist matched");
+        assert_eq!(src_hist.status, 200);
+        let src_hist_json: Value = serde_json::from_slice(&src_hist.body).expect("src hist");
+        let src_item_ids: Vec<&str> = src_hist_json["runtimeItems"]
+            .as_array()
+            .expect("src items")
+            .iter()
+            .filter_map(|i| i.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            src_item_ids,
+            vec![
+                "fork-user-1",
+                "fork-answer-1",
+                "fork-user-2",
+                "fork-answer-2"
+            ]
+        );
+
+        // Missing throughItemId returns 404 item_not_found.
+        let mut missing_headers = hist_headers;
+        missing_headers.push((
+            REMOTE_COMMAND_ID_HEADER.to_owned(),
+            "cmd-fork-missing-item".to_owned(),
+        ));
+        let missing_body = serde_json::to_vec(&json!({
+            "kind": "fork",
+            "sourceThreadId": "smoke-fork-source",
+            "throughItemId": "no-such-item",
+            "title": "Bad fork"
+        }))
+        .expect("missing json");
+        let missing_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/threads/fork-thread-missing/command",
+                query: &[],
+                headers: &missing_headers,
+                body: &missing_body,
+            },
+            &ctx,
+        )
+        .expect("missing matched");
+        assert_eq!(missing_resp.status, 404);
+    }
+}

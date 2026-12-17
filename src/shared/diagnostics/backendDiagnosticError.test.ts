@@ -47,7 +47,7 @@ describe("backend diagnostic propagation", () => {
       code: "ENOSPC",
     });
     error.stack =
-      "TypeError: private-prompt\n    at privateFunction (C:\\Users\\private-user\\app\\backendHost.cjs:123:45)\n    at /home/private/path.js:12:3";
+      "TypeError: private-prompt\n    at privateFunction (C:\\Users\\private-user\\app\\sidecarEntry.cjs:123:45)\n    at /home/private/path.js:12:3";
     const diagnostic = serializeBackendDiagnosticError(error);
     const message = {
       version: BACKEND_HOST_PROTOCOL_VERSION,
@@ -56,10 +56,10 @@ describe("backend diagnostic propagation", () => {
       diagnostic,
     };
     expect(isBackendHostOutboundMessage(message)).toBe(true);
-    expect(diagnostic.frames).toEqual([{ bundle: "backendHost.cjs", line: 123, column: 45 }]);
+    expect(diagnostic.frames).toEqual([{ bundle: "sidecarEntry.cjs", line: 123, column: 45 }]);
     expect(JSON.stringify(message)).not.toContain("private");
     const restored = restoreBackendDiagnosticError(message.message, diagnostic);
-    expect(restored.stack).toBe("Error: Backend operation failed.\n    at backendHost.cjs:123:45");
+    expect(restored.stack).toBe("Error: Backend operation failed.\n    at sidecarEntry.cjs:123:45");
     expect(buildErrorCauseTags(restored)).toEqual(buildErrorCauseTags(error));
   });
 
@@ -110,7 +110,7 @@ describe("backend diagnostic propagation", () => {
       diagnostic: {
         formatVersion: 1,
         cause: { "poracode.cause_reason": "unknown" },
-        frames: [{ bundle: "backendHost.cjs", line: Infinity, column: 1 }],
+        frames: [{ bundle: "sidecarEntry.cjs", line: Infinity, column: 1 }],
       },
     },
   ])("rejects $name in backend diagnostic details", ({ diagnostic }) => {
@@ -126,7 +126,7 @@ describe("backend diagnostic propagation", () => {
 
   it("bounds frames and does not invent a receiver stack when no source is available", () => {
     const error = new Error("private");
-    error.stack = "Error: private" + "\n    at /private/backendHost.cjs:1:2".repeat(100);
+    error.stack = "Error: private" + "\n    at /private/sidecarEntry.cjs:1:2".repeat(100);
     expect(serializeBackendDiagnosticError(error).frames).toHaveLength(20);
     expect(
       restoreBackendDiagnosticError("safe", serializeBackendDiagnosticError("private")).stack,

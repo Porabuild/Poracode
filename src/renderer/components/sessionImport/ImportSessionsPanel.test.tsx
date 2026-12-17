@@ -1,11 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ListImportableSessionsPayload } from "@/shared/contracts";
-import { createCodexSessionImport } from "@/supervisor/agents/codex/sessionImport";
-import { SessionImportScanner } from "@/supervisor/sessionImport/scanner";
+import type { ImportableSession, ListImportableSessionsPayload } from "@/shared/contracts";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
@@ -21,40 +16,51 @@ vi.mock("@/renderer/bridge", async (importOriginal) => ({
   readBridge: () => ({ listImportableSessions: (payload: unknown) => scan.list(payload) }),
 }));
 
-let home: string;
-
-function writeRollout(id: string, prompt: string, cwd: string) {
-  const dir = join(home, "sessions", "2026", "09", "29");
-  mkdirSync(dir, { recursive: true });
-  const lines = [
-    { type: "session_meta", payload: { id, cwd } },
-    {
-      type: "response_item",
-      payload: { type: "message", role: "user", content: [{ type: "input_text", text: prompt }] },
-    },
-  ];
-  writeFileSync(
-    join(dir, `rollout-2026-09-29T01-00-00-${id}.jsonl`),
-    `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,
-  );
-}
+const FIXTURE_SESSIONS: ImportableSession[] = [
+  {
+    id: "codex:019a0bc7-0000-0000-0000-00000000000a",
+    agentKind: "codex",
+    providerSessionId: "019a0bc7-0000-0000-0000-00000000000a",
+    path: "/fixture/sessions/019a0bc7-0000-0000-0000-00000000000a.jsonl",
+    preview: "Find the violet lantern",
+    cwd: "/repo/alpha",
+    cwdExists: true,
+    updatedAt: "2026-09-29T01:00:00.000Z",
+  },
+  {
+    id: "codex:019a0bc7-0000-0000-0000-00000000000b",
+    agentKind: "codex",
+    providerSessionId: "019a0bc7-0000-0000-0000-00000000000b",
+    path: "/fixture/sessions/019a0bc7-0000-0000-0000-00000000000b.jsonl",
+    preview: "Rename the button",
+    cwd: "/repo/beta",
+    cwdExists: true,
+    updatedAt: "2026-09-29T00:59:00.000Z",
+  },
+];
 
 beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), "poracode-import-panel-"));
-  writeRollout("019a0bc7-0000-0000-0000-00000000000a", "Find the violet lantern", "/repo/alpha");
-  writeRollout("019a0bc7-0000-0000-0000-00000000000b", "Rename the button", "/repo/beta");
-  const scanner = new SessionImportScanner(() => [
-    { agentKind: "codex", source: createCodexSessionImport(home) },
-  ]);
-  scan.list = vi.fn<(payload: unknown) => Promise<unknown>>((payload) =>
-    scanner.list(payload as ListImportableSessionsPayload),
-  );
+  scan.list = vi.fn<(payload: unknown) => Promise<unknown>>(async (raw) => {
+    const payload = (raw ?? {}) as ListImportableSessionsPayload;
+    const query = payload.query?.trim().toLowerCase() ?? "";
+    const sessions = query
+      ? FIXTURE_SESSIONS.filter(
+          (session) =>
+            session.preview.toLowerCase().includes(query) ||
+            (session.cwd ?? "").toLowerCase().includes(query),
+        )
+      : FIXTURE_SESSIONS;
+    return {
+      sessions,
+      facets: { agentKinds: ["codex"], folders: ["/repo/alpha", "/repo/beta"] },
+      truncated: false,
+    };
+  });
 });
 
 const originalWithClient = useRemoteServersStore.getState().withClient;
 
 afterEach(() => {
-  rmSync(home, { recursive: true, force: true });
   useAppStore.setState({ threads: [], projects: [] });
   useRemoteServersStore.setState({ withClient: originalWithClient });
 });

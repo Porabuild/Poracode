@@ -1,7 +1,11 @@
 import type { NativeImage } from "electron";
-import { captureScreenshotPng, evalJs, queryFirstDocumentRect } from "@/host/browser/cdp/tools";
-import { withCursorOverlayHidden } from "@/host/browser/cursorOverlay";
-import { clampInteger } from "@/host/browser/mcp/tools/helpers";
+import {
+  captureScreenshotPng,
+  evalJs,
+  queryFirstDocumentRect,
+} from "@/main/browser-host/cdp/tools";
+import { withCursorOverlayHidden } from "@/main/browser-host/cursorOverlay";
+import { clampInteger } from "@/main/browser-host/mcp/tools/helpers";
 import { requireTab } from "./helpers";
 import type { ToolContext } from "./types";
 

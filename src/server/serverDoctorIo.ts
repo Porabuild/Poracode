@@ -1,15 +1,15 @@
+import { execFileSync } from "node:child_process";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
-import Database from "better-sqlite3";
-import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import {
   HOST_CONTROL_DISCOVERY_FILE,
   HOST_CONTROL_MAX_RESPONSE_BYTES,
   hostControlDiscoverySchema,
 } from "@/shared/hostControlProtocol";
-import { readPrivateHostFile } from "@/backend/ownership/privateHostFile";
-import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
-import { HOST_ROOT_MANIFEST_FILE, type HostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { readPrivateHostFile } from "@/shared/hostOwnership/privateHostFile";
+import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
+import { HOST_ROOT_MANIFEST_FILE, type HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import type { CredentialSnapshot, LeaseKernelLockProbe, TextFileTail } from "./serverDoctorTypes";
 
 const CREDENTIAL_STATE_FILE = "host-credentials.json";
@@ -45,32 +45,29 @@ export function probeLeaseKernelLock(
     present = false;
   }
   if (!present) return { state: "free", detail: "Lease file absent; no owner ever acquired." };
-  let database: InstanceType<typeof Database> | undefined;
+  const binary = tryResolveHostdBinary();
+  if (!binary) {
+    return { state: "unavailable", detail: "poracode-hostd is unavailable." };
+  }
   try {
-    database = new Database(paths.leasePath, {
-      ...resolveBetterSqliteNativeBindingOptions(),
-      readonly: true,
-      fileMustExist: true,
-      timeout: 0,
+    const stdout = execFileSync(binary, ["--probe-lease", "--lease-path", paths.leasePath], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 10_000,
     });
-    const row = database
-      .prepare<[], { generation: string }>("SELECT generation FROM owner_epoch")
-      .get();
-    return {
-      state: "free",
-      detail: row
-        ? `Kernel lock free; last recorded generation ${row.generation}.`
-        : "Kernel lock free.",
-    };
+    const parsed = JSON.parse(stdout) as { state?: unknown; detail?: unknown };
+    if (
+      (parsed.state === "free" || parsed.state === "locked" || parsed.state === "unavailable") &&
+      typeof parsed.detail === "string"
+    ) {
+      return parsed.state === "unavailable"
+        ? { state: "unavailable", detail: redactDiagnosticLine(parsed.detail) }
+        : { state: parsed.state, detail: parsed.detail };
+    }
+    return { state: "unavailable", detail: "Lease probe returned invalid output." };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
-    if (/SQLITE_(BUSY|LOCKED)/u.test(`${code} ${message}`)) {
-      return { state: "locked", detail: "A live owner retains the kernel lock." };
-    }
     return { state: "unavailable", detail: redactDiagnosticLine(message) };
-  } finally {
-    database?.close();
   }
 }
 

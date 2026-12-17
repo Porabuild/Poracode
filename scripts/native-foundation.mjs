@@ -64,7 +64,7 @@ function main() {
   ]) {
     execFileSync("bun", ["run", task], { stdio: "inherit" });
   }
-  for (const file of ["dist/main/server.cjs", "dist/server-native/better_sqlite3.node"]) {
+  for (const file of ["dist/main/server.cjs", "dist/server-native/overlay.json"]) {
     if (!statSync(file).isFile()) throw new Error(`Missing server file: ${file}`);
   }
   if (!statSync("resources/wsl-helpers").isDirectory()) throw new Error("Missing WSL helpers");

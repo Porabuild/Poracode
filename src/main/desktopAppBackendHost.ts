@@ -7,18 +7,16 @@
 
 import { ipcMain, shell } from "electron";
 import type { Project, Thread } from "@/shared/contracts";
-import type {
-  DbTraySnapshot,
-  TrayProjectProjection,
-  TrayThreadProjection,
-} from "@/host/db/projectsThreads";
 import { IPC_EVENT_CHANNELS, IPC_WINDOW_CHANNELS } from "@/shared/ipc";
-import { closeLocalPort, listLocalPorts } from "@/host/localPorts";
-import { readSharedSettingsFile } from "@/host/sharedSettingsFile";
+import { closeLocalPort, listLocalPorts } from "@/shared/host/localPorts";
+import { readSharedSettingsFile } from "@/shared/host/sharedSettingsFile";
 import type {
   BackendBrowserEvent,
   BackendNativeEvent,
   BackendNativeRequest,
+  DbTraySnapshot,
+  TrayProjectProjection,
+  TrayThreadProjection,
 } from "@/shared/backendHostProtocol";
 import type { RemoteBrowserCommand, RemoteBrowserInput } from "@/shared/remote";
 import { captureMainException } from "./diagnostics/sentry";

@@ -282,7 +282,7 @@ export function collectDeployReferences(rootDir) {
 
 /**
  * Test process entry points are named by literal source paths inside test
- * files (for example `resolve("src/backend/...register.mjs")`). Record them as
+ * files (for example `resolve("src/server/...register.mjs")`). Record them as
  * reference roots for reachability without polluting the import graph with
  * arbitrary string literals.
  */

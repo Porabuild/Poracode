@@ -128,8 +128,8 @@ void test("native jobs include the assets, build drivers and harnesses they cons
     ["src/renderer/state/remote/runtimeRequests.ts", "nativeShared"],
     ["scripts/lib/native-helper-prepare.mjs", "gitHelper"],
     ["src/shared/contracts/mcpApps.ts", "mcpRelay"],
-    ["src/supervisor/wsl/wslDeploy.ts", "gitHelper"],
-    ["src/supervisor/wsl/wslDeploy.ts", "mcpRelay"],
+    ["native/hostd/src/native_supervisor/wsl.rs", "gitHelper"],
+    ["native/hostd/src/native_supervisor/wsl.rs", "mcpRelay"],
   ]) {
     assert.equal(classifyChanges([path])[lane], true, path);
   }
@@ -374,7 +374,6 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
     "src/supervisor/projectWatcher.ts",
     "src/supervisor/projectWatcherClient.ts",
     "src/supervisor/projectWatcherWorker.test.ts",
-    "src/host/remote/server/projectWatchLeases.http.test.ts",
   ]) {
     const scope = classifyChanges([path]);
     assert.equal(scope.gitHelper, true, path);
@@ -389,11 +388,7 @@ void test("host service source and preparation changes run only the host service
     "native/hostd/src/http.rs",
     "native/usage-scanner/src/lib.rs",
     "scripts/prepare-usage-scanner.mjs",
-    "src/host/db/asyncWrites.ts",
-    "src/host/db/shadow/rustWriter.ts",
-    "src/host/db/shadow/slice5cParity.test.ts",
-    "src/host/db/writerHandoffExecutor.test.ts",
-    "src/backend/quiesce/writerQuiesce.ts",
+    "src/shared/host/db/rustWriter.ts",
     "packages/agents-usage/src/openRouterPricing.ts",
     "scripts/prepare-hostdb-writer.mjs",
     "scripts/prepare-hostdb-writer.test.mjs",

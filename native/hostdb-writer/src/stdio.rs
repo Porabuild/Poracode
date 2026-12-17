@@ -69,8 +69,9 @@ pub fn serve_with_host(
 }
 
 fn send(response: &Value) -> Result<(), String> {
-    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-    writeln!(out, "{response}").map_err(|e| e.to_string())?;
+    let mut out = std::io::BufWriter::with_capacity(64 * 1024, std::io::stdout().lock());
+    serde_json::to_writer(&mut out, response).map_err(|e| e.to_string())?;
+    out.write_all(b"\n").map_err(|e| e.to_string())?;
     out.flush().map_err(|e| e.to_string())
 }
 

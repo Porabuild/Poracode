@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import type { Writable } from "node:stream";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { terminalText } from "./cliPrompts";
 import { redactDiagnosticLine, RECENT_ERRORS_MAX_BYTES } from "./serverDoctorIo";
 import { serverLogFilePath } from "./serverLogFile";

@@ -77,7 +77,7 @@ vi.mock("./desktopAppState", () => ({
   requirePoracodePaths: () => hoisted.state.poracodePaths,
 }));
 
-vi.mock("@/host/sharedSettingsFile", () => ({
+vi.mock("@/shared/host/sharedSettingsFile", () => ({
   readSharedSettingsFile: hoisted.readSharedSettingsFile,
 }));
 
@@ -86,25 +86,25 @@ vi.mock("./startupSettings", () => ({
   shouldStartMinimized: hoisted.shouldStartMinimized,
 }));
 
-vi.mock("@/backend/ownership/rustCredStore", () => ({
+vi.mock("@/shared/hostOwnership/rustCredStore", () => ({
   tryResolveCredStoreBinary: hoisted.tryResolveCredStoreBinary,
   credStoreStatus: hoisted.credStoreStatus,
 }));
 
-vi.mock("@/backend/ownership/ownedSecretKey", () => ({
+vi.mock("@/shared/hostOwnership/ownedSecretKey", () => ({
   getOwnedSecretStorageKey: hoisted.getOwnedSecretStorageKey,
 }));
 
-vi.mock("@/backend/ownership/credentialMigration", () => ({
+vi.mock("@/shared/hostOwnership/credentialMigration", () => ({
   migrateCredentialsToDualReady: vi.fn<() => Promise<undefined>>(async () => undefined),
   cutoverCredentialsToNativeOnly: vi.fn<() => Promise<undefined>>(async () => undefined),
 }));
 
-vi.mock("@/backend/ownership/credentialMigrationJournal", () => ({
+vi.mock("@/shared/hostOwnership/credentialMigrationJournal", () => ({
   readCredentialMigrationJournal: vi.fn<() => undefined>(() => undefined),
 }));
 
-vi.mock("@/backend/ownership/hostCredentialState", () => ({
+vi.mock("@/shared/hostOwnership/hostCredentialState", () => ({
   readHostCredentialState: hoisted.readHostCredentialState,
   writeHostCredentialState: vi.fn<() => void>(),
 }));

@@ -4,11 +4,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
+import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { buildCliProcessFixture, buildSyntheticCliEntry } from "./cliTestBundle";
 import { expectOwned, signalOwnedChild, stopOwnedChild, withinDeadline } from "./cliTestHelpers";
 import { ensureDeclaredAssetsDir } from "./testDeclaredAssets";
@@ -132,7 +131,6 @@ function runChild(
 // Only SQLITE_BUSY counts as held; a successful lock is rolled back and fails.
 function expectLeaseLocked(profile: string): void {
   const database = new Database(resolveHostRootPaths(profile).leasePath, {
-    ...resolveBetterSqliteNativeBindingOptions(),
     fileMustExist: true,
     timeout: 0,
   });

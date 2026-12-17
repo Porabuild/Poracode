@@ -1,0 +1,708 @@
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use poracode_hostd::app_controls::AppControlsMcpServer;
+use poracode_hostd::db::EmbeddedDb;
+use poracode_hostd::desktop_ipc::protocol::{
+    BackendHostInitializePayload, BackendHostOutboundMessage, BackendHostRequest,
+    DesktopInitConfig, DesktopIpcClient, SupervisorInitConfig, SupervisorRequest,
+};
+use poracode_hostd::events::EventBus;
+use poracode_hostd::native_supervisor::NativeSupervisor;
+use poracode_hostd::scrollback::TerminalScrollbackPersistence;
+use poracode_hostd::supervisor_core::SupervisorSessionRegistry;
+use serde_json::{Value, json};
+
+fn line_reader<R: Read + Send + 'static>(reader: R) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffered = BufReader::new(reader);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match buffered.read_line(&mut line) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {
+                    if tx.send(line.trim_end_matches('\n').to_owned()).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    rx
+}
+
+struct RunningProcess {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    ready: Value,
+}
+
+impl RunningProcess {
+    fn shutdown(mut self) {
+        drop(self.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn spawn_desktop_ipc(root: &Path) -> RunningProcess {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
+        .args(["--desktop-ipc", "--root"])
+        .arg(root)
+        .arg("--exit-on-stdin-eof")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn desktop-ipc hostd");
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take().expect("stdout");
+    let ready_line = line_reader(stdout)
+        .recv_timeout(Duration::from_secs(30))
+        .expect("desktop-ipc ready line");
+    let ready: Value = serde_json::from_str(&ready_line).expect("ready json");
+    assert_eq!(ready["type"], "ready", "{ready}");
+    RunningProcess {
+        child,
+        stdin,
+        ready,
+    }
+}
+
+fn spawn_serve(root: &Path) -> RunningProcess {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
+        .args([
+            "--serve",
+            "--mint-pairing-token",
+            "--exit-on-stdin-eof",
+            "--root",
+        ])
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve hostd");
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take().expect("stdout");
+    let ready_line = line_reader(stdout)
+        .recv_timeout(Duration::from_secs(30))
+        .expect("serve ready line");
+    let ready: Value = serde_json::from_str(&ready_line).expect("ready json");
+    assert_eq!(ready["type"], "ready", "{ready}");
+    RunningProcess {
+        child,
+        stdin,
+        ready,
+    }
+}
+
+fn desktop_request_reply(
+    client: &mut DesktopIpcClient,
+    request: &BackendHostRequest,
+) -> Result<Value, String> {
+    let id = request.id().to_owned();
+    client.send_request(request).expect("send desktop request");
+    loop {
+        match client
+            .recv_timeout(Duration::from_secs(15))
+            .expect("recv desktop outbound")
+        {
+            BackendHostOutboundMessage::Reply { reply_to, outcome } if reply_to == id => {
+                return outcome;
+            }
+            BackendHostOutboundMessage::NativeEvent { .. }
+            | BackendHostOutboundMessage::NativeThreadActivity { .. } => continue,
+            other => panic!("unexpected outbound frame while awaiting reply {id}: {other:?}"),
+        }
+    }
+}
+
+fn http_req(
+    addr: &str,
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+    extra_headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> (u16, Value) {
+    let target: SocketAddr = addr.parse().expect("socket addr");
+    let mut stream = TcpStream::connect_timeout(&target, Duration::from_secs(10)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    let payload = body.map(|v| v.to_string()).unwrap_or_default();
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if let Some(tok) = bearer {
+        head.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+    }
+    for (k, v) in extra_headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if !payload.is_empty() {
+        head.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            payload.len()
+        ));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).expect("write head");
+    if !payload.is_empty() {
+        stream.write_all(payload.as_bytes()).expect("write body");
+    }
+    stream.flush().expect("flush");
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).expect("read response");
+    let status = raw
+        .lines()
+        .next()
+        .expect("status line")
+        .split_whitespace()
+        .nth(1)
+        .expect("status code")
+        .parse::<u16>()
+        .expect("u16");
+    let body_text = raw.split("\r\n\r\n").nth(1).unwrap_or("{}");
+    let json_val: Value = serde_json::from_str(body_text).unwrap_or(json!({ "raw": body_text }));
+    (status, json_val)
+}
+
+fn init_temp_git_repo(repo_dir: &Path) {
+    std::fs::create_dir_all(repo_dir).expect("mkdir repo");
+    for args in [
+        ["init"].as_slice(),
+        ["config", "user.email", "test@poracode.local"].as_slice(),
+        ["config", "user.name", "Test User"].as_slice(),
+    ] {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(repo_dir)
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {args:?} failed");
+    }
+    std::fs::write(repo_dir.join("README.md"), "# Phase 6a Repo\n").expect("write readme");
+    for args in [
+        ["add", "README.md"].as_slice(),
+        ["commit", "-m", "initial commit"].as_slice(),
+    ] {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(repo_dir)
+            .status()
+            .expect("run git commit");
+        assert!(status.success(), "git {args:?} failed");
+    }
+}
+
+fn local_project_location(path: &Path) -> Value {
+    json!({
+        "kind": if cfg!(windows) { "windows" } else { "posix" },
+        "path": path.to_string_lossy(),
+    })
+}
+
+#[test]
+fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("desktop-root");
+    let repo_dir = tmp.path().join("sample-repo");
+    std::fs::create_dir_all(&root).expect("mkdir root");
+    init_temp_git_repo(&repo_dir);
+
+    let db_path = root.join("state.sqlite").to_string_lossy().into_owned();
+    let proc1 = spawn_desktop_ipc(&root);
+    let ipc_info = &proc1.ready["desktopIpc"];
+    let ipc_addr: SocketAddr = format!(
+        "{}:{}",
+        ipc_info["host"].as_str().expect("ipc host"),
+        ipc_info["port"].as_u64().expect("ipc port")
+    )
+    .parse()
+    .expect("parse ipc addr");
+    let token = ipc_info["token"].as_str().expect("ipc token").to_owned();
+
+    let mut client = DesktopIpcClient::connect_tcp(ipc_addr, "main", "host", Some(&token))
+        .expect("connect desktop ipc");
+
+    // Initialize pointing supervisorPath to a nonexistent path — proving Phase 6a
+    // boots and operates natively without launching supervisor.cjs or Node.
+    let init_res = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::Initialize {
+            id: "init-6a".into(),
+            payload: BackendHostInitializePayload {
+                base_dir: root.to_string_lossy().into_owned(),
+                db_path,
+                supervisor: SupervisorInitConfig {
+                    app_version: "2.0.0-phase6a".into(),
+                    is_dev: true,
+                    supervisor_path: root
+                        .join("nonexistent-supervisor.cjs")
+                        .to_string_lossy()
+                        .into_owned(),
+                    wsl_helpers_dir: root.join("wsl").to_string_lossy().into_owned(),
+                    bundled_skills_dir: None,
+                    bundled_plugins_dir: None,
+                    secret_storage_key: "test-key".into(),
+                    prefer_ui_responsiveness: Some(true),
+                },
+                desktop: Some(DesktopInitConfig {
+                    channel: "stable".into(),
+                    settings_path: root.join("settings.json").to_string_lossy().into_owned(),
+                    local_control: None,
+                    dev_server_url: None,
+                    data_fence_path: None,
+                    environment_assets: None,
+                    host_capabilities: None,
+                }),
+            },
+        },
+    )
+    .expect("initialize succeeds");
+    assert!(init_res.is_null());
+
+    // start-supervisor must succeed natively without spawning Node or supervisor.cjs.
+    let start_res = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::StartSupervisor {
+            id: "start-sup-6a".into(),
+            extra_env: Default::default(),
+        },
+    )
+    .expect("start-supervisor succeeds natively");
+    assert!(start_res.is_null());
+
+    let location = local_project_location(&repo_dir);
+
+    // Git status
+    let git_status = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallSupervisor {
+            id: "rpc-git-status".into(),
+            payload: SupervisorRequest {
+                id: "s-git".into(),
+                type_: "getGitStatus".into(),
+                payload: json!({ "projectLocation": location }),
+            },
+        },
+    )
+    .expect("getGitStatus");
+    assert_eq!(git_status["isRepo"], json!(true), "{git_status}");
+
+    // Project tree & file CRUD
+    let tree = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallSupervisor {
+            id: "rpc-tree".into(),
+            payload: SupervisorRequest {
+                id: "s-tree".into(),
+                type_: "listProjectTree".into(),
+                payload: json!({ "projectLocation": location }),
+            },
+        },
+    )
+    .expect("listProjectTree");
+    assert!(
+        tree["entries"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|e| e["name"] == "README.md")),
+        "{tree}"
+    );
+
+    let _ = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallSupervisor {
+            id: "rpc-create".into(),
+            payload: SupervisorRequest {
+                id: "s-create".into(),
+                type_: "createProjectEntry".into(),
+                payload: json!({
+                    "projectLocation": location,
+                    "path": "notes.txt",
+                    "type": "file",
+                }),
+            },
+        },
+    )
+    .expect("createProjectEntry");
+
+    let initial_read = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallSupervisor {
+            id: "rpc-read-1".into(),
+            payload: SupervisorRequest {
+                id: "s-read-1".into(),
+                type_: "readProjectFile".into(),
+                payload: json!({ "projectLocation": location, "path": "notes.txt" }),
+            },
+        },
+    )
+    .expect("readProjectFile initial");
+    let mtime_ms = initial_read["modifiedAtMs"].as_f64().expect("modifiedAtMs");
+
+    let _ = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallSupervisor {
+            id: "rpc-write".into(),
+            payload: SupervisorRequest {
+                id: "s-write".into(),
+                type_: "writeProjectFile".into(),
+                payload: json!({
+                    "projectLocation": location,
+                    "path": "notes.txt",
+                    "content": "hello from native supervisor\n",
+                    "baseModifiedAtMs": mtime_ms,
+                }),
+            },
+        },
+    )
+    .expect("writeProjectFile");
+
+    let read_back = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallSupervisor {
+            id: "rpc-read-2".into(),
+            payload: SupervisorRequest {
+                id: "s-read-2".into(),
+                type_: "readProjectFile".into(),
+                payload: json!({ "projectLocation": location, "path": "notes.txt" }),
+            },
+        },
+    )
+    .expect("readProjectFile updated");
+    assert_eq!(
+        read_back["content"],
+        json!("hello from native supervisor\n"),
+        "{read_back}"
+    );
+
+    // Skills, plugins, MCP OAuth status, resource admission
+    let skills = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallSupervisor {
+            id: "rpc-skills".into(),
+            payload: SupervisorRequest {
+                id: "s-skills".into(),
+                type_: "scanSkills".into(),
+                payload: json!({ "projectLocation": location }),
+            },
+        },
+    )
+    .expect("scanSkills");
+    assert!(skills["skills"].is_array(), "{skills}");
+
+    let plugins = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallSupervisor {
+            id: "rpc-plugins".into(),
+            payload: SupervisorRequest {
+                id: "s-plugins".into(),
+                type_: "listPlugins".into(),
+                payload: json!({ "projectLocation": location }),
+            },
+        },
+    )
+    .expect("listPlugins");
+    assert!(plugins["plugins"].is_array(), "{plugins}");
+
+    let oauth = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallSupervisor {
+            id: "rpc-oauth".into(),
+            payload: SupervisorRequest {
+                id: "s-oauth".into(),
+                type_: "getMcpOauthStatus".into(),
+                payload: json!({}),
+            },
+        },
+    )
+    .expect("getMcpOauthStatus");
+    assert!(oauth.is_object(), "{oauth}");
+
+    let admission = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallSupervisor {
+            id: "rpc-adm".into(),
+            payload: SupervisorRequest {
+                id: "s-adm".into(),
+                type_: "getResourceAdmissionStatus".into(),
+                payload: json!({}),
+            },
+        },
+    )
+    .expect("getResourceAdmissionStatus");
+    assert!(admission["policy"].is_object(), "{admission}");
+    assert!(admission["usage"].is_object(), "{admission}");
+
+    // Shell lifecycle: startShell -> writeTerminal -> readTerminalScrollback -> close
+    let _ = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallSupervisor {
+            id: "rpc-shell-start".into(),
+            payload: SupervisorRequest {
+                id: "s-shell-start".into(),
+                type_: "startShell".into(),
+                payload: json!({
+                    "shellId": "shell:phase6a-1",
+                    "projectLocation": location,
+                    "initialSize": { "cols": 80, "rows": 24 },
+                }),
+            },
+        },
+    )
+    .expect("startShell");
+
+    let _ = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallSupervisor {
+            id: "rpc-shell-write".into(),
+            payload: SupervisorRequest {
+                id: "s-shell-write".into(),
+                type_: "writeTerminal".into(),
+                payload: json!({
+                    "threadId": "shell:phase6a-1",
+                    "data": "echo PHASE6A_PTY_OK\r",
+                }),
+            },
+        },
+    )
+    .expect("writeTerminal");
+
+    let mut saw_pty_echo = false;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        let scroll = desktop_request_reply(
+            &mut client,
+            &BackendHostRequest::CallSupervisor {
+                id: format!("rpc-scroll-{}", Instant::now().elapsed().as_nanos()),
+                payload: SupervisorRequest {
+                    id: "s-scroll".into(),
+                    type_: "readTerminalScrollback".into(),
+                    payload: json!({ "threadId": "shell:phase6a-1" }),
+                },
+            },
+        )
+        .expect("readTerminalScrollback");
+        if scroll.as_str().unwrap_or("").contains("PHASE6A_PTY_OK") {
+            saw_pty_echo = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(saw_pty_echo, "did not observe PTY echo from native shell");
+
+    let close_res = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallSupervisor {
+            id: "rpc-shell-close".into(),
+            payload: SupervisorRequest {
+                id: "s-shell-close".into(),
+                type_: "controlWorkspaceTerminal".into(),
+                payload: json!({
+                    "version": 1,
+                    "terminalId": "shell:phase6a-1",
+                    "projectLocation": location,
+                    "command": { "action": "close" },
+                }),
+            },
+        },
+    )
+    .expect("controlWorkspaceTerminal close");
+    assert_eq!(close_res["action"], json!("close"), "{close_res}");
+    assert_eq!(close_res["confirmed"], json!(true), "{close_res}");
+
+    let dispose_res = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::Dispose {
+            id: "dispose-6a".into(),
+        },
+    )
+    .expect("dispose");
+    assert!(dispose_res.is_null());
+
+    client.close();
+    proc1.shutdown();
+}
+
+#[test]
+fn http_v3_and_app_controls_route_natively_without_bridge() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("serve-root");
+    let repo_dir = tmp.path().join("serve-repo");
+    std::fs::create_dir_all(&root).expect("mkdir root");
+    init_temp_git_repo(&repo_dir);
+
+    let running = spawn_serve(&root);
+    let addr = format!(
+        "{}:{}",
+        running.ready["host"].as_str().expect("host"),
+        running.ready["port"].as_u64().expect("port")
+    );
+    let pairing = running.ready["pairingToken"]
+        .as_str()
+        .expect("pairingToken");
+    let (status, ex_body) = http_req(
+        &addr,
+        "POST",
+        "/oauth/token",
+        None,
+        &[],
+        Some(json!({
+            "grantType": "pairing-token",
+            "credential": pairing,
+        })),
+    );
+    assert_eq!(status, 200, "{ex_body}");
+    let bearer = ex_body["access_token"]
+        .as_str()
+        .or_else(|| ex_body["accessToken"].as_str())
+        .expect("access token")
+        .to_owned();
+
+    let location = local_project_location(&repo_dir);
+
+    // POST /api/v1/supervisor/rpc works natively with no external supervisor bridge!
+    let (status, body) = http_req(
+        &addr,
+        "POST",
+        "/api/v1/supervisor/rpc",
+        Some(&bearer),
+        &[],
+        Some(json!({
+            "method": "getGitStatus",
+            "payload": { "projectLocation": location },
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["ok"], json!(true), "{body}");
+    assert_eq!(body["result"]["isRepo"], json!(true), "{body}");
+
+    let proto_ver = poracode_hostd::REMOTE_PROTOCOL_VERSION.to_string();
+    let proto_header = &[("x-poracode-protocol-version", proto_ver.as_str())];
+
+    // Remote-v3 /api/agent-statuses & /api/provider-usage route natively via NativeSupervisor
+    let (status, statuses_body) = http_req(
+        &addr,
+        "GET",
+        "/api/agent-statuses",
+        Some(&bearer),
+        proto_header,
+        None,
+    );
+    assert_eq!(status, 200, "{statuses_body}");
+    assert!(statuses_body["windows"].is_array(), "{statuses_body}");
+
+    let (status, usage_body) = http_req(
+        &addr,
+        "GET",
+        "/api/provider-usage",
+        Some(&bearer),
+        proto_header,
+        None,
+    );
+    assert_eq!(status, 200, "{usage_body}");
+
+    running.shutdown();
+
+    // AppControlsMcpServer with supervisor_bridge = None routes supervisor tools natively
+    let mcp_root = tmp.path().join("mcp-root");
+    std::fs::create_dir_all(&mcp_root).expect("mkdir mcp");
+    let db = Arc::new(EmbeddedDb::open(&mcp_root.join("state.sqlite")).expect("open db"));
+    let events = Arc::new(EventBus::new());
+    let scrollback = Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(
+        &db,
+    )));
+    let sessions = Arc::new(SupervisorSessionRegistry::new());
+    let native = Arc::new(NativeSupervisor::new_direct(
+        mcp_root,
+        db.clone(),
+        events.clone(),
+        scrollback,
+        sessions,
+    ));
+    let mcp = AppControlsMcpServer::new("mcp-tok".to_owned(), "2.0.0".to_owned(), db, events, None)
+        .with_native_supervisor(Arc::clone(&native));
+
+    let mcp_headers = [("authorization".to_owned(), "Bearer mcp-tok".to_owned())];
+    let init_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "clientInfo": { "name": "test", "version": "1.0" },
+        }
+    })
+    .to_string();
+    let init_resp = mcp.handle_http_request("POST", "/mcp", "", &mcp_headers, init_body.as_bytes());
+    assert_eq!(
+        init_resp.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&init_resp.body)
+    );
+
+    let git_body = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "git_status",
+            "arguments": { "projectLocation": location },
+        }
+    })
+    .to_string();
+    let git_call = mcp.handle_http_request("POST", "/mcp", "", &mcp_headers, git_body.as_bytes());
+    assert_eq!(
+        git_call.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&git_call.body)
+    );
+    let parsed_git: Value = serde_json::from_slice(&git_call.body).expect("mcp git json");
+    assert!(
+        parsed_git["result"]["isError"] != json!(true),
+        "expected git_status MCP call to succeed natively: {parsed_git}"
+    );
+
+    let term_body = json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "list_terminals",
+            "arguments": {},
+        }
+    })
+    .to_string();
+    let term_call = mcp.handle_http_request("POST", "/mcp", "", &mcp_headers, term_body.as_bytes());
+    assert_eq!(
+        term_call.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&term_call.body)
+    );
+    let parsed_term: Value = serde_json::from_slice(&term_call.body).expect("mcp term json");
+    assert!(
+        parsed_term["result"]["isError"] != json!(true),
+        "expected list_terminals MCP call to succeed natively: {parsed_term}"
+    );
+
+    native.clean_shutdown();
+}

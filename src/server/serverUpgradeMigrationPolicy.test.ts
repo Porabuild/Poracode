@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeMigrationRollbackPolicy } from "@/host/db/migrations";
+import { describeMigrationRollbackPolicy } from "@/shared/host/db/databaseRegistry";
 import {
   candidateMigrationPolicyFromEntries,
   parseCandidateMigrationPolicy,

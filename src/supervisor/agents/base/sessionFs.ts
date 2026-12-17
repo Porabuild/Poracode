@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ProjectLocation } from "@/shared/contracts";
 import { toWslUncPath } from "@/shared/wsl";
-import type { WslBridgeClient, WslLocation } from "../../wsl/bridge/client";
+import type { WslBridgeClient, WslLocation } from "./wslCompat";
 
 /**
  * Shared filesystem helpers for agent session discovery. Routes WSL reads

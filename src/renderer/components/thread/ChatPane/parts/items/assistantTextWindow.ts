@@ -1,6 +1,9 @@
-import type { RuntimeStreamRetention } from "@/renderer/state/slices/runtimeStreamRetention";
+import type {
+  LiveStreamTailCache,
+  RuntimeStreamRetention,
+} from "@/renderer/state/slices/runtimeStreamRetention";
 import { HEAD_CHARS } from "@/shared/runtimeStreamRetentionPolicy";
-import { plainTextWindow } from "./longPlainText";
+import { PLAIN_TEXT_WINDOW_CHARS, plainTextWindow } from "./longPlainText";
 
 interface WindowSource {
   headLimit: number;
@@ -43,7 +46,24 @@ function windowSource(text: string, retention?: RuntimeStreamRetention): WindowS
 }
 
 /** The latest page is transient; only explicit Earlier navigation detaches a copy. */
-export function latestAssistantTextWindow(text: string, retention?: RuntimeStreamRetention) {
+export function latestAssistantTextWindow(
+  text: string,
+  retention?: RuntimeStreamRetention,
+  liveTailCache?: LiveStreamTailCache,
+) {
+  if (
+    liveTailCache &&
+    liveTailCache.length === text.length &&
+    liveTailCache.tailText.length >= PLAIN_TEXT_WINDOW_CHARS
+  ) {
+    const tailWin = plainTextWindow(liveTailCache.tailText, liveTailCache.tailText.length);
+    const offset = text.length - liveTailCache.tailText.length;
+    return {
+      text: tailWin.text,
+      start: sourceOffset(offset + tailWin.start, retention),
+      end: sourceOffset(offset + tailWin.end, retention),
+    };
+  }
   const window = plainTextWindow(text, text.length);
   return {
     ...window,

@@ -11,16 +11,16 @@ import type { RemoteThreadCommand } from "@/shared/contracts";
 import type { ThreadOpenRequestedEvent } from "@/shared/ipc";
 import type { StandaloneAttachInfo } from "@/shared/standaloneAttach";
 import type { NodePerformanceDiagnostics } from "@/shared/diagnostics/nodePerformanceDiagnostics";
-import type { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
-import type { HostCredentialAdoptionService } from "@/backend/ownership/nativeSecretKey";
+import type { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import type { HostCredentialAdoptionService } from "@/shared/hostOwnership/nativeSecretKey";
 import type { BackendHostClient } from "./backend/BackendHostClient";
 import type { BackendStateStore, ShellStateStore } from "./backend/BackendStateStore";
-import type { ComposedHostServices } from "@/host/hostServices/composeHostServices";
+import type { ComposedHostServices } from "@/main/hostServices/composeHostServices";
 import type {
   DeferredAttachProbe,
   StandaloneAttachSession,
 } from "./backend/standaloneAttachBootstrap";
-import type { BrowserMcpIngress } from "@/host/browser/types";
+import type { BrowserMcpIngress } from "@/shared/host/browser/types";
 import type { BrowserPanelManager, ChromeBridgeServer, ChromeMcpIngress } from "./browser";
 import type { ComputerUseDesktopOverlay, ComputerUseMcpIngress } from "./computer-use";
 import type { QuickComposerShortcutManager } from "./quickComposerShortcut";

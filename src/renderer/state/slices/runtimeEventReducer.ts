@@ -18,7 +18,11 @@ import {
 } from "../inactiveRuntimeRetention";
 import type { AppStoreState } from "./shared";
 import { applyRuntimeTruncation } from "./runtimeTruncation";
-import { appendRuntimeStream, replaceRuntimeStream } from "./runtimeStreamRetention";
+import {
+  appendRuntimeStream,
+  recordAssistantStreamTailCache,
+  replaceRuntimeStream,
+} from "./runtimeStreamRetention";
 import {
   type CompletedTurnRecord,
   type OpenRuntimeRequest,
@@ -449,6 +453,16 @@ function applyRuntimeItemEvent(
         if (Object.keys(next.streamRetention).length === 0) delete next.streamRetention;
       }
       draft.items[event.itemId] = next;
+      if (event.stream === "assistant_text") {
+        recordAssistantStreamTailCache(
+          prev,
+          next,
+          prev.streams.assistant_text ?? "",
+          event.delta,
+          retained.text,
+          Boolean(event.replace),
+        );
+      }
       draft.bytesDelta +=
         estimateRuntimeChatItemEntryBytes(next) - estimateRuntimeChatItemEntryBytes(prev);
       return true;

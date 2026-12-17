@@ -315,6 +315,12 @@ function makeProject(input: { id: string; name: string; location: Project["locat
   };
 }
 
+async function waitForRegistryReady(): Promise<void> {
+  await screen.findByRole("heading", { name: "Agents" });
+  // The heading paints before the asynchronous registry listing settles.
+  await waitFor(() => expect(screen.queryByText("Loading registry...")).not.toBeInTheDocument());
+}
+
 async function findAntigravityCard(): Promise<HTMLElement> {
   await screen.findByRole("heading", { name: "Agents" });
   // The heading paints before the asynchronous registry listing settles.
@@ -494,7 +500,7 @@ describe("AcpRegistrySettings", () => {
   it("hides native-preferred ACP wrappers", async () => {
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     expect(screen.queryByText("Codex ACP")).not.toBeInTheDocument();
     expect(screen.queryByText("Cursor through ACP")).not.toBeInTheDocument();
     expect(screen.queryByText("Gemini through ACP")).not.toBeInTheDocument();
@@ -528,7 +534,7 @@ describe("AcpRegistrySettings", () => {
   it("opens native install commands in the terminal", async () => {
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const codexCard = screen
       .getByText(/First-class Codex CLI integration/u)
       .closest('[data-slot="card"]');
@@ -580,7 +586,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const cursorCard = screen
       .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
@@ -627,7 +633,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const cursorCard = screen
       .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
@@ -653,7 +659,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const cursorCard = screen
       .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
@@ -946,7 +952,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     // Hiding it would strip the only surface that can update or remove it.
     expect(screen.getByText("Gemini through ACP")).toBeInTheDocument();
   });
@@ -1033,7 +1039,7 @@ describe("AcpRegistrySettings", () => {
   it("offers app-supported providers as native installs", async () => {
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
 
     const cases = [
       { pattern: /First-class Factory Droid integration/u, label: "Factory Droid" },
@@ -1104,7 +1110,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const museCard = screen
       .getByText(/First-class Muse Code integration/u)
       .closest('[data-slot="card"]');
@@ -1290,7 +1296,7 @@ describe("AcpRegistrySettings", () => {
     bridge.installAcpRegistryAgent.mockResolvedValueOnce({ installed });
     const view = render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const glmCard = screen.getByText("GLM through ACP").closest('[data-slot="card"]');
     expect(glmCard).toBeTruthy();
 
@@ -1303,7 +1309,7 @@ describe("AcpRegistrySettings", () => {
     view.unmount();
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const remountedCard = screen.getByText("GLM through ACP").closest('[data-slot="card"]');
     expect(remountedCard).toBeTruthy();
     expect(
@@ -1329,7 +1335,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const glmCard = screen.getByText("GLM through ACP").closest('[data-slot="card"]');
     expect(glmCard).toBeTruthy();
 
@@ -1357,7 +1363,7 @@ describe("AcpRegistrySettings", () => {
     render(<AcpRegistrySettings />);
     selectMachine("local/wsl:Ubuntu");
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const codexCard = screen
       .getByText(/First-class Codex CLI integration/u)
       .closest('[data-slot="card"]');
@@ -1399,7 +1405,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const localCodexCard = screen
       .getByText(/First-class Codex CLI integration/u)
       .closest('[data-slot="card"]');
@@ -1431,7 +1437,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const cursorCard = screen
       .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
@@ -1458,7 +1464,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const glmCard = screen.getByText("GLM through ACP").closest('[data-slot="card"]');
     expect(glmCard).toBeTruthy();
     expect(within(glmCard as HTMLElement).queryByText("Detected")).toBeNull();
@@ -1493,7 +1499,7 @@ describe("AcpRegistrySettings", () => {
     render(<AcpRegistrySettings />);
     selectMachine("local/wsl:Ubuntu");
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const codexCard = screen
       .getByText(/First-class Codex CLI integration/u)
       .closest('[data-slot="card"]');
@@ -1524,7 +1530,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const grokCard = screen
       .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
@@ -1562,7 +1568,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const glmCard = screen.getByText("GLM through ACP").closest('[data-slot="card"]');
     expect(glmCard).toBeTruthy();
 
@@ -1598,7 +1604,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const glmCard = screen.getByText("GLM through ACP").closest('[data-slot="card"]');
     expect(glmCard).toBeTruthy();
     expect(within(glmCard as HTMLElement).queryByRole("button", { name: "Login" })).toBeNull();
@@ -1615,7 +1621,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const factoryCard = screen
       .getByText(/First-class Factory Droid integration/u)
       .closest('[data-slot="card"]');
@@ -1651,7 +1657,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const glmCard = screen.getByText("GLM through ACP").closest('[data-slot="card"]');
     expect(glmCard).toBeTruthy();
     const updateButton = within(glmCard as HTMLElement).getByRole("button", {
@@ -1679,7 +1685,7 @@ describe("AcpRegistrySettings", () => {
 
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const glmCard = screen.getByText("GLM through ACP").closest('[data-slot="card"]');
     expect(glmCard).toBeTruthy();
     expect(
@@ -1719,7 +1725,7 @@ describe("AcpRegistrySettings", () => {
     render(<AcpRegistrySettings />);
     selectMachine("local/wsl:Ubuntu");
 
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
     const glmCard = screen.getByText("GLM through ACP").closest('[data-slot="card"]');
     expect(glmCard).toBeTruthy();
 
@@ -1795,7 +1801,7 @@ describe("AcpRegistrySettings", () => {
     };
 
     render(<AcpRegistrySettings />);
-    await screen.findByRole("heading", { name: "Agents" });
+    await waitForRegistryReady();
 
     // Native machine sees the Windows install as deletable.
     const localGlmCard = screen

@@ -34,8 +34,8 @@ import {
   type ServiceCliOptions,
   type ServiceLifecycleDeps,
 } from "./serverService";
-import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { probeLeaseKernelLock } from "./serverDoctorIo";
 
 const roots: string[] = [];

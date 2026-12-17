@@ -233,14 +233,12 @@ describe("assertBaselineArmReady", () => {
     const ack = makeAck(files);
     const record: ArmRecord = {
       ...computeArmRecord(root, ack),
-      gitDirtySrc: [...OBSERVER_FILES, "src/host/remote/RemoteAccessServer.ts"],
+      gitDirtySrc: [...OBSERVER_FILES, "src/shared/remote/client.ts"],
     };
     expect(() => assertBaselineArmReady(record, ack)).toThrow(
       "src/ edits outside the acknowledged observer scope",
     );
-    expect(() => assertBaselineArmReady(record, ack)).toThrow(
-      "src/host/remote/RemoteAccessServer.ts",
-    );
+    expect(() => assertBaselineArmReady(record, ack)).toThrow("src/shared/remote/client.ts");
   });
 
   it("accepts dirty observer files when the acknowledgment has no explicit allowed set", () => {

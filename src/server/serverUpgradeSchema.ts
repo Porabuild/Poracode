@@ -1,30 +1,40 @@
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import Database from "better-sqlite3";
-import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
-import type { HostRootPaths } from "@/backend/ownership/hostRootPaths";
+import type { HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { UpgradeRefusedError } from "./serverUpgradeContract";
 
 export function readProfileSchemaVersion(paths: HostRootPaths): number | null {
   const databasePath = join(paths.dataRoot, "state.sqlite");
   if (!existsSync(databasePath)) return null;
-  let database: InstanceType<typeof Database> | undefined;
+  const binary = tryResolveHostdBinary();
+  if (!binary) {
+    throw new Error("poracode-hostd is required to read profile schema version.");
+  }
   try {
-    database = new Database(databasePath, {
-      ...resolveBetterSqliteNativeBindingOptions(),
-      readonly: true,
-      fileMustExist: true,
-      timeout: 5_000,
+    const stdout = execFileSync(binary, ["--read-schema-version", "--database", databasePath], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 15_000,
     });
-    const row = database
-      .prepare<[], { value: string }>("SELECT value FROM app_state WHERE key = 'schema_version'")
-      .get();
-    if (!row) return 0;
-    const version = Number(row.value);
-    if (!Number.isInteger(version) || version < 0)
+    const parsed = JSON.parse(stdout) as { schemaVersion?: unknown };
+    const version = parsed.schemaVersion;
+    if (typeof version !== "number" || !Number.isInteger(version) || version < 0) {
       throw new UpgradeRefusedError("The profile database reports an invalid schema version.");
+    }
     return version;
-  } finally {
-    database?.close();
+  } catch (error) {
+    if (error instanceof UpgradeRefusedError) throw error;
+    const stderr =
+      error && typeof error === "object" && "stderr" in error && typeof error.stderr === "string"
+        ? error.stderr
+        : "";
+    if (stderr.includes("error[invalid-schema-version]:")) {
+      throw new UpgradeRefusedError("The profile database reports an invalid schema version.", {
+        cause: error,
+      });
+    }
+    throw error;
   }
 }

@@ -1,32 +1,24 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { isAbsolute, normalize, resolve, sep } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readBetterSqlite3Overlay } from "./server-native-overlay.mjs";
+import { readServerNativeOverlay } from "./server-native-overlay.mjs";
 import { resolveTar, tarCommand } from "./server-host-tools.mjs";
 
-function memberPath(path) {
-  if (typeof path !== "string" || path.length === 0 || isAbsolute(path)) {
-    throw new Error(`native overlay member must be relative: ${String(path)}`);
-  }
-  const normalized = normalize(path);
-  if (normalized === ".." || normalized.startsWith(`..${sep}`)) {
-    throw new Error(`native overlay member escapes its root: ${path}`);
-  }
-  return normalized.split(sep).join("/");
-}
-
 export function requiredServerTarballMembers(overlayRoot, targets) {
-  const sqlite = readBetterSqlite3Overlay(overlayRoot);
-  if (!sqlite || !Array.isArray(sqlite.targets)) {
-    throw new Error("better-sqlite3 overlay.json carries no staged targets.");
+  const overlay = readServerNativeOverlay(overlayRoot);
+  if (!overlay || !Array.isArray(overlay.targets)) {
+    throw new Error("native-overlay/overlay.json carries no staged targets.");
   }
 
   const required = new Set([
     "npm-shrinkwrap.json",
     "renderer/index.html",
-    "native-overlay/better-sqlite3/overlay.json",
+    "native-overlay/overlay.json",
   ]);
+  const advertised = new Set(
+    overlay.targets.map((candidate) => (typeof candidate === "string" ? candidate : candidate.dir)),
+  );
   for (const target of targets) {
     if (target.startsWith("win32-")) {
       required.add("resources/service-launcher/manifest.json");
@@ -45,6 +37,10 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
     required.add(`resources/credstore/${helperTarget}/poracode-credstore${helperExtension}`);
     required.add("resources/hostd/manifest.json");
     required.add(`resources/hostd/${helperTarget}/poracode-hostd${helperExtension}`);
+    required.add("resources/cli/manifest.json");
+    required.add(`resources/cli/${helperTarget}/poracode-cli${helperExtension}`);
+    required.add("resources/relay/manifest.json");
+    required.add(`resources/relay/${helperTarget}/poracode-relay${helperExtension}`);
 
     required.add("resources/wsl-helpers/usage-scanner/manifest.json");
     required.add(
@@ -74,9 +70,7 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
       `resources/hostdb-writer/${helperTarget}/poracode-hostdb-writer${helperExtension}`,
     );
 
-    const binding = sqlite.targets.find((candidate) => candidate.dir === target);
-    if (!binding) throw new Error(`better-sqlite3 overlay does not advertise ${target}`);
-    required.add(`native-overlay/${memberPath(binding.file)}`);
+    if (!advertised.has(target)) throw new Error(`native overlay does not advertise ${target}`);
   }
   return [...required].sort();
 }

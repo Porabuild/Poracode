@@ -16,7 +16,7 @@ import type { ServerServiceRegistration } from "./serverServiceRegistration";
 import { ServerServiceRefusedError } from "./serverServiceRegistration";
 import { pairWhenReady, parseUpCliOptions, runUp, runUpCli } from "./cliUp";
 import { describeUpReachability } from "./cliUpReachability";
-import { canonicalHostPath } from "@/backend/ownership/hostRootPaths";
+import { canonicalHostPath } from "@/shared/hostOwnership/hostRootPaths";
 
 const roots: string[] = [];
 afterEach(() => {

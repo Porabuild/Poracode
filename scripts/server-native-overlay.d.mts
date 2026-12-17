@@ -3,7 +3,7 @@ export declare function runtimePlatformKey(): string;
 export declare function applyServerNativeOverlay(options: {
   readonly prefix: string;
   readonly overlayRoot: string;
-}): { readonly nodePtyTarget: string; readonly betterSqliteBinding: string | undefined };
+}): { readonly applied: boolean };
 
 export declare function validateOverlayWrapperVersions(options: {
   readonly prefix: string;
@@ -22,9 +22,7 @@ export interface NodePtyOverlayTarget {
   readonly stagedSha256: Record<string, string>;
 }
 
-export declare function readNodePtyOverlay(overlayRoot: string): Record<string, unknown>;
-
-export declare function readBetterSqlite3Overlay(
+export declare function readServerNativeOverlay(
   overlayRoot: string,
 ): Record<string, unknown> | null;
 
@@ -35,7 +33,3 @@ export declare function selectOverlayTarget(
   platform?: string,
   arch?: string,
 ): NodePtyOverlayTarget;
-
-export declare function betterSqlite3OverlayTargets(
-  overlay: Record<string, unknown> | null,
-): string[];

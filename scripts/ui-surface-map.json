@@ -37,7 +37,7 @@
       "sourcePrefixes": [
         "src/renderer/components/thread/ChatPane/",
         "src/renderer/state/remote/",
-        "src/supervisor/runtime/threadSession/"
+        "native/hostd/src/native_supervisor/sessions.rs"
       ]
     },
     {
@@ -63,7 +63,7 @@
       "description": "MCP structured elicitation form dock on an active thread.",
       "wireLabStages": ["base", "elicitation"],
       "openAction": "open-fixture-thread",
-      "sourcePrefixes": ["src/renderer/components/thread/", "src/supervisor/mcp/"]
+      "sourcePrefixes": ["src/renderer/components/thread/", "native/hostd/src/native_supervisor/"]
     },
     {
       "id": "sidechat",
@@ -115,7 +115,7 @@
       "description": "Offline/reconnecting banner and recovery resilience after socket drop.",
       "wireLabStages": ["base", "fault-offline"],
       "openAction": "open-fixture-thread",
-      "sourcePrefixes": ["src/renderer/state/remoteServers/", "src/host/remote/"]
+      "sourcePrefixes": ["src/renderer/state/remoteServers/"]
     }
   ]
 }

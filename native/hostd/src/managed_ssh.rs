@@ -5,6 +5,13 @@
 //! remote execution remain OpenSSH's responsibility.
 
 mod bundle;
+mod environment;
+mod remote_cli;
+
+pub use environment::serve_environment;
+pub use remote_cli::{
+    run_host_stop, run_ssh_owner_status, run_ssh_pair, run_ssh_pick_port, run_ssh_probe,
+};
 
 use aws_lc_rs::digest::{SHA256, digest};
 use base64::{
@@ -12,52 +19,37 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
 };
 use serde_json::{Value, json};
-#[cfg(unix)]
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
-const MAX_REQUEST: usize = 1024 * 1024;
-const MAX_OUTPUT: usize = 256 * 1024;
+pub(super) const MAX_REQUEST: usize = 1024 * 1024;
+pub(super) const MAX_OUTPUT: usize = 256 * 1024;
 #[cfg(unix)]
 const PROCESS_TERMINATE_GRACE: Duration = Duration::from_millis(250);
 #[cfg(windows)]
 const PROCESS_TREE_KILL_TIMEOUT: Duration = Duration::from_secs(1);
 
-#[cfg(unix)]
 static TERMINATION_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-#[cfg(unix)]
-pub(super) struct Cancellation(&'static AtomicBool);
-#[cfg(not(unix))]
-pub(super) struct Cancellation;
+pub(super) struct Cancellation<'a>(pub(super) &'a AtomicBool);
 
-impl Cancellation {
-    pub(super) fn live() -> Self {
-        #[cfg(unix)]
-        {
-            Self(&TERMINATION_REQUESTED)
-        }
-        #[cfg(not(unix))]
-        {
-            Self
-        }
+impl<'a> Cancellation<'a> {
+    pub(super) fn live() -> Cancellation<'static> {
+        Cancellation(&TERMINATION_REQUESTED)
+    }
+
+    pub(super) fn with_flag(flag: &'a AtomicBool) -> Self {
+        Self(flag)
     }
 
     pub(super) fn is_cancelled(&self) -> bool {
-        #[cfg(unix)]
-        {
-            self.0.load(Ordering::Relaxed)
-        }
-        #[cfg(not(unix))]
-        {
-            false
-        }
+        self.0.load(Ordering::Relaxed) || TERMINATION_REQUESTED.load(Ordering::Relaxed)
     }
 
     pub(super) fn check(&self) -> Result<(), String> {
@@ -74,6 +66,25 @@ extern "C" fn request_termination(_signal: libc::c_int) {
     TERMINATION_REQUESTED.store(true, Ordering::Relaxed);
 }
 
+pub(super) fn install_termination_handlers() {
+    #[cfg(unix)]
+    {
+        TERMINATION_REQUESTED.store(false, Ordering::Relaxed);
+        // Signal handlers only set an atomic flag. The command loop owns all
+        // cleanup and reaping work outside the async-signal context.
+        unsafe {
+            libc::signal(
+                libc::SIGTERM,
+                request_termination as *const () as libc::sighandler_t,
+            );
+            libc::signal(
+                libc::SIGINT,
+                request_termination as *const () as libc::sighandler_t,
+            );
+        }
+    }
+}
+
 fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     value[key].as_str().ok_or_else(|| format!("Missing {key}."))
 }
@@ -82,7 +93,7 @@ fn command_result(
     command: &str,
     args: &[String],
     timeout_ms: u64,
-    cancellation: &Cancellation,
+    cancellation: &Cancellation<'_>,
 ) -> Result<String, String> {
     command_result_with_input(command, args, timeout_ms, None, cancellation)
 }
@@ -92,7 +103,7 @@ fn command_result_with_input(
     args: &[String],
     timeout_ms: u64,
     input: Option<String>,
-    cancellation: &Cancellation,
+    cancellation: &Cancellation<'_>,
 ) -> Result<String, String> {
     command_result_with_input_mode(command, args, timeout_ms, input, cancellation, false)
 }
@@ -102,7 +113,7 @@ fn script_command_result(
     args: &[String],
     timeout_ms: u64,
     input: String,
-    cancellation: &Cancellation,
+    cancellation: &Cancellation<'_>,
 ) -> Result<String, String> {
     command_result_with_input_mode(command, args, timeout_ms, Some(input), cancellation, true)
 }
@@ -251,7 +262,7 @@ fn command_result_with_input_mode(
     }
 }
 
-fn configure_process_tree(command: &mut Command) {
+pub(super) fn configure_process_tree(command: &mut Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -264,7 +275,7 @@ fn configure_process_tree(command: &mut Command) {
     }
 }
 
-fn terminate_process_tree(child: &mut std::process::Child) {
+pub(super) fn terminate_process_tree(child: &mut std::process::Child) {
     let pid = child.id();
     #[cfg(unix)]
     {
@@ -356,7 +367,7 @@ fn drain_bounded(mut reader: impl Read) -> Result<(Vec<u8>, bool), String> {
     Ok((output, exceeded))
 }
 
-fn drain_bounded_tail(mut reader: impl Read) -> Result<(Vec<u8>, bool), String> {
+pub(super) fn drain_bounded_tail(mut reader: impl Read) -> Result<(Vec<u8>, bool), String> {
     let mut output = Vec::with_capacity(MAX_OUTPUT.min(8192));
     let mut exceeded = false;
     let mut buffer = [0u8; 8192];
@@ -515,7 +526,7 @@ fn parse_target_config(text: &str) -> Option<Value> {
     Some(result)
 }
 
-fn valid_ssh_target(value: &str) -> bool {
+pub(super) fn valid_ssh_target(value: &str) -> bool {
     if value.is_empty()
         || value.len() > 255
         || value.starts_with('-')
@@ -536,7 +547,7 @@ fn valid_ssh_target(value: &str) -> bool {
     }
 }
 
-fn ssh_base_args(params: &Value, scp: bool) -> Result<Vec<String>, String> {
+pub(super) fn ssh_base_args(params: &Value, scp: bool) -> Result<Vec<String>, String> {
     let target = field(params, "target")?;
     if !valid_ssh_target(target) {
         return Err("Invalid SSH target.".into());
@@ -704,7 +715,10 @@ fn ssh_archive_upload(params: &Value, cancellation: &Cancellation) -> Result<Val
     Ok(json!({"uploaded": true}))
 }
 
-fn ssh_runtime_install(params: &Value, cancellation: &Cancellation) -> Result<Value, String> {
+pub(super) fn ssh_runtime_install(
+    params: &Value,
+    cancellation: &Cancellation<'_>,
+) -> Result<Value, String> {
     let hash = field(params, "hash")?;
     if hash.len() != 64
         || !hash
@@ -800,7 +814,11 @@ fn ssh_runtime_install(params: &Value, cancellation: &Cancellation) -> Result<Va
     Ok(json!({"installed": true}))
 }
 
-fn run(op: &str, params: &Value, cancellation: &Cancellation) -> Result<Value, String> {
+pub(super) fn run(
+    op: &str,
+    params: &Value,
+    cancellation: &Cancellation<'_>,
+) -> Result<Value, String> {
     let timeout_ms = params["timeoutMs"]
         .as_u64()
         .unwrap_or(15_000)
@@ -988,22 +1006,7 @@ fn run(op: &str, params: &Value, cancellation: &Cancellation) -> Result<Value, S
 
 /// Serve one request and response per JSON line on stdin/stdout.
 pub fn serve() -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        TERMINATION_REQUESTED.store(false, Ordering::Relaxed);
-        // Signal handlers only set an atomic flag. The command loop owns all
-        // cleanup and reaping work outside the async-signal context.
-        unsafe {
-            libc::signal(
-                libc::SIGTERM,
-                request_termination as *const () as libc::sighandler_t,
-            );
-            libc::signal(
-                libc::SIGINT,
-                request_termination as *const () as libc::sighandler_t,
-            );
-        }
-    }
+    install_termination_handlers();
     let cancellation = Cancellation::live();
     let stdin = io::stdin();
     let mut reader = BufReader::new(stdin.lock());

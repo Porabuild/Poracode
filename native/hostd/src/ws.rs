@@ -2,8 +2,8 @@
 //!
 //! The upgrade is validated and the single-use ticket consumed by the HTTP
 //! layer before this module runs; here we answer `101 Switching Protocols`
-//! with `Sec-WebSocket-Accept` computed by a small pure-Rust SHA-1 (no new
-//! crates), subscribe to the [`EventBus`], and send
+//! `Sec-WebSocket-Accept` computed with SHA-1 + Base64, subscribe to the
+//! [`EventBus`], and send
 //! `{"type":"ready","seq":N,"epoch":E}`. A reconnect declaring
 //! `afterSeq`/`epoch` then receives replayed `{"type":"event",...}` frames
 //! or one `resync-required`; live bus events are flushed between client
@@ -13,16 +13,20 @@
 //! WS Ping gets a Pong echo, and Close ends cleanly. Frames with RSV bits or
 //! unknown opcodes close with 1002.
 
-use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{Cursor, ErrorKind, Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::{Value, json};
+use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
+use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
+use serde_json::{Map, Value, json};
 
-use crate::events::{EventBus, ReplayPlan};
+use crate::events::{BusMessage, EventBus, ReplayPlan, V3LiveSink};
+use crate::supervisor_bridge::{SupervisorBridgeClient, SupervisorBridgeError};
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -45,10 +49,18 @@ const CLOSE_GOING_AWAY: u16 = 1001;
 const CLOSE_POLICY_VIOLATION: u16 = 1008;
 /// Cumulative cap on one (possibly fragmented) client message.
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
-/// Read poll interval while checking the shutdown flag.
-const READ_POLL_MS: u64 = 250;
-/// RSV1..RSV3 bits in the first frame byte (no extension is negotiated).
+/// Poll sleep when non-Unix or unattached test socket is idle vs flushing buffered outbound bytes.
+const IDLE_POLL_MS: u64 = 10;
+const FLUSH_POLL_MS: u64 = 1;
+const CLOSE_DRAIN_MS: u64 = 50;
+const MAX_RETAINED_OUTBOUND_CAPACITY: usize = 256 * 1024;
+const MIN_DEFLATE_BYTES: usize = 128;
+const DEFAULT_V2_MAX_CHUNK_BYTES: u64 = 8 * 1024;
+const MIN_V2_MAX_CHUNK_BYTES: u64 = 1024;
+const MAX_V2_MAX_CHUNK_BYTES: u64 = 64 * 1024;
+/// RSV1..RSV3 bits in the first frame byte, and RSV1 (permessage-deflate).
 const RSV_MASK: u8 = 0x70;
+const RSV1_BIT: u8 = 0x40;
 
 /// One reserved slot in the server-wide upgraded-connection count. The HTTP
 /// dispatcher acquires it before consuming a ticket, so concurrent upgrades
@@ -86,7 +98,152 @@ impl Drop for WsReservation {
 /// Session id → live connection revocation latches. The upgrade path registers
 /// one latch per upgraded connection; revoking the session sets every latch so
 /// its WS loops close with 1008 and stop delivering events.
-pub(crate) type WsRevocationRegistry = Arc<Mutex<HashMap<String, Vec<Arc<AtomicBool>>>>>;
+pub(crate) struct WsRevocationEntry {
+    flag: Arc<AtomicBool>,
+    wake: Mutex<Option<WsWakeSender>>,
+}
+
+pub(crate) type WsRevocationRegistry = Arc<Mutex<HashMap<String, Vec<Arc<WsRevocationEntry>>>>>;
+
+pub(crate) type WsShutdownWakers = Arc<Mutex<Vec<(u64, WsWakeSender)>>>;
+
+static NEXT_WS_WAKER_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone)]
+pub(crate) struct WsWakeSender {
+    #[cfg(unix)]
+    write_fd: Arc<std::os::fd::OwnedFd>,
+}
+
+impl WsWakeSender {
+    pub(crate) fn notify(&self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let byte: [u8; 1] = [1];
+            // SAFETY: `write_fd` is a valid non-blocking pipe write fd owned by
+            // `self.write_fd`; EAGAIN/EPIPE are benign because a queued byte already wakes poll.
+            #[allow(unsafe_code)]
+            unsafe {
+                let _ = libc::write(self.write_fd.as_raw_fd(), byte.as_ptr().cast(), 1);
+            }
+        }
+    }
+}
+
+struct WsWake {
+    #[cfg(unix)]
+    read_fd: std::os::fd::OwnedFd,
+    sender: WsWakeSender,
+}
+
+impl WsWake {
+    fn new() -> Option<Self> {
+        #[cfg(unix)]
+        {
+            let (read_fd, write_fd) = crate::shutdown::cloexec_pipe(true, true).ok()?;
+            Some(Self {
+                read_fd,
+                sender: WsWakeSender {
+                    write_fd: Arc::new(write_fd),
+                },
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self {
+                sender: WsWakeSender {},
+            })
+        }
+    }
+
+    fn sender(&self) -> WsWakeSender {
+        self.sender.clone()
+    }
+
+    fn drain(&self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let raw = self.read_fd.as_raw_fd();
+            let mut buf = [0u8; 64];
+            loop {
+                // SAFETY: `raw` is a valid non-blocking pipe read descriptor.
+                #[allow(unsafe_code)]
+                let n = unsafe { libc::read(raw, buf.as_mut_ptr().cast(), buf.len()) };
+                if n <= 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn wait_ready(&self, stream: &TcpStream, want_write: bool, timeout_ms: i32) {
+        use std::os::fd::AsRawFd;
+        let mut events = libc::POLLIN;
+        if want_write {
+            events |= libc::POLLOUT;
+        }
+        let mut fds = [
+            libc::pollfd {
+                fd: stream.as_raw_fd(),
+                events,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: self.read_fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: `fds` points to 2 initialized `pollfd` structs with valid fds.
+        #[allow(unsafe_code)]
+        unsafe {
+            let _ = libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms);
+        }
+    }
+}
+
+struct WsShutdownGuard {
+    registry: Option<WsShutdownWakers>,
+    id: u64,
+}
+
+impl WsShutdownGuard {
+    fn register(registry: Option<&WsShutdownWakers>, sender: WsWakeSender) -> Self {
+        let id = NEXT_WS_WAKER_ID.fetch_add(1, Ordering::Relaxed);
+        if let Some(reg) = registry {
+            reg.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((id, sender));
+        }
+        Self {
+            registry: registry.cloned(),
+            id,
+        }
+    }
+}
+
+impl Drop for WsShutdownGuard {
+    fn drop(&mut self) {
+        if let Some(reg) = &self.registry {
+            let mut guard = reg
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.retain(|(entry_id, _)| *entry_id != self.id);
+        }
+    }
+}
+
+pub(crate) fn wake_all_ws(wakers: &WsShutdownWakers) {
+    let guard = wakers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (_, sender) in guard.iter() {
+        sender.notify();
+    }
+}
 
 /// One upgraded connection's revocation latch. Dropping it deregisters the
 /// latch on every handler exit path, so a session's entry never outlives its
@@ -94,28 +251,42 @@ pub(crate) type WsRevocationRegistry = Arc<Mutex<HashMap<String, Vec<Arc<AtomicB
 pub(crate) struct WsRevocation {
     registry: WsRevocationRegistry,
     session_id: String,
-    flag: Arc<AtomicBool>,
+    entry: Arc<WsRevocationEntry>,
 }
 
 impl WsRevocation {
     /// Register a fresh latch for `session_id`.
     pub(crate) fn register(registry: &WsRevocationRegistry, session_id: String) -> Self {
-        let flag = Arc::new(AtomicBool::new(false));
+        let entry = Arc::new(WsRevocationEntry {
+            flag: Arc::new(AtomicBool::new(false)),
+            wake: Mutex::new(None),
+        });
         registry
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .entry(session_id.clone())
             .or_default()
-            .push(Arc::clone(&flag));
+            .push(Arc::clone(&entry));
         Self {
             registry: Arc::clone(registry),
             session_id,
-            flag,
+            entry,
+        }
+    }
+
+    pub(crate) fn set_wake(&self, sender: WsWakeSender) {
+        *self
+            .entry
+            .wake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sender.clone());
+        if self.is_revoked() {
+            sender.notify();
         }
     }
 
     pub(crate) fn is_revoked(&self) -> bool {
-        self.flag.load(Ordering::SeqCst)
+        self.entry.flag.load(Ordering::SeqCst)
     }
 }
 
@@ -125,9 +296,9 @@ impl Drop for WsRevocation {
             .registry
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(flags) = sessions.get_mut(&self.session_id) {
-            flags.retain(|flag| !Arc::ptr_eq(flag, &self.flag));
-            if flags.is_empty() {
+        if let Some(entries) = sessions.get_mut(&self.session_id) {
+            entries.retain(|item| !Arc::ptr_eq(item, &self.entry));
+            if entries.is_empty() {
                 sessions.remove(&self.session_id);
             }
         }
@@ -141,13 +312,21 @@ pub(crate) fn revoke_ws_session(registry: &WsRevocationRegistry, session_id: &st
     let sessions = registry
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(flags) = sessions.get(session_id) else {
+    let Some(entries) = sessions.get(session_id) else {
         return 0;
     };
-    for flag in flags {
-        flag.store(true, Ordering::SeqCst);
+    for entry in entries {
+        entry.flag.store(true, Ordering::SeqCst);
+        if let Some(wake) = entry
+            .wake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            wake.notify();
+        }
     }
-    flags.len()
+    entries.len()
 }
 
 /// Session ids with at least one live upgraded connection. The session-list
@@ -159,7 +338,7 @@ pub(crate) fn connected_session_ids(registry: &WsRevocationRegistry) -> HashSet<
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     sessions
         .iter()
-        .filter(|(_, flags)| !flags.is_empty())
+        .filter(|(_, entries)| !entries.is_empty())
         .map(|(session_id, _)| session_id.clone())
         .collect()
 }
@@ -176,8 +355,8 @@ pub fn compute_accept(key: &str) -> String {
     let mut input = String::with_capacity(key.len() + WS_GUID.len());
     input.push_str(key);
     input.push_str(WS_GUID);
-    let digest = sha1(input.as_bytes());
-    base64_encode(&digest)
+    let hash = digest(&SHA1_FOR_LEGACY_USE_ONLY, input.as_bytes());
+    BASE64_STANDARD.encode(hash.as_ref())
 }
 
 /// Run the upgraded connection to completion. `_reservation` already holds one
@@ -190,10 +369,96 @@ pub fn compute_accept(key: &str) -> String {
 pub(crate) struct ReplayCursor {
     pub after_seq: Option<u64>,
     pub declared_epoch: Option<String>,
+    pub last_desktop_seq: Option<u64>,
+}
+
+/// Per-connection Remote-v3 capability & runtime options negotiated at WS upgrade.
+#[derive(Clone, Default)]
+pub(crate) struct WsConnectionOptions {
+    pub desktop_internal: bool,
+    pub catalog_changes_bounded: bool,
+    pub initial_thread_interests: Option<Vec<String>>,
+    pub scopes: HashSet<String>,
+    pub native_supervisor: Option<Arc<crate::native_supervisor::NativeSupervisor>>,
+    pub supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
+    pub max_outbound_bytes: Option<usize>,
+    pub permessage_deflate_header: Option<String>,
+    pub shutdown_wakers: Option<WsShutdownWakers>,
+}
+
+fn lock_outbound(outbound: &Mutex<WsOutbound>) -> MutexGuard<'_, WsOutbound> {
+    outbound
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[derive(Clone, Debug)]
+enum TerminalWatchMode {
+    Legacy,
+    Reliable {
+        watch_id: String,
+        generation: Option<String>,
+        sent_through_cursor: u64,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct BaselineChunkSpec {
+    chunk_index: usize,
+    from_cursor: u64,
+    to_cursor: u64,
+    data: String,
+    utf8_bytes: usize,
+}
+
+struct PendingV2Baseline {
+    terminal_id: String,
+    watch_id: String,
+    generation: Option<String>,
+    process_state: String,
+    terminal_size: Value,
+    resume_served: bool,
+    chunks: Vec<BaselineChunkSpec>,
+    max_window_bytes: usize,
+    next_chunk_index: usize,
+    acked_cursor: u64,
+    buffered_live: Vec<Value>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn serve_connection(
+    stream: TcpStream,
+    leftover: Vec<u8>,
+    key: &str,
+    reservation: WsReservation,
+    shutdown: &AtomicBool,
+    bus: &Arc<EventBus>,
+    cursor: ReplayCursor,
+    revocation: WsRevocation,
+) {
+    let default_scopes: HashSet<String> = crate::auth::OPERATOR_SCOPES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    serve_connection_v3(
+        stream,
+        leftover,
+        key,
+        reservation,
+        shutdown,
+        bus,
+        cursor,
+        revocation,
+        WsConnectionOptions {
+            scopes: default_scopes,
+            ..Default::default()
+        },
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn serve_connection(
+pub(crate) fn serve_connection_v3(
     mut stream: TcpStream,
     leftover: Vec<u8>,
     key: &str,
@@ -202,224 +467,1160 @@ pub(crate) fn serve_connection(
     bus: &Arc<EventBus>,
     cursor: ReplayCursor,
     revocation: WsRevocation,
+    options: WsConnectionOptions,
 ) {
+    let _ = stream.set_nodelay(true);
     let accept = compute_accept(key);
+    let permessage_deflate = options.permessage_deflate_header.is_some();
+    let ext_line = options
+        .permessage_deflate_header
+        .as_deref()
+        .map(|val| format!("Sec-WebSocket-Extensions: {val}\r\n"))
+        .unwrap_or_default();
     let handshake = format!(
         "HTTP/1.1 101 Switching Protocols\r\n\
          Upgrade: websocket\r\n\
          Connection: Upgrade\r\n\
          Sec-WebSocket-Accept: {accept}\r\n\
-         \r\n"
+         {ext_line}\r\n"
     );
     if stream.write_all(handshake.as_bytes()).is_err() {
         return;
     }
     let _ = stream.flush();
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(READ_POLL_MS)));
-    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(30)));
+    let _ = stream.set_nonblocking(true);
+    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_write_timeout(None);
+
+    let Ok(outbound_stream) = stream.try_clone() else {
+        return;
+    };
+    let max_outbound_bytes = options
+        .max_outbound_bytes
+        .unwrap_or(crate::ws_scoping::DEFAULT_MAX_WEBSOCKET_OUTBOUND_BUFFER_BYTES);
+    let initial_thread_set = options
+        .initial_thread_interests
+        .as_ref()
+        .map(|items| items.iter().cloned().collect::<HashSet<String>>());
+    let wake = WsWake::new();
+    let wake_sender = wake.as_ref().map(WsWake::sender);
+    if let Some(sender) = &wake_sender {
+        revocation.set_wake(sender.clone());
+    }
+    let _shutdown_guard = wake_sender
+        .as_ref()
+        .map(|sender| WsShutdownGuard::register(options.shutdown_wakers.as_ref(), sender.clone()));
+    let has_shutdown_wake = options.shutdown_wakers.is_some() && wake.is_some();
+
+    let closed_flag = Arc::new(AtomicBool::new(false));
+    let watched_threads = Arc::new(Mutex::new(HashSet::new()));
+    let outbound = Arc::new(Mutex::new(WsOutbound {
+        stream: outbound_stream,
+        outbound: Vec::new(),
+        outbound_pos: 0,
+        max_outbound_bytes,
+        permessage_deflate,
+        closed: false,
+        closed_flag: Arc::clone(&closed_flag),
+        revoked: Arc::clone(&revocation.entry.flag),
+        wake: wake_sender,
+        deflate_encoder: None,
+        desktop_internal: options.desktop_internal,
+        catalog_changes_bounded: options.catalog_changes_bounded,
+        events_sent_seq: 0,
+        desktop_sent_seq: 0,
+        pending_shared: BTreeMap::new(),
+        pending_desktop: BTreeMap::new(),
+        thread_interests: initial_thread_set,
+        git_interests: None,
+        terminal_watches: HashMap::new(),
+        pending_v2_baselines: HashMap::new(),
+        watched_threads: Arc::clone(&watched_threads),
+    }));
+    let (delivery_tx, delivery_rx) = std::sync::mpsc::channel::<BusMessage>();
+
+    let connection_id = {
+        // Hold `outbound` across sink registration + `ready` + replay so any
+        // concurrent `EventBus::publish` delivers strictly after `ready` and
+        // missed replay frames in sequential order.
+        let mut out = lock_outbound(&outbound);
+        let closed_for_sink = Arc::clone(&closed_flag);
+        let watched_for_sink = Arc::clone(&watched_threads);
+        let sink: V3LiveSink = Arc::new(move |msg: &BusMessage| {
+            if closed_for_sink.load(Ordering::Acquire) {
+                return;
+            }
+            if let BusMessage::TerminalOutput(ev) = msg {
+                let Some(tid) = ev.get("threadId").and_then(Value::as_str) else {
+                    return;
+                };
+                if !lock_watched(&watched_for_sink).contains(tid) {
+                    return;
+                }
+            }
+            let _ = delivery_tx.send(msg.clone());
+        });
+        let sub = bus.subscribe_v3_sink_and_plan(
+            options.desktop_internal,
+            cursor.after_seq,
+            cursor.declared_epoch.as_deref(),
+            cursor.last_desktop_seq,
+            sink,
+        );
+        let connection_id = sub.connection_id;
+        out.events_sent_seq = sub.current_seq;
+        out.desktop_sent_seq = sub.current_desktop_seq;
+
+        let mut ready = json!({
+            "type": "ready",
+            "seq": sub.current_seq,
+            "epoch": sub.epoch,
+        });
+        if options.desktop_internal
+            && let Some(obj) = ready.as_object_mut()
+        {
+            obj.insert("desktopSeq".to_owned(), json!(sub.current_desktop_seq));
+        }
+        if !out.enqueue_text(&ready.to_string()) {
+            out.close_abort();
+            drop(out);
+            bus.unsubscribe(&connection_id);
+            return;
+        }
+        match sub.replay_plan {
+            ReplayPlan::Replay(missed) => {
+                for (seq, event) in &missed {
+                    if let Some((filtered, omitted)) = out.filter_outbound_event(event) {
+                        let mut frame = json!({
+                            "type": "event",
+                            "seq": seq,
+                            "space": "loopback",
+                            "event": filtered,
+                        });
+                        if !omitted.is_empty()
+                            && let Some(obj) = frame.as_object_mut()
+                        {
+                            obj.insert("omittedRuntimeThreadIds".to_owned(), json!(omitted));
+                        }
+                        if !out.enqueue_text(&frame.to_string()) {
+                            out.close_abort();
+                            drop(out);
+                            bus.unsubscribe(&connection_id);
+                            return;
+                        }
+                    }
+                }
+            }
+            ReplayPlan::ResyncRequired { reason } => {
+                let frame = json!({
+                    "type": "resync-required",
+                    "seq": sub.current_seq,
+                    "epoch": sub.epoch,
+                    "reason": reason,
+                });
+                if !out.enqueue_text(&frame.to_string()) {
+                    out.close_abort();
+                    drop(out);
+                    bus.unsubscribe(&connection_id);
+                    return;
+                }
+            }
+        }
+        if options.desktop_internal {
+            match sub.desktop_replay_plan {
+                ReplayPlan::Replay(missed) => {
+                    for (dseq, event) in &missed {
+                        let frame = json!({
+                            "type": "desktop-event",
+                            "seq": dseq,
+                            "space": "ipc",
+                            "event": event,
+                        });
+                        if !out.enqueue_text(&frame.to_string()) {
+                            out.close_abort();
+                            drop(out);
+                            bus.unsubscribe(&connection_id);
+                            return;
+                        }
+                    }
+                }
+                ReplayPlan::ResyncRequired { reason } => {
+                    let frame = json!({
+                        "type": "resync-required",
+                        "seq": sub.current_desktop_seq,
+                        "epoch": sub.epoch,
+                        "reason": reason,
+                    });
+                    if !out.enqueue_text(&frame.to_string()) {
+                        out.close_abort();
+                        drop(out);
+                        bus.unsubscribe(&connection_id);
+                        return;
+                    }
+                }
+            }
+        }
+        connection_id
+    };
+    if let Some(initial) = &options.initial_thread_interests {
+        bus.record_thread_interests(&connection_id, initial.clone());
+    }
+
+    let outbound_for_delivery = Arc::clone(&outbound);
+    let closed_for_delivery = Arc::clone(&closed_flag);
+    let delivery_handle = std::thread::Builder::new()
+        .name("poracode-ws-out".to_owned())
+        .spawn(move || {
+            'delivery: while let Ok(first) = delivery_rx.recv() {
+                if closed_for_delivery.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut batch = vec![first];
+                while batch.len() < MAX_DELIVERY_DRAIN_BATCH {
+                    match delivery_rx.try_recv() {
+                        Ok(next) => batch.push(next),
+                        Err(_) => break,
+                    }
+                }
+                let merged = coalesce_bus_batch(batch);
+                let mut guard = lock_outbound(&outbound_for_delivery);
+                for msg in &merged {
+                    if closed_for_delivery.load(Ordering::Acquire) || !guard.deliver(msg) {
+                        guard.close_abort();
+                        break 'delivery;
+                    }
+                }
+            }
+        })
+        .ok();
+
     let mut reader = FrameReader {
         stream,
         buffer: leftover,
         pos: 0,
-        events_rx: None,
-        events_sent_seq: 0,
-        revoked: Arc::clone(&revocation.flag),
+        revoked: Arc::clone(&revocation.entry.flag),
+        closed_flag: Arc::clone(&closed_flag),
+        outbound: Arc::clone(&outbound),
+        wake,
+        has_shutdown_wake,
     };
-    // Subscribe before taking the replay snapshot so a live publish racing
-    // the replay is either in the snapshot or queued on the channel (the
-    // handler dedups by seq), never lost between the two.
-    let (connection_id, events_rx) = bus.subscribe();
-    reader.events_rx = Some(events_rx);
-    let current_seq = bus.current_seq();
-    let epoch = bus.epoch();
-    let _ = write_text_frame(
-        &mut reader.stream,
-        &json!({"type": "ready", "seq": current_seq, "epoch": epoch}).to_string(),
-    );
-    match bus.replay_plan(cursor.after_seq, cursor.declared_epoch.as_deref()) {
-        ReplayPlan::Replay(missed) => {
-            for (seq, event) in &missed {
-                let frame = json!({ "type": "event", "seq": seq, "event": event });
-                if write_text_frame(&mut reader.stream, &frame.to_string()).is_err() {
-                    // Reader is gone; fall through to the loop, which will
-                    // observe the closed socket and exit (unsubscribing).
-                    break;
-                }
-                reader.events_sent_seq = *seq;
-            }
-        }
-        ReplayPlan::ResyncRequired { reason } => {
-            let frame = json!({
-                "type": "resync-required",
-                "seq": current_seq,
-                "epoch": epoch,
-                "reason": reason,
-            });
-            let _ = write_text_frame(&mut reader.stream, &frame.to_string());
-            reader.events_sent_seq = current_seq;
-        }
-    }
     let mut fragment_opcode: Option<u8> = None;
+    let mut fragment_compressed = false;
     let mut fragment_data: Vec<u8> = Vec::new();
     'outer: loop {
         if shutdown.load(Ordering::SeqCst) {
-            let _ = write_close(&mut reader.stream, CLOSE_GOING_AWAY);
+            lock_outbound(&outbound).send_close_and_drain(CLOSE_GOING_AWAY);
             break;
         }
         if revocation.is_revoked() {
-            let _ = write_close(&mut reader.stream, CLOSE_POLICY_VIOLATION);
+            lock_outbound(&outbound).send_close_and_drain(CLOSE_POLICY_VIOLATION);
             break;
         }
-        let frame = match read_frame(&mut reader, shutdown) {
+        {
+            let mut out = lock_outbound(&outbound);
+            if out.closed || !out.flush_outbound() {
+                out.close_abort();
+                break;
+            }
+        }
+        let frame = match read_frame(&mut reader, shutdown, permessage_deflate) {
             FrameRead::Frame(frame) => frame,
             FrameRead::Shutdown => {
-                let _ = write_close(&mut reader.stream, CLOSE_GOING_AWAY);
+                lock_outbound(&outbound).send_close_and_drain(CLOSE_GOING_AWAY);
                 break;
             }
             FrameRead::Revoked => {
-                let _ = write_close(&mut reader.stream, CLOSE_POLICY_VIOLATION);
+                lock_outbound(&outbound).send_close_and_drain(CLOSE_POLICY_VIOLATION);
                 break;
             }
             FrameRead::ProtocolError(code) => {
-                let _ = write_close(&mut reader.stream, code);
+                lock_outbound(&outbound).send_close_and_drain(code);
                 break;
             }
             FrameRead::Closed => break,
         };
         match frame.opcode {
             OP_CLOSE => {
-                let _ = write_frame(&mut reader.stream, OP_CLOSE, &frame.payload);
+                lock_outbound(&outbound).send_raw_close_and_drain(&frame.payload);
                 break;
             }
             OP_PING => {
-                if write_frame(&mut reader.stream, OP_PONG, &frame.payload).is_err() {
+                if !lock_outbound(&outbound).enqueue_frame(OP_PONG, &frame.payload) {
                     break;
                 }
             }
             OP_PONG => {}
             OP_TEXT | OP_BINARY => {
                 if fragment_opcode.is_some() {
-                    let _ = write_close(&mut reader.stream, CLOSE_PROTOCOL_ERROR);
+                    lock_outbound(&outbound).send_close_and_drain(CLOSE_PROTOCOL_ERROR);
                     break 'outer;
                 }
                 if frame.fin {
-                    if frame.opcode == OP_TEXT && !is_valid_utf8(&frame.payload) {
-                        let _ = write_close(&mut reader.stream, CLOSE_INVALID_PAYLOAD);
+                    let payload = if frame.compressed {
+                        match inflate_message(frame.payload, MAX_MESSAGE_BYTES) {
+                            Ok(inflated) => inflated,
+                            Err(err) if err.kind() == ErrorKind::FileTooLarge => {
+                                lock_outbound(&outbound)
+                                    .send_close_and_drain(CLOSE_MESSAGE_TOO_BIG);
+                                break 'outer;
+                            }
+                            Err(_) => {
+                                lock_outbound(&outbound)
+                                    .send_close_and_drain(CLOSE_INVALID_PAYLOAD);
+                                break 'outer;
+                            }
+                        }
+                    } else {
+                        frame.payload
+                    };
+                    if frame.opcode == OP_TEXT && !is_valid_utf8(&payload) {
+                        lock_outbound(&outbound).send_close_and_drain(CLOSE_INVALID_PAYLOAD);
                         break 'outer;
                     }
                     if frame.opcode == OP_TEXT
-                        && handle_text(&mut reader.stream, &frame.payload, bus, &connection_id)
-                            .is_err()
+                        && !handle_text(&outbound, &payload, bus, &connection_id, &options)
                     {
                         break 'outer;
                     }
                 } else {
                     fragment_opcode = Some(frame.opcode);
+                    fragment_compressed = frame.compressed;
                     fragment_data = frame.payload;
                     if fragment_data.len() > MAX_MESSAGE_BYTES {
-                        let _ = write_close(&mut reader.stream, CLOSE_MESSAGE_TOO_BIG);
+                        lock_outbound(&outbound).send_close_and_drain(CLOSE_MESSAGE_TOO_BIG);
                         break 'outer;
                     }
                 }
             }
             OP_CONTINUATION => {
                 let Some(opcode) = fragment_opcode else {
-                    let _ = write_close(&mut reader.stream, CLOSE_PROTOCOL_ERROR);
+                    lock_outbound(&outbound).send_close_and_drain(CLOSE_PROTOCOL_ERROR);
                     break 'outer;
                 };
                 if fragment_data.len() + frame.payload.len() > MAX_MESSAGE_BYTES {
-                    let _ = write_close(&mut reader.stream, CLOSE_MESSAGE_TOO_BIG);
+                    lock_outbound(&outbound).send_close_and_drain(CLOSE_MESSAGE_TOO_BIG);
                     break 'outer;
                 }
                 fragment_data.extend_from_slice(&frame.payload);
                 if frame.fin {
-                    if opcode == OP_TEXT && !is_valid_utf8(&fragment_data) {
-                        let _ = write_close(&mut reader.stream, CLOSE_INVALID_PAYLOAD);
+                    let raw = std::mem::take(&mut fragment_data);
+                    let compressed = fragment_compressed;
+                    fragment_opcode = None;
+                    fragment_compressed = false;
+                    let payload = if compressed {
+                        match inflate_message(raw, MAX_MESSAGE_BYTES) {
+                            Ok(inflated) => inflated,
+                            Err(err) if err.kind() == ErrorKind::FileTooLarge => {
+                                lock_outbound(&outbound)
+                                    .send_close_and_drain(CLOSE_MESSAGE_TOO_BIG);
+                                break 'outer;
+                            }
+                            Err(_) => {
+                                lock_outbound(&outbound)
+                                    .send_close_and_drain(CLOSE_INVALID_PAYLOAD);
+                                break 'outer;
+                            }
+                        }
+                    } else {
+                        raw
+                    };
+                    if opcode == OP_TEXT && !is_valid_utf8(&payload) {
+                        lock_outbound(&outbound).send_close_and_drain(CLOSE_INVALID_PAYLOAD);
                         break 'outer;
                     }
                     if opcode == OP_TEXT
-                        && handle_text(&mut reader.stream, &fragment_data, bus, &connection_id)
-                            .is_err()
+                        && !handle_text(&outbound, &payload, bus, &connection_id, &options)
                     {
                         break 'outer;
                     }
-                    fragment_opcode = None;
-                    fragment_data = Vec::new();
                 }
             }
             _ => break 'outer,
         }
     }
+    closed_flag.store(true, Ordering::Release);
+    lock_outbound(&outbound).closed = true;
     bus.unsubscribe(&connection_id);
+    if let Some(handle) = delivery_handle {
+        let _ = handle.join();
+    }
 }
 
 fn is_valid_utf8(payload: &[u8]) -> bool {
     std::str::from_utf8(payload).is_ok()
 }
 
-/// Server-initiated Close with a status code (RFC 6455 §7.1.2).
-fn write_close(stream: &mut TcpStream, code: u16) -> std::io::Result<()> {
-    write_frame(stream, OP_CLOSE, &code.to_be_bytes())
+fn is_empty_runtime_event_envelope(event: &Value) -> bool {
+    match event.get("type").and_then(Value::as_str) {
+        Some("thread-runtime-events") => event
+            .get("events")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty),
+        Some("thread-runtime-events-multi") => event
+            .get("batches")
+            .and_then(Value::as_array)
+            .is_some_and(|batches| {
+                batches.iter().all(|b| {
+                    b.get("events")
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                })
+            }),
+        _ => false,
+    }
+}
+
+struct WsOutbound {
+    stream: TcpStream,
+    outbound: Vec<u8>,
+    outbound_pos: usize,
+    max_outbound_bytes: usize,
+    permessage_deflate: bool,
+    closed: bool,
+    closed_flag: Arc<AtomicBool>,
+    revoked: Arc<AtomicBool>,
+    wake: Option<WsWakeSender>,
+    deflate_encoder: Option<DeflateEncoder<Vec<u8>>>,
+    desktop_internal: bool,
+    catalog_changes_bounded: bool,
+    events_sent_seq: u64,
+    desktop_sent_seq: u64,
+    pending_shared: BTreeMap<u64, Value>,
+    pending_desktop: BTreeMap<u64, Value>,
+    thread_interests: Option<HashSet<String>>,
+    git_interests: Option<Vec<crate::ws_scoping::GitStateInterest>>,
+    terminal_watches: HashMap<String, TerminalWatchMode>,
+    pending_v2_baselines: HashMap<String, PendingV2Baseline>,
+    watched_threads: Arc<Mutex<HashSet<String>>>,
+}
+
+impl WsOutbound {
+    fn sync_watched_threads(&self) {
+        let mut watched = lock_watched(&self.watched_threads);
+        watched.clear();
+        watched.extend(self.terminal_watches.keys().cloned());
+        watched.extend(self.pending_v2_baselines.keys().cloned());
+    }
+
+    fn pending_outbound_bytes(&self) -> usize {
+        self.outbound.len().saturating_sub(self.outbound_pos)
+    }
+
+    fn close_abort(&mut self) {
+        self.closed = true;
+        self.closed_flag.store(true, Ordering::Release);
+        let _ = self.stream.shutdown(Shutdown::Both);
+        if let Some(wake) = &self.wake {
+            wake.notify();
+        }
+    }
+
+    fn flush_outbound(&mut self) -> bool {
+        while self.outbound_pos < self.outbound.len() {
+            match self.stream.write(&self.outbound[self.outbound_pos..]) {
+                Ok(0) => return false,
+                Ok(n) => self.outbound_pos += n,
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                Err(_) => return false,
+            }
+        }
+        if self.outbound_pos >= self.outbound.len() {
+            self.outbound.clear();
+            self.outbound_pos = 0;
+            if self.outbound.capacity() > MAX_RETAINED_OUTBOUND_CAPACITY {
+                self.outbound = Vec::new();
+                crate::allocator::trim_memory();
+            }
+        } else if self.outbound_pos >= 64 * 1024 {
+            self.outbound.drain(..self.outbound_pos);
+            self.outbound_pos = 0;
+        }
+        true
+    }
+
+    fn enqueue_frame(&mut self, opcode: u8, payload: &[u8]) -> bool {
+        if self.closed {
+            return false;
+        }
+        if !self.flush_outbound() {
+            self.close_abort();
+            return false;
+        }
+        let deflated = if self.permessage_deflate
+            && opcode == OP_TEXT
+            && payload.len() >= MIN_DEFLATE_BYTES
+            && payload.len() < crate::ws_scoping::MAX_COMPRESSED_FRAME_BYTES
+        {
+            deflate_with_encoder(&mut self.deflate_encoder, payload)
+                .ok()
+                .filter(|comp| comp.len() < payload.len())
+        } else {
+            None
+        };
+        let frame = match deflated.as_deref() {
+            Some(comp) => encode_ws_frame(opcode, comp, true),
+            None => encode_ws_frame(opcode, payload, false),
+        };
+        if self.pending_outbound_bytes().saturating_add(frame.len()) > self.max_outbound_bytes {
+            self.close_abort();
+            return false;
+        }
+        self.outbound.extend_from_slice(&frame);
+        if !self.flush_outbound() {
+            self.close_abort();
+            return false;
+        }
+        if self.pending_outbound_bytes() > 0
+            && let Some(wake) = &self.wake
+        {
+            wake.notify();
+        }
+        true
+    }
+
+    fn enqueue_text(&mut self, text: &str) -> bool {
+        self.enqueue_frame(OP_TEXT, text.as_bytes())
+    }
+
+    fn send_close_and_drain(&mut self, code: u16) {
+        self.send_raw_close_and_drain(&code.to_be_bytes());
+    }
+
+    fn send_raw_close_and_drain(&mut self, payload: &[u8]) {
+        if self.closed {
+            return;
+        }
+        let frame = encode_ws_frame(OP_CLOSE, payload, false);
+        self.outbound.extend_from_slice(&frame);
+        let deadline = Instant::now() + Duration::from_millis(CLOSE_DRAIN_MS);
+        while self.pending_outbound_bytes() > 0 && Instant::now() < deadline {
+            if !self.flush_outbound() {
+                break;
+            }
+            if self.pending_outbound_bytes() > 0 {
+                std::thread::sleep(Duration::from_millis(FLUSH_POLL_MS));
+            }
+        }
+        self.closed = true;
+        self.closed_flag.store(true, Ordering::Release);
+    }
+
+    fn filter_outbound_event(&self, event: &Value) -> Option<(Value, Vec<String>)> {
+        let event_type = event.get("type").and_then(Value::as_str);
+        if event_type.is_some_and(crate::ws_scoping::is_desktop_internal_event_type) {
+            return None;
+        }
+        if self.catalog_changes_bounded && event_type == Some("remote-projects-changed") {
+            return Some((
+                json!({ "type": "remote-projects-changed", "mode": "signal" }),
+                Vec::new(),
+            ));
+        }
+        if let Some(git_interests) = &self.git_interests
+            && !git_interests.is_empty()
+            && matches!(
+                event_type,
+                Some("git-state-updated" | "git-state-patch" | "remote-git-state-updated")
+            )
+        {
+            return Some((
+                crate::ws_scoping::project_git_event_for_interests(event, git_interests),
+                Vec::new(),
+            ));
+        }
+        if let Some(interested) = &self.thread_interests
+            && matches!(
+                event_type,
+                Some(
+                    "thread-runtime-event"
+                        | "thread-runtime-events"
+                        | "thread-runtime-events-multi"
+                )
+            )
+        {
+            let scoped =
+                crate::ws_scoping::filter_event_for_item_interests(event, Some(interested));
+            if self.desktop_internal && is_empty_runtime_event_envelope(&scoped.event) {
+                return None;
+            }
+            return Some((scoped.event, scoped.omitted_runtime_thread_ids));
+        }
+        Some((event.clone(), Vec::new()))
+    }
+
+    fn deliver(&mut self, msg: &BusMessage) -> bool {
+        if self.closed {
+            return false;
+        }
+        if self.revoked.load(Ordering::SeqCst) {
+            return true;
+        }
+        match msg {
+            BusMessage::Shared(seq, event) => {
+                if *seq <= self.events_sent_seq {
+                    return true;
+                }
+                self.pending_shared.insert(*seq, event.clone());
+                while let Some(next_event) = self.pending_shared.remove(&(self.events_sent_seq + 1))
+                {
+                    let next_seq = self.events_sent_seq + 1;
+                    self.events_sent_seq = next_seq;
+                    let Some((filtered, omitted)) = self.filter_outbound_event(&next_event) else {
+                        continue;
+                    };
+                    let mut frame = json!({
+                        "type": "event",
+                        "seq": next_seq,
+                        "space": "loopback",
+                        "event": filtered,
+                    });
+                    if !omitted.is_empty()
+                        && let Some(obj) = frame.as_object_mut()
+                    {
+                        obj.insert("omittedRuntimeThreadIds".to_owned(), json!(omitted));
+                    }
+                    if !self.enqueue_text(&frame.to_string()) {
+                        return false;
+                    }
+                }
+                true
+            }
+            BusMessage::Desktop(dseq, event) => {
+                if !self.desktop_internal || *dseq <= self.desktop_sent_seq {
+                    return true;
+                }
+                self.pending_desktop.insert(*dseq, event.clone());
+                while let Some(next_event) =
+                    self.pending_desktop.remove(&(self.desktop_sent_seq + 1))
+                {
+                    let next_dseq = self.desktop_sent_seq + 1;
+                    self.desktop_sent_seq = next_dseq;
+                    let frame = json!({
+                        "type": "desktop-event",
+                        "seq": next_dseq,
+                        "space": "ipc",
+                        "event": next_event,
+                    })
+                    .to_string();
+                    if !self.enqueue_text(&frame) {
+                        return false;
+                    }
+                }
+                true
+            }
+            BusMessage::TerminalOutput(event) => self.send_terminal_output_event(event),
+        }
+    }
+
+    fn handle_v2_baseline_ack(
+        &mut self,
+        terminal_id: &str,
+        watch_id: &str,
+        through_cursor: u64,
+    ) -> bool {
+        let Some(pending) = self.pending_v2_baselines.get_mut(terminal_id) else {
+            return true;
+        };
+        if pending.watch_id != watch_id {
+            return true;
+        }
+        pending.acked_cursor = pending.acked_cursor.max(through_cursor);
+        self.flush_v2_baseline(terminal_id)
+    }
+
+    fn flush_v2_baseline(&mut self, terminal_id: &str) -> bool {
+        let (frames, completed_live) = {
+            let Some(pending) = self.pending_v2_baselines.get_mut(terminal_id) else {
+                return true;
+            };
+            let mut in_flight_bytes: usize = pending.chunks[..pending.next_chunk_index]
+                .iter()
+                .filter(|c| c.to_cursor > pending.acked_cursor)
+                .map(|c| c.utf8_bytes)
+                .sum();
+            let chunk_count = pending.chunks.len();
+            let mut frames = Vec::new();
+            while pending.next_chunk_index < chunk_count {
+                let chunk = &pending.chunks[pending.next_chunk_index];
+                if in_flight_bytes > 0
+                    && in_flight_bytes.saturating_add(chunk.utf8_bytes) > pending.max_window_bytes
+                {
+                    break;
+                }
+                let msg = json!({
+                    "type": "terminal-watch-baseline-chunk",
+                    "id": pending.terminal_id,
+                    "cursorSync": {
+                        "version": 2,
+                        "watchId": pending.watch_id,
+                        "generation": pending.generation,
+                        "chunkIndex": chunk.chunk_index,
+                        "chunkCount": chunk_count,
+                        "fromCursor": chunk.from_cursor,
+                        "toCursor": chunk.to_cursor,
+                        "data": chunk.data,
+                        "processState": pending.process_state,
+                        "terminalSize": pending.terminal_size,
+                        "resumeServed": pending.resume_served,
+                    }
+                });
+                frames.push(msg.to_string());
+                in_flight_bytes = in_flight_bytes.saturating_add(chunk.utf8_bytes);
+                pending.next_chunk_index += 1;
+            }
+            let finished = pending.next_chunk_index >= chunk_count;
+            let live = if finished {
+                let removed = self.pending_v2_baselines.remove(terminal_id);
+                removed.map(|p| p.buffered_live)
+            } else {
+                None
+            };
+            (frames, live)
+        };
+        if completed_live.is_some() {
+            self.sync_watched_threads();
+        }
+        for frame in frames {
+            if !self.enqueue_text(&frame) {
+                return false;
+            }
+        }
+        if let Some(live_events) = completed_live {
+            for ev in live_events {
+                if !self.send_terminal_output_event(&ev) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn send_terminal_output_event(&mut self, event: &Value) -> bool {
+        let Some(thread_id) = event.get("threadId").and_then(Value::as_str) else {
+            return true;
+        };
+        if let Some(pending) = self.pending_v2_baselines.get_mut(thread_id) {
+            let buffered_bytes: usize = pending
+                .buffered_live
+                .iter()
+                .filter_map(|e| e.get("data").and_then(Value::as_str))
+                .map(str::len)
+                .sum();
+            let next_bytes = event
+                .get("data")
+                .and_then(Value::as_str)
+                .map_or(0, str::len);
+            if buffered_bytes.saturating_add(next_bytes) > self.max_outbound_bytes {
+                self.close_abort();
+                return false;
+            }
+            pending.buffered_live.push(event.clone());
+            return true;
+        }
+        let Some(mode) = self.terminal_watches.get_mut(thread_id) else {
+            return true;
+        };
+        let raw_data = event.get("data").and_then(Value::as_str).unwrap_or("");
+        let out = match mode {
+            TerminalWatchMode::Legacy => json!({
+                "type": "terminal-output",
+                "id": thread_id,
+                "data": raw_data,
+            }),
+            TerminalWatchMode::Reliable {
+                watch_id,
+                generation,
+                sent_through_cursor,
+            } => {
+                if let Some(ev_gen) = event.get("terminalInstanceId").and_then(Value::as_str)
+                    && generation.as_deref() != Some(ev_gen)
+                {
+                    *generation = Some(ev_gen.to_owned());
+                    *sent_through_cursor = 0;
+                }
+                let to_cursor = event
+                    .get("outputLength")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                if to_cursor <= *sent_through_cursor {
+                    return true;
+                }
+                let utf16_len = u64::try_from(raw_data.encode_utf16().count()).unwrap_or(0);
+                let raw_from = event
+                    .get("fromCursor")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| to_cursor.saturating_sub(utf16_len));
+                let (from_cursor, slice_data): (u64, String) = if raw_from < *sent_through_cursor {
+                    let skip_units = usize::try_from(*sent_through_cursor - raw_from).unwrap_or(0);
+                    let utf16: Vec<u16> = raw_data.encode_utf16().collect();
+                    let trimmed = String::from_utf16_lossy(utf16.get(skip_units..).unwrap_or(&[]));
+                    (*sent_through_cursor, trimmed)
+                } else {
+                    (raw_from, raw_data.to_owned())
+                };
+                *sent_through_cursor = to_cursor;
+                let gen_str = event
+                    .get("terminalInstanceId")
+                    .and_then(Value::as_str)
+                    .or(generation.as_deref())
+                    .unwrap_or("");
+                let mut cs = Map::new();
+                cs.insert("version".to_owned(), json!(1));
+                cs.insert("watchId".to_owned(), json!(watch_id));
+                cs.insert("generation".to_owned(), json!(gen_str));
+                cs.insert("fromCursor".to_owned(), json!(from_cursor));
+                cs.insert("toCursor".to_owned(), json!(to_cursor));
+                if let Some(cols) = event.get("terminalColumns")
+                    && !cols.is_null()
+                {
+                    cs.insert("terminalColumns".to_owned(), cols.clone());
+                }
+                json!({
+                    "type": "terminal-output",
+                    "id": thread_id,
+                    "data": slice_data,
+                    "cursorSync": Value::Object(cs),
+                })
+            }
+        };
+        self.enqueue_text(&out.to_string())
+    }
+}
+
+fn send_watch_error(
+    outbound: &Mutex<WsOutbound>,
+    terminal_id: &str,
+    watch_id: &str,
+    code: &str,
+    retryable: bool,
+    reason: Option<&str>,
+) -> bool {
+    let mut res = Map::new();
+    res.insert("status".to_owned(), json!("error"));
+    res.insert("code".to_owned(), json!(code));
+    res.insert("retryable".to_owned(), json!(retryable));
+    if let Some(r) = reason {
+        res.insert("reason".to_owned(), json!(r));
+    }
+    let msg = json!({
+        "type": "terminal-watch-result",
+        "id": terminal_id,
+        "cursorSync": {
+            "version": 1,
+            "watchId": watch_id,
+            "result": Value::Object(res),
+        },
+    });
+    lock_outbound(outbound).enqueue_text(&msg.to_string())
+}
+
+fn split_utf8_chunks_with_utf16_offsets(
+    slice_from: u64,
+    data: &str,
+    max_chunk_bytes: usize,
+) -> Vec<BaselineChunkSpec> {
+    if data.is_empty() {
+        return vec![BaselineChunkSpec {
+            chunk_index: 0,
+            from_cursor: slice_from,
+            to_cursor: slice_from,
+            data: String::new(),
+            utf8_bytes: 0,
+        }];
+    }
+    let limit = max_chunk_bytes.max(4);
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    let mut cursor = slice_from;
+    while start < data.len() {
+        let mut end = start;
+        for (idx, ch) in data[start..].char_indices() {
+            let next_end = start + idx + ch.len_utf8();
+            if next_end - start > limit && end > start {
+                break;
+            }
+            end = next_end;
+        }
+        if end == start {
+            if let Some(ch) = data[start..].chars().next() {
+                end = start + ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let part = &data[start..end];
+        let units = u64::try_from(part.encode_utf16().count()).unwrap_or(0);
+        chunks.push(BaselineChunkSpec {
+            chunk_index: chunks.len(),
+            from_cursor: cursor,
+            to_cursor: cursor.saturating_add(units),
+            data: part.to_owned(),
+            utf8_bytes: part.len(),
+        });
+        cursor = cursor.saturating_add(units);
+        start = end;
+    }
+    chunks
+}
+
+fn handle_terminal_watch_msg(
+    outbound: &Mutex<WsOutbound>,
+    terminal_id: &str,
+    cursor_sync: Option<crate::ws_scoping::TerminalCursorSyncRequest>,
+    options: &WsConnectionOptions,
+) -> bool {
+    {
+        let mut out = lock_outbound(outbound);
+        out.pending_v2_baselines.remove(terminal_id);
+        let Some(sync) = cursor_sync else {
+            out.terminal_watches
+                .insert(terminal_id.to_owned(), TerminalWatchMode::Legacy);
+            out.sync_watched_threads();
+            return true;
+        };
+        if sync.version != 1 && sync.version != 2 {
+            out.terminal_watches.remove(terminal_id);
+            out.sync_watched_threads();
+            drop(out);
+            return send_watch_error(
+                outbound,
+                terminal_id,
+                &sync.watch_id,
+                "unavailable",
+                false,
+                Some("unsupported-version"),
+            );
+        }
+        if options.native_supervisor.is_none() && options.supervisor_bridge.is_none() {
+            out.terminal_watches.remove(terminal_id);
+            out.sync_watched_threads();
+            drop(out);
+            return send_watch_error(
+                outbound,
+                terminal_id,
+                &sync.watch_id,
+                "unavailable",
+                true,
+                None,
+            );
+        }
+        drop(out);
+        finish_reliable_terminal_watch(outbound, terminal_id, sync, options)
+    }
+}
+
+fn finish_reliable_terminal_watch(
+    outbound: &Mutex<WsOutbound>,
+    terminal_id: &str,
+    sync: crate::ws_scoping::TerminalCursorSyncRequest,
+    options: &WsConnectionOptions,
+) -> bool {
+    let snap = match crate::native_supervisor::dispatch_native_or_bridge(
+        options.native_supervisor.as_deref(),
+        options.supervisor_bridge.as_deref(),
+        "readTerminalSnapshot",
+        json!({ "threadId": terminal_id }),
+    ) {
+        Ok(val) => val,
+        Err(SupervisorBridgeError::Reply(msg))
+            if msg.to_ascii_lowercase().contains("not-found")
+                || msg.to_ascii_lowercase().contains("not found") =>
+        {
+            let mut out = lock_outbound(outbound);
+            out.terminal_watches.remove(terminal_id);
+            out.sync_watched_threads();
+            drop(out);
+            return send_watch_error(
+                outbound,
+                terminal_id,
+                &sync.watch_id,
+                "not-found",
+                false,
+                None,
+            );
+        }
+        Err(_) => {
+            let mut out = lock_outbound(outbound);
+            out.terminal_watches.remove(terminal_id);
+            out.sync_watched_threads();
+            drop(out);
+            return send_watch_error(
+                outbound,
+                terminal_id,
+                &sync.watch_id,
+                "unavailable",
+                true,
+                None,
+            );
+        }
+    };
+    let generation = snap
+        .get("generation")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let from_cursor = snap.get("fromCursor").and_then(Value::as_u64).unwrap_or(0);
+    let to_cursor = snap.get("toCursor").and_then(Value::as_u64).unwrap_or(0);
+    let data = snap.get("data").and_then(Value::as_str).unwrap_or("");
+    let process_state = snap
+        .get("processState")
+        .and_then(Value::as_str)
+        .unwrap_or("exited");
+    let terminal_size = snap
+        .get("terminalSize")
+        .cloned()
+        .unwrap_or_else(|| json!({ "cols": 80, "rows": 24 }));
+
+    let mut out = lock_outbound(outbound);
+    out.terminal_watches.insert(
+        terminal_id.to_owned(),
+        TerminalWatchMode::Reliable {
+            watch_id: sync.watch_id.clone(),
+            generation: generation.clone(),
+            sent_through_cursor: to_cursor,
+        },
+    );
+    out.sync_watched_threads();
+
+    if sync.version == 2 {
+        let resume_served = sync.resume.as_ref().is_some_and(|resume| {
+            generation.as_deref() == Some(resume.generation.as_str())
+                && resume.cursor >= from_cursor
+                && resume.cursor <= to_cursor
+        });
+        let (slice_from, slice_data): (u64, String) =
+            if resume_served && let Some(resume) = &sync.resume {
+                let skip_units = usize::try_from(resume.cursor - from_cursor).unwrap_or(0);
+                let utf16: Vec<u16> = data.encode_utf16().collect();
+                let tail = String::from_utf16_lossy(utf16.get(skip_units..).unwrap_or(&[]));
+                (resume.cursor, tail)
+            } else {
+                (from_cursor, data.to_owned())
+            };
+        let max_chunk_bytes = usize::try_from(
+            sync.max_chunk_bytes
+                .unwrap_or(DEFAULT_V2_MAX_CHUNK_BYTES)
+                .clamp(MIN_V2_MAX_CHUNK_BYTES, MAX_V2_MAX_CHUNK_BYTES),
+        )
+        .unwrap_or(DEFAULT_V2_MAX_CHUNK_BYTES as usize);
+        let max_window_bytes = usize::try_from(
+            sync.max_window_bytes
+                .unwrap_or(DEFAULT_V2_MAX_CHUNK_BYTES)
+                .clamp(MIN_V2_MAX_CHUNK_BYTES, 1024 * 1024),
+        )
+        .unwrap_or(max_chunk_bytes);
+        let chunks = split_utf8_chunks_with_utf16_offsets(slice_from, &slice_data, max_chunk_bytes);
+        out.pending_v2_baselines.insert(
+            terminal_id.to_owned(),
+            PendingV2Baseline {
+                terminal_id: terminal_id.to_owned(),
+                watch_id: sync.watch_id,
+                generation,
+                process_state: process_state.to_owned(),
+                terminal_size,
+                resume_served,
+                chunks,
+                max_window_bytes,
+                next_chunk_index: 0,
+                acked_cursor: slice_from,
+                buffered_live: Vec::new(),
+            },
+        );
+        out.sync_watched_threads();
+        return out.flush_v2_baseline(terminal_id);
+    }
+
+    let result_msg = json!({
+        "type": "terminal-watch-result",
+        "id": terminal_id,
+        "cursorSync": {
+            "version": 1,
+            "watchId": sync.watch_id,
+            "result": {
+                "status": "ready",
+                "generation": generation,
+                "fromCursor": from_cursor,
+                "toCursor": to_cursor,
+                "data": data,
+                "processState": process_state,
+                "terminalSize": terminal_size,
+            }
+        }
+    });
+    out.enqueue_text(&result_msg.to_string())
 }
 
 fn handle_text(
-    stream: &mut TcpStream,
+    outbound: &Mutex<WsOutbound>,
     payload: &[u8],
     bus: &EventBus,
     connection_id: &str,
-) -> std::io::Result<()> {
-    let text = String::from_utf8_lossy(payload);
-    let parsed: serde_json::Value = match serde_json::from_str(&text) {
-        Ok(value) => value,
-        Err(_) => return Ok(()),
+    options: &WsConnectionOptions,
+) -> bool {
+    let Ok(validated) = crate::ws_scoping::validate_inbound_ws_message(payload, &options.scopes)
+    else {
+        return true;
     };
-    match parsed.get("type").and_then(serde_json::Value::as_str) {
-        Some("thread-item-interests") => {
-            let thread_ids: Vec<String> = parsed
-                .get("threadIds")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
+    match validated {
+        crate::ws_scoping::InboundWsMessage::Ping { id, sent_at } => {
+            let mut pong = serde_json::Map::new();
+            pong.insert("type".to_owned(), json!("pong"));
+            pong.insert("receivedAt".to_owned(), json!(now_ms()));
+            if let Some(id) = id {
+                pong.insert("id".to_owned(), Value::String(id));
+            }
+            if let Some(sent_at) = sent_at {
+                pong.insert("sentAt".to_owned(), sent_at);
+            }
+            lock_outbound(outbound).enqueue_text(&serde_json::Value::Object(pong).to_string())
+        }
+        crate::ws_scoping::InboundWsMessage::ThreadItemInterests { thread_ids } => {
+            lock_outbound(outbound).thread_interests = Some(thread_ids.iter().cloned().collect());
             bus.record_thread_interests(connection_id, thread_ids);
-            return Ok(());
+            true
         }
-        Some("git-state-interests") => {
-            let interests: Vec<Value> = parsed
-                .get("interests")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            bus.record_git_interests(connection_id, interests);
-            return Ok(());
+        crate::ws_scoping::InboundWsMessage::GitStateInterests { interests } => {
+            lock_outbound(outbound).git_interests = Some(interests.clone());
+            let raw = interests
+                .into_iter()
+                .filter_map(|item| serde_json::to_value(item).ok())
+                .collect();
+            bus.record_git_interests(connection_id, raw);
+            true
         }
-        _ => {}
+        crate::ws_scoping::InboundWsMessage::TerminalWatch { id, cursor_sync } => {
+            handle_terminal_watch_msg(outbound, &id, cursor_sync, options)
+        }
+        crate::ws_scoping::InboundWsMessage::TerminalUnwatch { id } => {
+            let mut out = lock_outbound(outbound);
+            out.pending_v2_baselines.remove(&id);
+            out.terminal_watches.remove(&id);
+            out.sync_watched_threads();
+            true
+        }
+        crate::ws_scoping::InboundWsMessage::TerminalWatchBaselineAck {
+            id,
+            watch_id,
+            through_cursor,
+        } => lock_outbound(outbound).handle_v2_baseline_ack(&id, &watch_id, through_cursor),
+        crate::ws_scoping::InboundWsMessage::TerminalInput { id, data } => {
+            if options.native_supervisor.is_some() || options.supervisor_bridge.is_some() {
+                let _ = crate::native_supervisor::dispatch_native_or_bridge(
+                    options.native_supervisor.as_deref(),
+                    options.supervisor_bridge.as_deref(),
+                    "writeTerminal",
+                    json!({ "threadId": id, "data": data }),
+                );
+            }
+            true
+        }
     }
-    if parsed.get("type").and_then(serde_json::Value::as_str) == Some("ping") {
-        let mut pong = serde_json::Map::new();
-        pong.insert("type".to_owned(), json!("pong"));
-        pong.insert("receivedAt".to_owned(), json!(now_ms()));
-        // Echo the client's correlation fields when present (wire schema).
-        if let Some(id) = parsed.get("id") {
-            pong.insert("id".to_owned(), id.clone());
-        }
-        if let Some(sent_at) = parsed.get("sentAt") {
-            pong.insert("sentAt".to_owned(), sent_at.clone());
-        }
-        return write_text_frame(stream, &serde_json::Value::Object(pong).to_string());
-    }
-    Ok(())
 }
 
 struct Frame {
     fin: bool,
     opcode: u8,
+    compressed: bool,
     payload: Vec<u8>,
 }
 
@@ -427,14 +1628,84 @@ struct FrameReader {
     stream: TcpStream,
     buffer: Vec<u8>,
     pos: usize,
-    /// Live event-bus subscription: `(seq, frame JSON)` pairs published
-    /// while this connection is open, flushed between client frames.
-    events_rx: Option<std::sync::mpsc::Receiver<(u64, String)>>,
-    /// Highest event seq already written to this socket (replay + live).
-    events_sent_seq: u64,
-    /// Session-revocation latch; once set, no further event frames may be
-    /// written and the loop closes with a 1008.
     revoked: Arc<AtomicBool>,
+    closed_flag: Arc<AtomicBool>,
+    outbound: Arc<Mutex<WsOutbound>>,
+    wake: Option<WsWake>,
+    has_shutdown_wake: bool,
+}
+
+const MAX_COALESCED_OUTPUT_DATA_BYTES: usize = 64 * 1024;
+const MAX_DELIVERY_DRAIN_BATCH: usize = 64;
+
+fn lock_watched(watched: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<String>> {
+    watched
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn coalesce_bus_batch(msgs: Vec<BusMessage>) -> Vec<BusMessage> {
+    let mut control = Vec::new();
+    let mut terminals: Vec<Value> = Vec::new();
+    let mut tail_by_thread: HashMap<String, usize> = HashMap::new();
+
+    for msg in msgs {
+        match msg {
+            BusMessage::Shared(_, _) | BusMessage::Desktop(_, _) => control.push(msg),
+            BusMessage::TerminalOutput(ev) => {
+                let Some(tid) = ev
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                let next_from = ev.get("fromCursor").and_then(Value::as_u64);
+                let next_to = ev.get("outputLength").and_then(Value::as_u64);
+                let next_gen = ev.get("terminalInstanceId").and_then(Value::as_str);
+                let next_cols = ev.get("terminalColumns").and_then(Value::as_u64);
+                let next_data = ev.get("data").and_then(Value::as_str);
+
+                let mut merged = false;
+                if let (Some(idx), Some(n_from), Some(n_to), Some(n_data)) = (
+                    tail_by_thread.get(&tid).copied(),
+                    next_from,
+                    next_to,
+                    next_data,
+                ) {
+                    let prev = &mut terminals[idx];
+                    let prev_to = prev.get("outputLength").and_then(Value::as_u64);
+                    let prev_gen = prev.get("terminalInstanceId").and_then(Value::as_str);
+                    let prev_cols = prev.get("terminalColumns").and_then(Value::as_u64);
+                    let prev_len = prev.get("data").and_then(Value::as_str).map_or(0, str::len);
+                    if prev_to == Some(n_from)
+                        && n_to >= n_from
+                        && prev_gen == next_gen
+                        && prev_cols == next_cols
+                        && prev_len.saturating_add(n_data.len()) <= MAX_COALESCED_OUTPUT_DATA_BYTES
+                        && let Some(prev_obj) = prev.as_object_mut()
+                    {
+                        if let Some(Value::String(buf)) = prev_obj.get_mut("data") {
+                            buf.push_str(n_data);
+                        }
+                        prev_obj.insert("outputLength".to_owned(), json!(n_to));
+                        if let Some(commit) = ev.get("streamCommit") {
+                            prev_obj.insert("streamCommit".to_owned(), commit.clone());
+                        }
+                        merged = true;
+                    }
+                }
+                if !merged {
+                    let idx = terminals.len();
+                    terminals.push(ev);
+                    tail_by_thread.insert(tid, idx);
+                }
+            }
+        }
+    }
+
+    control.extend(terminals.into_iter().map(BusMessage::TerminalOutput));
+    control
 }
 
 enum ReadOutcome {
@@ -446,34 +1717,8 @@ enum ReadOutcome {
 }
 
 impl FrameReader {
-    /// Write any queued live event frames (seq above `events_sent_seq`).
-    /// Returns `false` when the socket write fails (connection is done).
-    fn flush_pending_events(&mut self) -> bool {
-        let mut pending: Vec<(u64, String)> = Vec::new();
-        if let Some(receiver) = &self.events_rx {
-            while let Ok(item) = receiver.try_recv() {
-                pending.push(item);
-            }
-        }
-        for (seq, frame) in pending {
-            if seq <= self.events_sent_seq {
-                continue;
-            }
-            // Revocation wins over any broadcast already queued on the
-            // channel: the revoked client must not receive it.
-            if self.revoked.load(Ordering::SeqCst) {
-                return false;
-            }
-            if write_text_frame(&mut self.stream, &frame).is_err() {
-                return false;
-            }
-            self.events_sent_seq = seq;
-        }
-        true
-    }
-
-    /// Fill `out` fully, retrying read timeouts so the shutdown and revocation
-    /// flags stay observable; returns `Closed` on EOF/error.
+    /// Fill `out` fully, polling non-blocking I/O so the shutdown, revocation,
+    /// and outbound flush paths stay responsive.
     fn read_exact(&mut self, out: &mut [u8], shutdown: &AtomicBool) -> ReadOutcome {
         let mut filled = 0usize;
         while filled < out.len() {
@@ -482,6 +1727,9 @@ impl FrameReader {
             }
             if self.revoked.load(Ordering::SeqCst) {
                 return ReadOutcome::Revoked;
+            }
+            if self.closed_flag.load(Ordering::Acquire) {
+                return ReadOutcome::Closed;
             }
             if self.pos < self.buffer.len() {
                 let take = (self.buffer.len() - self.pos).min(out.len() - filled);
@@ -496,24 +1744,59 @@ impl FrameReader {
                 match self.stream.read(&mut out[filled..]) {
                     Ok(0) => return ReadOutcome::Closed,
                     Ok(count) => filled += count,
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                     Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            || error.kind() == std::io::ErrorKind::TimedOut =>
+                        if error.kind() == ErrorKind::WouldBlock
+                            || error.kind() == ErrorKind::TimedOut =>
                     {
-                        // Idle tick: a revoked session closes before any live
-                        // event-bus frame is delivered.
+                        if let Some(wake) = &self.wake {
+                            wake.drain();
+                        }
+                        if shutdown.load(Ordering::SeqCst) {
+                            return ReadOutcome::Shutdown;
+                        }
                         if self.revoked.load(Ordering::SeqCst) {
                             return ReadOutcome::Revoked;
                         }
-                        // Idle tick: deliver live event-bus frames before
-                        // blocking again on the client socket.
-                        if !self.flush_pending_events() {
+                        if self.closed_flag.load(Ordering::Acquire) {
+                            return ReadOutcome::Closed;
+                        }
+                        let (closed, pending_bytes) = {
+                            let mut out_guard = lock_outbound(&self.outbound);
+                            if out_guard.closed || !out_guard.flush_outbound() {
+                                out_guard.close_abort();
+                                (true, 0)
+                            } else {
+                                (false, out_guard.pending_outbound_bytes())
+                            }
+                        };
+                        if closed {
                             return if self.revoked.load(Ordering::SeqCst) {
                                 ReadOutcome::Revoked
                             } else {
                                 ReadOutcome::Closed
                             };
                         }
+                        #[cfg(unix)]
+                        if let Some(wake) = &self.wake {
+                            let timeout_ms = if self.has_shutdown_wake {
+                                -1
+                            } else if pending_bytes > 0 {
+                                FLUSH_POLL_MS as i32
+                            } else {
+                                IDLE_POLL_MS as i32
+                            };
+                            wake.wait_ready(&self.stream, pending_bytes > 0, timeout_ms);
+                            continue;
+                        }
+                        #[cfg(not(unix))]
+                        let _ = self.has_shutdown_wake;
+                        let wait_ms = if pending_bytes > 0 {
+                            FLUSH_POLL_MS
+                        } else {
+                            IDLE_POLL_MS
+                        };
+                        std::thread::sleep(Duration::from_millis(wait_ms));
                         continue;
                     }
                     Err(_) => return ReadOutcome::Closed,
@@ -537,7 +1820,11 @@ enum FrameRead {
     Closed,
 }
 
-fn read_frame(reader: &mut FrameReader, shutdown: &AtomicBool) -> FrameRead {
+fn read_frame(
+    reader: &mut FrameReader,
+    shutdown: &AtomicBool,
+    permessage_deflate: bool,
+) -> FrameRead {
     let mut head = [0u8; 2];
     match reader.read_exact(&mut head, shutdown) {
         ReadOutcome::Ok => {}
@@ -546,17 +1833,31 @@ fn read_frame(reader: &mut FrameReader, shutdown: &AtomicBool) -> FrameRead {
         ReadOutcome::Closed => return FrameRead::Closed,
     }
     let fin = head[0] & 0x80 != 0;
+    let rsv = head[0] & RSV_MASK;
     let opcode = head[0] & 0x0f;
-    // RFC 6455 §5.2: no extension is negotiated, so every RSV bit must be 0,
-    // and unknown/reserved opcodes are protocol errors — not silently dropped.
-    if head[0] & RSV_MASK != 0
-        || !matches!(
-            opcode,
-            OP_CONTINUATION | OP_TEXT | OP_BINARY | OP_CLOSE | OP_PING | OP_PONG
-        )
-    {
+    // RFC 6455 §5.2 & RFC 7692: unknown/reserved opcodes or unnegotiated RSV bits
+    // are protocol errors. RSV1 is permitted only on the initial data frame when
+    // `permessage-deflate` was negotiated.
+    if !matches!(
+        opcode,
+        OP_CONTINUATION | OP_TEXT | OP_BINARY | OP_CLOSE | OP_PING | OP_PONG
+    ) {
         return FrameRead::ProtocolError(CLOSE_PROTOCOL_ERROR);
     }
+    let compressed = if opcode == OP_TEXT || opcode == OP_BINARY {
+        if rsv == RSV1_BIT && permessage_deflate {
+            true
+        } else if rsv != 0 {
+            return FrameRead::ProtocolError(CLOSE_PROTOCOL_ERROR);
+        } else {
+            false
+        }
+    } else {
+        if rsv != 0 {
+            return FrameRead::ProtocolError(CLOSE_PROTOCOL_ERROR);
+        }
+        false
+    };
     let masked = head[1] & 0x80 != 0;
     let mut len = u64::from(head[1] & 0x7f);
     if len == 126 {
@@ -605,24 +1906,89 @@ fn read_frame(reader: &mut FrameReader, shutdown: &AtomicBool) -> FrameRead {
             ReadOutcome::Closed => return FrameRead::Closed,
         }
     }
-    for (index, byte) in payload.iter_mut().enumerate() {
-        *byte ^= mask_key[index % 4];
+    let (chunks, remainder) = payload.as_chunks_mut::<4>();
+    for chunk in chunks {
+        chunk[0] ^= mask_key[0];
+        chunk[1] ^= mask_key[1];
+        chunk[2] ^= mask_key[2];
+        chunk[3] ^= mask_key[3];
+    }
+    for (index, byte) in remainder.iter_mut().enumerate() {
+        *byte ^= mask_key[index];
     }
     FrameRead::Frame(Frame {
         fin,
         opcode,
+        compressed,
         payload,
     })
 }
 
-fn write_text_frame(stream: &mut TcpStream, text: &str) -> std::io::Result<()> {
-    write_frame(stream, OP_TEXT, text.as_bytes())
+fn inflate_message(mut framed: Vec<u8>, max_payload: usize) -> std::io::Result<Vec<u8>> {
+    // permessage-deflate strips the sync-flush tail; restore it with an empty
+    // final stored block for flate2's raw DeflateDecoder.
+    framed.extend_from_slice(&[0, 0, 0xff, 0xff, 1, 0, 0, 0xff, 0xff]);
+    let decoder = DeflateDecoder::new(Cursor::new(framed));
+    let mut output = Vec::new();
+    decoder
+        .take(max_payload.saturating_add(1) as u64)
+        .read_to_end(&mut output)?;
+    if output.len() > max_payload {
+        return Err(std::io::Error::new(
+            ErrorKind::FileTooLarge,
+            "inflated websocket message too large",
+        ));
+    }
+    Ok(output)
 }
 
-/// Write one unmasked server frame (FIN set).
-fn write_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
+fn deflate_with_encoder(
+    slot: &mut Option<DeflateEncoder<Vec<u8>>>,
+    payload: &[u8],
+) -> std::io::Result<Vec<u8>> {
+    let encoder = match slot {
+        Some(encoder) => {
+            let _ = encoder.reset(Vec::with_capacity(payload.len().min(64 * 1024)))?;
+            encoder
+        }
+        None => slot.insert(DeflateEncoder::new(
+            Vec::with_capacity(payload.len().min(64 * 1024)),
+            Compression::fast(),
+        )),
+    };
+    encoder.write_all(payload)?;
+    encoder.flush()?;
+    let output = encoder.get_mut();
+    if !output.ends_with(&[0, 0, 0xff, 0xff]) {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "deflate sync flush marker missing",
+        ));
+    }
+    output.truncate(output.len() - 4);
+    Ok(std::mem::take(output))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn deflate_message(payload: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(payload)?;
+    encoder.flush()?;
+    let output = encoder.get_mut();
+    if !output.ends_with(&[0, 0, 0xff, 0xff]) {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "deflate sync flush marker missing",
+        ));
+    }
+    output.truncate(output.len() - 4);
+    Ok(std::mem::take(output))
+}
+
+/// Encode one unmasked server frame (FIN set; optional RSV1 when deflated).
+fn encode_ws_frame(opcode: u8, payload: &[u8], compressed: bool) -> Vec<u8> {
     let mut frame = Vec::with_capacity(payload.len() + 10);
-    frame.push(0x80 | opcode);
+    frame.push(0x80 | if compressed { RSV1_BIT } else { 0 } | opcode);
     if payload.len() < 126 {
         #[allow(clippy::cast_possible_truncation)]
         frame.push(payload.len() as u8);
@@ -636,102 +2002,7 @@ fn write_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> std::io::R
         frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
     }
     frame.extend_from_slice(payload);
-    stream.write_all(&frame)?;
-    stream.flush()
-}
-
-const BASE64_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn base64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
-        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
-        let combined = (b0 << 16) | (b1 << 8) | b2;
-        let indices = [
-            (combined >> 18) & 0x3f,
-            (combined >> 12) & 0x3f,
-            (combined >> 6) & 0x3f,
-            combined & 0x3f,
-        ];
-        for (slot, index) in indices.iter().enumerate() {
-            if (slot == 2 && chunk.len() < 2) || (slot == 3 && chunk.len() < 3) {
-                out.push('=');
-            } else {
-                #[allow(clippy::cast_possible_truncation)]
-                let alphabet_index = *index as usize;
-                out.push(BASE64_ALPHABET[alphabet_index] as char);
-            }
-        }
-    }
-    out
-}
-
-/// Pure-Rust SHA-1 (FIPS 180-1), sufficient for the RFC 6455 accept value.
-fn sha1(input: &[u8]) -> [u8; 20] {
-    let mut h: [u32; 5] = [
-        0x6745_2301,
-        0xEFCD_AB89,
-        0x98BA_DCFE,
-        0x1032_5476,
-        0xC3D2_E1F0,
-    ];
-    let bit_len = (input.len() as u64).wrapping_mul(8);
-    let mut msg = input.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.as_chunks::<64>().0 {
-        let mut w = [0u32; 80];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                chunk[i * 4],
-                chunk[i * 4 + 1],
-                chunk[i * 4 + 2],
-                chunk[i * 4 + 3],
-            ]);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-        let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
-        for (i, &wi) in w.iter().enumerate() {
-            let (f, k): (u32, u32) = if i < 20 {
-                ((b & c) | ((!b) & d), 0x5A82_7999)
-            } else if i < 40 {
-                (b ^ c ^ d, 0x6ED9_EBA1)
-            } else if i < 60 {
-                ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC)
-            } else {
-                (b ^ c ^ d, 0xCA62_C1D6)
-            };
-            let tmp = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(wi);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = tmp;
-        }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-    }
-    let mut out = [0u8; 20];
-    for (index, word) in h.iter().enumerate() {
-        out[index * 4..index * 4 + 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
+    frame
 }
 
 #[cfg(test)]
@@ -831,6 +2102,7 @@ mod tests {
                 ReplayCursor {
                     after_seq,
                     declared_epoch,
+                    last_desktop_seq: None,
                 },
                 revocation,
             );
@@ -935,20 +2207,6 @@ mod tests {
         assert_eq!(
             compute_accept("dGhlIHNhbXBsZSBub25jZQ=="),
             "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
-        );
-    }
-
-    #[test]
-    fn sha1_known_vectors() {
-        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        assert_eq!(hex(&sha1(b"")), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
-        assert_eq!(
-            hex(&sha1(b"abc")),
-            "a9993e364706816aba3e25717850c26c9cd0d89d"
-        );
-        assert_eq!(
-            hex(&sha1(b"The quick brown fox jumps over the lazy dog")),
-            "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12"
         );
     }
 
@@ -1233,5 +2491,625 @@ mod tests {
         pair.send(&masked_frame(true, OP_CLOSE, b"", true));
         let _ = pair.read_server_frame();
         pair.join();
+    }
+
+    #[test]
+    fn cursor_sync_v2_chunks_respect_window_and_respond_to_ping_mid_baseline() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let client = TcpStream::connect(addr).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        let _ = client.set_nonblocking(false);
+        let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
+        let server_guard = server.try_clone().expect("guard");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db =
+            Arc::new(crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let bus = Arc::new(EventBus::new());
+        let scrollback = Arc::new(
+            crate::scrollback::TerminalScrollbackPersistence::with_defaults(Arc::clone(&db)),
+        );
+        let sessions = Arc::new(poracode_supervisor::SupervisorSessionRegistry::new());
+        let supervisor = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
+            dir.path().to_path_buf(),
+            Arc::clone(&db),
+            Arc::clone(&bus),
+            Arc::clone(&scrollback),
+            sessions,
+        ));
+        db.execute_op(
+            "upsert_project",
+            &json!({
+                "project": {
+                    "id": "p-v2",
+                    "name": "P",
+                    "location": { "kind": "posix", "path": "/tmp/p-v2" },
+                    "createdAt": "2026-01-01T00:00:00.000Z"
+                },
+                "sortOrder": 0
+            }),
+        )
+        .expect("project");
+        db.execute_op(
+            "upsert_thread",
+            &json!({
+                "thread": {
+                    "id": "sh-v2",
+                    "projectId": "p-v2",
+                    "title": "Shell",
+                    "agentKind": "claude",
+                    "config": {},
+                    "status": "idle",
+                    "attention": "none",
+                    "presentationMode": "terminal",
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:00.000Z"
+                },
+                "sortOrder": 0
+            }),
+        )
+        .expect("thread");
+        // Seed terminal scrollback > 2 * 1024 bytes directly via scrollback persistence
+        // so `readTerminalSnapshot` returns a multi-chunk payload for `sh-v2`.
+        let payload_str = "A".repeat(3_500);
+        scrollback.enqueue_output("sh-v2", payload_str.clone(), 3_500, "gen-1", Some(80), None);
+        let _ = scrollback.flush_thread("sh-v2");
+
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_t = Arc::clone(&shutdown);
+        let bus_t = Arc::clone(&bus);
+        let active = Arc::new(AtomicU64::new(0));
+        let active_t = Arc::clone(&active);
+        let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
+        let revocations_t = Arc::clone(&revocations);
+        let default_scopes: HashSet<String> = crate::auth::OPERATOR_SCOPES
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let handle = std::thread::spawn(move || {
+            let res = WsReservation::try_acquire(&active_t, 16).expect("res");
+            let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
+            serve_connection_v3(
+                server,
+                Vec::new(),
+                "dGhlIHNhbXBsZSBub25jZQ==",
+                res,
+                &shutdown_t,
+                &bus_t,
+                ReplayCursor::default(),
+                rev,
+                WsConnectionOptions {
+                    scopes: default_scopes,
+                    native_supervisor: Some(supervisor),
+                    ..Default::default()
+                },
+            );
+        });
+
+        let mut pair = TestPair {
+            client,
+            _server_guard: server_guard,
+            handle: Some(handle),
+            active,
+            shutdown,
+            bus,
+            revocations,
+            read_buf: Vec::new(),
+            read_pos: 0,
+        };
+        let mut head = Vec::new();
+        let mut b = [0u8; 1];
+        loop {
+            pair.client.read_exact(&mut b).expect("hs");
+            head.push(b[0]);
+            if head.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        let _ready = pair.read_server_frame();
+
+        let watch = json!({
+            "type": "terminal-watch",
+            "id": "sh-v2",
+            "cursorSync": {
+                "version": 2,
+                "watchId": "w-v2",
+                "maxChunkBytes": 1024,
+                "maxWindowBytes": 1024,
+            }
+        })
+        .to_string();
+        pair.send(&masked_frame(true, OP_TEXT, watch.as_bytes(), true));
+
+        // First chunk arrives immediately; next chunk waits for ACK while ping gets pong.
+        let (op0, p0) = pair.read_server_frame();
+        assert_eq!(op0, OP_TEXT);
+        let c0: Value = serde_json::from_slice(&p0).expect("chunk 0");
+        assert_eq!(c0["type"], json!("terminal-watch-baseline-chunk"));
+        assert_eq!(c0["cursorSync"]["chunkIndex"], json!(0));
+        assert_eq!(c0["cursorSync"]["chunkCount"], json!(4));
+        assert!(c0["cursorSync"].get("isFinal").is_none());
+
+        pair.send(&masked_frame(
+            true,
+            OP_TEXT,
+            br#"{"type":"ping","id":"mid"}"#,
+            true,
+        ));
+        let (op_pong, p_pong) = pair.read_server_frame();
+        assert_eq!(op_pong, OP_TEXT);
+        let pong: Value = serde_json::from_slice(&p_pong).expect("pong");
+        assert_eq!(pong["type"], json!("pong"));
+        assert_eq!(pong["id"], json!("mid"));
+
+        let mut prev_to = c0["cursorSync"]["toCursor"].as_u64().expect("toCursor");
+        let mut assembled = c0["cursorSync"]["data"].as_str().expect("data0").to_owned();
+        for expected_idx in 1..4 {
+            let ack = json!({
+                "type": "terminal-watch-baseline-ack",
+                "id": "sh-v2",
+                "cursorSync": {
+                    "version": 2,
+                    "watchId": "w-v2",
+                    "throughCursor": prev_to,
+                }
+            })
+            .to_string();
+            pair.send(&masked_frame(true, OP_TEXT, ack.as_bytes(), true));
+            let (op, p) = pair.read_server_frame();
+            assert_eq!(op, OP_TEXT);
+            let chunk: Value = serde_json::from_slice(&p).expect("chunk");
+            assert_eq!(chunk["cursorSync"]["chunkIndex"], json!(expected_idx));
+            assert_eq!(chunk["cursorSync"]["fromCursor"], json!(prev_to));
+            prev_to = chunk["cursorSync"]["toCursor"].as_u64().expect("toCursor");
+            assembled.push_str(chunk["cursorSync"]["data"].as_str().expect("data"));
+        }
+        assert_eq!(prev_to, 3500);
+        assert_eq!(assembled, payload_str);
+
+        pair.send(&masked_frame(true, OP_CLOSE, b"", true));
+        let _ = pair.read_server_frame();
+        pair.join();
+    }
+
+    #[test]
+    fn slow_receiver_exceeding_outbound_budget_is_evicted_promptly() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let client = TcpStream::connect(addr).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        let _ = server.set_nodelay(true);
+
+        let bus = Arc::new(EventBus::new());
+        let bus_t = Arc::clone(&bus);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_t = Arc::clone(&shutdown);
+        let active = Arc::new(AtomicU64::new(0));
+        let active_t = Arc::clone(&active);
+        let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
+        let revocations_t = Arc::clone(&revocations);
+        let default_scopes: HashSet<String> = crate::auth::OPERATOR_SCOPES
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let handle = std::thread::spawn(move || {
+            let res = WsReservation::try_acquire(&active_t, 16).expect("res");
+            let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
+            serve_connection_v3(
+                server,
+                Vec::new(),
+                "dGhlIHNhbXBsZSBub25jZQ==",
+                res,
+                &shutdown_t,
+                &bus_t,
+                ReplayCursor::default(),
+                rev,
+                WsConnectionOptions {
+                    scopes: default_scopes,
+                    // Tight cap smaller than OS socket buffer forces queued eviction.
+                    max_outbound_bytes: Some(8 * 1024),
+                    ..Default::default()
+                },
+            );
+        });
+
+        // Never read from `client` while server emits far more than socket buffer + 8 KiB.
+        let big = "Z".repeat(256 * 1024);
+        for i in 0..32 {
+            bus.publish(json!({ "type": "settings-updated", "idx": i, "pad": big }));
+        }
+        handle.join().expect("server exits cleanly on eviction");
+        drop(client);
+    }
+
+    #[test]
+    fn permessage_deflate_negotiates_compresses_outbound_and_inflates_inbound() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        let _ = client.set_nonblocking(false);
+        let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
+
+        let bus = Arc::new(EventBus::new());
+        let bus_t = Arc::clone(&bus);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_t = Arc::clone(&shutdown);
+        let active = Arc::new(AtomicU64::new(0));
+        let active_t = Arc::clone(&active);
+        let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
+        let revocations_t = Arc::clone(&revocations);
+        let default_scopes: HashSet<String> = crate::auth::OPERATOR_SCOPES
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let handle = std::thread::spawn(move || {
+            let res = WsReservation::try_acquire(&active_t, 16).expect("res");
+            let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
+            serve_connection_v3(
+                server,
+                Vec::new(),
+                "dGhlIHNhbXBsZSBub25jZQ==",
+                res,
+                &shutdown_t,
+                &bus_t,
+                ReplayCursor::default(),
+                rev,
+                WsConnectionOptions {
+                    scopes: default_scopes,
+                    permessage_deflate_header: Some(
+                        "permessage-deflate; server_no_context_takeover; client_no_context_takeover"
+                            .to_owned(),
+                    ),
+                    ..Default::default()
+                },
+            );
+        });
+
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            client.read_exact(&mut byte).expect("handshake");
+            head.push(byte[0]);
+            if head.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        let head_str = String::from_utf8_lossy(&head);
+        assert!(head_str.contains("Sec-WebSocket-Extensions: permessage-deflate"));
+
+        // Helper to read raw frame + RSV1 flag.
+        let read_raw = |stream: &mut TcpStream| -> (u8, bool, Vec<u8>) {
+            let mut hdr = [0u8; 2];
+            stream.read_exact(&mut hdr).expect("hdr");
+            let compressed = hdr[0] & RSV1_BIT != 0;
+            let opcode = hdr[0] & 0x0f;
+            let mut len = u64::from(hdr[1] & 0x7f);
+            if len == 126 {
+                let mut ext = [0u8; 2];
+                stream.read_exact(&mut ext).expect("len16");
+                len = u64::from(u16::from_be_bytes(ext));
+            } else if len == 127 {
+                let mut ext = [0u8; 8];
+                stream.read_exact(&mut ext).expect("len64");
+                len = u64::from_be_bytes(ext);
+            }
+            let mut payload = vec![0u8; len as usize];
+            if !payload.is_empty() {
+                stream.read_exact(&mut payload).expect("payload");
+            }
+            (opcode, compressed, payload)
+        };
+
+        // Drain initial `ready`.
+        let (op_ready, comp_ready, p_ready) = read_raw(&mut client);
+        assert_eq!(op_ready, OP_TEXT);
+        assert!(!comp_ready);
+        let ready_json: Value = serde_json::from_slice(&p_ready).expect("ready");
+        assert_eq!(ready_json["type"], json!("ready"));
+
+        // Large repetitive outbound event must arrive compressed with RSV1.
+        let repeated = "repetitive-content-".repeat(40);
+        bus.publish(json!({ "type": "settings-updated", "note": repeated }));
+        let (op_ev, comp_ev, p_ev) = read_raw(&mut client);
+        assert_eq!(op_ev, OP_TEXT);
+        assert!(comp_ev, "outbound compressible frame must set RSV1");
+        let inflated_ev = inflate_message(p_ev, MAX_MESSAGE_BYTES).expect("inflate");
+        let ev_json: Value = serde_json::from_slice(&inflated_ev).expect("ev json");
+        assert_eq!(ev_json["event"]["note"], json!(repeated));
+
+        // Send compressed client ping with RSV1 set; server inflates and replies pong.
+        let ping_bytes = br#"{"type":"ping","id":"comp-ping"}"#;
+        let comp_ping = deflate_message(ping_bytes).expect("deflate ping");
+        let mut frame = Vec::with_capacity(comp_ping.len() + 6);
+        frame.push(0x80 | RSV1_BIT | OP_TEXT);
+        frame.push(0x80 | u8::try_from(comp_ping.len()).expect("len"));
+        let mask_key = [1u8, 2, 3, 4];
+        frame.extend_from_slice(&mask_key);
+        for (idx, b) in comp_ping.iter().enumerate() {
+            frame.push(b ^ mask_key[idx % 4]);
+        }
+        client.write_all(&frame).expect("send comp ping");
+
+        let (op_pong, comp_pong, p_pong) = read_raw(&mut client);
+        assert_eq!(op_pong, OP_TEXT);
+        let raw_pong = if comp_pong {
+            inflate_message(p_pong, MAX_MESSAGE_BYTES).expect("inflate pong")
+        } else {
+            p_pong
+        };
+        let pong_json: Value = serde_json::from_slice(&raw_pong).expect("pong");
+        assert_eq!(pong_json["type"], json!("pong"));
+        assert_eq!(pong_json["id"], json!("comp-ping"));
+
+        client
+            .write_all(&masked_frame(true, OP_CLOSE, b"", true))
+            .expect("close");
+        let _ = read_raw(&mut client);
+        handle.join().expect("clean join");
+    }
+
+    #[test]
+    fn coalesce_bus_batch_merges_contiguous_terminal_output_and_prioritizes_control() {
+        let mk_out = |tid: &str, gen_id: &str, from: u64, to: u64, data: &str, cols: u64| {
+            BusMessage::TerminalOutput(json!({
+                "type": "thread-output",
+                "threadId": tid,
+                "terminalInstanceId": gen_id,
+                "fromCursor": from,
+                "outputLength": to,
+                "terminalColumns": cols,
+                "data": data,
+            }))
+        };
+        let batch = vec![
+            mk_out("t1", "g1", 0, 5, "hello", 80),
+            mk_out("t2", "g2", 0, 3, "foo", 80),
+            BusMessage::Shared(10, json!({ "type": "runtime.truncated" })),
+            mk_out("t1", "g1", 5, 11, " world", 80),
+            // Gap -> must not merge.
+            mk_out("t1", "g1", 12, 14, "!!", 80),
+            // Generation change -> must not merge.
+            mk_out("t2", "g2b", 3, 6, "bar", 80),
+            // Oversize -> must not exceed MAX_COALESCED_OUTPUT_DATA_BYTES.
+            mk_out("t3", "g3", 0, 40_000, &"a".repeat(40_000), 80),
+            mk_out("t3", "g3", 40_000, 80_000, &"b".repeat(40_000), 80),
+        ];
+
+        let coalesced = coalesce_bus_batch(batch);
+        assert_eq!(coalesced.len(), 7);
+        assert!(matches!(coalesced[0], BusMessage::Shared(10, _)));
+
+        let extract = |idx: usize| -> &Value {
+            match &coalesced[idx] {
+                BusMessage::TerminalOutput(v) => Some(v),
+                _ => None,
+            }
+            .expect("expected TerminalOutput")
+        };
+        let t1_first = extract(1);
+        assert_eq!(t1_first["threadId"], "t1");
+        assert_eq!(t1_first["fromCursor"], 0);
+        assert_eq!(t1_first["outputLength"], 11);
+        assert_eq!(t1_first["data"], "hello world");
+
+        let t2_first = extract(2);
+        assert_eq!(t2_first["data"], "foo");
+
+        let t1_gap = extract(3);
+        assert_eq!(t1_gap["fromCursor"], 12);
+        assert_eq!(t1_gap["data"], "!!");
+
+        let t2_gen = extract(4);
+        assert_eq!(t2_gen["terminalInstanceId"], "g2b");
+
+        let t3_a = extract(5);
+        let t3_b = extract(6);
+        assert_eq!(t3_a["data"].as_str().expect("t3_a data").len(), 40_000);
+        assert_eq!(t3_b["data"].as_str().expect("t3_b data").len(), 40_000);
+    }
+
+    #[test]
+    fn outbound_buffer_reclaims_capacity_after_large_burst() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        let drain = std::thread::spawn(move || {
+            let mut buf = [0u8; 65_536];
+            while let Ok(n) = client.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+            }
+        });
+        let mut out = WsOutbound {
+            stream: server,
+            outbound: vec![b'x'; MAX_RETAINED_OUTBOUND_CAPACITY + 32_768],
+            outbound_pos: 0,
+            max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,
+            permessage_deflate: false,
+            closed: false,
+            closed_flag: Arc::new(AtomicBool::new(false)),
+            revoked: Arc::new(AtomicBool::new(false)),
+            wake: None,
+            deflate_encoder: None,
+            desktop_internal: false,
+            catalog_changes_bounded: false,
+            events_sent_seq: 0,
+            desktop_sent_seq: 0,
+            pending_shared: BTreeMap::new(),
+            pending_desktop: BTreeMap::new(),
+            thread_interests: None,
+            git_interests: None,
+            terminal_watches: HashMap::new(),
+            pending_v2_baselines: HashMap::new(),
+            watched_threads: Arc::new(Mutex::new(HashSet::new())),
+        };
+        assert!(out.outbound.capacity() > MAX_RETAINED_OUTBOUND_CAPACITY);
+        assert!(out.flush_outbound());
+        assert_eq!(out.outbound.len(), 0);
+        assert_eq!(out.outbound.capacity(), 0);
+        drop(out);
+        let _ = drain.join();
+    }
+
+    #[test]
+    fn shutdown_wakers_unblock_idle_connection_immediately() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        let _ = client.set_nonblocking(false);
+        let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
+
+        let bus = Arc::new(EventBus::new());
+        let bus_t = Arc::clone(&bus);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_t = Arc::clone(&shutdown);
+        let active = Arc::new(AtomicU64::new(0));
+        let active_t = Arc::clone(&active);
+        let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
+        let revocations_t = Arc::clone(&revocations);
+        let wakers: WsShutdownWakers = Arc::new(Mutex::new(Vec::new()));
+        let wakers_t = Arc::clone(&wakers);
+        let handle = std::thread::spawn(move || {
+            let res = WsReservation::try_acquire(&active_t, 16).expect("res");
+            let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
+            serve_connection_v3(
+                server,
+                Vec::new(),
+                "dGhlIHNhbXBsZSBub25jZQ==",
+                res,
+                &shutdown_t,
+                &bus_t,
+                ReplayCursor::default(),
+                rev,
+                WsConnectionOptions {
+                    shutdown_wakers: Some(wakers_t),
+                    ..Default::default()
+                },
+            );
+        });
+
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            client.read_exact(&mut byte).expect("handshake");
+            head.push(byte[0]);
+            if head.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        // Drain initial `ready` frame.
+        let mut hdr = [0u8; 2];
+        client.read_exact(&mut hdr).expect("ready hdr");
+        let mut len = u64::from(hdr[1] & 0x7f);
+        if len == 126 {
+            let mut ext = [0u8; 2];
+            client.read_exact(&mut ext).expect("ready len16");
+            len = u64::from(u16::from_be_bytes(ext));
+        }
+        let mut payload = vec![0u8; len as usize];
+        client.read_exact(&mut payload).expect("ready payload");
+
+        let started = Instant::now();
+        shutdown.store(true, Ordering::SeqCst);
+        wake_all_ws(&wakers);
+        let mut close_hdr = [0u8; 2];
+        client.read_exact(&mut close_hdr).expect("close hdr");
+        assert_eq!(close_hdr[0] & 0x0f, OP_CLOSE);
+        handle.join().expect("join");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(wakers.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn read_only_scope_ignores_terminal_input_without_bypassing_validation() {
+        let bus = Arc::new(EventBus::new());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db =
+            Arc::new(crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let scrollback = Arc::new(
+            crate::scrollback::TerminalScrollbackPersistence::with_defaults(Arc::clone(&db)),
+        );
+        let sessions = Arc::new(poracode_supervisor::SupervisorSessionRegistry::new());
+        let supervisor = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
+            dir.path().to_path_buf(),
+            db,
+            Arc::clone(&bus),
+            scrollback,
+            sessions,
+        ));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let _ = client.set_read_timeout(Some(Duration::from_secs(2)));
+        let (server, _) = listener.accept().expect("accept");
+        let mut scopes = HashSet::new();
+        scopes.insert("session:read".to_owned());
+        let options = WsConnectionOptions {
+            scopes,
+            native_supervisor: Some(supervisor),
+            ..Default::default()
+        };
+        let outbound = Mutex::new(WsOutbound {
+            stream: server,
+            outbound: Vec::new(),
+            outbound_pos: 0,
+            max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,
+            permessage_deflate: false,
+            closed: false,
+            closed_flag: Arc::new(AtomicBool::new(false)),
+            revoked: Arc::new(AtomicBool::new(false)),
+            wake: None,
+            deflate_encoder: None,
+            desktop_internal: false,
+            catalog_changes_bounded: false,
+            events_sent_seq: 0,
+            desktop_sent_seq: 0,
+            pending_shared: BTreeMap::new(),
+            pending_desktop: BTreeMap::new(),
+            thread_interests: None,
+            git_interests: None,
+            terminal_watches: HashMap::new(),
+            pending_v2_baselines: HashMap::new(),
+            watched_threads: Arc::new(Mutex::new(HashSet::new())),
+        });
+        // `session:read` lacks `terminal:operate` / `session:operate`, so
+        // `terminal-input` must be rejected by validation and must not touch
+        // the supervisor or crash, and legacy unvalidated `set-interests`
+        // cannot populate interests. A valid ping still succeeds.
+        assert!(handle_text(
+            &outbound,
+            br#"{"type":"terminal-input","id":"t1","data":"rm -rf /\r"}"#,
+            &bus,
+            "conn-1",
+            &options,
+        ));
+        assert!(outbound.lock().expect("lock").outbound.is_empty());
+        assert!(handle_text(
+            &outbound,
+            br#"{"type":"set-interests","threadItemInterests":["t1"]}"#,
+            &bus,
+            "conn-1",
+            &options,
+        ));
+        assert!(outbound.lock().expect("lock").thread_interests.is_none());
+        assert!(handle_text(
+            &outbound,
+            br#"{"type":"ping","id":"p1"}"#,
+            &bus,
+            "conn-1",
+            &options,
+        ));
+        let mut frame = [0u8; 256];
+        let n = client.read(&mut frame).expect("pong bytes");
+        let text = String::from_utf8_lossy(&frame[2..n]);
+        assert!(
+            text.contains("\"type\":\"pong\""),
+            "unexpected frame: {text}"
+        );
     }
 }

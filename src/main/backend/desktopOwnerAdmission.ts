@@ -4,8 +4,8 @@ import {
   HostOwnerLease,
   HostRootInUseError,
   readHostOwnerRecord,
-} from "@/backend/ownership/hostOwnerLease";
-import { resolveDesktopHostRootPaths } from "@/backend/ownership/hostRootPaths";
+} from "@/shared/hostOwnership/hostOwnerLease";
+import { resolveDesktopHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 
 /** Bounded wait-and-reprobe for a concurrently releasing owner (3 x 500ms). */
 const REPROBE_ATTEMPTS = 3;

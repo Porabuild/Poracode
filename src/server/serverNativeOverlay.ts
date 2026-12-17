@@ -6,9 +6,8 @@
  */
 export {
   applyServerNativeOverlay,
-  betterSqlite3OverlayTargets,
   overlayTargets,
-  readBetterSqlite3Overlay,
+  readServerNativeOverlay,
   selectOverlayTarget,
   validateOverlayWrapperVersions,
 } from "../../scripts/server-native-overlay.mjs";

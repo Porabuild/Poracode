@@ -1,5 +1,5 @@
 import type { ProjectLocation, ThreadConfig } from "@/shared/contracts";
-import { windowsProjectLocationInWslDistro } from "../../wsl/projectLocation";
+import { windowsProjectLocationInWslDistro } from "./wslCompat";
 
 export async function resolveAgentProjectLocation(
   location: ProjectLocation,

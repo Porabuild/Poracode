@@ -1149,4 +1149,71 @@ describe("AssistantMessage", () => {
       expect(scans).toBe(1);
     });
   });
+
+  it("subscribes by itemId and updates the windowed tail without passing streamed text props", () => {
+    const threadId = "live-item-id-thread";
+    useAppStore.setState({
+      threads: [{ id: threadId, status: "working", presentationMode: "gui" } as Thread],
+      runtimeItemIdsByThread: {},
+      runtimeItemsByIdByThread: {},
+      runtimeCompletedTurnsByThread: {},
+    });
+    useAppStore.getState().applyRuntimeEvent(threadId, {
+      type: "item.started",
+      threadId,
+      itemId: "a-live",
+      itemType: "assistant_message",
+      payload: { content: [] },
+    });
+
+    const view = render(
+      <AppProvider>
+        <AssistantMessage threadId={threadId} itemId="a-live" isTurnActive />
+      </AppProvider>,
+    );
+
+    const chunk = "[slw-t1-text-0001] xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+    act(() => {
+      useAppStore.getState().applyRuntimeEvent(threadId, {
+        type: "content.delta",
+        threadId,
+        itemId: "a-live",
+        stream: "assistant_text",
+        delta: `${chunk.repeat(1100)} [tail-before]`,
+      });
+    });
+
+    expect(view.container.textContent).toContain("[tail-before]");
+    expect(screen.getByRole("button", { name: "Earlier text" })).toBeTruthy();
+
+    const oversizedSliceCalls: number[] = [];
+    const originalSlice = String.prototype.slice;
+    const sliceSpy = vi.spyOn(String.prototype, "slice").mockImplementation(function (
+      this: string,
+      start?: number,
+      end?: number,
+    ) {
+      if (this.length >= 65_536) oversizedSliceCalls.push(this.length);
+      return originalSlice.call(this, start, end);
+    });
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        act(() => {
+          useAppStore.getState().applyRuntimeEvent(threadId, {
+            type: "content.delta",
+            threadId,
+            itemId: "a-live",
+            stream: "assistant_text",
+            delta: ` [tail-after-${i}]`,
+          });
+        });
+      }
+    } finally {
+      sliceSpy.mockRestore();
+    }
+
+    expect(oversizedSliceCalls).toEqual([]);
+    expect(view.container.textContent).toContain("[tail-after-4]");
+    view.unmount();
+  });
 });

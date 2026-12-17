@@ -59,11 +59,11 @@ function backupWithSqliteCli() {
   return true;
 }
 
-async function backupWithBetterSqlite() {
-  const { default: Database } = await import("better-sqlite3");
-  const src = new Database(srcPath, { readonly: true, fileMustExist: true });
+async function backupWithNodeSqlite() {
+  const { DatabaseSync, backup } = await import("node:sqlite");
+  const src = new DatabaseSync(srcPath, { readOnly: true });
   try {
-    await src.backup(destPath);
+    await backup(src, destPath);
   } finally {
     src.close();
   }
@@ -71,7 +71,7 @@ async function backupWithBetterSqlite() {
 
 try {
   if (!backupWithSqliteCli()) {
-    await backupWithBetterSqlite();
+    await backupWithNodeSqlite();
   }
 
   const { size } = statSync(destPath);

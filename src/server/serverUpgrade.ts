@@ -3,13 +3,13 @@ import { realpathSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { readProfileSchemaVersion } from "./serverUpgradeSchema";
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
-import { callHostControl } from "@/backend/ownership/hostControlClient";
-import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
+import { callHostControl } from "@/shared/hostOwnership/hostControlClient";
+import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
 import {
   canonicalHostPath,
   resolveHostRootPaths,
   type HostRootPaths,
-} from "@/backend/ownership/hostRootPaths";
+} from "@/shared/hostOwnership/hostRootPaths";
 import { writeCurrentSymlink } from "./serverNativeOverlay";
 import { createHostDataBackup } from "./serverBackup";
 import {

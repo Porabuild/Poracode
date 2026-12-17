@@ -3,12 +3,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { decodeTerminalBaseline } from "../../../src/host/db/nativeTerminalRecovery";
 import {
+  decodeTerminalBaseline,
   buildTerminalWatchResultMessage,
   readyResultFromSnapshot,
   canAppendTerminalCursorRange,
-} from "../../../src/host/remote/server/terminalCursorSync";
+} from "../../../src/shared/remote/terminalCursorSync";
 import { runtimeEventSchema } from "../../../src/shared/contracts/runtimeEvent";
 import {
   PORACODE_REMOTE_PROTOCOL_VERSION,
@@ -450,16 +450,18 @@ describe("language-neutral remote protocol v3 contract", () => {
       sorted(literalTypesInSchema(runtimeEventSource, "runtimeEventSchema")),
     );
 
-    const serverSource = readSource("src/host/remote/RemoteAccessServer.ts");
-    const replayableStart = serverSource.indexOf(
-      "new Set([",
-      serverSource.indexOf("const REMOTELY_CONSUMED_EVENT_TYPES"),
+    const wsScopingSource = readSource("native/hostd/src/ws_scoping.rs");
+    const replayableStart = wsScopingSource.indexOf("pub const REMOTELY_CONSUMED_EVENT_TYPES:");
+    const replayableArrayStart = wsScopingSource.indexOf(
+      "[",
+      wsScopingSource.indexOf("=", replayableStart),
     );
-    const replayableEnd = serverSource.indexOf("]);", replayableStart);
+    const replayableEnd = wsScopingSource.indexOf("];", replayableArrayStart);
     expect(replayableStart).toBeGreaterThanOrEqual(0);
-    expect(replayableEnd).toBeGreaterThan(replayableStart);
+    expect(replayableArrayStart).toBeGreaterThan(replayableStart);
+    expect(replayableEnd).toBeGreaterThan(replayableArrayStart);
     const replayableTypes = [
-      ...serverSource.slice(replayableStart, replayableEnd).matchAll(/^\s*"([^"]+)",?$/gm),
+      ...wsScopingSource.slice(replayableArrayStart, replayableEnd).matchAll(/^\s*"([^"]+)",?$/gm),
     ].map((match) => match[1]!);
     expect(sorted(manifest.webSocket.replayableEventTypes)).toEqual(sorted(replayableTypes));
 
@@ -802,11 +804,19 @@ describe("language-neutral remote protocol v3 contract", () => {
       TERMINAL_CURSOR_SYNC_VERSION,
     ]);
 
-    const cursorSyncSource = readSource("src/host/remote/server/terminalCursorSync.ts");
+    const cursorSyncSource = readSource("src/shared/remote/terminalCursorSync.ts");
     expect(cursorSyncSource).toMatch(
       /export const TERMINAL_CURSOR_SYNC_SUPPORTED_VERSIONS = \[\s*TERMINAL_CURSOR_SYNC_VERSION,\s*TERMINAL_CURSOR_SYNC_V2_VERSION,?\s*\]/,
     );
     expect(cursorSyncSource).toContain("isSupportedTerminalCursorSyncVersion");
+    const wsScopingSource = readSource("native/hostd/src/ws_scoping.rs");
+    expect(wsScopingSource).toContain(
+      `pub const TERMINAL_CURSOR_SYNC_VERSION: u32 = ${TERMINAL_CURSOR_SYNC_VERSION};`,
+    );
+    expect(wsScopingSource).toContain(
+      `pub const TERMINAL_CURSOR_SYNC_V2_VERSION: u32 = ${TERMINAL_CURSOR_SYNC_V2_VERSION};`,
+    );
+    expect(wsScopingSource).toContain("pub fn is_supported_terminal_cursor_sync_version");
     // A persisted baseline crosses the Rust bridge without a live generation.
     // Both the public envelope and the append decision must preserve that.
     const snapshot = decodeTerminalBaseline("terminal", {
@@ -847,9 +857,9 @@ describe("language-neutral remote protocol v3 contract", () => {
       /remoteTerminalCursorSyncRequestSchema = z\.object\(\{[\s\S]*?version:\s*z\.number\(\)\.int\(\)\.positive\(\)/,
     );
 
-    const snapshotsSource = readSource("src/host/remote/server/snapshots.ts");
-    expect(snapshotsSource).toContain("TERMINAL_CURSOR_SYNC_SUPPORTED_VERSIONS");
-    expect(snapshotsSource).toContain("terminalCursorSync");
+    const sessionSource = readSource("native/hostd/src/http_v3/session.rs");
+    expect(sessionSource).toContain('"terminalCursorSync"');
+    expect(sessionSource).toMatch(/"terminalCursorSync"[\s\S]*?"versions":\s*\[\s*1,\s*2\s*\]/);
 
     // Live/output cursor-sync frames still advertise the supported server version.
     const liveOutput = remoteWebSocketServerMessageSchema.parse(

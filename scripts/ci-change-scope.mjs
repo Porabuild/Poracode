@@ -17,9 +17,9 @@ const RUST_HELPER_PATH =
 const MCP_RELAY_PATH =
   /^(?:native\/mcp-relay\/|src\/supervisor\/mcp\/|src\/shared\/(?:contracts\/mcpApps|mcpAppResources)\.ts$|scripts\/prepare-mcp-relay|\.github\/workflows\/ci\.yml$)/u;
 const GIT_HELPER_PATH =
-  /^(?:native\/git-helper\/|src\/supervisor\/git(?:\/|\.)|src\/supervisor\/(?:fileIndex|ProjectSearchIndex|projectTree|projectPaths|projectWatcher(?:Client|Filters|Worker)?)\.|src\/host\/remote\/server\/projectWatchLeases(?:\.http)?\.|src\/shared\/(?:searchMatching|reviewDiff)\.|scripts\/(?:prepare-git-helper|lib\/native-helper-prepare\.mjs$)|\.github\/workflows\/ci\.yml$)/u;
+  /^(?:native\/git-helper\/|src\/supervisor\/git(?:\/|\.)|src\/supervisor\/(?:fileIndex|ProjectSearchIndex|projectTree|projectPaths|projectWatcher(?:Client|Filters|Worker)?)\.|src\/shared\/(?:searchMatching|reviewDiff)\.|scripts\/(?:prepare-git-helper|lib\/native-helper-prepare\.mjs$)|\.github\/workflows\/ci\.yml$)/u;
 const HOST_SERVICES_PATH =
-  /^(?:native\/(?:hostdb-writer|hostd|usage-scanner)\/|src\/host\/db\/|src\/backend\/quiesce\/|packages\/agents-usage\/src\/(?:historicalPricing|openRouterPricing)\.|scripts\/(?:prepare-(?:hostdb-writer|hostd|usage-scanner)|generate-hostdb-usage-pricing)|\.github\/workflows\/ci\.yml$)/u;
+  /^(?:native\/(?:hostdb-writer|hostd|usage-scanner)\/|src\/shared\/host\/db\/|packages\/agents-usage\/src\/(?:historicalPricing|openRouterPricing)\.|scripts\/(?:prepare-(?:hostdb-writer|hostd|usage-scanner)|generate-hostdb-usage-pricing)|\.github\/workflows\/ci\.yml$)/u;
 // Pure renderer utilities housed under `src/shared/` solely because shared
 // contract/dedup files reference their TypeScript types (`import type`). They
 // never enter server bundles, hostd, or remote-v3 contracts at runtime; the
@@ -46,7 +46,7 @@ function classifyKnownChanges(changed) {
   const rustWorkspace = changed.some((path) => RUST_SHARED_BUILD_PATH.test(path));
   const rustHelper = rustWorkspace || changed.some((path) => RUST_HELPER_PATH.test(path));
   const helperRuntime = changed.some(
-    (path) => path === "src/supervisor/wsl/wslDeploy.ts" || JS_TOOLCHAIN_PATH.test(path),
+    (path) => path === "native/hostd/src/native_supervisor/wsl.rs" || JS_TOOLCHAIN_PATH.test(path),
   );
   const mcpRelay =
     rustWorkspace || helperRuntime || changed.some((path) => MCP_RELAY_PATH.test(path));
@@ -227,7 +227,7 @@ function affectsServerPackaging(path) {
   // The artifact itself runs CLI installation/upgrade and real Windows
   // executor tests. Ordinary unit tests never enter the shipped tarball.
   if (/^src\/.*\.test\.tsx?$/u.test(path)) {
-    return path.startsWith("src/server/") || path === "src/supervisor/pty/execdWindowsPty.test.ts";
+    return path.startsWith("src/server/");
   }
   return SERVER_PACKAGING_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path);
 }

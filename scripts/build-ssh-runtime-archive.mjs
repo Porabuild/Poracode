@@ -2,7 +2,7 @@
 /**
  * Build the immutable preassembled SSH runtime archive the desktop ships
  * (`resources/ssh-runtime-archive/{manifest.json,<archive>}`), consumed by
- * `src/host/ssh/runtimeArchive.ts`.
+ * `src/main/ssh-host/runtimeArchive.ts`.
  *
  * This is release packaging, not a second installer or dependency resolver:
  * it stages the same runtime closure the server tarball ships
@@ -16,8 +16,8 @@
  * Usage:
  *   node scripts/build-ssh-runtime-archive.mjs [--main-bundle-dir dist/main] \
  *     [--agent-plugins-dir resources/agent-plugins] [--wsl-helpers-dir resources/wsl-helpers] \
- *     [--skills-dir resources/skills] [--plugins-dir resources/plugins] \
- *     [--out resources/ssh-runtime-archive]
+ *     [--hostd-dir resources/hostd] [--skills-dir resources/skills] \
+ *     [--plugins-dir resources/plugins] [--out resources/ssh-runtime-archive]
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -45,13 +45,13 @@ import { verifyRuntimeResources } from "../src/shared/runtimeResourceInventory.t
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-/** Matches `SSH_RUNTIME_ARCHIVE_MANIFEST_VERSION` in src/host/ssh/runtimeArchive.ts. */
+/** Matches `SSH_RUNTIME_ARCHIVE_MANIFEST_VERSION` in src/main/ssh-host/runtimeArchive.ts. */
 export const SSH_RUNTIME_ARCHIVE_FORMAT_VERSION = 1;
 const MAX_ARCHIVE_DEPTH = 64;
 
 /**
  * Mirror of `runtimeDirectoryFiles`/`hashRuntimeDirectory` from
- * `src/host/ssh/runtimeBundleFiles.ts` (sorted per-directory traversal,
+ * `src/main/ssh-host/runtimeBundleFiles.ts` (sorted per-directory traversal,
  * posix-relative paths, `path\0bytes\0`). A parity test pins the two
  * implementations together; the loader cannot recompute this hash, so the
  * packaging side must be the one that matches.
@@ -106,6 +106,7 @@ export function parseArgs(argv) {
     if (argument === "--main-bundle-dir") options.mainBundleDir = resolve(argv[++index]);
     else if (argument === "--agent-plugins-dir") options.agentPluginsDir = resolve(argv[++index]);
     else if (argument === "--wsl-helpers-dir") options.wslHelpersDir = resolve(argv[++index]);
+    else if (argument === "--hostd-dir") options.hostdDir = resolve(argv[++index]);
     else if (argument === "--skills-dir") options.skillsDir = resolve(argv[++index]);
     else if (argument === "--plugins-dir") options.pluginsDir = resolve(argv[++index]);
     else if (argument === "--out") options.outDir = resolve(argv[++index]);
@@ -118,6 +119,7 @@ export function buildSshRuntimeArchive(options = {}) {
   const mainBundleDir = options.mainBundleDir ?? join(repoRoot, "dist", "main");
   const agentPluginsDir = options.agentPluginsDir ?? join(repoRoot, "resources", "agent-plugins");
   const wslHelpersDir = options.wslHelpersDir ?? join(repoRoot, "resources", "wsl-helpers");
+  const hostdDir = options.hostdDir ?? join(dirname(wslHelpersDir), "hostd");
   const skillsDir = options.skillsDir ?? join(repoRoot, "resources", "skills");
   const pluginsDir = options.pluginsDir ?? join(repoRoot, "resources", "plugins");
   const outDir = options.outDir ?? join(repoRoot, "resources", "ssh-runtime-archive");
@@ -135,8 +137,7 @@ export function buildSshRuntimeArchive(options = {}) {
     execd: execdDir,
   });
   const sourceHash = readSourceHash(mainBundleDir);
-  const extra = ["better-sqlite3"].filter((name) => !closure.dependencies.includes(name));
-  const dependencies = pinInstalledVersions([...closure.dependencies, ...extra], {
+  const dependencies = pinInstalledVersions(closure.dependencies, {
     rootPackage,
     nodeModulesDir,
   });
@@ -160,15 +161,16 @@ export function buildSshRuntimeArchive(options = {}) {
     // Apple notarization rejects an unsigned Mach-O nested inside an archive
     // in the app bundle, and electron-builder cannot sign a binary inside this
     // tarball, so macOS helper builds stay out for every helper under
-    // wsl-helpers; a remote macOS SSH host then falls back to the JS/TS
-    // implementations (as for WSL and linux-arm64).
-    const wslHelpersFilter = (source) => {
-      const segments = relative(wslHelpersDir, source).split(sep).join("/").split("/");
+    // wsl-helpers and hostd; a remote macOS SSH host then falls back to the
+    // JS/TS implementations (as for WSL and linux-arm64).
+    const nonDarwinFilter = (baseDir) => (source) => {
+      const segments = relative(baseDir, source).split(sep).join("/").split("/");
       return !segments.some((segment) => segment.startsWith("darwin-"));
     };
     const resources = [
       ["agent-plugins", agentPluginsDir, true],
-      ["wsl-helpers", wslHelpersDir, true, wslHelpersFilter],
+      ["wsl-helpers", wslHelpersDir, true, nonDarwinFilter(wslHelpersDir)],
+      ["hostd", hostdDir, false, nonDarwinFilter(hostdDir)],
       ["skills", skillsDir, false],
       ["plugins", pluginsDir, false],
       ...(closure.resources.some((resource) => resource.kind === "pty-job-owner")

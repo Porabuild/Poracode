@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createPersistentSentryEventLimiter } from "@/host/diagnostics/sentryEventLedger";
-import { createCrashReportConsentGate } from "@/host/diagnostics/crashReportConsent";
+import { createPersistentSentryEventLimiter } from "@/shared/host/diagnostics/sentryEventLedger";
+import { createCrashReportConsentGate } from "@/shared/host/diagnostics/crashReportConsent";
 import { isCrashReportsDisabledByEnv } from "@/shared/telemetryConsent";
 import { poracodeBaseDirFromEnv, resolvePoracodePaths } from "@/shared/poracodePaths";
 import {

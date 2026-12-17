@@ -1,14 +1,14 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import Database from "@/shared/sqliteCompat";
 import { describe, expect, it, vi } from "vitest";
 import { assertServiceProfileAvailable } from "./cliServiceProfileAdmission";
 import { serviceRegistrationId } from "./serverServiceRegistration";
-import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
-import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { prepareOwnedHostRoot } from "@/backend/ownership/hostRootManifest";
-import { writeHostCredentialState } from "@/backend/ownership/hostCredentialState";
+import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import { prepareOwnedHostRoot } from "@/shared/hostOwnership/hostRootManifest";
+import { writeHostCredentialState } from "@/shared/hostOwnership/hostCredentialState";
 
 function fakeDoctor(
   home: string,
@@ -39,7 +39,7 @@ describe("service destination profile admission", () => {
         run: () => "LoadState=not-found\n",
       };
       const lease = await assertServiceProfileAvailable(profile, account, candidate, deps);
-      lease.release();
+      await lease.close();
       await expect(
         assertServiceProfileAvailable(profile, account, candidate, {
           ...deps,
@@ -61,8 +61,8 @@ describe("service destination profile admission", () => {
         candidate,
         deps,
       ).then(
-        (result) => {
-          result.release();
+        async (result) => {
+          await result.close();
           return null;
         },
         (error: unknown) => error,
@@ -228,7 +228,7 @@ describe("service destination profile admission", () => {
             : "LoadState=not-found\n",
       };
       const reservation = await assertServiceProfileAvailable(profile, account, candidate, deps);
-      reservation.release();
+      await reservation.close();
       await expect(
         assertServiceProfileAvailable(profile, account, candidate, {
           ...deps,

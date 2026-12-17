@@ -51,7 +51,7 @@
 //! handlers) so one slow or upgraded connection cannot starve the rest.
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -70,19 +70,16 @@ use poracode_supervisor::{
 
 use crate::attachments::{AttachmentError, AttachmentStore};
 use crate::auth::{AuthStore, parse_bearer};
-use crate::db::{
-    EmbeddedDb, ProjectNotesSave, SettingsUpdateError, SingleHistoryItem,
-    find_forbidden_setting_key,
-};
+use crate::db::{EmbeddedDb, ProjectNotesSave, SingleHistoryItem};
 use crate::events::EventBus;
 use crate::static_web::{StaticOutcome, StaticWeb, is_reserved, normalized_path};
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
 /// Max concurrent connection handlers (upgrade connections hold a slot).
-const MAX_HANDLERS: usize = 64;
+const MAX_HANDLERS: usize = 128;
 /// Max concurrent upgraded WebSocket connections; long-lived upgrades must
 /// not be able to exhaust `MAX_HANDLERS` and starve the HTTP API.
-pub(crate) const MAX_WS_HANDLERS: u64 = 8;
+pub(crate) const MAX_WS_HANDLERS: u64 = 64;
 /// Max request-head bytes read before headers must terminate.
 const MAX_HEAD_BYTES: usize = 128 * 1024;
 /// Max request body bytes buffered for ordinary JSON payloads. Attachment
@@ -94,11 +91,29 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
 
 /// Standalone control servers may run without writable profile storage.
+fn read_or_create_identity(base_dir: &Path) -> (String, String) {
+    match crate::remote_profile::identity(base_dir, "Poracode hostd") {
+        Ok(v) => (
+            v["desktopId"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            v["label"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Poracode hostd")
+                .to_owned(),
+        ),
+        Err(_) => (
+            uuid::Uuid::new_v4().to_string(),
+            "Poracode hostd".to_owned(),
+        ),
+    }
+}
+
+#[cfg(test)]
 fn read_or_create_desktop_id(base_dir: &Path) -> String {
-    crate::remote_profile::identity(base_dir, "Poracode Desktop")
-        .ok()
-        .and_then(|v| v["desktopId"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+    read_or_create_identity(base_dir).0
 }
 
 /// State advertised by `/metrics` and shared by the HTTP handlers.
@@ -110,16 +125,27 @@ pub struct ServerState {
     db: Option<Arc<EmbeddedDb>>,
     auth: Option<Arc<AuthStore>>,
     web: Option<Arc<StaticWeb>>,
+    native_supervisor: Option<Arc<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     supervisor_sessions: Option<Arc<SupervisorSessionRegistry>>,
     provider_dispatcher: Option<Arc<ProviderRuntimeDispatcher>>,
+    settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
+    durable: Option<Arc<crate::durable::DurableServices>>,
+    uploads: Option<Arc<Mutex<crate::managed_upload::Uploads>>>,
+    local_images: Option<Arc<Mutex<crate::local_image::LocalImages>>>,
+    image_store: Option<Arc<Mutex<crate::image_store::ImageStore>>>,
+    child_media: Option<Arc<Mutex<crate::child_media::ChildMedia>>>,
+    app_controls: Option<Arc<crate::app_controls::AppControlsMcpServer>>,
     hook_secret: Option<String>,
     ws_active: Arc<AtomicU64>,
     ws_revocations: crate::ws::WsRevocationRegistry,
+    ws_wakers: crate::ws::WsShutdownWakers,
     events: Arc<EventBus>,
     listen: Option<SocketAddr>,
     base_dir: Option<PathBuf>,
-    desktop_id: Mutex<Option<String>>,
+    identity: Mutex<Option<(String, String)>>,
+    exchange_limits: Mutex<crate::managed_auth::ExchangeLimits>,
+    host_mode: String,
 }
 
 impl ServerState {
@@ -135,17 +161,34 @@ impl ServerState {
             db: None,
             auth: None,
             web: None,
+            native_supervisor: None,
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,
+            settings: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            app_controls: None,
             hook_secret: None,
             ws_active: Arc::new(AtomicU64::new(0)),
             ws_revocations: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            ws_wakers: Arc::new(std::sync::Mutex::new(Vec::new())),
             events: Arc::new(EventBus::new()),
             listen: None,
             base_dir: None,
-            desktop_id: Mutex::new(None),
+            identity: Mutex::new(None),
+            exchange_limits: Mutex::new(crate::managed_auth::ExchangeLimits::default()),
+            host_mode: "helper".to_owned(),
         }
+    }
+
+    /// Set the advertised host mode (`desktop`, `helper`, or `cli`).
+    pub fn with_host_mode(mut self, host_mode: impl Into<String>) -> Self {
+        self.host_mode = host_mode.into();
+        self
     }
 
     /// Attach the host data root: the descriptor's `desktopId` is persisted
@@ -156,23 +199,82 @@ impl ServerState {
         self
     }
 
-    /// The persisted descriptor identity, resolved once per process. Without
-    /// a base dir this falls back to the owner generation.
-    fn resolve_desktop_id(&self) -> String {
+    /// Host-and-port HTTP and WS base URLs for descriptor / v3 handlers.
+    fn descriptor_urls(&self) -> (String, String) {
+        let (host, port) = match self.listen {
+            Some(addr) if !addr.ip().is_unspecified() => (addr.ip().to_string(), addr.port()),
+            Some(addr) => ("127.0.0.1".to_owned(), addr.port()),
+            None => ("127.0.0.1".to_owned(), 0),
+        };
+        let host_header = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        (
+            format!("http://{host_header}:{port}"),
+            format!("ws://{host_header}:{port}"),
+        )
+    }
+
+    /// Borrowed Remote-v3 dispatch context referencing host subsystems.
+    fn v3_context<'a>(
+        &'a self,
+        desktop_id: &'a str,
+        host_label: &'a str,
+        http_base_url: &'a str,
+        ws_base_url: &'a str,
+        direct_loopback_peer: bool,
+    ) -> crate::http_v3::V3DispatchContext<'a> {
+        crate::http_v3::V3DispatchContext {
+            owner_generation: &self.owner_generation,
+            desktop_id,
+            host_label,
+            host_mode: &self.host_mode,
+            app_version: crate::HELPER_VERSION,
+            http_base_url,
+            ws_base_url,
+            direct_loopback_peer,
+            db: self.db.as_deref(),
+            auth: self.auth.as_deref(),
+            settings: self.settings.as_deref(),
+            events: &self.events,
+            native_supervisor: self.native_supervisor.as_deref(),
+            supervisor_bridge: self.supervisor_bridge.as_deref(),
+            supervisor_sessions: self.supervisor_sessions.as_deref(),
+            provider_dispatcher: self.provider_dispatcher.as_deref(),
+            base_dir: self.base_dir.as_deref(),
+            durable: self.durable.as_deref(),
+            uploads: self.uploads.as_deref(),
+            local_images: self.local_images.as_deref(),
+            image_store: self.image_store.as_deref(),
+            child_media: self.child_media.as_deref(),
+            uptime_ms: self.uptime_ms(),
+            requests_total: self.requests_total(),
+            ws_active: self.ws_active(),
+            helpers: Some(&self.helpers),
+        }
+    }
+
+    /// The persisted descriptor `(desktopId, label)`, resolved once per process.
+    /// Without a base dir this falls back to the owner generation and `"Poracode hostd"`.
+    fn resolve_identity(&self) -> (String, String) {
         let mut slot = self
-            .desktop_id
+            .identity
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(id) = slot.as_ref() {
-            return id.clone();
+        if let Some(identity) = slot.as_ref() {
+            return identity.clone();
         }
-        let id = match &self.base_dir {
-            Some(dir) => read_or_create_desktop_id(dir),
-            None if self.owner_generation.is_empty() => crate::HELPER_NAME.to_owned(),
-            None => self.owner_generation.clone(),
+        let identity = match &self.base_dir {
+            Some(dir) => read_or_create_identity(dir),
+            None if self.owner_generation.is_empty() => {
+                (crate::HELPER_NAME.to_owned(), "Poracode hostd".to_owned())
+            }
+            None => (self.owner_generation.clone(), "Poracode hostd".to_owned()),
         };
-        *slot = Some(id.clone());
-        id
+        *slot = Some(identity.clone());
+        identity
     }
 
     /// Attach a specific event bus (tests); otherwise `new` creates one.
@@ -190,47 +292,16 @@ impl ServerState {
     /// kind/runtime metadata, endpoint URLs for the bound listener, and the
     /// advertised hostd capabilities.
     pub fn environment_descriptor(&self) -> Value {
-        let (host, port) = match self.listen {
-            Some(addr) if !addr.ip().is_unspecified() => (addr.ip().to_string(), addr.port()),
-            Some(addr) => ("127.0.0.1".to_owned(), addr.port()),
-            None => ("127.0.0.1".to_owned(), 0),
-        };
-        let host_header = if host.contains(':') {
-            format!("[{host}]")
-        } else {
-            host
-        };
-        json!({
-            "protocolVersion": crate::REMOTE_PROTOCOL_VERSION,
-            "kind": crate::HELPER_NAME,
-            "runtime": crate::HELPER_NAME,
-            "hostMode": "helper",
-            "desktopId": self.resolve_desktop_id(),
-            "label": "Poracode hostd",
-            "appVersion": crate::HELPER_VERSION,
-            "helperVersion": crate::HELPER_VERSION,
-            "platform": crate::platform_name(),
-            "arch": crate::arch_name(),
-            "auth": {
-                "policy": "remote-reachable",
-                "bootstrapMethods": ["one-time-token"],
-                "sessionMethods": ["bearer-access-token"],
-                "scopes": crate::auth::OPERATOR_SCOPES,
-            },
-            "endpoints": {
-                "httpBaseUrl": format!("http://{host_header}:{port}"),
-                "wsBaseUrl": format!("ws://{host_header}:{port}"),
-            },
-            // Canonical Remote-v3 capabilities object (every field optional
-            // in `remoteEnvironmentDescriptorSchema`); hostd advertises its
-            // `--hello` capability strings under `hostdCapabilities` (extra
-            // keys are stripped by canonical readers, never rejected).
-            "capabilities": {},
-            "hostdCapabilities": crate::CAPABILITIES,
-            "eventEpoch": self.events.epoch(),
-            "eventSeq": self.events.current_seq(),
-            "schemaVersion": self.schema_version().unwrap_or(0),
-        })
+        let (http_base_url, ws_base_url) = self.descriptor_urls();
+        let (desktop_id, host_label) = self.resolve_identity();
+        let ctx = self.v3_context(
+            &desktop_id,
+            &host_label,
+            &http_base_url,
+            &ws_base_url,
+            false,
+        );
+        crate::http_v3::session::build_environment_descriptor(&ctx)
     }
 
     /// Attach the embedded host database (`/api/*` reads).
@@ -248,6 +319,15 @@ impl ServerState {
     /// Attach the static web root (`--web-root`).
     pub fn with_web(mut self, web: Arc<StaticWeb>) -> Self {
         self.web = Some(web);
+        self
+    }
+
+    /// Attach the embedded native Rust supervisor (Phase 6a).
+    pub fn with_native_supervisor(
+        mut self,
+        native: Arc<crate::native_supervisor::NativeSupervisor>,
+    ) -> Self {
+        self.native_supervisor = Some(native);
         self
     }
 
@@ -280,6 +360,45 @@ impl ServerState {
         self
     }
 
+    /// Attach the host settings authority.
+    pub fn with_settings(
+        mut self,
+        settings: Arc<crate::settings_authority::SettingsAuthority>,
+    ) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    /// Attach the durable background services coordinator.
+    pub fn with_durable(mut self, durable: Arc<crate::durable::DurableServices>) -> Self {
+        self.durable = Some(durable);
+        self
+    }
+
+    /// Attach media/upload state managers used by Remote-v3 file endpoints.
+    pub fn with_media_stores(
+        mut self,
+        uploads: Arc<Mutex<crate::managed_upload::Uploads>>,
+        local_images: Arc<Mutex<crate::local_image::LocalImages>>,
+        image_store: Arc<Mutex<crate::image_store::ImageStore>>,
+        child_media: Arc<Mutex<crate::child_media::ChildMedia>>,
+    ) -> Self {
+        self.uploads = Some(uploads);
+        self.local_images = Some(local_images);
+        self.image_store = Some(image_store);
+        self.child_media = Some(child_media);
+        self
+    }
+
+    /// Attach the native `/mcp` app-controls server.
+    pub fn with_app_controls(
+        mut self,
+        app_controls: Arc<crate::app_controls::AppControlsMcpServer>,
+    ) -> Self {
+        self.app_controls = Some(app_controls);
+        self
+    }
+
     /// Requests handled since startup, including the in-flight one.
     pub fn requests_total(&self) -> u64 {
         self.requests_total.load(Ordering::SeqCst)
@@ -298,18 +417,6 @@ impl ServerState {
     /// Embedded DB schema version, when a database is attached.
     pub fn schema_version(&self) -> Option<i64> {
         self.db.as_ref().map(|db| db.schema_version())
-    }
-}
-
-fn wake_addr_for(addr: SocketAddr) -> SocketAddr {
-    if addr.ip().is_unspecified() {
-        let loopback = match addr {
-            SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
-        };
-        SocketAddr::new(loopback, addr.port())
-    } else {
-        addr
     }
 }
 
@@ -357,8 +464,8 @@ impl HandlerSlots {
     }
 }
 
-/// A bound, non-blocking HTTP listener. [`HttpServer::serve`] polls the
-/// shutdown flag between accepts and spawns one bounded handler thread per
+/// A bound, non-blocking HTTP listener. [`HttpServer::serve_with_signal`] polls
+/// the shutdown flag between accepts and spawns one bounded handler thread per
 /// accepted connection.
 pub struct HttpServer {
     listener: TcpListener,
@@ -396,31 +503,35 @@ impl HttpServer {
         &self.shutdown
     }
 
-    /// Accept and answer connections until `shutdown` is set. Mirrors the
-    /// caller's flag into the server-local flag handed to WS handlers so
-    /// upgraded connections observe shutdown without an `'static` handle.
-    pub fn serve(&self, shutdown: &AtomicBool) {
+    /// Zero-wakeup evented HTTP server loop driven by
+    /// [`crate::shutdown::ShutdownSignal`].
+    pub fn serve_with_signal(
+        &self,
+        shutdown: &AtomicBool,
+        signal: &crate::shutdown::ShutdownSignal,
+    ) {
         let slots = Arc::new(HandlerSlots::new());
         self.shutdown.store(false, Ordering::SeqCst);
-        // Scoped watcher: poll the CALLER's shutdown flag (the one the
-        // signal handler sets); on shutdown mirror it locally (for WS
-        // handlers) and wake the blocking accept() with a loopback connect
-        // so serve() returns promptly (semantics unchanged). On Windows,
-        // connecting to an unspecified bind address (`0.0.0.0` / `::`) fails
-        // with WSAEADDRNOTAVAIL, so translate it to the matching loopback IP.
-        let wake_addr = self.listener.local_addr().ok().map(wake_addr_for);
+        let wake_addr = self
+            .listener
+            .local_addr()
+            .ok()
+            .map(crate::shutdown::wake_addr_for);
         let wake_local = Arc::clone(self.shutdown_flag());
+        let ws_wakers = Arc::clone(&self.state.ws_wakers);
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                while !shutdown.load(Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                signal.wait();
                 wake_local.store(true, Ordering::SeqCst);
+                crate::ws::wake_all_ws(&ws_wakers);
                 if let Some(addr) = wake_addr {
                     let _ = TcpStream::connect(addr);
                 }
             });
             self.accept_loop(shutdown, &slots);
+            // If `accept_loop` returns early on a fatal socket error, ensure the
+            // scoped watcher unblocks instead of hanging `thread::scope`.
+            signal.trigger();
         });
     }
 
@@ -432,6 +543,7 @@ impl HttpServer {
             }
             match self.listener.accept() {
                 Ok((stream, peer)) => {
+                    let _ = stream.set_nodelay(true);
                     if shutdown.load(Ordering::SeqCst) {
                         self.shutdown.store(true, Ordering::SeqCst);
                         return;
@@ -514,7 +626,9 @@ enum Dispatch {
         bus: Arc<EventBus>,
         after_seq: Option<u64>,
         declared_epoch: Option<String>,
+        last_desktop_seq: Option<u64>,
         revocation: crate::ws::WsRevocation,
+        options: crate::ws::WsConnectionOptions,
     },
 }
 
@@ -524,6 +638,20 @@ struct Response {
     body: Vec<u8>,
     content_length: Option<usize>,
     cache_control: Option<String>,
+    headers: Vec<(String, String)>,
+}
+
+impl From<crate::http_v3::V3Response> for Response {
+    fn from(resp: crate::http_v3::V3Response) -> Self {
+        Response {
+            status: resp.status,
+            content_type: resp.content_type,
+            body: resp.body,
+            content_length: resp.content_length,
+            cache_control: resp.cache_control,
+            headers: resp.headers,
+        }
+    }
 }
 
 impl Response {
@@ -534,6 +662,7 @@ impl Response {
             body: value.to_string().into_bytes(),
             content_length: None,
             cache_control: None,
+            headers: Vec::new(),
         }
     }
 
@@ -546,6 +675,7 @@ impl Response {
             content_length: Some(body.len()),
             body,
             cache_control: Some("private, max-age=31536000, immutable".to_owned()),
+            headers: Vec::new(),
         }
     }
 
@@ -665,7 +795,8 @@ fn handle_connection(
     };
     let request = parse_request(&head, body);
     match dispatch(&request, peer, &state) {
-        Dispatch::Respond(response) => {
+        Dispatch::Respond(mut response) => {
+            finalize_http_response(&request, &mut response);
             write_response(&mut stream, &response, &request.method);
         }
         Dispatch::Upgrade {
@@ -674,9 +805,11 @@ fn handle_connection(
             bus,
             after_seq,
             declared_epoch,
+            last_desktop_seq,
             revocation,
+            options,
         } => {
-            crate::ws::serve_connection(
+            crate::ws::serve_connection_v3(
                 stream,
                 leftover,
                 &key,
@@ -686,9 +819,147 @@ fn handle_connection(
                 crate::ws::ReplayCursor {
                     after_seq,
                     declared_epoch,
+                    last_desktop_seq,
                 },
                 revocation,
+                options,
             );
+        }
+    }
+}
+
+fn is_compressible_content_type(content_type: &str) -> bool {
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    media_type == "application/json"
+        || media_type.starts_with("text/")
+        || media_type == "application/javascript"
+        || media_type == "image/svg+xml"
+}
+
+fn accepts_gzip(header: Option<&str>) -> bool {
+    let Some(header) = header else {
+        return false;
+    };
+    for part in header.split(',') {
+        let mut segments = part.split(';');
+        let encoding = segments.next().unwrap_or("").trim().to_ascii_lowercase();
+        if encoding != "gzip" && encoding != "x-gzip" {
+            continue;
+        }
+        let mut q_value = 1.0_f32;
+        for param in segments {
+            let Some((key, raw_val)) = param.split_once('=') else {
+                continue;
+            };
+            if key.trim().eq_ignore_ascii_case("q")
+                && let Ok(parsed) = raw_val.trim().parse::<f32>()
+            {
+                q_value = parsed;
+            }
+        }
+        if q_value > 0.0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn normalize_etag_token(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let without_weak = trimmed
+        .strip_prefix("W/")
+        .or_else(|| trimmed.strip_prefix("w/"))
+        .unwrap_or(trimmed);
+    without_weak.trim().trim_matches('"')
+}
+
+fn if_none_match_matches(header: Option<&str>, etag: &str) -> bool {
+    let Some(header) = header else {
+        return false;
+    };
+    let target = normalize_etag_token(etag);
+    header.split(',').any(|candidate| {
+        let token = candidate.trim();
+        token == "*" || (!target.is_empty() && normalize_etag_token(token) == target)
+    })
+}
+
+fn sha256_hex_digest(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn finalize_http_response(request: &Request, response: &mut Response) {
+    if response.status != 200 || response.content_length.is_some() {
+        return;
+    }
+
+    if (request.method == "GET" || request.method == "HEAD")
+        && response.content_type.starts_with("application/json")
+        && !response.body.is_empty()
+    {
+        let existing_etag = response
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("etag"))
+            .map(|(_, value)| value.clone());
+        let etag = match existing_etag {
+            Some(tag) => tag,
+            None => {
+                let tag = format!("\"{}\"", sha256_hex_digest(&response.body));
+                response.headers.push(("ETag".to_owned(), tag.clone()));
+                tag
+            }
+        };
+        if if_none_match_matches(request.header("if-none-match"), &etag) {
+            response.status = 304;
+            response.body.clear();
+            response
+                .headers
+                .retain(|(name, _)| !name.eq_ignore_ascii_case("content-encoding"));
+            return;
+        }
+    }
+
+    let has_content_encoding = response
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("content-encoding"));
+    if request.method != "HEAD"
+        && response.body.len() >= 1024
+        && is_compressible_content_type(&response.content_type)
+        && !has_content_encoding
+        && accepts_gzip(request.header("accept-encoding"))
+    {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        if encoder.write_all(&response.body).is_ok()
+            && let Ok(compressed) = encoder.finish()
+        {
+            response.body = compressed;
+            response
+                .headers
+                .push(("Content-Encoding".to_owned(), "gzip".to_owned()));
+            let has_vary_accept_encoding = response.headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("vary")
+                    && value
+                        .split(',')
+                        .any(|part| part.trim().eq_ignore_ascii_case("accept-encoding"))
+            });
+            if !has_vary_accept_encoding {
+                response
+                    .headers
+                    .push(("Vary".to_owned(), "Accept-Encoding".to_owned()));
+            }
         }
     }
 }
@@ -707,9 +978,26 @@ fn write_response(stream: &mut TcpStream, response: &Response, method: &str) {
     } else if response.content_type.starts_with("application/json") {
         head.push_str("Cache-Control: no-store\r\n");
     }
-    head.push_str(&format!(
-        "X-Content-Type-Options: nosniff\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n"
-    ));
+    for (name, value) in &response.headers {
+        let safe_name = name.replace(['\r', '\n', ':'], "");
+        let safe_val = value.replace(['\r', '\n'], "");
+        if !safe_name.is_empty() {
+            head.push_str(&format!("{safe_name}: {safe_val}\r\n"));
+        }
+    }
+    let has_nosniff = response
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("x-content-type-options"));
+    if has_nosniff {
+        head.push_str(&format!(
+            "Content-Length: {content_length}\r\nConnection: close\r\n\r\n"
+        ));
+    } else {
+        head.push_str(&format!(
+            "X-Content-Type-Options: nosniff\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n"
+        ));
+    }
     if stream.write_all(head.as_bytes()).is_err() {
         return;
     }
@@ -724,6 +1012,9 @@ fn reason_for(status: u16) -> &'static str {
         200 => "OK",
         201 => "Created",
         202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -732,6 +1023,7 @@ fn reason_for(status: u16) -> &'static str {
         409 => "Conflict",
         408 => "Request Timeout",
         413 => "Payload Too Large",
+        416 => "Range Not Satisfiable",
         426 => "Upgrade Required",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
@@ -857,8 +1149,14 @@ fn head_allows_large_body(head: &[u8]) -> bool {
     let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
         return false;
     };
-    let path = target.split_once('?').map_or(target, |(path, _)| path);
-    method == "POST" && normalized_path(path) == "/api/v1/attachments"
+    if method != "POST" {
+        return false;
+    }
+    let path = normalized_path(target.split_once('?').map_or(target, |(path, _)| path));
+    path == "/api/v1/attachments"
+        || path == "/api/files/attachment"
+        || (path.starts_with("/api/files/attachment-uploads/") && path.ends_with("/chunk"))
+        || (path.starts_with("/api/thread-transfers/") && path.ends_with("/package"))
 }
 
 /// A request line with exactly method, target, and an `HTTP/1.x` version.
@@ -970,7 +1268,120 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
+const CORS_ALLOW_HEADERS: &str = "authorization, content-type, x-poracode-command-id, x-poracode-environment-authorization, x-poracode-project-command-result, x-poracode-protocol-version";
+const CORS_ALLOW_METHODS: &str = "GET, POST, OPTIONS";
+const CORS_EXPOSE_HEADERS: &str = "x-poracode-environment-auth-authority";
+
+fn push_header_if_absent(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
+    if !headers
+        .iter()
+        .any(|(existing, _)| existing.eq_ignore_ascii_case(name))
+    {
+        headers.push((name.to_owned(), value.to_owned()));
+    }
+}
+
+fn evaluate_cors_origin(request: &Request, peer: SocketAddr) -> (bool, Option<String>) {
+    let raw_origin = request.header("origin").unwrap_or("").trim();
+    if raw_origin.is_empty() {
+        return (true, None);
+    }
+    if peer.ip().is_loopback() && raw_origin.eq_ignore_ascii_case("file://") {
+        // Packaged Electron renders from file:// against the local loopback listener only.
+        return (true, Some("file://".to_owned()));
+    }
+    let Some(origin) = crate::managed_routes::normalize_origin(raw_origin) else {
+        return (false, None);
+    };
+    let chrome_extension = peer.ip().is_loopback() && origin.starts_with("chrome-extension://");
+    let is_http = origin.starts_with("http://") || origin.starts_with("https://");
+    let loopback = is_http
+        && crate::managed_routes::origin_host(&origin)
+            .is_some_and(crate::managed_routes::is_loopback_origin_host);
+    let native_webview = matches!(
+        origin.as_str(),
+        "capacitor://localhost" | "ionic://localhost" | "http://localhost" | "https://localhost"
+    );
+    let same_host = is_http
+        && request.header("host").is_some_and(|host| {
+            let host_norm = host.trim().to_ascii_lowercase();
+            !host_norm.is_empty()
+                && (origin == format!("http://{host_norm}")
+                    || origin == format!("https://{host_norm}"))
+        });
+    if chrome_extension || loopback || native_webview || same_host {
+        (true, Some(origin))
+    } else {
+        (false, None)
+    }
+}
+
+fn apply_cors_headers(
+    response: &mut Response,
+    cors_origin: Option<&str>,
+    is_options_preflight: bool,
+) {
+    push_header_if_absent(&mut response.headers, "Vary", "Origin");
+    push_header_if_absent(
+        &mut response.headers,
+        "Access-Control-Allow-Headers",
+        CORS_ALLOW_HEADERS,
+    );
+    push_header_if_absent(
+        &mut response.headers,
+        "Access-Control-Allow-Methods",
+        CORS_ALLOW_METHODS,
+    );
+    push_header_if_absent(
+        &mut response.headers,
+        "Access-Control-Expose-Headers",
+        CORS_EXPOSE_HEADERS,
+    );
+    if let Some(origin) = cors_origin {
+        push_header_if_absent(&mut response.headers, "Access-Control-Allow-Origin", origin);
+        if is_options_preflight {
+            push_header_if_absent(&mut response.headers, "Access-Control-Max-Age", "600");
+        }
+    }
+}
+
 fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatch {
+    let method = request.method.as_str();
+    let route_path = normalized_path(request.path.as_str());
+    if method == "GET" && route_path == "/ws" {
+        return ws_dispatch(request, peer, state);
+    }
+
+    let (origin_allowed, cors_origin) = evaluate_cors_origin(request, peer);
+    if !origin_allowed {
+        let mut response =
+            Response::error_with_message(403, "origin_not_allowed", "Origin is not allowed.");
+        apply_cors_headers(&mut response, None, false);
+        return Dispatch::Respond(response);
+    }
+    if method == "OPTIONS" {
+        let mut response = Response {
+            status: 204,
+            content_type: "text/plain; charset=utf-8".to_owned(),
+            body: Vec::new(),
+            content_length: Some(0),
+            cache_control: Some("no-store".to_owned()),
+            headers: Vec::new(),
+        };
+        apply_cors_headers(&mut response, cors_origin.as_deref(), true);
+        return Dispatch::Respond(response);
+    }
+
+    match dispatch_inner(request, peer, state) {
+        Dispatch::Respond(mut response) => {
+            apply_cors_headers(&mut response, cors_origin.as_deref(), false);
+            Dispatch::Respond(response)
+        }
+        upgrade @ Dispatch::Upgrade { .. } => upgrade,
+    }
+}
+
+fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatch {
     let method = request.method.as_str();
     let path = request.path.as_str();
     // Reserved namespaces match with or without a trailing slash; the SPA
@@ -991,7 +1402,7 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
         }
         let schema_version = state.schema_version();
         let ws_active = state.ws_active();
-        let body = json!({
+        let mut body = json!({
             "ok": true,
             "uptimeMs": state.uptime_ms(),
             "ownerGeneration": state.owner_generation,
@@ -1003,22 +1414,84 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
             "websocketConnections": ws_active,
             "wsConnections": ws_active,
         });
+        if let Some(native) = &state.native_supervisor
+            && let Some(Ok(admission)) =
+                native.try_dispatch("getResourceAdmissionStatus", &json!({}))
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("hostResourceAdmission".to_owned(), admission);
+        }
         return Dispatch::Respond(Response::json(200, body));
     }
     if method == "GET" && route_path == "/ws" {
-        return ws_dispatch(request, state);
+        return ws_dispatch(request, peer, state);
     }
     if method == "POST" && route_path == "/oauth/token" {
-        return Dispatch::Respond(oauth_token(request, state));
+        return Dispatch::Respond(oauth_token(request, peer, state));
     }
     if route_path == "/api/auth/websocket-ticket" && method == "POST" {
         return Dispatch::Respond(websocket_ticket(request, state));
+    }
+    if route_path == "/mcp"
+        && let Some(app_controls) = &state.app_controls
+    {
+        let raw_query = request
+            .query
+            .iter()
+            .map(|(k, v)| {
+                if v.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{k}={v}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("&");
+        let resp = app_controls.handle_http_request(
+            method,
+            route_path,
+            &raw_query,
+            &request.headers,
+            &request.body,
+        );
+        return Dispatch::Respond(Response {
+            status: resp.status,
+            content_type: resp.content_type.to_owned(),
+            body: resp.body,
+            content_length: None,
+            cache_control: Some("no-store".to_owned()),
+            headers: resp.headers,
+        });
+    }
+    if method == "GET" && route_path == "/.well-known/lightcode/environment" {
+        return Dispatch::Respond(Response::json(200, state.environment_descriptor()));
+    }
+    if method == "GET" && route_path.starts_with("/forward/") {
+        let (desktop_id, host_label) = state.resolve_identity();
+        let (http_base_url, ws_base_url) = state.descriptor_urls();
+        let ctx = state.v3_context(
+            &desktop_id,
+            &host_label,
+            &http_base_url,
+            &ws_base_url,
+            peer.ip().is_loopback(),
+        );
+        let v3_req = crate::http_v3::V3Request {
+            method,
+            path: route_path,
+            query: &request.query,
+            headers: &request.headers,
+            body: &request.body,
+        };
+        if let Some(resp) = crate::http_v3::dispatch_v3_api(&v3_req, &ctx) {
+            return Dispatch::Respond(resp.into());
+        }
     }
     if route_path == "/v1/agent-event" {
         return Dispatch::Respond(agent_event_ingress(request, peer, state));
     }
     if route_path == "/api" || route_path.starts_with("/api/") {
-        return Dispatch::Respond(api_dispatch(request, state));
+        return Dispatch::Respond(api_dispatch_with_peer(request, peer, state));
     }
     if (method == "GET" || method == "HEAD")
         && let Some(web) = &state.web
@@ -1029,7 +1502,25 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
     Dispatch::Respond(Response::error(404, "not_found"))
 }
 
-fn ws_dispatch(request: &Request, state: &ServerState) -> Dispatch {
+fn parse_thread_item_interests_param(raw: &str) -> Option<Vec<String>> {
+    if let Ok(arr) = serde_json::from_str::<Vec<String>>(raw) {
+        return Some(arr);
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(Vec::new());
+    }
+    Some(
+        trimmed
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatch {
     let Some(auth) = &state.auth else {
         return Dispatch::Respond(Response::error(404, "not_found"));
     };
@@ -1102,31 +1593,148 @@ fn ws_dispatch(request: &Request, state: &ServerState) -> Dispatch {
         .or_else(|| parse_cursor("lastSeenSeq"))
         .or_else(|| parse_cursor("lastSeq"))
         .or_else(|| parse_cursor("seq"));
-    let declared_epoch = request
+    let raw_declared_epoch = request
         .query_param("epoch")
         .or_else(|| request.query_param("lastSeenEpoch"))
         .map(str::to_owned)
         .filter(|epoch| !epoch.is_empty());
+    let strict_epoch = request.query_param("eventEpoch") == Some("v1");
+    let declared_epoch = if strict_epoch {
+        raw_declared_epoch
+    } else {
+        state
+            .events
+            .claim_ws_session_epoch(&session_id, raw_declared_epoch)
+    };
     let revocation = crate::ws::WsRevocation::register(&state.ws_revocations, session_id.clone());
     // A revocation racing the handshake may have flipped latches before this
     // one existed; re-checking the store after registration closes that window.
     if !auth.session_exists(&session_id) {
         crate::ws::revoke_ws_session(&state.ws_revocations, &session_id);
     }
+    let desktop_internal =
+        request.query_param("desktopInternal") == Some("1") && peer.ip().is_loopback();
+    let last_desktop_seq = if desktop_internal {
+        parse_cursor("lastDesktopSeq").or_else(|| parse_cursor("desktopSeq"))
+    } else {
+        None
+    };
+    let catalog_changes_bounded = request.query_param("catalogChanges") == Some("bounded-v1");
+    let initial_thread_interests = request
+        .query_param("threadItemInterests")
+        .and_then(parse_thread_item_interests_param);
+    let scopes: std::collections::HashSet<String> =
+        auth.session_scopes(&session_id).into_iter().collect();
+    let permessage_deflate_header =
+        negotiate_permessage_deflate(request.header("sec-websocket-extensions"));
     Dispatch::Upgrade {
         key: key.to_owned(),
         reservation,
         bus: Arc::clone(&state.events),
         after_seq,
         declared_epoch,
+        last_desktop_seq,
         revocation,
+        options: crate::ws::WsConnectionOptions {
+            desktop_internal,
+            catalog_changes_bounded,
+            initial_thread_interests,
+            scopes,
+            native_supervisor: state.native_supervisor.clone(),
+            supervisor_bridge: state.supervisor_bridge.clone(),
+            max_outbound_bytes: None,
+            permessage_deflate_header,
+            shutdown_wakers: Some(Arc::clone(&state.ws_wakers)),
+        },
     }
 }
 
-fn oauth_token(request: &Request, state: &ServerState) -> Response {
+fn negotiate_permessage_deflate(header: Option<&str>) -> Option<String> {
+    let raw = header?;
+    for offer in raw.split(',').map(str::trim) {
+        let mut parts = offer.split(';').map(str::trim);
+        if !parts.next()?.eq_ignore_ascii_case("permessage-deflate") {
+            continue;
+        }
+        let mut server_bits = false;
+        let mut client_bits = false;
+        let mut supported = true;
+        for parameter in parts {
+            let (name, value) = parameter
+                .split_once('=')
+                .map_or((parameter, None), |(name, value)| {
+                    (name.trim(), Some(value.trim()))
+                });
+            match name.to_ascii_lowercase().as_str() {
+                "server_no_context_takeover" | "client_no_context_takeover" if value.is_none() => {}
+                "server_max_window_bits" => {
+                    if value
+                        .and_then(|v| v.parse::<u8>().ok())
+                        .is_none_or(|bits| bits != 15)
+                    {
+                        supported = false;
+                    }
+                    server_bits = true;
+                }
+                "client_max_window_bits" => {
+                    if value.is_some_and(|v| {
+                        v.parse::<u8>()
+                            .ok()
+                            .is_none_or(|bits| !(8..=15).contains(&bits) || bits < 15)
+                    }) {
+                        supported = false;
+                    }
+                    client_bits = true;
+                }
+                _ => supported = false,
+            }
+        }
+        if !supported {
+            continue;
+        }
+        let mut response = String::from(
+            "permessage-deflate; server_no_context_takeover; client_no_context_takeover",
+        );
+        if server_bits {
+            response.push_str("; server_max_window_bits=15");
+        }
+        if client_bits {
+            response.push_str("; client_max_window_bits=15");
+        }
+        return Some(response);
+    }
+    None
+}
+
+fn oauth_token(request: &Request, peer: SocketAddr, state: &ServerState) -> Response {
     let Some(auth) = &state.auth else {
         return Response::error(404, "not_found");
     };
+    let client_key = if peer.ip().is_loopback() {
+        request
+            .header("x-forwarded-for")
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("direct:loopback")
+            .to_owned()
+    } else {
+        peer.ip().to_string()
+    };
+    let admitted = {
+        let mut limits = state
+            .exchange_limits
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        limits
+            .admit(
+                &json!({ "client": client_key, "maxAttempts": 20, "windowMs": 300_000 }),
+                Instant::now(),
+            )
+            .unwrap_or(false)
+    };
+    if !admitted {
+        return Response::error(429, "rate_limited");
+    }
     let body = request.json_body();
     let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::to_owned);
     match body.get("grantType").and_then(Value::as_str) {
@@ -1270,6 +1878,9 @@ fn agent_event_ingress(request: &Request, peer: SocketAddr, state: &ServerState)
         frame.insert("attention".to_owned(), json!(transition.attention.as_str()));
     }
     state.events.publish(Value::Object(frame));
+    if let Some(native) = &state.native_supervisor {
+        native.observe_hook_acceptance(&acceptance);
+    }
     match acceptance.disposition {
         AgentEventDisposition::Accepted => Response::json(202, json!({ "ok": true })),
         AgentEventDisposition::AcceptedDowngraded { supported_protocol } => Response::json(
@@ -1341,9 +1952,76 @@ fn require_api_scopes(
         .map_err(Response::from_auth)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn api_dispatch(request: &Request, state: &ServerState) -> Response {
+    api_dispatch_with_peer(
+        request,
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        state,
+    )
+}
+
+fn is_legacy_non_v1_api_route(method: &str, route_path: &str) -> bool {
+    let segments: Vec<&str> = route_path.split('/').filter(|s| !s.is_empty()).collect();
+    matches!(
+        (method, segments.as_slice()),
+        ("PUT", ["api", "settings"])
+            | ("PUT", ["api", "projects", _, "notes"])
+            | ("GET", ["api", "projects"])
+            | ("GET", ["api", "threads"])
+            | ("GET", ["api", "snapshot"])
+            | ("GET", ["api", "settings"])
+            | ("GET", ["api", "schedules"])
+            | ("GET", ["api", "pr-watches"])
+            | ("GET", ["api", "search", "conversations"])
+            | ("GET", ["api", "threads", _, "items"])
+            | ("GET", ["api", "threads", _, "turns"])
+            | ("GET", ["api", "threads", _, "history", "items"])
+            | ("GET", ["api", "threads", _, "history", "item", _])
+            | ("GET", ["api", "threads", _, "history", "items", _])
+            | ("GET", ["api", "threads", _, "history", "prompts"])
+            | ("GET", ["api", "threads", _, "history", "turns"])
+            | ("GET", ["api", "projects", _, "notes"])
+            | ("POST", ["api", "profile", "core-stats"])
+            | ("POST", ["api", "profile", "token-stats"])
+    )
+}
+
+fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerState) -> Response {
     let method = request.method.as_str();
     let path = request.path.as_str();
+    let route_path = normalized_path(path);
+    // Remote-v3 bounded clients send `x-poracode-protocol-version` or
+    // `reads=bounded-v1` on shared paths such as `/api/snapshot` and
+    // `/api/settings`, and all non-legacy v3 API routes (such as writer
+    // commands) always enter the v3 contract table so omitted protocol headers
+    // still enforce 409 `protocol_version_mismatch` rather than falling through.
+    if !route_path.starts_with("/api/v1/")
+        && method != "PUT"
+        && (request.header("x-poracode-protocol-version").is_some()
+            || request.query_param("reads") == Some("bounded-v1")
+            || !is_legacy_non_v1_api_route(method, route_path))
+    {
+        let (desktop_id, host_label) = state.resolve_identity();
+        let (http_base_url, ws_base_url) = state.descriptor_urls();
+        let ctx = state.v3_context(
+            &desktop_id,
+            &host_label,
+            &http_base_url,
+            &ws_base_url,
+            peer.ip().is_loopback(),
+        );
+        let v3_req = crate::http_v3::V3Request {
+            method,
+            path: route_path,
+            query: &request.query,
+            headers: &request.headers,
+            body: &request.body,
+        };
+        if let Some(resp) = crate::http_v3::dispatch_v3_api(&v3_req, &ctx) {
+            return resp.into();
+        }
+    }
     // Authenticated supervisor RPC: a POST command, so it needs
     // `session:operate` like the other command routes. It is served without
     // an embedded database (the host may route everything to a supervisor).
@@ -1497,11 +2175,48 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
     }
     let result: Result<Value, String> = match (method, segments.as_slice()) {
         ("GET", ["api", "projects"]) => db.projects().map(|rows| json!({ "projects": rows })),
-        ("GET", ["api", "threads"]) => db
-            .threads(request.query_param("projectId").filter(|p| !p.is_empty()))
-            .map(|rows| json!({ "threads": rows })),
-        ("GET", ["api", "snapshot"]) => db.snapshot(),
-        ("GET", ["api", "settings"]) => db.settings(),
+        ("GET", ["api", "threads"]) => {
+            let (http_base_url, ws_base_url) = state.descriptor_urls();
+            let (desktop_id, host_label) = state.resolve_identity();
+            let ctx = state.v3_context(
+                &desktop_id,
+                &host_label,
+                &http_base_url,
+                &ws_base_url,
+                false,
+            );
+            let req = crate::http_v3::V3Request {
+                method,
+                path: route_path,
+                query: &request.query,
+                headers: &request.headers,
+                body: &request.body,
+            };
+            return crate::http_v3::threads::handle_thread_list_response(&req, &ctx).into();
+        }
+        ("GET", ["api", "snapshot"]) => {
+            let (http_base_url, ws_base_url) = state.descriptor_urls();
+            let (desktop_id, host_label) = state.resolve_identity();
+            let direct_loopback_peer = false;
+            let ctx = state.v3_context(
+                &desktop_id,
+                &host_label,
+                &http_base_url,
+                &ws_base_url,
+                direct_loopback_peer,
+            );
+            let req = crate::http_v3::V3Request {
+                method,
+                path: route_path,
+                query: &request.query,
+                headers: &request.headers,
+                body: &request.body,
+            };
+            return crate::http_v3::session::handle_shell_snapshot_response(&req, &ctx).into();
+        }
+        ("GET", ["api", "settings"]) => {
+            crate::settings_authority::read_compat_settings_doc(state.settings.as_deref(), Some(db))
+        }
         ("GET", ["api", "schedules"]) => db.schedules(),
         ("GET", ["api", "pr-watches"]) => db.pr_watches(),
         ("GET", ["api", "v1", "memory", "entries"]) => db.memory_entries(),
@@ -1588,7 +2303,28 @@ fn api_dispatch(request: &Request, state: &ServerState) -> Response {
         },
         ("POST", ["api", "profile", "core-stats"]) => db.core_stats(),
         ("POST", ["api", "profile", "token-stats"]) => db.token_stats(),
-        _ => return Response::error(404, "not_found"),
+        _ => {
+            let (desktop_id, host_label) = state.resolve_identity();
+            let (http_base_url, ws_base_url) = state.descriptor_urls();
+            let ctx = state.v3_context(
+                &desktop_id,
+                &host_label,
+                &http_base_url,
+                &ws_base_url,
+                peer.ip().is_loopback(),
+            );
+            let v3_req = crate::http_v3::V3Request {
+                method,
+                path: route_path,
+                query: &request.query,
+                headers: &request.headers,
+                body: &request.body,
+            };
+            if let Some(resp) = crate::http_v3::dispatch_v3_api(&v3_req, &ctx) {
+                return resp.into();
+            }
+            return Response::error(404, "not_found");
+        }
     };
     match result {
         Ok(value) => Response::json(200, value),
@@ -1839,12 +2575,22 @@ fn supervisor_rpc(request: &Request, state: &ServerState) -> Response {
             "method must be a non-empty string.",
         );
     };
-    let Some(bridge) = &state.supervisor_bridge else {
+    if state.native_supervisor.is_none() && state.supervisor_bridge.is_none() {
         return Response::error(503, "supervisor_bridge_not_configured");
-    };
+    }
     let payload = body.get("payload").cloned().unwrap_or(Value::Null);
-    match bridge.request(method, payload) {
+    match crate::native_supervisor::dispatch_native_or_bridge(
+        state.native_supervisor.as_deref(),
+        state.supervisor_bridge.as_deref(),
+        method,
+        payload,
+    ) {
         Ok(result) => Response::json(200, json!({ "ok": true, "result": result })),
+        Err(crate::supervisor_bridge::SupervisorBridgeError::Closed(_))
+            if state.supervisor_bridge.is_none() =>
+        {
+            Response::error(503, "supervisor_bridge_not_configured")
+        }
         Err(error) => Response::error_with_message(
             502,
             "supervisor_bridge_error",
@@ -1912,16 +2658,15 @@ fn put_settings(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Resp
         map.remove("version");
         Value::Object(map)
     };
-    if let Some(key) = find_forbidden_setting_key(&patch) {
-        return Response::error_with_message(
-            400,
-            "forbidden_setting_key",
-            &format!("Settings key '{key}' is forbidden."),
-        );
-    }
-    // The bus publish happens inside the DB lock (commit order = event
-    // order); see `EmbeddedDb::update_shared_settings`.
-    match db.update_shared_settings(&patch, expected, &state.events) {
+    match crate::settings_authority::write_compat_settings_patch(
+        state.settings.as_deref(),
+        Some(db),
+        &state.events,
+        &patch,
+        expected,
+        true,
+        true,
+    ) {
         Ok((merged, version)) => Response::json(
             200,
             json!({
@@ -1931,14 +2676,29 @@ fn put_settings(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Resp
                 "settingsVersion": version,
             }),
         ),
-        Err(SettingsUpdateError::Conflict { current_version }) => Response::error_with_message(
-            409,
-            "settings_conflict",
-            &format!("Settings version conflict; current version is {current_version}."),
-        ),
-        Err(SettingsUpdateError::Invalid(message)) => {
-            Response::error_with_message(400, "invalid_settings", &message)
+        Err(crate::settings_authority::CompatSettingsWriteError::Conflict { current_version }) => {
+            Response::error_with_message(
+                409,
+                "settings_conflict",
+                &format!("Settings version conflict; current version is {current_version}."),
+            )
         }
+        Err(crate::settings_authority::CompatSettingsWriteError::ForbiddenSettingKey(key)) => {
+            Response::error_with_message(
+                400,
+                "forbidden_setting_key",
+                &format!("Settings key '{key}' is forbidden."),
+            )
+        }
+        Err(crate::settings_authority::CompatSettingsWriteError::Forbidden {
+            code,
+            message,
+            ..
+        }) => Response::error_with_message(403, code, &message),
+        Err(
+            crate::settings_authority::CompatSettingsWriteError::Invalid(message)
+            | crate::settings_authority::CompatSettingsWriteError::Database(message),
+        ) => Response::error_with_message(400, "invalid_settings", &message),
     }
 }
 
@@ -2463,6 +3223,7 @@ fn static_response(web: &StaticWeb, method: &str, path: &str) -> Response {
             body,
             content_length: Some(content_length),
             cache_control: None,
+            headers: Vec::new(),
         },
         StaticOutcome::Forbidden => Response::error(403, "forbidden"),
         StaticOutcome::NotFound => Response::error(404, "not_found"),
@@ -3231,7 +3992,7 @@ mod tests {
     }
 
     fn dispatch_ws(state: &ServerState, request: &Request) -> Dispatch {
-        ws_dispatch(request, state)
+        ws_dispatch(request, loopback_peer(), state)
     }
 
     fn dispatch_line(line: &str, peer: SocketAddr) -> Response {
@@ -3908,15 +4669,316 @@ mod tests {
     fn wake_addr_translates_unspecified_bind_addresses_to_loopback() {
         let v4_any: SocketAddr = "0.0.0.0:4321".parse().expect("v4 any");
         assert_eq!(
-            wake_addr_for(v4_any),
+            crate::shutdown::wake_addr_for(v4_any),
             "127.0.0.1:4321".parse().expect("v4 loopback")
         );
         let v6_any: SocketAddr = "[::]:4321".parse().expect("v6 any");
         assert_eq!(
-            wake_addr_for(v6_any),
+            crate::shutdown::wake_addr_for(v6_any),
             "[::1]:4321".parse().expect("v6 loopback")
         );
         let explicit: SocketAddr = "127.0.0.1:4321".parse().expect("v4 explicit");
-        assert_eq!(wake_addr_for(explicit), explicit);
+        assert_eq!(crate::shutdown::wake_addr_for(explicit), explicit);
+    }
+
+    #[test]
+    fn identity_label_missing_protocol_version_and_oauth_rate_limit_parity() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("remote-access-identity.json"),
+            r#"{"desktopId":"srv-custom","label":"Relay Test Server"}"#,
+        )
+        .expect("write identity");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+        let exchanged = auth
+            .exchange_pairing(&pairing, Some(&["projects:manage".to_owned()]), None)
+            .expect("exchange");
+        let access_token = exchanged["accessToken"]
+            .as_str()
+            .expect("access token")
+            .to_owned();
+        let state = ServerState::new("owner-gen".to_owned(), json!({}))
+            .with_base_dir(dir.path().to_path_buf())
+            .with_auth(auth);
+
+        let desc = state.environment_descriptor();
+        assert_eq!(desc["desktopId"], json!("srv-custom"));
+        assert_eq!(desc["label"], json!("Relay Test Server"));
+
+        let missing_header_req = Request {
+            method: "POST".to_owned(),
+            path: "/api/projects/command".to_owned(),
+            query: Vec::new(),
+            headers: vec![
+                ("authorization".to_owned(), format!("Bearer {access_token}")),
+                ("content-type".to_owned(), "application/json".to_owned()),
+            ],
+            body: br#"{"command":{"action":"upsert","project":{"id":"p1","name":"P1","location":{"kind":"posix","path":"/tmp/p1"}}}}"#.to_vec(),
+        };
+        let missing_resp = match dispatch(&missing_header_req, loopback_peer(), &state) {
+            Dispatch::Respond(r) => r,
+            Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+        };
+        assert_eq!(missing_resp.status, 409, "{}", body_text(&missing_resp));
+        assert_eq!(error_code(&missing_resp), "protocol_version_mismatch");
+
+        for attempt in 0..20 {
+            let mut req = request_with_body(
+                "POST",
+                "/oauth/token",
+                "",
+                json!({ "grantType": "pairing-token", "credential": format!("bad-{attempt}") }),
+            );
+            req.headers
+                .push(("x-forwarded-for".to_owned(), "relay:visitor-1".to_owned()));
+            let resp = match dispatch(&req, loopback_peer(), &state) {
+                Dispatch::Respond(r) => r,
+                Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+            };
+            assert_eq!(resp.status, 401, "attempt {attempt}: {}", body_text(&resp));
+        }
+        let mut blocked_req = request_with_body(
+            "POST",
+            "/oauth/token",
+            "",
+            json!({ "grantType": "pairing-token", "credential": "bad-20" }),
+        );
+        blocked_req
+            .headers
+            .push(("x-forwarded-for".to_owned(), "relay:visitor-1".to_owned()));
+        let blocked_resp = match dispatch(&blocked_req, loopback_peer(), &state) {
+            Dispatch::Respond(r) => r,
+            Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+        };
+        assert_eq!(blocked_resp.status, 429, "{}", body_text(&blocked_resp));
+        assert_eq!(error_code(&blocked_resp), "rate_limited");
+    }
+
+    #[test]
+    fn cors_preflight_and_origin_policy() {
+        let state = ServerState::new("owner-gen".to_owned(), json!({}));
+        let header_value = |resp: &Response, name: &str| -> Option<String> {
+            resp.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+        };
+
+        let preflight = Request {
+            method: "OPTIONS".to_owned(),
+            path: "/oauth/token".to_owned(),
+            query: Vec::new(),
+            headers: vec![
+                ("origin".to_owned(), "http://127.0.0.1:64145".to_owned()),
+                ("host".to_owned(), "127.0.0.1:49200".to_owned()),
+            ],
+            body: Vec::new(),
+        };
+        let Dispatch::Respond(preflight_resp) = dispatch(&preflight, loopback_peer(), &state)
+        else {
+            panic!("unexpected upgrade");
+        };
+        assert_eq!(preflight_resp.status, 204);
+        assert_eq!(
+            header_value(&preflight_resp, "access-control-allow-origin").as_deref(),
+            Some("http://127.0.0.1:64145")
+        );
+        assert_eq!(
+            header_value(&preflight_resp, "access-control-max-age").as_deref(),
+            Some("600")
+        );
+        let allow_headers =
+            header_value(&preflight_resp, "access-control-allow-headers").expect("allow-headers");
+        assert!(allow_headers.contains("authorization"));
+        assert!(allow_headers.contains("x-poracode-protocol-version"));
+        assert!(allow_headers.contains("x-poracode-command-id"));
+
+        let get_req = Request {
+            method: "GET".to_owned(),
+            path: "/healthz".to_owned(),
+            query: Vec::new(),
+            headers: vec![("origin".to_owned(), "http://127.0.0.1:64145".to_owned())],
+            body: Vec::new(),
+        };
+        let Dispatch::Respond(get_resp) = dispatch(&get_req, loopback_peer(), &state) else {
+            panic!("unexpected upgrade");
+        };
+        assert_eq!(get_resp.status, 200);
+        assert_eq!(
+            header_value(&get_resp, "access-control-allow-origin").as_deref(),
+            Some("http://127.0.0.1:64145")
+        );
+        assert_eq!(header_value(&get_resp, "vary").as_deref(), Some("Origin"));
+
+        let evil_req = Request {
+            method: "GET".to_owned(),
+            path: "/healthz".to_owned(),
+            query: Vec::new(),
+            headers: vec![("origin".to_owned(), "https://evil.example".to_owned())],
+            body: Vec::new(),
+        };
+        let Dispatch::Respond(evil_resp) = dispatch(&evil_req, loopback_peer(), &state) else {
+            panic!("unexpected upgrade");
+        };
+        assert_eq!(evil_resp.status, 403);
+        assert_eq!(error_code(&evil_resp), "origin_not_allowed");
+        assert_eq!(
+            header_value(&evil_resp, "access-control-allow-origin"),
+            None
+        );
+
+        let packaged_req = Request {
+            method: "GET".to_owned(),
+            path: "/healthz".to_owned(),
+            query: Vec::new(),
+            headers: vec![("origin".to_owned(), "file://".to_owned())],
+            body: Vec::new(),
+        };
+        let Dispatch::Respond(packaged_loopback) = dispatch(&packaged_req, loopback_peer(), &state)
+        else {
+            panic!("unexpected upgrade");
+        };
+        assert_eq!(packaged_loopback.status, 200);
+        assert_eq!(
+            header_value(&packaged_loopback, "access-control-allow-origin").as_deref(),
+            Some("file://")
+        );
+
+        let remote_peer: SocketAddr = "198.51.100.12:44321".parse().expect("remote peer");
+        let Dispatch::Respond(packaged_remote) = dispatch(&packaged_req, remote_peer, &state)
+        else {
+            panic!("unexpected upgrade");
+        };
+        assert_eq!(packaged_remote.status, 403);
+        assert_eq!(error_code(&packaged_remote), "origin_not_allowed");
+        assert_eq!(
+            header_value(&packaged_remote, "access-control-allow-origin"),
+            None
+        );
+
+        let null_req = Request {
+            method: "GET".to_owned(),
+            path: "/healthz".to_owned(),
+            query: Vec::new(),
+            headers: vec![("origin".to_owned(), "null".to_owned())],
+            body: Vec::new(),
+        };
+        let Dispatch::Respond(null_resp) = dispatch(&null_req, loopback_peer(), &state) else {
+            panic!("unexpected upgrade");
+        };
+        assert_eq!(null_resp.status, 403);
+        assert_eq!(error_code(&null_resp), "origin_not_allowed");
+    }
+
+    #[test]
+    fn http_compression_and_etag_conditional_304() {
+        let header_val = |resp: &Response, name: &str| -> Option<String> {
+            resp.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+        };
+        let payload = json!({ "items": vec!["hello world ".repeat(16); 32] });
+        let body_bytes = serde_json::to_vec(&payload).expect("serialize payload");
+
+        let plain_req = Request {
+            method: "GET".to_owned(),
+            path: "/api/threads/t1/history/items".to_owned(),
+            query: Vec::new(),
+            headers: vec![("accept-encoding".to_owned(), "identity".to_owned())],
+            body: Vec::new(),
+        };
+        let mut plain_resp = Response::json(200, payload.clone());
+        finalize_http_response(&plain_req, &mut plain_resp);
+        assert_eq!(plain_resp.status, 200);
+        assert_eq!(header_val(&plain_resp, "content-encoding"), None);
+        assert_eq!(plain_resp.body, body_bytes);
+        let etag = header_val(&plain_resp, "etag").expect("etag header");
+
+        let gzip_req = Request {
+            method: "GET".to_owned(),
+            path: "/api/threads/t1/history/items".to_owned(),
+            query: Vec::new(),
+            headers: vec![("accept-encoding".to_owned(), "deflate, gzip".to_owned())],
+            body: Vec::new(),
+        };
+        let mut gzip_resp = Response::json(200, payload.clone());
+        finalize_http_response(&gzip_req, &mut gzip_resp);
+        assert_eq!(gzip_resp.status, 200);
+        assert_eq!(
+            header_val(&gzip_resp, "content-encoding").as_deref(),
+            Some("gzip")
+        );
+        assert_eq!(
+            header_val(&gzip_resp, "etag").as_deref(),
+            Some(etag.as_str())
+        );
+        assert!(gzip_resp.body.len() < body_bytes.len());
+        let mut decoder = flate2::read::GzDecoder::new(&gzip_resp.body[..]);
+        let mut decoded = Vec::new();
+        std::io::Read::read_to_end(&mut decoder, &mut decoded).expect("gunzip");
+        assert_eq!(decoded, body_bytes);
+
+        let cached_req = Request {
+            method: "GET".to_owned(),
+            path: "/api/threads/t1/history/items".to_owned(),
+            query: Vec::new(),
+            headers: vec![
+                ("accept-encoding".to_owned(), "gzip".to_owned()),
+                ("if-none-match".to_owned(), etag.clone()),
+            ],
+            body: Vec::new(),
+        };
+        let mut cached_resp = Response::json(200, payload);
+        finalize_http_response(&cached_req, &mut cached_resp);
+        assert_eq!(cached_resp.status, 304);
+        assert!(cached_resp.body.is_empty());
+        assert_eq!(header_val(&cached_resp, "content-encoding"), None);
+        assert_eq!(
+            header_val(&cached_resp, "etag").as_deref(),
+            Some(etag.as_str())
+        );
+    }
+
+    #[test]
+    fn metrics_includes_host_resource_admission_only_when_supervisor_is_attached() {
+        let req = Request {
+            method: "GET".to_owned(),
+            path: "/metrics".to_owned(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let without_sup = state();
+        let Dispatch::Respond(resp_without) = dispatch(&req, loopback_peer(), &without_sup) else {
+            panic!("expected direct /metrics response");
+        };
+        assert_eq!(resp_without.status, 200);
+        let body_without: Value = serde_json::from_slice(&resp_without.body).expect("json without");
+        assert!(body_without.get("hostResourceAdmission").is_none());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let events = Arc::new(EventBus::new());
+        let scrollback = Arc::new(
+            crate::scrollback::TerminalScrollbackPersistence::with_defaults(Arc::clone(&db)),
+        );
+        let sessions = Arc::new(SupervisorSessionRegistry::new());
+        let native = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
+            dir.path().join("home"),
+            Arc::clone(&db),
+            Arc::clone(&events),
+            scrollback,
+            sessions,
+        ));
+        let with_sup = state().with_native_supervisor(native);
+        let Dispatch::Respond(resp_with) = dispatch(&req, loopback_peer(), &with_sup) else {
+            panic!("expected direct /metrics response");
+        };
+        assert_eq!(resp_with.status, 200);
+        let body_with: Value = serde_json::from_slice(&resp_with.body).expect("json with");
+        assert!(body_with["hostResourceAdmission"]["gitProcesses"]["short"]["limit"].is_u64());
+        assert!(body_with["hostResourceAdmission"]["gitProcesses"]["environments"].is_object());
     }
 }

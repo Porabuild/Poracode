@@ -30,6 +30,18 @@ pub enum Command {
     Serve(ServeOptions),
     /// Delegate to `poracode-relay --serve`.
     Relay(RelayOptions),
+    /// Mint a one-time pairing URL from the running host.
+    Pair(PairOptions),
+    /// Gracefully stop the running host over host control.
+    Stop(StopOptions),
+    /// Configure remote access settings for the host.
+    Up(UpOptions),
+    /// Check or report standalone release update state.
+    Update(UpdateOptions),
+    /// Remove an installer-managed prefix and command links.
+    Uninstall(UninstallOptions),
+    /// Stage a verified standalone tarball and switch `current`.
+    Upgrade(UpgradeOptions),
 }
 
 /// Options for `version`.
@@ -94,7 +106,7 @@ pub struct DoctorOptions {
 }
 
 /// Options for `serve`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ServeOptions {
     /// Explicit host root; `None` resolves the profile default at run time.
     pub root: Option<PathBuf>,
@@ -119,6 +131,80 @@ pub struct RelayOptions {
     pub passthrough: Vec<String>,
 }
 
+/// Options for `pair`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PairOptions {
+    /// Explicit host root; `None` resolves the profile default at run time.
+    pub root: Option<PathBuf>,
+    /// Emit one JSON document.
+    pub json: bool,
+    /// Optional pairing scope (`operator` | `viewer`).
+    pub scope: Option<String>,
+}
+
+/// Options for `stop`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct StopOptions {
+    /// Explicit host root; `None` resolves the profile default at run time.
+    pub root: Option<PathBuf>,
+}
+
+/// Options for `up`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UpOptions {
+    /// Explicit host root; `None` resolves the profile default at run time.
+    pub root: Option<PathBuf>,
+    /// Named bind mode (`loopback` | `tailnet` | `lan`).
+    pub bind_mode: Option<String>,
+    /// Explicit bind host.
+    pub host: Option<String>,
+    /// Explicit bind port.
+    pub port: Option<u16>,
+    /// Relay URL or host.
+    pub relay_host: Option<String>,
+    /// Skip background service changes.
+    pub no_service: bool,
+    /// Skip pairing output.
+    pub no_pair: bool,
+}
+
+/// Options for `update`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UpdateOptions {
+    /// Target version; `None` checks the current release.
+    pub version: Option<String>,
+    /// Release channel (`stable` | `nightly`).
+    pub channel: Option<String>,
+    /// Explicit install prefix.
+    pub prefix: Option<PathBuf>,
+    /// Emit one JSON document.
+    pub json: bool,
+}
+
+/// Options for `uninstall`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UninstallOptions {
+    /// Explicit install prefix.
+    pub prefix: Option<PathBuf>,
+    /// Explicit command bin directory.
+    pub bin_dir: Option<PathBuf>,
+    /// Skip interactive confirmation.
+    pub yes: bool,
+    /// Emit one JSON document.
+    pub json: bool,
+}
+
+/// Options for `upgrade`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpgradeOptions {
+    /// Tarball path to stage.
+    pub from: PathBuf,
+    /// Target install prefix.
+    pub prefix: Option<PathBuf>,
+    /// Emit one JSON document.
+    pub json: bool,
+}
+
 /// Usage text shared by `--help` and usage errors.
 pub fn usage() -> String {
     format!(
@@ -138,6 +224,12 @@ Usage:
   {HELPER_NAME} doctor [--root <dir>] [--resources <dir>] [--json]
   {HELPER_NAME} serve [--root <dir>] [--host <ip>] [--port <port>] [--framed-ipc] [-- <hostd args>]
   {HELPER_NAME} relay [--host <ip>] [--port <port>] [-- <relay args>]
+  {HELPER_NAME} pair [--root <dir>] [--json]
+  {HELPER_NAME} stop [--root <dir>]
+  {HELPER_NAME} up [--local-only|--tailnet|--lan|--bind-mode <mode>] [--no-service] [--root <dir>] [--host <ip>] [--port <port>] [--relay-host <url>]
+  {HELPER_NAME} update [<version>] [--channel stable|nightly] [--prefix <dir>] [--json]
+  {HELPER_NAME} uninstall [--yes] [--json] [--bin-dir <dir>] [--prefix <dir>]
+  {HELPER_NAME} upgrade --from <tarball> [--prefix <dir>] [--json]
 
 Environment:
   PORACODE_BASE_DIR        Profile namespace owned as <dir>.host-v1.
@@ -199,14 +291,25 @@ fn parse_port(value: String) -> Result<u16, String> {
 
 /// Parse one command line (without the program name).
 pub fn parse(args: Vec<String>) -> Result<Command, String> {
+    let headless = std::env::var("PORACODE_HEADLESS_SERVER")
+        .ok()
+        .is_some_and(|value| value.trim() == "1");
+    parse_with_headless(args, headless)
+}
+
+/// Parse one command line with an explicit `PORACODE_HEADLESS_SERVER` flag.
+pub fn parse_with_headless(args: Vec<String>, headless: bool) -> Result<Command, String> {
     let mut parser = Parser::new(args);
     let Some(first) = parser.next() else {
+        if headless {
+            return Ok(Command::Serve(ServeOptions::default()));
+        }
         return Err("missing command".to_owned());
     };
     match first.as_str() {
         "--hello" => Ok(Command::Hello),
         "--version" => Ok(Command::Version(VersionOptions { json: false })),
-        "--help" => Ok(Command::Help),
+        "--help" | "-h" | "help" => Ok(Command::Help),
         "version" => parse_version(parser),
         "logs" => parse_logs(parser),
         "status" => parse_status(parser),
@@ -215,6 +318,12 @@ pub fn parse(args: Vec<String>) -> Result<Command, String> {
         "doctor" => parse_doctor(parser),
         "serve" => parse_serve(parser),
         "relay" => parse_relay(parser),
+        "pair" => parse_pair(parser),
+        "stop" => parse_stop(parser),
+        "up" => parse_up(parser),
+        "update" => parse_update(parser),
+        "uninstall" => parse_uninstall(parser),
+        "upgrade" => parse_upgrade(parser),
         other => Err(format!("unknown command: {other}")),
     }
 }
@@ -398,6 +507,154 @@ fn parse_relay(mut parser: Parser) -> Result<Command, String> {
         }
     }
     Ok(Command::Relay(options))
+}
+
+fn parse_pair(mut parser: Parser) -> Result<Command, String> {
+    let mut options = PairOptions::default();
+    while let Some(argument) = parser.next() {
+        let (name, inline) = split_flag(&argument);
+        match name {
+            "--root" => options.root = Some(PathBuf::from(parser.value(inline, "--root")?)),
+            "--json" if inline.is_none() => options.json = true,
+            "--scope" => {
+                let scope = parser.value(inline, "--scope")?;
+                if scope != "viewer" && scope != "operator" {
+                    return Err(format!("--scope must be viewer or operator, got {scope}"));
+                }
+                options.scope = Some(scope);
+            }
+            _ => return Err(format!("unknown pair argument: {argument}")),
+        }
+    }
+    Ok(Command::Pair(options))
+}
+
+fn parse_stop(mut parser: Parser) -> Result<Command, String> {
+    let mut options = StopOptions::default();
+    while let Some(argument) = parser.next() {
+        let (name, inline) = split_flag(&argument);
+        match name {
+            "--root" => options.root = Some(PathBuf::from(parser.value(inline, "--root")?)),
+            _ => return Err(format!("unknown stop argument: {argument}")),
+        }
+    }
+    Ok(Command::Stop(options))
+}
+
+fn set_up_bind_mode(slot: &mut Option<String>, mode: &str) -> Result<(), String> {
+    if let Some(existing) = slot.as_deref()
+        && existing != mode
+    {
+        return Err("choose one bind mode for up".to_owned());
+    }
+    *slot = Some(mode.to_owned());
+    Ok(())
+}
+
+fn parse_up(mut parser: Parser) -> Result<Command, String> {
+    let mut options = UpOptions::default();
+    while let Some(argument) = parser.next() {
+        let (name, inline) = split_flag(&argument);
+        match name {
+            "--local-only" if inline.is_none() => {
+                set_up_bind_mode(&mut options.bind_mode, "loopback")?;
+            }
+            "--tailnet" if inline.is_none() => {
+                set_up_bind_mode(&mut options.bind_mode, "tailnet")?;
+            }
+            "--lan" if inline.is_none() => set_up_bind_mode(&mut options.bind_mode, "lan")?,
+            "--bind-mode" => {
+                let raw = parser.value(inline, "--bind-mode")?;
+                let normalized = match raw.as_str() {
+                    "loopback" | "local-only" | "local" => "loopback",
+                    "tailnet" => "tailnet",
+                    "lan" => "lan",
+                    _ => {
+                        return Err(format!(
+                            "--bind-mode must be loopback, tailnet, or lan, got {raw}"
+                        ));
+                    }
+                };
+                set_up_bind_mode(&mut options.bind_mode, normalized)?;
+            }
+            "--no-service" if inline.is_none() => options.no_service = true,
+            "--no-pair" if inline.is_none() => options.no_pair = true,
+            "--root" => options.root = Some(PathBuf::from(parser.value(inline, "--root")?)),
+            "--host" => options.host = Some(parser.value(inline, "--host")?),
+            "--port" => options.port = Some(parse_port(parser.value(inline, "--port")?)?),
+            "--relay-host" => options.relay_host = Some(parser.value(inline, "--relay-host")?),
+            "--relay-url" => options.relay_host = Some(parser.value(inline, "--relay-url")?),
+            "--prefix" => {
+                let _ = parser.value(inline, "--prefix")?;
+            }
+            _ => return Err(format!("unknown up argument: {argument}")),
+        }
+    }
+    Ok(Command::Up(options))
+}
+
+fn parse_update(mut parser: Parser) -> Result<Command, String> {
+    let mut options = UpdateOptions::default();
+    while let Some(argument) = parser.next() {
+        let (name, inline) = split_flag(&argument);
+        match name {
+            "--json" if inline.is_none() => options.json = true,
+            "--channel" => {
+                let channel = parser.value(inline, "--channel")?;
+                if channel != "stable" && channel != "nightly" {
+                    return Err(format!(
+                        "--channel must be stable or nightly, got {channel}"
+                    ));
+                }
+                options.channel = Some(channel);
+            }
+            "--prefix" => options.prefix = Some(PathBuf::from(parser.value(inline, "--prefix")?)),
+            _ if !argument.starts_with('-') && options.version.is_none() => {
+                options.version = Some(argument);
+            }
+            _ => return Err(format!("unknown update argument: {argument}")),
+        }
+    }
+    if options.version.is_some() && options.channel.is_some() {
+        return Err("pass a version or --channel, not both".to_owned());
+    }
+    Ok(Command::Update(options))
+}
+
+fn parse_uninstall(mut parser: Parser) -> Result<Command, String> {
+    let mut options = UninstallOptions::default();
+    while let Some(argument) = parser.next() {
+        let (name, inline) = split_flag(&argument);
+        match name {
+            "--yes" if inline.is_none() => options.yes = true,
+            "--json" if inline.is_none() => options.json = true,
+            "--bin-dir" => {
+                options.bin_dir = Some(PathBuf::from(parser.value(inline, "--bin-dir")?));
+            }
+            "--prefix" => options.prefix = Some(PathBuf::from(parser.value(inline, "--prefix")?)),
+            _ => return Err(format!("unknown uninstall argument: {argument}")),
+        }
+    }
+    Ok(Command::Uninstall(options))
+}
+
+fn parse_upgrade(mut parser: Parser) -> Result<Command, String> {
+    let mut from = None;
+    let mut prefix = None;
+    let mut json = false;
+    while let Some(argument) = parser.next() {
+        let (name, inline) = split_flag(&argument);
+        match name {
+            "--from" => from = Some(PathBuf::from(parser.value(inline, "--from")?)),
+            "--prefix" => prefix = Some(PathBuf::from(parser.value(inline, "--prefix")?)),
+            "--json" if inline.is_none() => json = true,
+            _ => return Err(format!("unknown upgrade argument: {argument}")),
+        }
+    }
+    let Some(from) = from else {
+        return Err("upgrade requires --from <tarball>".to_owned());
+    };
+    Ok(Command::Upgrade(UpgradeOptions { from, prefix, json }))
 }
 
 #[cfg(test)]
@@ -666,6 +923,81 @@ mod tests {
         assert_eq!(
             parse_err(&["serve", "--framed-ipc=1"]),
             "unknown serve argument: --framed-ipc=1"
+        );
+    }
+
+    #[test]
+    fn headless_empty_args_parse_as_serve_and_standalone_commands_parse() {
+        assert_eq!(
+            parse_with_headless(Vec::new(), true),
+            Ok(Command::Serve(ServeOptions::default()))
+        );
+        assert_eq!(
+            parse_with_headless(Vec::new(), false),
+            Err("missing command".to_owned())
+        );
+        assert_eq!(
+            parse_ok(&["pair", "--root", "/tmp/root", "--json"]),
+            Command::Pair(PairOptions {
+                root: Some(PathBuf::from("/tmp/root")),
+                json: true,
+                scope: None,
+            })
+        );
+        assert_eq!(
+            parse_ok(&["stop", "--root=/tmp/root"]),
+            Command::Stop(StopOptions {
+                root: Some(PathBuf::from("/tmp/root")),
+            })
+        );
+        assert_eq!(
+            parse_ok(&["up", "--local-only", "--no-service", "--port", "49200"]),
+            Command::Up(UpOptions {
+                root: None,
+                bind_mode: Some("loopback".to_owned()),
+                host: None,
+                port: Some(49200),
+                relay_host: None,
+                no_service: true,
+                no_pair: false,
+            })
+        );
+        assert_eq!(
+            parse_ok(&["update", "2.0.0-nightly.1", "--json"]),
+            Command::Update(UpdateOptions {
+                version: Some("2.0.0-nightly.1".to_owned()),
+                channel: None,
+                prefix: None,
+                json: true,
+            })
+        );
+        assert_eq!(
+            parse_ok(&["uninstall", "--yes", "--json", "--bin-dir", "/tmp/bin"]),
+            Command::Uninstall(UninstallOptions {
+                prefix: None,
+                bin_dir: Some(PathBuf::from("/tmp/bin")),
+                yes: true,
+                json: true,
+            })
+        );
+        assert_eq!(
+            parse_ok(&[
+                "upgrade",
+                "--from",
+                "/tmp/poracode.tar.gz",
+                "--prefix",
+                "/tmp/prefix",
+                "--json"
+            ]),
+            Command::Upgrade(UpgradeOptions {
+                from: PathBuf::from("/tmp/poracode.tar.gz"),
+                prefix: Some(PathBuf::from("/tmp/prefix")),
+                json: true,
+            })
+        );
+        assert_eq!(
+            parse_err(&["upgrade", "--json"]),
+            "upgrade requires --from <tarball>"
         );
     }
 }

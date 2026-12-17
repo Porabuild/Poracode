@@ -39,7 +39,7 @@ async function createFixture() {
   roots.push(root);
   const constructed = join(root, "constructed");
   const code = {
-    "supervisor.cjs": `require('node:fs').writeFileSync(${JSON.stringify(constructed)},'constructed');
+    "sidecarEntry.cjs": `require('node:fs').writeFileSync(${JSON.stringify(constructed)},'constructed');
 process.on('message',async message=>{if(message.fixture!=='inspect')return;
 try{let refused=false;try{require('./unknown.cjs')}catch(error){refused=String(error).includes('Undeclared')}
 let aliasRefused=false;try{await import('./lazy.mjs?another')}catch(error){aliasRefused=String(error).includes('canonical')}
@@ -80,7 +80,7 @@ process.send({fixture:'result',cjs:require('./lazy.cjs'),esm:(await import('./la
   await writeFile(join(root, "unknown.cjs"), "throw Error('uncaptured code executed');");
   const manifest = {
     version: SSH_RUNTIME_MANIFEST_VERSION,
-    entry: "supervisor",
+    entry: "sidecarEntry",
     sourceHash,
     captureProtocolVersion: 1,
     settingsServiceVersion: 1,
@@ -93,12 +93,12 @@ process.send({fixture:'result',cjs:require('./lazy.cjs'),esm:(await import('./la
     dependencies: [],
     resources: [],
   };
-  await writeFile(join(root, sshRuntimeManifestFileName("supervisor")), JSON.stringify(manifest));
+  await writeFile(join(root, sshRuntimeManifestFileName("sidecarEntry")), JSON.stringify(manifest));
   return {
     root,
     code,
     constructed,
-    options: { root, entry: "supervisor", sourceHash, settingsServiceVersion: 1 } as const,
+    options: { root, entry: "sidecarEntry", sourceHash, settingsServiceVersion: 1 } as const,
   };
 }
 
@@ -177,7 +177,7 @@ it("rehashes replaced bytes in the child and joins it without constructing the r
   const fixture = await createFixture();
   let child: childProcess.ChildProcess | undefined;
   vi.mocked(childProcess.fork).mockImplementation((...args) => {
-    writeFileSync(join(fixture.root, "supervisor.cjs"), "throw Error('replacement');");
+    writeFileSync(join(fixture.root, "sidecarEntry.cjs"), "throw Error('replacement');");
     child = originalFork(...args);
     return child;
   });
@@ -193,7 +193,7 @@ it.skipIf(process.platform === "win32")(
     const fixture = await createFixture();
     let child: childProcess.ChildProcess | undefined;
     vi.mocked(childProcess.fork).mockImplementation((...args) => {
-      const path = join(fixture.root, "supervisor.cjs");
+      const path = join(fixture.root, "sidecarEntry.cjs");
       rmSync(path);
       childProcess.execFileSync("mkfifo", [path]);
       child = originalFork(...args);
@@ -227,7 +227,7 @@ it("cancels an admitted capture before activation and joins the owned child", as
 
 it("does not fork after cancellation during asynchronous resource preflight", async () => {
   const fixture = await createFixture();
-  const path = join(fixture.root, sshRuntimeManifestFileName("supervisor"));
+  const path = join(fixture.root, sshRuntimeManifestFileName("sidecarEntry"));
   const manifest = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
   await writeFile(
     path,
@@ -255,7 +255,7 @@ it("does not fork after cancellation during asynchronous resource preflight", as
 
 it("rejects an oversized manifest before fork and leaves its bytes untouched", async () => {
   const fixture = await createFixture();
-  const path = join(fixture.root, sshRuntimeManifestFileName("supervisor"));
+  const path = join(fixture.root, sshRuntimeManifestFileName("sidecarEntry"));
   const oversized = " ".repeat(RUNTIME_MANIFEST_MAX_BYTES + 1);
   await writeFile(path, oversized);
   vi.mocked(childProcess.fork).mockClear();

@@ -1,5 +1,5 @@
-import { HostControlRefusedError } from "@/backend/ownership/hostControlClient";
-import type { HostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { HostControlRefusedError } from "@/shared/hostOwnership/hostControlClient";
+import type { HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import {
   describeIdentityMismatches,
   verifyCandidateStatus,

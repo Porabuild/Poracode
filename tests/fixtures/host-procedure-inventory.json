@@ -759,8 +759,8 @@
       "evidence": [
         "src/shared/ipc/procedures/app.ts",
         "src/renderer/remoteProcedureRoutes.ts",
-        "src/host/app-controls/mcp/tools/localPorts.ts",
-        "src/host/localPorts.ts"
+        "src/main/desktopAppBackendHost.ts",
+        "src/shared/host/localPorts.ts"
       ]
     },
     {
@@ -3708,8 +3708,8 @@
       "evidence": [
         "src/shared/ipc/procedures/app.ts",
         "src/renderer/remoteProcedureRoutes.ts",
-        "src/host/app-controls/mcp/tools/localPorts.ts",
-        "src/host/localPorts.ts"
+        "src/main/desktopAppBackendHost.ts",
+        "src/shared/host/localPorts.ts"
       ]
     },
     {

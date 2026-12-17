@@ -23,10 +23,10 @@ vi.mock("electron", () => ({
   },
 }));
 
-import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
-import { publishHostControlDiscovery } from "@/backend/ownership/hostControlDiscovery";
-import { prepareOwnedHostRoot } from "@/backend/ownership/hostRootManifest";
-import { resolveDesktopHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
+import { publishHostControlDiscovery } from "@/shared/hostOwnership/hostControlDiscovery";
+import { prepareOwnedHostRoot } from "@/shared/hostOwnership/hostRootManifest";
+import { resolveDesktopHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { admitDesktopStartup } from "./desktopAppAdmission";
 import { desktopApp } from "./desktopAppState";
 

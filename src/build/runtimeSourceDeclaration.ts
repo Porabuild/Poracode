@@ -15,9 +15,7 @@ import {
 } from "../shared/runtimeResourceInventory.ts";
 
 export const runtimeSourceRoots = [
-  "src/backend",
   "src/build",
-  "src/host",
   "src/main",
   "src/server",
   "src/shared",

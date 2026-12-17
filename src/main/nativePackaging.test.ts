@@ -1,13 +1,5 @@
 import assert from "node:assert/strict";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -46,7 +38,7 @@ describe("native N-API packaging", () => {
     });
   }
 
-  function prepare(platform: string, missingTarget?: string, architectures = "arm64 x86_64") {
+  function prepare(platform: string, architectures = "arm64 x86_64") {
     const tmp = join(process.cwd(), "tmp");
     mkdirSync(tmp, { recursive: true });
     fixture = mkdtempSync(join(tmp, "native-packaging-"));
@@ -55,12 +47,6 @@ describe("native N-API packaging", () => {
       platform === "darwin"
         ? join(fixture, "Poracode.app", "Contents", "Resources")
         : join(fixture, "resources");
-    const modules = join(resources, "app.asar.unpacked", "node_modules");
-    const sqlite = join(modules, "better-sqlite3", "prebuilds");
-    mkdirSync(sqlite, { recursive: true });
-    for (const target of targets) {
-      if (target !== missingTarget) writeFileSync(join(sqlite, `${target}.node`), target);
-    }
     const root = join(resources, "computer-use-helper");
     if (platform === "darwin") {
       // Exercise both Mac slices on every CI OS without depending on Apple's lipo.
@@ -95,7 +81,6 @@ describe("native N-API packaging", () => {
         targets: helpers,
       }),
     );
-    return sqlite;
   }
 
   it("rejects a missing native computer-use manifest even with the retired bypass set", async () => {
@@ -106,20 +91,8 @@ describe("native N-API packaging", () => {
   });
 
   it("rejects a thin macOS computer-use helper", async () => {
-    prepare("darwin", undefined, "arm64");
+    prepare("darwin", "arm64");
     await expect(pack("darwin", 3)).rejects.toThrow(/computer-use helper is not universal/);
-  });
-
-  it.each(targets)("keeps only the %s prebuild without a staged rebuild", async (target) => {
-    const [platform, arch] = target.split("-");
-    const sqlite = prepare(platform!);
-    await pack(platform!, arch === "arm64" ? 3 : 1);
-    expect(readdirSync(sqlite)).toEqual([`${target}.node`]);
-  });
-
-  it("rejects a missing target binary even when a foreign binary exists", async () => {
-    prepare("win32", "win32-arm64");
-    await expect(pack("win32", 3)).rejects.toThrow(/better-sqlite3 native binary missing/);
   });
 
   it.each(["Poracode", "Poracode Nightly"])(

@@ -1,4 +1,4 @@
-import { NativeShellListeners } from "@/host/nativeShellListeners";
+import { NativeShellListeners } from "@/shared/host/nativeShellListeners";
 // Desktop-side native shell services around the shared host-service
 // composition (V5 plan 1.1). Everything Electron-bound about the browser
 // panel, its remote gateway, and the computer-use overlay is constructed
@@ -14,21 +14,21 @@ import type { PoracodePaths } from "@/shared/poracodePaths";
 import type { ShellStateStore } from "./backend/BackendStateStore";
 import type { BackendHostClient } from "./backend/BackendHostClient";
 import { BROWSER_SESSION_PARTITION } from "@/shared/browserPartition";
-import { RemoteBrowserGateway } from "@/host/remote/RemoteBrowserGateway";
+import { RemoteBrowserGateway } from "@/main/hostServices/RemoteBrowserGateway";
 import { ComputerUseDesktopOverlay } from "./computer-use";
 import {
   composeHostServices,
   type ComposedHostServices,
-} from "@/host/hostServices/composeHostServices";
+} from "@/main/hostServices/composeHostServices";
 import type { DesktopBrowserNativeControl } from "./desktopAppBackendHost";
 import { setComputerUseThreads, type DesktopResourceDirs } from "./desktopAppShell";
 import { safeStorageHealth } from "./safeStorageHealth";
 import { desktopApp, requirePoracodePaths } from "./desktopAppState";
-import { readSharedSettingsFile } from "@/host/sharedSettingsFile";
-import { chromeNativeHostEnabled } from "@/host/browser/external/chromeNativeHost";
+import { readSharedSettingsFile } from "@/shared/host/sharedSettingsFile";
+import { chromeNativeHostEnabled } from "@/shared/host/browser/external/chromeNativeHost";
 import { ensureMainWindow, focusBrowserExtractWindow } from "./desktopAppWindows";
 import { SshEnvironmentSupervisor } from "./ssh/sshEnvironmentSupervisor";
-import type { SshEnvironmentController } from "@/host/ssh/sshEnvironmentController";
+import type { SshEnvironmentController } from "@/main/ssh-host/sshEnvironmentController";
 
 export interface DesktopHostServicesDeps {
   readonly paths: PoracodePaths;
@@ -63,7 +63,7 @@ export function resolvePreassembledSshRuntimeArchiveDir(): string | undefined {
 function createDesktopSshEnvironment(dirs: DesktopResourceDirs): SshEnvironmentController {
   const preassembledArchiveDir = resolvePreassembledSshRuntimeArchiveDir();
   return new SshEnvironmentSupervisor({
-    utilityPath: join(dirs.mainBundleDir, "sshEnvironmentWorker.cjs"),
+    utilityPath: dirs.backendHostPath,
     isPackaged: app.isPackaged,
     config: {
       mainBundleDir: dirs.mainBundleDir,

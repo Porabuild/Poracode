@@ -12,7 +12,7 @@ import {
   DEFAULT_REMOTE_ACCESS_PORT,
   resolveRemoteAccessBind,
   remoteTrustedProxyAddresses,
-} from "@/host/remote/config";
+} from "@/shared/host/remote/config";
 import { printAdminResult } from "./cliAdmin";
 import { promptCli, terminalText } from "./cliPrompts";
 

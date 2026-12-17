@@ -7,11 +7,11 @@ the first `execd` prototype is a later phase. Each phase requires its own
 implementation plan and compatibility audit before it ships.
 
 The current compositions are described in [architecture.md](architecture.md).
-Concrete starting points include [BackendHostCore](../../src/backend/BackendHostCore.ts),
-the [host owner lease](../../src/backend/ownership/hostOwnerLease.ts), the
-[data-custody fence](../../src/backend/ownership/hostDataFence.ts), the
-[provider registry](../../src/supervisor/agents/registry.ts), and the
-[managed PTY runtime](../../src/supervisor/pty/managedPty.ts).
+Concrete components include [poracode-hostd](../../native/hostd/src/main.rs),
+the [host owner lease](../../src/shared/hostOwnership/hostOwnerLease.ts), the
+[data-custody fence](../../src/shared/hostOwnership/hostDataFence.ts), the
+[native provider registry](../../native/crates/poracode-supervisor/src/lib.rs) (formerly `src/supervisor/agents/registry.ts`), and the
+[managed PTY runtime](../../native/hostd/src/native_supervisor/terminal.rs).
 
 ## Ownership and scope
 
@@ -64,7 +64,7 @@ each side-effect boundary, including queued work. Old or malformed messages
 fail closed. A new root owner cannot increment its way past a still-live
 unfenced database writer: it waits for the existing custody fence or proves
 the previous writer has retired. See
-[hostDataFence.ts](../../src/backend/ownership/hostDataFence.ts).
+[hostDataFence.ts](../../src/shared/hostOwnership/hostDataFence.ts).
 
 A token alone cannot revoke a raw PTY or file handle already held elsewhere.
 For a delegated resource, only the fenced executor may perform the effect;
@@ -117,8 +117,8 @@ separate shortcut.
 Current behavior: the supervisor owns the live PTY stream and retained
 snapshot; the host batches derived scrollback into SQLite. Persisted fallback
 has a null generation and is snapshot/replace-only. See
-[terminalScrollbackPersistence.ts](../../src/host/remote/server/terminalScrollbackPersistence.ts)
-and [terminalCursorSync.ts](../../src/host/remote/server/terminalCursorSync.ts).
+[scrollback.rs](../../native/hostd/src/scrollback.rs)
+and [ws_scoping.rs](../../native/hostd/src/ws_scoping.rs).
 
 Migration is per execution, with exactly one reader and stream authority at a
 time:
@@ -175,11 +175,8 @@ There is one fenced writer authority and one authoritative migration registry
 for each host data root. The authority may use worker processes or connections,
 but they act under its custody, ordering, and shutdown barrier; a helper must
 not open the database as an independent writer or run competing migrations.
-The TypeScript registry in [migrations.ts](../../src/host/db/migrations.ts)
-remains the source of truth; a staged Rust `hostdb-writer` runs `--migrate`
-only when its `--hello` registry digest matches. `--serve` handles two
-runtime-event operations, while every other write still uses the in-process
-better-sqlite3 handle under the single-owner fence.
+The Rust registry in [migrations.rs](../../native/hostdb-writer/src/migrations.rs)
+is the source of truth for schema migrations via `hostdb-writer` (`--migrate`).
 `writerHandoffExecutor.ts` has no production importer yet; phase 3 of
 [performance-plan.md](performance-plan.md) owns the remaining storage
 authority handoff. One owner decides schema version, transaction boundaries,
@@ -311,7 +308,7 @@ encryption, access, and retention for Electron, browser/PWA, iOS, and Android.
 While Electron exists, implement versioned, authenticated adoption/export for
 the state each client can actually access, preserving per-client scope and
 OS-backed keys. Reuse existing explicit credential adoption, including
-[nativeSecretKey.ts](../../src/backend/ownership/nativeSecretKey.ts); do not
+[nativeSecretKey.ts](../../src/shared/hostOwnership/nativeSecretKey.ts); do not
 silently replace missing keys, downgrade security, or move client preferences
 into host authority. Test locked/denied stores, interrupted migration,
 rollback, and old-client coexistence without logging secret material.

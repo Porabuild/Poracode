@@ -1,10 +1,11 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
-import Database from "better-sqlite3";
+import { promisify } from "node:util";
 import { writeFileAtomic } from "@/shared/atomicFile";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { restrictToOwner } from "@/shared/restrictToOwner";
-import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
-import { LATEST_SCHEMA_VERSION } from "@/host/db/databaseRegistry";
+import { LATEST_SCHEMA_VERSION } from "@/shared/host/db/databaseRegistry";
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
 import {
   copyImportFiles,
@@ -12,20 +13,18 @@ import {
   EXECUTION_CUSTODY_DATABASE_FILES,
   hashImportFile,
   inventoryImportFiles,
-} from "@/backend/ownership/hostImportFiles";
+} from "@/shared/hostOwnership/hostImportFiles";
 import {
   assertNoExecutionCustodyJournals,
-  checkpointImportSnapshot,
   executionCustodyFilePresent,
-  finalizeExecutionCustodySnapshot,
-} from "@/backend/ownership/hostImportDatabase";
-import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
+} from "@/shared/hostOwnership/hostImportDatabase";
+import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
 import {
   canonicalHostPath,
   HOST_ROOT_LAYOUT_VERSION_CREDENTIAL_FENCE,
   HOST_ROOT_MANIFEST_FILE,
   resolveHostRootPaths,
-} from "@/backend/ownership/hostRootPaths";
+} from "@/shared/hostOwnership/hostRootPaths";
 
 /**
  * `backup`: a consistent, restorable copy of one owned server data root.
@@ -47,7 +46,48 @@ export const SERVER_BACKUP_RECEIPT_VERSION = 1;
 export const SERVER_BACKUP_CUSTODY_RECEIPT_VERSION = 2;
 export const SERVER_BACKUP_RECEIPT_FILE = "poracode-backup.json";
 
-const BUSY_TIMEOUT_MS = 5_000;
+const execFileAsync = promisify(execFile);
+
+async function runHostdBackupDatabase(
+  databasePath: string,
+  destinationPath: string,
+  options: { readonly custody?: boolean; readonly signal?: AbortSignal },
+): Promise<number> {
+  options.signal?.throwIfAborted();
+  const binary = tryResolveHostdBinary();
+  if (!binary) {
+    throw new Error("poracode-hostd is required for database backup.");
+  }
+  const args = ["--backup-database", "--database", databasePath, "--destination", destinationPath];
+  if (options.custody) args.push("--custody");
+  try {
+    const { stdout } = await execFileAsync(binary, args, {
+      encoding: "utf8",
+      windowsHide: true,
+      maxBuffer: 1024 * 1024,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    const parsed = JSON.parse(stdout) as { schemaVersion?: unknown };
+    if (typeof parsed.schemaVersion !== "number" || !Number.isInteger(parsed.schemaVersion)) {
+      throw new Error("Native database backup returned invalid metadata.");
+    }
+    return parsed.schemaVersion;
+  } catch (error) {
+    if (options.signal?.aborted) {
+      throw options.signal.reason instanceof Error
+        ? options.signal.reason
+        : new Error("The operation was aborted.");
+    }
+    const stderr =
+      error && typeof error === "object" && "stderr" in error && typeof error.stderr === "string"
+        ? error.stderr.replace(/^poracode-hostd:\s*/u, "").trim()
+        : "";
+    if (stderr) {
+      throw new Error(stderr, { cause: error });
+    }
+    throw error;
+  }
+}
 
 export interface ServerBackupRequest {
   /** Profile namespace; defaults to PORACODE_BASE_DIR or the default profile. */
@@ -212,53 +252,34 @@ export async function createHostDataBackup(
   restrictToOwner(destination);
 
   const snapshotPath = join(destination, "state.sqlite");
-  let database: InstanceType<typeof Database> | undefined;
+  let databaseSchemaVersion: number;
   try {
-    try {
-      database = new Database(databasePath, {
-        ...resolveBetterSqliteNativeBindingOptions(),
-        readonly: true,
-        fileMustExist: true,
-        timeout: BUSY_TIMEOUT_MS,
-      });
-    } catch (error) {
-      if (journalFilesPresent(paths.dataRoot)) {
-        throw new Error(
-          `The source database could not be opened read-only (${messageOf(error)}). ` +
-            "Journal files are present with no owner running: start the owner once and " +
-            "stop it cleanly (SIGTERM) so SQLite can checkpoint, then back up again.",
-          { cause: error },
-        );
-      }
-      throw error;
+    databaseSchemaVersion = await runHostdBackupDatabase(databasePath, snapshotPath, {
+      ...(request.signal ? { signal: request.signal } : {}),
+    });
+  } catch (error) {
+    if (!request.signal?.aborted && journalFilesPresent(paths.dataRoot)) {
+      throw new Error(
+        `The source database could not be opened read-only (${messageOf(error)}). ` +
+          "Journal files are present with no owner running: start the owner once and " +
+          "stop it cleanly (SIGTERM) so SQLite can checkpoint, then back up again.",
+        { cause: error },
+      );
     }
-    await database.backup(snapshotPath);
-  } finally {
-    database?.close();
+    throw error;
   }
-  chmodSync(snapshotPath, 0o600);
+  if (databaseSchemaVersion < 0 || databaseSchemaVersion > LATEST_SCHEMA_VERSION) {
+    throw new Error("The captured database snapshot uses an unsupported schema version.");
+  }
   restrictToOwner(snapshotPath);
   request.signal?.throwIfAborted();
 
   const custodySnapshotPath = join(destination, EXECUTION_CUSTODY_DATABASE_FILE);
   if (hasExecutionCustody) {
-    const custody = new Database(custodyPath, {
-      ...resolveBetterSqliteNativeBindingOptions(),
-      readonly: true,
-      fileMustExist: true,
-      timeout: BUSY_TIMEOUT_MS,
+    await runHostdBackupDatabase(custodyPath, custodySnapshotPath, {
+      custody: true,
+      ...(request.signal ? { signal: request.signal } : {}),
     });
-    try {
-      await custody.backup(custodySnapshotPath, {
-        progress: () => {
-          request.signal?.throwIfAborted();
-          return 100;
-        },
-      });
-    } finally {
-      custody.close();
-    }
-    finalizeExecutionCustodySnapshot(custodySnapshotPath);
     assertNoExecutionCustodyJournals(destination);
     restrictToOwner(custodySnapshotPath);
   }
@@ -281,10 +302,6 @@ export async function createHostDataBackup(
     assertNoExecutionCustodyJournals(paths.dataRoot);
   }
 
-  const databaseSchemaVersion = readSnapshotSchemaVersion(snapshotPath);
-  // Close the snapshot in rollback-journal mode so later read-only consumers
-  // do not need WAL bookkeeping to recover its contents.
-  checkpointImportSnapshot(snapshotPath);
   if (journalFilesPresent(destination)) {
     throw new Error("The state database snapshot still has SQLite journal files.");
   }
@@ -329,34 +346,6 @@ export async function createHostDataBackup(
   );
   restrictToOwner(join(destination, SERVER_BACKUP_RECEIPT_FILE));
   return receipt;
-}
-
-function readSnapshotSchemaVersion(snapshotPath: string): number {
-  const metadata = lstatSync(snapshotPath);
-  if (!metadata.isFile() || metadata.size === 0) {
-    throw new Error("The captured database snapshot is not a plausible SQLite file.");
-  }
-  const snapshot = new Database(snapshotPath, {
-    ...resolveBetterSqliteNativeBindingOptions(),
-    readonly: true,
-    fileMustExist: true,
-  });
-  try {
-    const row = snapshot
-      .prepare<[], { value: string }>("SELECT value FROM app_state WHERE key = 'schema_version'")
-      .get();
-    const schemaVersion = row ? Number(row.value) : 0;
-    if (
-      !Number.isInteger(schemaVersion) ||
-      schemaVersion < 0 ||
-      schemaVersion > LATEST_SCHEMA_VERSION
-    ) {
-      throw new Error("The captured database snapshot uses an unsupported schema version.");
-    }
-    return schemaVersion;
-  } finally {
-    snapshot.close();
-  }
 }
 
 function messageOf(error: unknown): string {

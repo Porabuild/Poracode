@@ -13,7 +13,7 @@ import { defaultCliBinDirectory } from "../../packages/poracode-cli/lib/installP
 import { acquireServerUpgradeLock, type ServerUpgradeLock } from "./serverUpgradeLock";
 import { relocateLegacyTooling } from "./cliLegacyToolingMove";
 import { serviceProfileForRelease } from "./cliProfileNamespace";
-import { canonicalHostPath } from "@/backend/ownership/hostRootPaths";
+import { canonicalHostPath } from "@/shared/hostOwnership/hostRootPaths";
 import { runServerService } from "./serverService";
 
 async function migrateCurrentProfile(

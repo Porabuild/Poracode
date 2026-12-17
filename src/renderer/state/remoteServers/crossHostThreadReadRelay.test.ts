@@ -1,15 +1,174 @@
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
+  APP_CROSS_HOST_THREAD_READ_TIMEOUT_MS,
   CROSS_HOST_READ_RELAY_MAX_TTL_MS,
+  crossHostReadRelayRegistrationSchema,
+  crossHostReadRelayResultSchema,
   encodeBoundCrossHostThreadReference,
   encodePortableCrossHostThreadReference,
+  parseBoundCrossHostThreadReference,
+  type AppCrossHostThreadReadRequest,
+  type AppCrossHostThreadReadResult,
+  type BoundCrossHostThreadReference,
+  type CrossHostReadRelayCancel,
+  type CrossHostReadRelayRegistration,
   type CrossHostReadRelayRequest,
 } from "@/shared/contracts/appCrossHostThreadRead";
 import { RemoteClientError, type RemoteDesktopClient } from "@/shared/remote/client";
-import { CrossHostThreadReadRelay } from "@/host/remote/server/crossHostThreadReadRelay";
 import type { CrossHostThreadSource } from "@/renderer/actions/crossHostThreadRead";
 import type { RemoteSocketLike } from "./types";
 import { CrossHostThreadReadRelayClient } from "./crossHostThreadReadRelay";
+
+class TestCrossHostReadRelay {
+  private readonly epoch = randomUUID();
+  private readonly secret = randomBytes(32);
+  private readonly sockets = new Map<
+    string,
+    {
+      readonly sessionId: string;
+      readonly nonce: string;
+      readonly send: (frame: CrossHostReadRelayRequest | CrossHostReadRelayCancel) => boolean;
+    }
+  >();
+  private readonly bindings = new Map<
+    string,
+    {
+      readonly socket: { readonly sessionId: string; readonly nonce: string };
+      readonly registration: CrossHostReadRelayRegistration;
+      readonly expiresAt: number;
+    }
+  >();
+  private readonly pending = new Map<
+    string,
+    (result: AppCrossHostThreadReadResult | Error) => void
+  >();
+
+  private digest(value: unknown): string {
+    return createHmac("sha256", this.secret).update(JSON.stringify(value)).digest("base64url");
+  }
+
+  private proof(target: string, ref: Omit<BoundCrossHostThreadReference, "proof">): string {
+    return this.digest([
+      "reference",
+      target,
+      ref.sourceHostId,
+      ref.sourceThreadId,
+      ref.grantId,
+      ref.brokerEpoch,
+      ref.owner,
+      ref.responder,
+    ]);
+  }
+
+  connect(
+    sessionId: string,
+    nonce: string,
+    send: (frame: CrossHostReadRelayRequest | CrossHostReadRelayCancel) => boolean,
+  ): () => void {
+    const key = `${sessionId}:${nonce}`;
+    const socket = { sessionId, nonce, send };
+    this.sockets.set(key, socket);
+    return () => {
+      if (this.sockets.get(key) !== socket) return;
+      this.sockets.delete(key);
+      for (const [bKey, binding] of this.bindings) {
+        if (binding.socket === socket) this.bindings.delete(bKey);
+      }
+    };
+  }
+
+  register(sessionId: string, input: unknown): string | undefined {
+    const parsed = crossHostReadRelayRegistrationSchema.safeParse(input);
+    if (!parsed.success) return undefined;
+    const reg = parsed.data;
+    const socket = reg.socketNonce
+      ? this.sockets.get(`${sessionId}:${reg.socketNonce}`)
+      : undefined;
+    if (reg.responder === "relay" && !socket) return undefined;
+    const owner = this.digest(["principal", sessionId]);
+    let ref = reg.reference;
+    if (ref) {
+      const bound = parseBoundCrossHostThreadReference(ref);
+      if (!bound || bound.brokerEpoch !== this.epoch || bound.owner !== owner) return undefined;
+      const expected = this.proof(reg.targetThreadId, bound);
+      if (!timingSafeEqual(Buffer.from(bound.proof), Buffer.from(expected))) return undefined;
+    } else {
+      const bound = {
+        sourceHostId: reg.sourceHostId,
+        sourceThreadId: reg.sourceThreadId,
+        grantId: reg.grantId,
+        brokerEpoch: this.epoch,
+        owner,
+        responder: reg.responder,
+      };
+      ref = encodeBoundCrossHostThreadReference({
+        ...bound,
+        proof: this.proof(reg.targetThreadId, bound),
+      });
+    }
+    if (socket) {
+      this.bindings.set(JSON.stringify([reg.targetThreadId, ref]), {
+        socket,
+        registration: reg,
+        expiresAt: Date.now() + reg.ttlMs,
+      });
+    }
+    return ref;
+  }
+
+  hasBinding(targetThreadId: string, reference: string): boolean {
+    const binding = this.bindings.get(JSON.stringify([targetThreadId, reference]));
+    return Boolean(
+      binding &&
+      binding.expiresAt > Date.now() &&
+      this.sockets.has(`${binding.socket.sessionId}:${binding.socket.nonce}`),
+    );
+  }
+
+  read(
+    targetThreadId: string,
+    request: AppCrossHostThreadReadRequest,
+  ): Promise<AppCrossHostThreadReadResult> {
+    const binding = this.bindings.get(JSON.stringify([targetThreadId, request.threadId]));
+    if (!binding || !this.hasBinding(targetThreadId, request.threadId)) {
+      return Promise.reject(Object.assign(new Error("unavailable"), { code: "unavailable" }));
+    }
+    const socket = this.sockets.get(`${binding.socket.sessionId}:${binding.socket.nonce}`)!;
+    const frame: CrossHostReadRelayRequest = {
+      type: "cross-host-read-request",
+      requestId: randomUUID(),
+      targetThreadId,
+      reference: request.threadId,
+      sourceHostId: binding.registration.sourceHostId,
+      sourceThreadId: binding.registration.sourceThreadId,
+      grantId: binding.registration.grantId,
+      timeoutMs: APP_CROSS_HOST_THREAD_READ_TIMEOUT_MS,
+      ...(request.limit !== undefined ? { limit: request.limit } : {}),
+      ...(request.before !== undefined ? { before: request.before } : {}),
+    };
+    return new Promise((resolve, reject) => {
+      this.pending.set(frame.requestId, (result) => {
+        if (result instanceof Error) reject(result);
+        else resolve(result);
+      });
+      socket.send(frame);
+    });
+  }
+
+  respond(_sessionId: string, _nonce: string, raw: unknown): void {
+    const parsed = crossHostReadRelayResultSchema.safeParse(raw);
+    if (!parsed.success) return;
+    const settle = this.pending.get(parsed.data.requestId);
+    if (!settle) return;
+    this.pending.delete(parsed.data.requestId);
+    if (parsed.data.outcome.status === "ok") settle(parsed.data.outcome.page);
+    else
+      settle(
+        Object.assign(new Error(parsed.data.outcome.code), { code: parsed.data.outcome.code }),
+      );
+  }
+}
 
 const grantId = "5704a46b-a965-44fe-983e-e00a0d2288b0";
 const reference = encodeBoundCrossHostThreadReference({
@@ -96,7 +255,7 @@ describe("renderer cross-host read relay", () => {
     vi.useFakeTimers();
     try {
       const f = fixture();
-      const broker = new CrossHostThreadReadRelay();
+      const broker = new TestCrossHostReadRelay();
       const nonce = "f23073ab-110d-4745-a574-219634e1b080";
       let relay: CrossHostThreadReadRelayClient;
       const disconnect = broker.connect("session-a", nonce, (request) => {

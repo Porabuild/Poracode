@@ -5,17 +5,17 @@ mod admission;
 mod artwork;
 mod endpoint;
 mod hook;
-mod link_preview;
+pub(crate) mod link_preview;
 mod package_digest;
 pub use package_digest::serve_stdio as serve_plugin_digest;
 mod pi;
 mod relay;
 mod requests;
 mod scanner_file;
-mod shells;
+pub(crate) mod shells;
 mod skills;
 pub mod tailscale;
-mod wsl;
+pub(crate) mod wsl;
 #[cfg(windows)]
 pub use wsl::internal_read_resolv_conf;
 
@@ -309,9 +309,36 @@ mod tests {
             .args(["-c", "exit 0"])
             .spawn()
             .expect("spawn exiting child");
-        // Let the child exit before supervise polls so try_wait observes the
-        // completed status after the connection future resolves cleanly.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let pid = child.id().expect("child pid");
+        // Wait deterministically for the child to exit without reaping it so
+        // supervise's try_wait observes the completed status after the connection
+        // future resolves cleanly, even under heavy CI load.
+        tokio::task::spawn_blocking(move || -> io::Result<()> {
+            loop {
+                // SAFETY: `siginfo_t` is plain C POD; zeroing before `waitid` is standard.
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                // SAFETY: `pid` is an unreaped child owned by this test; WNOWAIT
+                // leaves its exit status intact for `supervise` to reap.
+                let rc = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        pid as libc::id_t,
+                        &mut info,
+                        libc::WEXITED | libc::WNOWAIT,
+                    )
+                };
+                if rc == 0 {
+                    return Ok(());
+                }
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::Interrupted {
+                    return Err(err);
+                }
+            }
+        })
+        .await
+        .expect("waitid task")
+        .expect("waitid(WNOWAIT)");
         let (_stop, stopped) = oneshot::channel();
         let attached = std::cell::Cell::new(true);
         let status = supervise(&mut child, stopped, async { Ok(()) }, &attached)

@@ -32,7 +32,7 @@ fn normalize_names(names: impl IntoIterator<Item = String>) -> Vec<String> {
 }
 
 #[cfg(windows)]
-pub(super) fn list_distros() -> serde_json::Value {
+pub(crate) fn list_distros() -> serde_json::Value {
     serde_json::json!(read_registry_names())
 }
 
@@ -223,7 +223,7 @@ fn parse_resolv_conf_nameserver(contents: &str) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-pub(super) fn list_distros() -> serde_json::Value {
+pub(crate) fn list_distros() -> serde_json::Value {
     serde_json::json!([])
 }
 

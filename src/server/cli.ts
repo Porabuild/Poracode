@@ -7,29 +7,29 @@ import {
   type NodePerformanceDiagnostics,
 } from "@/shared/diagnostics/nodePerformanceDiagnostics";
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
-import { joinRuntimeShutdown } from "@/backend/joinRuntimeShutdown";
+import { joinRuntimeShutdown } from "@/shared/joinRuntimeShutdown";
 import {
   activateStagedHostRoot,
   HostActivationCooperationRequiredError,
   HostStagedImportMissingError,
-} from "@/backend/ownership/activationHostRoot";
-import { requestNativeKeyAdoption } from "@/backend/ownership/nativeSecretKey";
-import { resolveDesktopHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { HostRootInUseError } from "@/backend/ownership/hostOwnerLease";
+} from "@/shared/hostOwnership/activationHostRoot";
+import { requestNativeKeyAdoption } from "@/shared/hostOwnership/nativeSecretKey";
+import { resolveDesktopHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
+import { HostRootInUseError } from "@/shared/hostOwnership/hostOwnerLease";
 import {
   DEFAULT_SHUTDOWN_DRAIN_DEADLINE_MS,
   installFatalErrorHandlers,
   installShutdown,
   reportFatalStartupError,
 } from "./cliRuntime";
-import { chromeNativeHostEnabled } from "@/host/browser/external/chromeNativeHost";
+import { chromeNativeHostEnabled } from "@/shared/host/browser/external/chromeNativeHost";
 import type { HeadlessRemoteHost } from "./createHeadlessRemoteHost";
-import { HeadlessCompositionShutdownError } from "./headlessRemoteCompositionSupport";
+import { HeadlessCompositionShutdownError } from "./headlessCompositionShutdownError";
 import { createHostDataBackup } from "./serverBackup";
 import {
   defaultTlsSubjectNames,
   generateSelfSignedTlsMaterial,
-} from "@/host/remote/server/tlsMaterial";
+} from "@/shared/host/remote/server/tlsMaterial";
 import {
   applyServeSettingsToEnv,
   parseServeCliOptions,
@@ -192,10 +192,9 @@ async function serve(
   });
   const version =
     capturedBuild?.version ?? resolveServerVersion(layout !== undefined ? { layout } : {}).version;
-  let runtimePersistence: typeof import("@/host/db/runtimePersistenceRuntime") | undefined;
   performanceDiagnostics = startNodePerformanceDiagnostics("server", process.env, {
     // B1: additive bounded-persistence evidence on the existing sample lines.
-    sampleRuntimePersistence: () => runtimePersistence?.getRuntimePersistenceSample() ?? null,
+    sampleRuntimePersistence: () => null,
   });
   process.env.PORACODE_HEADLESS_SERVER = "1";
   // Operability configuration (plan item 4.9): optional JSON config file +
@@ -271,7 +270,6 @@ async function serve(
   let info;
   const isDev = process.env.PORACODE_IS_DEV === "1" || Boolean(process.env.VITE_DEV_SERVER_URL);
   try {
-    runtimePersistence = await import("@/host/db/runtimePersistenceRuntime");
     cancellation.signal.throwIfAborted();
     const { createHeadlessRemoteHost } = await import("./createHeadlessRemoteHost");
     cancellation.signal.throwIfAborted();
@@ -281,7 +279,9 @@ async function serve(
       appVersion: version,
       isDev,
       baseDir: profileNamespace(),
-      supervisorPath: join(__dirname, "supervisor.cjs"),
+      ...(settings.remoteAccessHost !== undefined ? { host: settings.remoteAccessHost } : {}),
+      ...(settings.remoteAccessPort !== undefined ? { port: settings.remoteAccessPort } : {}),
+      supervisorPath: join(__dirname, "sidecarEntry.cjs"),
       wslHelpersDir: resources.wslHelpersDir,
       buildIdentity,
       staging,

@@ -1,4 +1,4 @@
-import { resolveHostRootPaths, type HostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { resolveHostRootPaths, type HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import {
   requestOwnerShutdown,
   waitForOwnerStopped,

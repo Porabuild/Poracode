@@ -1,5 +1,5 @@
 import { mkdir } from "node:fs/promises";
-import { closeLocalPort, listLocalPorts } from "@/host/localPorts";
+import { closeLocalPort, listLocalPorts } from "@/shared/host/localPorts";
 import {
   app,
   clipboard,
@@ -46,13 +46,13 @@ import { supportsNativeWindowMaterial, syncNativeThemeForMaterial } from "../win
 import type { CheckpointRevertResult } from "@/shared/contracts";
 import type { PoracodePaths } from "@/shared/poracodePaths";
 import { UsageLoginManager } from "../usageLogin/UsageLoginManager";
-import type { SshEnvironmentController } from "@/host/ssh/sshEnvironmentController";
+import type { SshEnvironmentController } from "@/main/ssh-host/sshEnvironmentController";
 import { homeScopeLocation } from "@/shared/homeScopeLocation";
-import { probeTlsCertificateFingerprint } from "@/host/remote/certFingerprintProbe";
+import { probeTlsCertificateFingerprint } from "@/shared/host/remote/certFingerprintProbe";
 import { installManagedLoopbackCertificatePin } from "../remote/managedLoopbackCertificatePin";
 import { consumeManagedLoopbackBootstrap } from "../backend/managedLoopbackBootstrapPrewarm";
 import { setManagedMcpAppSandboxEndpoint } from "../window/windowHardening";
-import type { LockedComputerUseService } from "@/host/computer-use/lockedUse/LockedComputerUseService";
+import type { LockedComputerUseService } from "@/main/computer-use-host/lockedUse/LockedComputerUseService";
 import {
   UNSUPPORTED_LOCKED_COMPUTER_USE_STATUS,
   type LockedComputerUseActionResult,

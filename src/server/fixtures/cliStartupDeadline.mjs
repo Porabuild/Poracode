@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
-import { HostOwnerLease } from "../../backend/ownership/hostOwnerLease.ts";
-import { resolveHostRootPaths } from "../../backend/ownership/hostRootPaths.ts";
+import { HostOwnerLease } from "../../shared/hostOwnership/hostOwnerLease.ts";
+import { resolveHostRootPaths } from "../../shared/hostOwnership/hostRootPaths.ts";
 
 // B1/D5 follow-through fixture: this owned child executes the real bundled CLI
 // (only its headless factory is synthetic) and holds a real profile owner

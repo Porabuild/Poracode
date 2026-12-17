@@ -1,4 +1,4 @@
-import type { HostRootPaths } from "@/backend/ownership/hostRootPaths";
+import type { HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import {
   OWNER_POLL_MS,
   OWNER_STOP_TIMEOUT_MS,

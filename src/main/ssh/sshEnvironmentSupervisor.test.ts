@@ -1,15 +1,17 @@
 import { fork, spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import type { SshConnectionConfig } from "@/shared/ssh";
 import {
   SSH_ENVIRONMENT_PROTOCOL_VERSION,
   SSH_ENVIRONMENT_WORKER_CONFIG_ENV,
-} from "@/host/ssh/sshEnvironmentProtocol";
+} from "@/main/ssh-host/sshEnvironmentProtocol";
 import {
   SshEnvironmentSupervisor,
   type SshEnvironmentSupervisorOptions,
@@ -707,7 +709,7 @@ describe("SSH environment supervisor", () => {
     const root = mkdtempSync(join(tmpdir(), "poracode-ssh-supervisor-real-"));
     tempDirs.push(root);
     const supervisor = new SshEnvironmentSupervisor({
-      utilityPath: resolve("src/host/ssh/runtimeBundleColdWork.processFixture.ts"),
+      utilityPath: resolve("src/main/ssh-host/runtimeBundleColdWork.processFixture.ts"),
       config: {
         mainBundleDir: join(root, "main"),
         agentPluginsDir: join(root, "agent-plugins"),
@@ -724,7 +726,7 @@ describe("SSH environment supervisor", () => {
           SSH_ENVIRONMENT_WORKER_CONFIG_ENV
         ];
         const child = fork(
-          resolve("src/host/ssh/runtimeBundleColdWork.processFixture.ts"),
+          resolve("src/main/ssh-host/runtimeBundleColdWork.processFixture.ts"),
           [String(rawConfig)],
           {
             execArgv: [
@@ -732,7 +734,7 @@ describe("SSH environment supervisor", () => {
               "--import",
               pathToFileURL(resolve("scripts/remote-v3-ts-register.mjs")).href,
               "--import",
-              pathToFileURL(resolve("src/host/ssh/sshColdWorkTestRegister.mjs")).href,
+              pathToFileURL(resolve("src/main/ssh-host/sshColdWorkTestRegister.mjs")).href,
             ],
             env: forkOptions.env as NodeJS.ProcessEnv,
             stdio: ["ignore", "ignore", "inherit", "ipc"],
@@ -790,4 +792,118 @@ describe.skipIf(process.platform === "win32")("SshUtilityChildLiveness (real pro
     await expect(liveness.waitForExit(5_000)).resolves.toEqual({ code: null });
     liveness.release();
   });
+});
+
+const realHostdBinary = tryResolveHostdBinary();
+
+describe.skipIf(!realHostdBinary)("SshEnvironmentSupervisor (real hostd)", () => {
+  it("spawns hostd --ssh-environment-v1, discovers hosts, prepares preassembled runtime, and disposes cleanly", async () => {
+    const root = mkdtempSync(join(tmpdir(), "poracode-ssh-supervisor-hostd-"));
+    tempDirs.push(root);
+    const mainBundleDir = join(root, "main");
+    const agentPluginsDir = join(root, "agent-plugins");
+    const wslHelpersDir = join(root, "wsl-helpers");
+    const cacheDir = join(root, "cache");
+    const preassembledArchiveDir = join(root, "preassembled");
+    mkdirSync(mainBundleDir, { recursive: true });
+    mkdirSync(agentPluginsDir, { recursive: true });
+    mkdirSync(wslHelpersDir, { recursive: true });
+    mkdirSync(cacheDir, { recursive: true });
+    mkdirSync(preassembledArchiveDir, { recursive: true });
+
+    const sourceHash = "d".repeat(64);
+    const runtimeHash = "a".repeat(64);
+    const serverBytes = Buffer.from("console.log('server');", "utf8");
+    writeFileSync(join(mainBundleDir, "server.cjs"), serverBytes);
+    writeFileSync(
+      join(mainBundleDir, "server.ssh-runtime-manifest.json"),
+      JSON.stringify({
+        version: 5,
+        entry: "server",
+        sourceHash,
+        captureProtocolVersion: 1,
+        settingsServiceVersion: 0,
+        files: [
+          {
+            path: "server.cjs",
+            format: "commonjs",
+            bytes: serverBytes.length,
+            sha256: createHash("sha256").update(serverBytes).digest("hex"),
+          },
+        ],
+        dependencies: [],
+        resources: [],
+      }),
+      "utf8",
+    );
+
+    const archiveBytes = Buffer.from("fixture-archive-bytes", "utf8");
+    writeFileSync(join(preassembledArchiveDir, "runtime.tar.gz"), archiveBytes);
+    writeFileSync(
+      join(preassembledArchiveDir, "manifest.json"),
+      JSON.stringify({
+        formatVersion: 1,
+        archive: "runtime.tar.gz",
+        hash: runtimeHash,
+        archiveSha256: createHash("sha256").update(archiveBytes).digest("hex"),
+        sourceHash,
+      }),
+      "utf8",
+    );
+
+    const sshConfigFile = join(root, "ssh_config");
+    writeFileSync(sshConfigFile, "Host *.wild\nHost build staging # hosts\n", "utf8");
+
+    const supervisor = new SshEnvironmentSupervisor({
+      utilityPath: realHostdBinary!,
+      config: {
+        mainBundleDir,
+        agentPluginsDir,
+        wslHelpersDir,
+        cacheDir,
+        sshConfigFile,
+        preassembledArchiveDir,
+      },
+      spawnTimeoutMs: 5_000,
+      readyTimeoutMs: 5_000,
+      exitTimeoutMs: 5_000,
+      killTimeoutMs: 2_000,
+    });
+
+    await expect(supervisor.discoverHosts()).resolves.toEqual([
+      { alias: "build" },
+      { alias: "staging" },
+    ]);
+    await expect(supervisor.prepareRuntime()).resolves.toMatchObject({
+      hash: runtimeHash,
+      source: "preassembled",
+    });
+    expect(supervisor.localStats()).toMatchObject({
+      utilityStarts: 1,
+      generation: 1,
+      activeRequests: 0,
+    });
+
+    await supervisor.dispose();
+    expect(supervisor.localStats()).toMatchObject({ disposed: true, activeRequests: 0 });
+  }, 15_000);
+
+  it("surfaces fatal startup error when hostd receives an invalid environment config", async () => {
+    const supervisor = new SshEnvironmentSupervisor({
+      utilityPath: realHostdBinary!,
+      config: {
+        mainBundleDir: "",
+        agentPluginsDir: "/tmp/a",
+        wslHelpersDir: "/tmp/w",
+        cacheDir: "/tmp/c",
+      },
+      spawnTimeoutMs: 5_000,
+      readyTimeoutMs: 5_000,
+      exitTimeoutMs: 5_000,
+      killTimeoutMs: 2_000,
+    });
+
+    await expect(supervisor.discoverHosts()).rejects.toThrow(/invalid|empty/i);
+    await supervisor.dispose();
+  }, 15_000);
 });

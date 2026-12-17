@@ -99,13 +99,16 @@ pub(crate) fn assemble_streams(
 ) -> OpResult<Map<String, Value>> {
     let seed: Map<String, Value> = seed_raw
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .and_then(|value| value.as_object().cloned())
+        .and_then(|value| match value {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })
         .unwrap_or_default();
 
     let mut heads: Vec<(i64, String, i64)> = Vec::new();
     {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT head_id, stream_key, seed_chars FROM thread_runtime_item_stream_heads \
                  WHERE thread_id = ? AND item_id = ? ORDER BY stream_order",
             )
@@ -144,7 +147,7 @@ pub(crate) fn assemble_streams(
         };
         let mut units: Vec<u16> = visible_seed.encode_utf16().collect();
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT data FROM thread_runtime_item_stream_head_blocks \
                  WHERE head_id = ? ORDER BY seq",
             )
@@ -167,7 +170,7 @@ pub(crate) fn assemble_streams(
     let mut elided: HashMap<String, i64> = HashMap::new();
     {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT stream, elided_chars FROM thread_runtime_item_stream_state \
                  WHERE thread_id = ? AND item_id = ?",
             )
@@ -186,7 +189,7 @@ pub(crate) fn assemble_streams(
     let mut tail_texts: HashMap<String, String> = HashMap::new();
     {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT stream, text FROM thread_runtime_item_stream_chunks \
                  WHERE thread_id = ? AND item_id = ? ORDER BY stream, seq",
             )
@@ -2386,15 +2389,11 @@ pub fn op_read_conversation_search(conn: &Connection, params: &Value) -> OpResul
 /// `assistantDisplayText`: a completed authoritative payload overrides the
 /// stream (including an intentional empty text); otherwise the stream wins and
 /// the payload is the fallback.
-pub(crate) fn assistant_display_text(
+pub(crate) fn assistant_display_text_owned(
     payload: Option<&Value>,
-    streams: &Map<String, Value>,
+    stream: Option<String>,
     completed: bool,
 ) -> String {
-    let stream = streams
-        .get("assistant_text")
-        .and_then(Value::as_str)
-        .unwrap_or("");
     let texts: Option<(Vec<String>, bool)> = payload.and_then(|value| {
         let record = value.as_object()?;
         let content = record.get("content")?.as_array()?;
@@ -2435,8 +2434,10 @@ pub(crate) fn assistant_display_text(
             String::new()
         };
     }
-    if !stream.is_empty() {
-        return stream.to_string();
+    if let Some(stream) = stream
+        && !stream.is_empty()
+    {
+        return stream;
     }
     match texts {
         Some((texts, _)) => texts
@@ -2446,6 +2447,24 @@ pub(crate) fn assistant_display_text(
             .join("\n"),
         None => String::new(),
     }
+}
+
+/// `assistantDisplayText`: a completed authoritative payload overrides the
+/// stream (including an intentional empty text); otherwise the stream wins and
+/// the payload is the fallback.
+pub(crate) fn assistant_display_text(
+    payload: Option<&Value>,
+    streams: &Map<String, Value>,
+    completed: bool,
+) -> String {
+    assistant_display_text_owned(
+        payload,
+        streams
+            .get("assistant_text")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        completed,
+    )
 }
 
 /// `messageReplyFormText` for the stored reply form, used to detect a prompt
@@ -6634,6 +6653,101 @@ mod tests {
         assert_eq!(
             result,
             "Assistant:\nseed-block!\n[... poracode elided 42 characters of earlier output ...]\ntail-end"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn handoff_fast_path_ignores_malformed_or_non_string_streams() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        insert_item(&conn, "bad-json", 0, "assistant_message", None, "not-json")?;
+        insert_item(
+            &conn,
+            "num",
+            1,
+            "assistant_message",
+            None,
+            r#"{"assistant_text":123}"#,
+        )?;
+        insert_item(
+            &conn,
+            "null",
+            2,
+            "assistant_message",
+            None,
+            r#"{"assistant_text":null}"#,
+        )?;
+        insert_item(
+            &conn,
+            "obj",
+            3,
+            "assistant_message",
+            None,
+            r#"{"assistant_text":{"nested":1}}"#,
+        )?;
+        insert_item(
+            &conn,
+            "arr",
+            4,
+            "assistant_message",
+            None,
+            r#"{"assistant_text":["a"]}"#,
+        )?;
+        assert_eq!(
+            op(&conn, json!({"threadId": "t1", "maxChars": 10_000}))?,
+            Value::Null
+        );
+
+        insert_item(
+            &conn,
+            "fallback",
+            5,
+            "assistant_message",
+            Some(r#"{"content":[{"kind":"text","text":"payload fallback"}]}"#),
+            r#"{"assistant_text":{"nested":1}}"#,
+        )?;
+        assert_eq!(
+            op(&conn, json!({"threadId": "t1", "maxChars": 10_000}))?,
+            "Assistant:\npayload fallback"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn handoff_clip_ascii_fast_path_matches_non_ascii_boundaries() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        // With budget = 220, limit = 220 - 100 = 120 UTF-16 code units.
+        let tail_exact_ascii = format!("prefix-😊{}", "b".repeat(120));
+        insert_item(
+            &conn,
+            "u",
+            0,
+            "user_message",
+            Some(&json!({"content": [{"kind": "text", "text": format!("{}😊tail", "a".repeat(119))}]}).to_string()),
+            "{}",
+        )?;
+        let user_only = op(&conn, json!({"threadId": "t1", "maxChars": 220}))?;
+        assert_eq!(
+            user_only,
+            format!("User:\n{}\n[message truncated]", "a".repeat(119))
+        );
+
+        conn.execute("DELETE FROM thread_runtime_items", [])
+            .map_err(|e| e.to_string())?;
+        insert_item(
+            &conn,
+            "a1",
+            0,
+            "assistant_message",
+            None,
+            &json!({"assistant_text": tail_exact_ascii}).to_string(),
+        )?;
+        let tail_result = op(&conn, json!({"threadId": "t1", "maxChars": 220}))?;
+        assert_eq!(
+            tail_result,
+            format!("Assistant:\n[message truncated]\n{}", "b".repeat(120))
         );
         Ok(())
     }
