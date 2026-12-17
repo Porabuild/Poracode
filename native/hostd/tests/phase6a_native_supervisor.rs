@@ -237,7 +237,7 @@ fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
     .expect("parse ipc addr");
     let token = ipc_info["token"].as_str().expect("ipc token").to_owned();
 
-    let mut client = DesktopIpcClient::connect_tcp(ipc_addr, "main", "host", Some(&token))
+    let mut client = DesktopIpcClient::connect_tcp(ipc_addr, "host", "supervisor", Some(&token))
         .expect("connect desktop ipc");
 
     // Initialize pointing supervisorPath to a nonexistent path — proving Phase 6a

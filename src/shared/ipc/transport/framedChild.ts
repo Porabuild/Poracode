@@ -38,16 +38,17 @@ class TcpDesktopReadyChannel implements FramedIpcChannel<unknown, unknown> {
   private readonly messageListeners = new Set<(message: unknown) => void>();
   private readonly closeListeners = new Set<(error?: Error) => void>();
   private readonly queued: Array<{ message: unknown; callback?: FramedIpcSendCallback }> = [];
+  private readonly onStdoutData: (chunk: Buffer | string) => void;
 
   constructor(private readonly child: ChildProcess) {
     let stdoutBuf = "";
-    const onData = (chunk: Buffer | string) => {
+    this.onStdoutData = (chunk: Buffer | string) => {
       if (this.closed || this.inner) return;
       stdoutBuf += chunk.toString("utf8");
       const newline = stdoutBuf.indexOf("\n");
       if (newline === -1) return;
       const line = stdoutBuf.slice(0, newline).trim();
-      child.stdout?.off("data", onData);
+      child.stdout?.off("data", this.onStdoutData);
       try {
         const parsed = JSON.parse(line) as {
           type?: string;
@@ -76,7 +77,7 @@ class TcpDesktopReadyChannel implements FramedIpcChannel<unknown, unknown> {
         this.failOrClose(error instanceof Error ? error : new Error(String(error)));
       }
     };
-    child.stdout?.on("data", onData);
+    child.stdout?.on("data", this.onStdoutData);
     child.once("exit", () => {
       if (!this.inner) this.failOrClose(new Error("Host exited before desktop IPC ready line."));
     });
@@ -117,9 +118,17 @@ class TcpDesktopReadyChannel implements FramedIpcChannel<unknown, unknown> {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.child.stdout?.off("data", this.onStdoutData);
     this.inner?.close();
     this.queued.splice(0);
   }
+}
+
+export function tcpDesktopReadyChannel(child: ChildProcess): FramedIpcChannel<unknown, unknown> {
+  if (!child.stdout) {
+    throw new Error("Missing child stdout for TCP desktop IPC ready channel.");
+  }
+  return new TcpDesktopReadyChannel(child);
 }
 
 export function childChannel(child: ChildProcess): FramedIpcChannel<unknown, unknown> {

@@ -279,7 +279,7 @@ fn desktop_ipc_end_to_end_and_restart_recovery() {
     .expect("parse ipc addr");
     let token = ipc_info["token"].as_str().expect("ipc token").to_owned();
 
-    let mut client = DesktopIpcClient::connect_tcp(ipc_addr, "main", "host", Some(&token))
+    let mut client = DesktopIpcClient::connect_tcp(ipc_addr, "host", "supervisor", Some(&token))
         .expect("connect desktop ipc");
 
     let init_res = desktop_request_reply(
@@ -503,7 +503,7 @@ fn desktop_ipc_end_to_end_and_restart_recovery() {
     .parse()
     .expect("parse ipc2");
     let tok2 = ipc2["token"].as_str().expect("tok2").to_owned();
-    let mut client2 = DesktopIpcClient::connect_tcp(ipc2_addr, "main", "host", Some(&tok2))
+    let mut client2 = DesktopIpcClient::connect_tcp(ipc2_addr, "host", "supervisor", Some(&tok2))
         .expect("connect desktop ipc 2");
 
     let projects_after = desktop_request_reply(
@@ -1050,8 +1050,8 @@ fn n_minus_1_full_profile_transitions_to_rust_hostd_without_data_loss() {
     .parse()
     .expect("parse ipc addr");
     let token = ipc_info["token"].as_str().expect("ipc token").to_owned();
-    let mut client =
-        DesktopIpcClient::connect_tcp(ipc_addr, "main", "host", Some(&token)).expect("connect");
+    let mut client = DesktopIpcClient::connect_tcp(ipc_addr, "host", "supervisor", Some(&token))
+        .expect("connect");
 
     let init_res = desktop_request_reply(
         &mut client,
