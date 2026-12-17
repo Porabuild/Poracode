@@ -273,7 +273,7 @@ export function ExperimentView(props: { experimentId: string }) {
   return (
     <div className="flex h-full flex-col">
       {compactLayout ? (
-        <div className="m-page-content flex shrink-0 flex-wrap items-center gap-2 px-[var(--m-page-inline)] pb-2">
+        <div className="m-page-content flex shrink-0 flex-wrap items-center gap-2 px-[var(--m-page-inline)] pb-2 pt-[calc(var(--m-page-header-safe-zone)+0.5rem)]">
           <span className="shrink-0 rounded-full bg-surface-secondary px-1.5 py-0.5 text-[10px] text-muted">
             <Plural value={candidates.length} one="# candidate" other="# candidates" />
           </span>
@@ -297,7 +297,11 @@ export function ExperimentView(props: { experimentId: string }) {
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div
+        className={`min-h-0 flex-1 overflow-y-auto p-3 ${
+          compactLayout ? "pb-[calc(1rem+env(safe-area-inset-bottom))]" : ""
+        }`}
+      >
         <div className="mx-auto flex max-w-4xl flex-col gap-3">
           <ExperimentPromptSection
             prompt={exp.prompt}

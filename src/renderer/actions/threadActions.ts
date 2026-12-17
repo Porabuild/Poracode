@@ -16,6 +16,7 @@ import { isHomeProject } from "@/shared/homeScope";
 import { friendlyError } from "@/shared/messages";
 import { isDraftPaneId, parseDraftProjectId } from "@/shared/paneId";
 import { shouldRelaunchThreadOnOpen } from "@/shared/threadRelaunch";
+import { isCompactLayoutViewport } from "@/renderer/adaptiveLayout";
 import { readBridge } from "@/renderer/bridge";
 import { useAppStore } from "@/renderer/state/appStore";
 import { readNativeVisualHostId } from "@/renderer/state/nativeVisualOwner";
@@ -334,7 +335,7 @@ export function openThread(
       // Opening a thread on the desktop is a handoff to its composer. GUI
       // panes deliberately keep their DOM slot mounted across thread switches,
       // so mount-time autofocus alone cannot cover this path.
-      if (options?.focusComposer !== false) {
+      if (options?.focusComposer !== false && !isCompactLayoutViewport()) {
         useAppStore.getState().requestComposerFocus(threadId);
       }
       // Late-rendering items (virtualizer measurement, hydration, streaming) can

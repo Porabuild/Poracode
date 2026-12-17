@@ -2,8 +2,13 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobilePageBottomBar } from "@/renderer/components/layout/MobilePageBottomActions";
+import {
+  consumeTopMobileBackHandler,
+  resetMobileBackHandlersForTest,
+} from "@/renderer/components/common/mobileSheetStack";
 import { useProjectTreeStore } from "@/renderer/state/projectTreeStore";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import { TreeEntryRow } from "./parts/TreeEntryRow";
 import { ProjectTreeView } from "./ProjectTreeView";
 
 const tree = vi.hoisted(() => ({
@@ -99,6 +104,8 @@ function renderCompactTree() {
 
 describe("ProjectTreeView compact search", () => {
   beforeEach(() => {
+    resetMobileBackHandlersForTest();
+    tree.searchQuery = "";
     tree.setSearchQuery.mockReset();
     tree.handleRootAction.mockReset();
     useProjectTreeStore.getState().resetForRoot("project-1:");
@@ -150,5 +157,54 @@ describe("ProjectTreeView compact search", () => {
 
     expect(tree.handleRootAction).toHaveBeenCalledWith("new-file");
     expect(screen.queryByRole("button", { name: "Collapse all folders" })).toBeNull();
+  });
+
+  it("keeps non-empty search open on blur and closes it on mobile back", async () => {
+    tree.searchQuery = "README";
+    renderCompactTree();
+    fireEvent.click(screen.getByRole("button", { name: "Search files" }));
+
+    const input = screen.getByPlaceholderText("Search files");
+    fireEvent.blur(input);
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByPlaceholderText("Search files")).toBeInTheDocument();
+    expect(tree.setSearchQuery).not.toHaveBeenCalledWith("");
+
+    act(() => {
+      consumeTopMobileBackHandler();
+    });
+    expect(screen.queryByPlaceholderText("Search files")).toBeNull();
+    expect(tree.setSearchQuery).toHaveBeenCalledWith("");
+  });
+
+  it("omits folder chevrons on compact rows while preserving desktop chevrons", () => {
+    const dirEntry = {
+      name: "src",
+      path: "src",
+      type: "directory" as const,
+      hasChildren: true,
+    };
+    const commonProps = {
+      entry: dirEntry,
+      canReveal: false,
+      depth: 0,
+      draft: null,
+      setDraft: vi.fn<() => void>(),
+      onSelectFile: vi.fn<(path: string) => void>(),
+      onToggleDirectory: vi.fn<(path: string) => void>(),
+      onEntryAction: vi.fn<() => void>(),
+      onMovePath: vi.fn<() => Promise<void>>(async () => {}),
+      onHandleRename: vi.fn<() => Promise<void>>(async () => {}),
+      onHandleCreate: vi.fn<() => Promise<void>>(async () => {}),
+    };
+
+    const { rerender, container } = render(<TreeEntryRow {...commonProps} compact />);
+    expect(container.querySelector(".lucide-chevron-right")).toBeNull();
+    expect(screen.getByRole("button", { name: "src" })).toHaveAttribute("draggable", "false");
+
+    rerender(<TreeEntryRow {...commonProps} />);
+    expect(container.querySelector(".lucide-chevron-right")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "src" })).toHaveAttribute("draggable", "true");
   });
 });

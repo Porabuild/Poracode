@@ -19,8 +19,8 @@ import { useAppStore } from "@/renderer/state/appStore";
 import { useLingui } from "@lingui/react/macro";
 import { CompactThreadHeader } from "@/renderer/components/thread/CompactThreadHeader";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
+import { PaneVisibility } from "@/renderer/paneVisibility";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
-import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { useAgentDevicePanelAutoOpen } from "@/renderer/components/devices/useAgentDevicePanelAutoOpen";
 import { navigateBackMobilePage } from "./mobilePageHistory";
 
@@ -136,19 +136,16 @@ export function MainPageLayout(props: { onTitleClick: () => void }) {
       }
       onCompactBack={() => {
         if (navigateBackMobilePage()) return;
-        if (activeMobileUtilityPage !== null) {
-          if (activeMobileUtilityPage === "terminal") {
-            useDevTerminalStore.getState().closePanel();
-          }
-          usePanelStore.getState().closeMobileUtilityPage();
-          return;
-        }
         useAppStore.getState().openHome();
       }}
       mobileNavigation
       reclaimContentHeader
       sidebarHeaderChildren={compactLayout && !compactHome ? null : <SidebarHeaderControls />}
-      sidebar={<Sidebar />}
+      sidebar={
+        <PaneVisibility value={!compactLayout || compactHome}>
+          <Sidebar />
+        </PaneVisibility>
+      }
       content={
         <MainPanelDropZone>
           <AppContent />

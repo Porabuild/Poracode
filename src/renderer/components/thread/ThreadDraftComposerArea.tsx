@@ -199,6 +199,7 @@ export function ThreadDraftComposerArea(props: {
   onWorktreeModeChange: (worktreeMode: boolean) => void;
   onSwitchBranch: (branch: string, createNew: boolean) => void;
   onRememberPresentationMode: () => void;
+  onActiveInputChange?: (active: boolean) => void;
   onStart: (input: DraftStartInput) => DraftStartResult | Promise<DraftStartResult>;
 }) {
   const { t } = useLingui();
@@ -252,6 +253,13 @@ export function ThreadDraftComposerArea(props: {
       ...(props.project.remoteServerId ? { remoteServerId: props.project.remoteServerId } : {}),
     },
   });
+  const activeInput = hasContent || dictation.dictating || attachments.attachments.length > 0;
+  const emitActiveInputChange = useEffectEvent((active: boolean) => {
+    props.onActiveInputChange?.(active);
+  });
+  useEffect(() => {
+    emitActiveInputChange(activeInput);
+  }, [activeInput]);
   // Remote-project attachments are stored on the paired desktop; resolve
   // previews through its image endpoint instead of the local-file protocol.
   const remoteDesktopId = props.project.remoteServerId;

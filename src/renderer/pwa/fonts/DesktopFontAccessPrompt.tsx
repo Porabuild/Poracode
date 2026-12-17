@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Button } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Type, X } from "lucide-react";
+import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { PopoverSurface } from "@/renderer/components/common/PopoverSurface";
 import { listInstalledFontFamilies } from "@/renderer/components/terminal/terminalFonts";
 import { useAppStore } from "@/renderer/state/appStore";
@@ -21,6 +22,7 @@ export function DesktopFontAccessPrompt({
   readonly deferred?: boolean;
 } = {}) {
   const { t } = useLingui();
+  const compactLayout = useCompactLayout();
   const terminalFontFamily = useSharedSettings((state) => state.terminalFontFamily);
   const sharedSettingsHydrated = useSharedSettings((state) => state.sharedSettingsHydrated);
   const viewHasComposer = useAppStore(
@@ -37,7 +39,12 @@ export function DesktopFontAccessPrompt({
 
   const supported = supportsDesktopFontAccess();
   const shouldCheck =
-    supported && sharedSettingsHydrated && !terminalFontFamily && !permanentlyDeclined && !deferred;
+    !compactLayout &&
+    supported &&
+    sharedSettingsHydrated &&
+    !terminalFontFamily &&
+    !permanentlyDeclined &&
+    !deferred;
 
   useEffect(() => {
     if (!shouldCheck) return;

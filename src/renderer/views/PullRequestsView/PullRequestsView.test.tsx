@@ -12,6 +12,8 @@ import { useAppStore } from "@/renderer/state/appStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
+import { MobilePageActionScope } from "@/renderer/components/layout/MobilePageActionScope";
+import { MobilePageHeaderActionsSlot } from "@/renderer/components/layout/MobilePageHeaderActions";
 
 const bridge = vi.hoisted(() => ({
   ghListPullRequests:
@@ -106,16 +108,20 @@ describe("PullRequestsView", () => {
       runtime: { "desktop-1": { status: "online", projects: [], threads: [] } },
     });
     render(
-      <PullRequestsView
-        remoteDesktopId="desktop-1"
-        onRemoteDesktopChange={vi.fn<(desktopId: string | null) => void>()}
-      />,
+      <MobilePageActionScope>
+        <MobilePageHeaderActionsSlot />
+        <PullRequestsView
+          remoteDesktopId="desktop-1"
+          onRemoteDesktopChange={vi.fn<(desktopId: string | null) => void>()}
+        />
+      </MobilePageActionScope>,
     );
 
     await screen.findByRole("button", { name: /Fix the pixel renderer/ });
     expect(screen.getAllByRole("button", { name: "Connections" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Refresh" })).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Filter and sort" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Search" })).toBeInTheDocument();
     expect(document.querySelectorAll(".m-utility-floating-actions")).toHaveLength(1);
   });
 

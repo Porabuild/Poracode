@@ -43,6 +43,7 @@ vi.mock("@/renderer/hooks/uiSelectors", () => ({
   useDraftEnvironment: () => ({ agentStatuses: [], isDetectingAgents: false }),
 }));
 vi.mock("./resolvePrAskAgent", () => ({ resolvePrAskAgent: () => mocks.selection }));
+import { usePanelStore } from "@/renderer/state/panelStore";
 import { usePrAskChatSession } from "./usePrAskChatSession";
 
 const project = {
@@ -469,6 +470,21 @@ describe("usePrAskChatSession", () => {
     });
     expect(mocks.openThread).toHaveBeenCalledWith("thread-0", { focusComposer: true });
     expect(scope.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the compact mobile pull requests utility page when opening chat as a thread", async () => {
+    const scope = makeTestScope();
+    usePanelStore.getState().openMobileUtilityPage("pullRequests");
+    const { result } = renderHook(() => usePrAskChatSession(scope), { wrapper });
+    await act(async () => {
+      result.current.ask("Hello");
+    });
+
+    act(() => {
+      result.current.openAsThread();
+    });
+
+    expect(usePanelStore.getState().mobileUtilityPage).toBeNull();
   });
 
   it("closes and reopens the panel without touching the thread", async () => {

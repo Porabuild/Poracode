@@ -3,11 +3,13 @@ import { Button } from "@heroui/react";
 
 export type MobileCircleButtonProps = Omit<ButtonProps, "className" | "isIconOnly"> & {
   className?: string;
+  surface?: "floating" | "header";
 };
 
-/** Shared 44px glass circle used by compact PWA floating and header actions. */
+/** Shared glass circle used by compact PWA floating and header actions. */
 export function MobileCircleButton({
   className = "",
+  surface = "floating",
   variant = "ghost",
   ...props
 }: MobileCircleButtonProps) {
@@ -16,6 +18,7 @@ export function MobileCircleButton({
       {...props}
       isIconOnly
       variant={variant}
+      data-surface={surface}
       className={`m-home-compose-action poracode-overlay-header__controls ${className}`}
     />
   );

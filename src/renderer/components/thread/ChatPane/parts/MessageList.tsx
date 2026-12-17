@@ -33,6 +33,7 @@ import {
   RevertCheckpointDialog,
   type CheckpointGuard,
 } from "./CheckpointRevertControls";
+import { readCompactOverlayHeaderOffsetPx } from "../chatScrollGeometry";
 import { useChatPaneActions } from "../chatPaneActionsContext";
 import {
   growingStreamLength,
@@ -320,10 +321,13 @@ export function MessageList({
     registerScrollToIndex((index, options) => {
       if (index < 0 || index >= entries.length) return;
       const align = options?.align ?? "center";
+      const viewOffset =
+        align === "start" ? readCompactOverlayHeaderOffsetPx(scrollElementRef.current) : 0;
       void listRef.current?.scrollToIndex({
         animated: options?.animated ?? false,
         index,
         viewPosition: align === "start" ? 0 : align === "end" ? 1 : 0.5,
+        ...(viewOffset > 0 ? { viewOffset } : {}),
       });
     });
     return () => registerScrollToIndex(null);

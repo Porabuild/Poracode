@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Surface } from "@heroui/react/surface";
 import { useLingui } from "@lingui/react/macro";
+import { CirclePause, Clock } from "lucide-react";
 import { useShimmerRef } from "@/renderer/thinkingAnimator";
 import { formatElapsed } from "@/renderer/utils/formatTime";
 import { chatMessageSurfaceClass } from "./parts/items/chatMessageSurface";
@@ -27,18 +28,20 @@ interface ChatTurnStatusProps {
   turn: TurnTiming;
   isPaused?: boolean;
   isWaitingForBackground?: boolean;
+  compact?: boolean;
 }
 
 export function ChatTurnStatus({
   turn,
   isPaused = false,
   isWaitingForBackground = false,
+  compact = false,
 }: ChatTurnStatusProps) {
   const { t } = useLingui();
   return isWaitingForBackground ? (
     <span className="text-muted" aria-live="polite">{t`Waiting for background tasks`}</span>
   ) : (
-    <WorkingFor turn={turn} isPaused={isPaused} />
+    <WorkingFor turn={turn} isPaused={isPaused} compact={compact} />
   );
 }
 
@@ -65,11 +68,19 @@ export function ChatTurnElapsedFooter(props: ChatTurnStatusProps) {
   );
 }
 
-function WorkingFor({ turn, isPaused }: { turn: TurnTiming; isPaused: boolean }) {
+function WorkingFor({
+  turn,
+  isPaused,
+  compact,
+}: {
+  turn: TurnTiming;
+  isPaused: boolean;
+  compact: boolean;
+}) {
   if (turn.endedAt !== null) {
     return <WorkedFor startedAt={turn.startedAt} endedAt={turn.endedAt} />;
   }
-  return <LiveWorkingFor startedAt={turn.startedAt} isPaused={isPaused} />;
+  return <LiveWorkingFor startedAt={turn.startedAt} isPaused={isPaused} compact={compact} />;
 }
 
 function WorkedFor({ startedAt, endedAt }: { startedAt: number; endedAt: number }) {
@@ -91,8 +102,17 @@ function WorkedFor({ startedAt, endedAt }: { startedAt: number; endedAt: number 
  * Mutates `textContent` directly via a ref instead of calling `setState` so the
  * per-second tick produces zero React commits while chat is streaming.
  */
-function LiveWorkingFor({ startedAt, isPaused }: { startedAt: number; isPaused: boolean }) {
+function LiveWorkingFor({
+  startedAt,
+  isPaused,
+  compact,
+}: {
+  startedAt: number;
+  isPaused: boolean;
+  compact: boolean;
+}) {
   const { t } = useLingui();
+  const containerRef = useRef<HTMLSpanElement>(null);
   const textRef = useRef<HTMLSpanElement>(null);
   const pauseStateRef = useRef<{
     startedAt: number;
@@ -122,9 +142,15 @@ function LiveWorkingFor({ startedAt, isPaused }: { startedAt: number; isPaused: 
       const elapsedMs = now - pauseState.startedAt - pauseState.accumulatedPauseMs - currentPauseMs;
       const elapsedSeconds = Math.max(0, Math.floor(elapsedMs / 1000));
       const elapsed = formatElapsed(elapsedSeconds);
-      const text = elapsedSeconds < 1 ? t`Working…` : t`Working for ${elapsed}`;
-      node.textContent = text;
-      node.dataset.poracodeShimmerText = text;
+      const spokenText = elapsedSeconds < 1 ? t`Working…` : t`Working for ${elapsed}`;
+      if (compact) {
+        node.textContent = elapsed;
+        delete node.dataset.poracodeShimmerText;
+        containerRef.current?.setAttribute("aria-label", spokenText);
+      } else {
+        node.textContent = spokenText;
+        node.dataset.poracodeShimmerText = spokenText;
+      }
     };
 
     if (isPaused) {
@@ -145,10 +171,37 @@ function LiveWorkingFor({ startedAt, isPaused }: { startedAt: number; isPaused: 
     update();
     const id = setInterval(update, 1000);
     return () => clearInterval(id);
-  }, [startedAt, isPaused, t]);
+  }, [startedAt, isPaused, compact, t]);
 
   const isThinking = !isPaused;
-  useShimmerRef(textRef, isThinking);
+  useShimmerRef(textRef, isThinking && !compact);
+  if (compact) {
+    return (
+      <span
+        ref={containerRef}
+        className="inline-flex items-center gap-1.5"
+        role="status"
+        aria-label={t`Working…`}
+      >
+        {isPaused ? (
+          <CirclePause className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
+        ) : (
+          <span className="poracode-turn-active-icon shrink-0" aria-hidden="true">
+            <span className="poracode-turn-active-icon__ring" />
+            <Clock className="size-3.5 text-foreground" />
+          </span>
+        )}
+        <span
+          ref={textRef}
+          className={`font-medium [font-variant-numeric:tabular-nums] ${
+            isPaused ? "text-muted" : "text-foreground"
+          }`}
+        >
+          {formatElapsed(0)}
+        </span>
+      </span>
+    );
+  }
   const className = isThinking ? "poracode-thinking-text" : "text-muted";
   return (
     <span ref={textRef} className={className} aria-live="polite">

@@ -10,6 +10,7 @@ import {
   Cable,
   CircleUserRound,
   Download,
+  FolderGit2,
   Gauge,
   GitFork,
   Keyboard,
@@ -171,6 +172,13 @@ export function MobileSettingsIndex(props: {
     }
 
     rows.push(
+      {
+        key: "worktrees",
+        icon: FolderGit2,
+        label: t`Worktrees`,
+        hint: t`Storage location and base folder`,
+        onPress: () => props.onOpenSection("worktrees"),
+      },
       {
         key: "threads",
         icon: MessageSquare,

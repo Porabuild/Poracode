@@ -1,4 +1,4 @@
-import { RefreshCw, SlidersHorizontal } from "lucide-react";
+import { Search, SlidersHorizontal, X } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { MobileMachineToolbar } from "@/renderer/components/common/MobileMachineToolbar";
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
@@ -8,16 +8,16 @@ import { filterBadgeCount, type PrFilterControls } from "./PrListMenuSections";
 import { usePrListSheetSections } from "./prListSheetSections";
 
 /**
- * The compact list's one thumb-reachable bottom row, the Usage page's pattern:
- * `[filter and sort][machine][refresh]`. The machine picker only renders when the
- * host supplies the machine to show; otherwise the two actions sit at the edges.
+ * The compact list's one thumb-reachable bottom row:
+ * `[filter and sort][machine][search]`. Refresh sits cleanly in the top
+ * translucent header, matching other mobile list pages.
  */
 export function PrCompactListBar(props: {
   sort: PrListSort;
   onSortChange: (sort: PrListSort) => void;
   filterControls: PrFilterControls;
-  loading: boolean;
-  onRefresh: () => void;
+  searchOpen: boolean;
+  onToggleSearch: () => void;
   onClearFilters: () => void;
   desktopId?: string | undefined;
   onDesktopChange?: ((desktopId: string | null) => void) | undefined;
@@ -55,13 +55,13 @@ export function PrCompactListBar(props: {
       }
     />
   );
-  const refresh = (
+  const search = (
     <MobileCircleButton
-      aria-label={t`Refresh`}
-      isDisabled={props.loading}
-      onPress={props.onRefresh}
+      aria-label={props.searchOpen ? t`Close search` : t`Search`}
+      aria-pressed={props.searchOpen}
+      onPress={props.onToggleSearch}
     >
-      <RefreshCw className={`size-4 ${props.loading ? "animate-spin" : ""}`} />
+      {props.searchOpen ? <X className="size-4" /> : <Search className="size-4" />}
     </MobileCircleButton>
   );
   return props.desktopId && props.onDesktopChange ? (
@@ -69,9 +69,9 @@ export function PrCompactListBar(props: {
       desktopId={props.desktopId}
       onDesktopChange={props.onDesktopChange}
       leading={menu}
-      trailing={refresh}
+      trailing={search}
     />
   ) : (
-    <MobileMachineToolbar leading={menu} trailing={refresh} />
+    <MobileMachineToolbar leading={menu} trailing={search} />
   );
 }

@@ -5,6 +5,10 @@ import { useProductViewTracking } from "@/renderer/analytics/useProductViewTrack
 import { useAppStore } from "@/renderer/state/appStore";
 import { openMemorySettings } from "@/renderer/actions/panelActions";
 import { PageLayout } from "@/renderer/components/layout/PageLayout";
+import {
+  consumeTopMobileBackHandler,
+  useMobileBackHandler,
+} from "@/renderer/components/common/mobileSheetStack";
 import { SettingsSidebar } from "./parts/SettingsSidebar";
 import { MobileProjectSettingsIndex } from "./parts/MobileProjectSettingsIndex";
 import { GeneralSection } from "./parts/GeneralSection";
@@ -63,6 +67,9 @@ export function ProjectSettingsOverlay(props: {
     setActiveSection(section);
     if (compactLayout) setCompactPage("section");
   }
+
+  const hasInternalBack = compactLayout && compactPage === "section";
+  useMobileBackHandler(hasInternalBack, () => setCompactPage("index"));
 
   const sectionTitle =
     activeSection === "general"
@@ -145,10 +152,7 @@ export function ProjectSettingsOverlay(props: {
       compactTitle={compactPage === "section" ? sectionTitle : t`${projectName} Settings`}
       compactBackLabel={compactPage === "index" ? t`Return to app` : t`Back`}
       onCompactBack={() => {
-        if (compactPage === "section") {
-          setCompactPage("index");
-          return;
-        }
+        if (hasInternalBack && consumeTopMobileBackHandler()) return;
         onClose();
       }}
       mobileNavigation

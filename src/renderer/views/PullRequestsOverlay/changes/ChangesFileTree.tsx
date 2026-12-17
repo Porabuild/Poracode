@@ -106,11 +106,13 @@ function Rows(props: { nodes: readonly TreeNode[]; depth: number; ctx: TreeConte
               style={{ paddingLeft: depth * INDENT_PX }}
               onClick={() => ctx.onToggleDir(node.path)}
             >
-              {closed ? (
-                <ChevronRight className="size-3 shrink-0" />
-              ) : (
-                <ChevronDown className="size-3 shrink-0" />
-              )}
+              {!ctx.touch ? (
+                closed ? (
+                  <ChevronRight className="size-3 shrink-0" />
+                ) : (
+                  <ChevronDown className="size-3 shrink-0" />
+                )
+              ) : null}
               <Folder className="size-3.5 shrink-0" />
               <span className="min-w-0 truncate">{node.name}</span>
             </button>

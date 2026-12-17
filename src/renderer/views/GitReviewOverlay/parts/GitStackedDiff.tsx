@@ -355,7 +355,9 @@ export function StackedFileCard(props: {
           className={`min-w-0 mx-1.5 ${
             isExpanded
               ? "content-surface poracode-stacked-diff-card overflow-clip"
-              : "border border-transparent"
+              : touch
+                ? "rounded-[var(--content-surface-radius)] border border-transparent bg-[var(--m-list-row-surface)]"
+                : "border border-transparent"
           }`}
         >
           {/* File header */}
@@ -364,7 +366,7 @@ export function StackedFileCard(props: {
             tabIndex={0}
             draggable={!touch}
             className={`group flex cursor-pointer select-none items-center gap-1.5 ${
-              touch ? "min-h-[2.75rem] px-2 py-2 text-sm" : "px-2 py-1 text-xs"
+              touch ? "min-h-[2.75rem] px-2.5 py-2 text-sm" : "px-2 py-1 text-xs"
             } ${
               isExpanded
                 ? `sticky top-0 z-10 bg-inherit ${
@@ -375,7 +377,7 @@ export function StackedFileCard(props: {
                       : "hover:bg-[linear-gradient(var(--row-hover),var(--row-hover))]"
                   }`
                 : touch
-                  ? "rounded-3xl bg-transparent active:bg-[linear-gradient(var(--row-hover),var(--row-hover))]"
+                  ? "rounded-[var(--content-surface-radius)] bg-transparent active:bg-[linear-gradient(var(--row-hover),var(--row-hover))]"
                   : "rounded-3xl bg-transparent hover:bg-[linear-gradient(var(--row-hover),var(--row-hover))]"
             }`}
             onClick={() => onExpandedChange(!isExpanded)}
@@ -405,11 +407,13 @@ export function StackedFileCard(props: {
             }}
             onKeyDown={(e) => handleKeyActivate(e, () => onExpandedChange(!isExpanded))}
           >
-            {isExpanded ? (
-              <ChevronDown className="size-3 shrink-0 text-muted/70" />
-            ) : (
-              <ChevronRight className="size-3 shrink-0 text-muted/70" />
-            )}
+            {!touch ? (
+              isExpanded ? (
+                <ChevronDown className="size-3 shrink-0 text-muted/70" />
+              ) : (
+                <ChevronRight className="size-3 shrink-0 text-muted/70" />
+              )
+            ) : null}
             <FileIcon path={file.path} />
             <PathDisplay
               path={file.path}

@@ -20,6 +20,8 @@ import {
 import { ThreadContextDock } from "@/renderer/components/thread/ThreadContextDock";
 import { ThreadErrorDock } from "@/renderer/components/thread/ThreadErrorDock";
 import { ThreadGoalDock } from "@/renderer/components/thread/ThreadGoalDock";
+import { ThreadGoalStatusIcon } from "@/renderer/components/thread/ThreadGoalStatusIcon";
+import { useGoalElapsedSeconds } from "@/renderer/components/thread/threadGoalTiming";
 import { ThreadAuthRequiredDock } from "@/renderer/components/thread/ThreadAuthRequiredDock";
 import { ThreadBackgroundTasksDock } from "@/renderer/components/thread/ThreadBackgroundTasksDock";
 import { useThreadBackgroundTasks } from "@/renderer/components/thread/useThreadDocksSummary";
@@ -35,6 +37,7 @@ import type { ThreadGoalDockState } from "@/renderer/components/thread/threadGoa
 import type { ThreadTodoDockState } from "@/renderer/components/thread/threadTodoState";
 import type { ThreadContextUsageSummary } from "@/renderer/components/thread/threadContextUsage";
 import { ThreadUsageBubble, ThreadUsageDock } from "@/renderer/components/thread/ThreadUsageBubble";
+import { formatElapsed } from "@/renderer/utils/formatTime";
 
 type ChipKey =
   | ActiveAgentKind
@@ -66,6 +69,16 @@ interface ChipDescriptor {
   readonly count?: string;
   readonly tone?: "danger" | "warning";
   readonly active?: boolean;
+}
+
+function GoalChipElapsed({ state }: { state: ThreadGoalDockState }) {
+  const elapsedSeconds = useGoalElapsedSeconds(state);
+  if (elapsedSeconds <= 0) return null;
+  return (
+    <span className="m-chip__count font-medium text-foreground">
+      {formatElapsed(elapsedSeconds)}
+    </span>
+  );
 }
 
 /** Compact info chips floating above the collapsed thread composer. */
@@ -305,11 +318,13 @@ export function ComposerInfoChips(props: {
     const Icon = chip.icon;
     const isOpen = chip.key === openChip;
     const isExiting = !chips.some((item) => item.key === chip.key);
+    const goalState = chip.key === "goal" ? props.goalDockState : null;
     return (
       <button
         key={chip.key}
         type="button"
         className="m-chip"
+        data-chip={chip.key}
         data-open={isOpen || undefined}
         data-tone={chip.tone}
         data-active={chip.active || undefined}
@@ -330,8 +345,17 @@ export function ComposerInfoChips(props: {
           setOpenChip(chip.key);
         }}
       >
-        <Icon className="size-3.5" aria-hidden />
-        {chip.count ? <span className="m-chip__count">{chip.count}</span> : null}
+        {goalState ? (
+          <>
+            <ThreadGoalStatusIcon status={goalState.status} />
+            <GoalChipElapsed state={goalState} />
+          </>
+        ) : (
+          <>
+            <Icon className="size-3.5" aria-hidden />
+            {chip.count ? <span className="m-chip__count">{chip.count}</span> : null}
+          </>
+        )}
       </button>
     );
   };
@@ -417,6 +441,15 @@ export function ComposerInfoChips(props: {
       ) : null}
       <div className="m-chip-row">
         <div className="m-chip-row__leading">
+          <div
+            ref={(el) => {
+              if (!el) return;
+              setSlot("status", threadId, el);
+              return () => setSlot("status", threadId, null);
+            }}
+            data-composer-bubble-slot="status"
+            className="contents"
+          />
           {props.leading}
           {leadingChips.map(renderChipButton)}
         </div>

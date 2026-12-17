@@ -30,7 +30,7 @@ export function MobileMachineToolbar(
         <RemoteServerPicker
           value={desktopId}
           onChange={onDesktopChange}
-          buttonClassName="m-floating-selector w-full px-4 text-sm"
+          buttonClassName="m-floating-selector w-auto max-w-[min(15rem,calc(100vw-8.5rem))] justify-self-center justify-center px-3.5 text-sm"
           opensUpward
         />
       ) : null}

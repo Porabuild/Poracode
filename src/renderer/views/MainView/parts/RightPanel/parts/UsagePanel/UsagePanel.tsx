@@ -382,7 +382,7 @@ function UsagePanelContent(props: {
             value={effectiveDesktopId}
             includeLocal={!browserRuntime}
             onChange={setRequestedDesktopId}
-            buttonClassName="m-floating-selector pointer-events-auto w-full px-4 text-sm"
+            buttonClassName="m-floating-selector pointer-events-auto w-auto max-w-[min(15rem,calc(100vw-8.5rem))] justify-self-center justify-center px-3.5 text-sm"
             opensUpward
           />
           <MobileCircleButton

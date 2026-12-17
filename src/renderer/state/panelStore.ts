@@ -139,6 +139,7 @@ interface PanelState {
   githubActionsContext: GitHubActionsContext | null;
   filesPanelContext: FilesPanelContext | null;
   subAgentPanelContext: SubAgentPanelContext | null;
+  subAgentHistoryStack: readonly SubAgentPanelContext[];
   subAgentPanelOpen: boolean;
   rightPanelTab: RightPanelTab;
   /**
@@ -217,6 +218,8 @@ interface PanelState {
   setGitHubActionsContext: (ctx: GitHubActionsContext | null) => void;
   setFilesPanelContext: (ctx: FilesPanelContext | null) => void;
   setSubAgentPanelContext: (ctx: SubAgentPanelContext | null) => void;
+  pushSubAgentPanelContext: (ctx: SubAgentPanelContext) => void;
+  popSubAgentPanelContext: () => boolean;
   setRightPanelTab: (tab: RightPanelTab) => void;
   setRightPanelSplit: (split: RightPanelSplit | null) => void;
   /** Put a tab in one bottom slot (or clear it); a tab never occupies two slots. */
@@ -284,6 +287,19 @@ function projectLocationsEqual(
     return a.distro === b.distro && a.linuxPath === b.linuxPath && a.uncPath === b.uncPath;
   }
   return a.kind !== "wsl" && b.kind !== "wsl" && a.path === b.path;
+}
+
+function subAgentContextsEqual(
+  a: SubAgentPanelContext | null,
+  b: SubAgentPanelContext | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.threadId === b.threadId &&
+    a.parentItemId === b.parentItemId &&
+    projectLocationsEqual(a.projectLocation, b.projectLocation)
+  );
 }
 
 function loadInitialGitContext(): GitReviewContext | null {
@@ -366,6 +382,7 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
   githubActionsContext: null,
   filesPanelContext: null,
   subAgentPanelContext: null,
+  subAgentHistoryStack: [],
   subAgentPanelOpen: false,
   rightPanelTab: "git",
   rightPanelSplit: null,
@@ -493,18 +510,42 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
   setSubAgentPanelContext: (ctx) =>
     set((state) => {
       const prev = state.subAgentPanelContext;
-      if (
-        (prev === null && ctx === null) ||
-        (prev !== null &&
-          ctx !== null &&
-          prev.threadId === ctx.threadId &&
-          prev.parentItemId === ctx.parentItemId &&
-          projectLocationsEqual(prev.projectLocation, ctx.projectLocation))
-      ) {
+      if (subAgentContextsEqual(prev, ctx)) {
         return ctx && !state.subAgentPanelOpen ? { subAgentPanelOpen: true } : {};
       }
-      return { subAgentPanelContext: ctx, subAgentPanelOpen: ctx !== null };
+      return {
+        subAgentPanelContext: ctx,
+        subAgentPanelOpen: ctx !== null,
+        ...(ctx === null && state.subAgentHistoryStack.length > 0
+          ? { subAgentHistoryStack: [] }
+          : {}),
+      };
     }),
+  pushSubAgentPanelContext: (ctx) =>
+    set((state) => {
+      const prev = state.subAgentPanelContext;
+      if (subAgentContextsEqual(prev, ctx)) {
+        return state.subAgentPanelOpen ? {} : { subAgentPanelOpen: true };
+      }
+      return {
+        subAgentHistoryStack: prev
+          ? [...state.subAgentHistoryStack, prev]
+          : state.subAgentHistoryStack,
+        subAgentPanelContext: ctx,
+        subAgentPanelOpen: true,
+      };
+    }),
+  popSubAgentPanelContext: () => {
+    const state = get();
+    const previous = state.subAgentHistoryStack[state.subAgentHistoryStack.length - 1];
+    if (!previous) return false;
+    set({
+      subAgentHistoryStack: state.subAgentHistoryStack.slice(0, -1),
+      subAgentPanelContext: previous,
+      subAgentPanelOpen: true,
+    });
+    return true;
+  },
   setRightPanelTab: (tab) =>
     set((state) => {
       const reopenSubAgent =
@@ -817,6 +858,9 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
       ...(page !== "projectSettings" && state.projectSettingsId !== null
         ? { projectSettingsId: null, projectSettingsSection: null }
         : {}),
+      ...(page !== "subagent" && state.subAgentHistoryStack.length > 0
+        ? { subAgentHistoryStack: [] }
+        : {}),
     })),
   closeMobileUtilityPage: () =>
     set((state) => ({
@@ -825,7 +869,7 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
         ? { projectSettingsId: null, projectSettingsSection: null }
         : {}),
       ...(state.mobileUtilityPage === "subagent"
-        ? { subAgentPanelContext: null, subAgentPanelOpen: false }
+        ? { subAgentPanelContext: null, subAgentHistoryStack: [], subAgentPanelOpen: false }
         : {}),
     })),
   closeAllPanels: () => {

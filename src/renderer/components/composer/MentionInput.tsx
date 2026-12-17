@@ -10,7 +10,7 @@ import {
 import { createPortal } from "react-dom";
 import { Popover, Tooltip, useMediaQuery } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
-import { useCompactLayout } from "@/renderer/adaptiveLayout";
+import { isCompactLayoutViewport, useCompactLayout } from "@/renderer/adaptiveLayout";
 import {
   registerEditableController,
   type EditableEditController,
@@ -40,6 +40,7 @@ import {
   appendTextWithLineBreaks,
   buildMentionResults,
   createCommandChipElement,
+  createEdgeRange,
   detectTriggerQuery,
   detectTriggerRange,
   EMPTY_CREW_MENTIONS,
@@ -274,34 +275,49 @@ export const MentionInput = forwardRef<
     setActiveIndex(0);
   }
 
+  function resolvePlainInsertPoint(
+    editor: HTMLDivElement,
+    useSelection: boolean,
+  ): {
+    range: Range;
+    prefix: string;
+    selection: Selection | null;
+  } {
+    const selection = useSelection ? window.getSelection() : null;
+    const selectionInsideEditor =
+      useSelection && selection?.rangeCount && selection.anchorNode
+        ? editor.contains(selection.anchorNode)
+        : false;
+    const range = selectionInsideEditor ? selection!.getRangeAt(0) : createEdgeRange(editor);
+    const precedingRange = document.createRange();
+    precedingRange.selectNodeContents(editor);
+    precedingRange.setEnd(range.startContainer, range.startOffset);
+    const precedingText = precedingRange.toString();
+    const prefix = precedingText.length > 0 && !/\s$/.test(precedingText) ? " " : "";
+    return { range, prefix, selection };
+  }
+
   function insertPlainText(text: string) {
     undoHistory.edit(() => insertPlainTextAtCaret(text));
   }
 
-  function insertPlainTextAtCaret(text: string) {
+  function insertPlainTextAtCaret(text: string, options?: { focus?: boolean }) {
     const editor = editorRef.current;
     const trimmed = text.trim();
     if (!editor || !trimmed) return;
 
-    editor.focus();
-    const sel = window.getSelection();
-    const selectionInsideEditor =
-      sel?.rangeCount && sel.anchorNode ? editor.contains(sel.anchorNode) : false;
-    const range = selectionInsideEditor ? sel!.getRangeAt(0) : placeCaretAtEdge(editor);
-    if (!range) return;
-
-    const precedingRange = document.createRange();
-    precedingRange.selectNodeContents(editor);
-    precedingRange.setEnd(range.startContainer, range.startOffset);
-    const prefix =
-      precedingRange.toString().length > 0 && !/\s$/.test(precedingRange.toString()) ? " " : "";
+    const shouldFocus = options?.focus !== false;
+    if (shouldFocus) editor.focus();
+    const { range, prefix, selection } = resolvePlainInsertPoint(editor, shouldFocus);
     const node = document.createTextNode(prefix + trimmed);
     range.deleteContents();
     range.insertNode(node);
     range.setStartAfter(node);
     range.collapse(true);
-    sel?.removeAllRanges();
-    sel?.addRange(range);
+    if (shouldFocus) {
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    }
     checkMentionState();
     notifyTextChange();
   }
@@ -499,18 +515,8 @@ export const MentionInput = forwardRef<
         return;
       }
 
-      editor.focus();
-      const sel = window.getSelection();
-      const selectionInsideEditor =
-        sel?.rangeCount && sel.anchorNode ? editor.contains(sel.anchorNode) : false;
-      const range = selectionInsideEditor ? sel!.getRangeAt(0) : placeCaretAtEdge(editor);
-      if (!range) return;
-
-      const precedingRange = document.createRange();
-      precedingRange.selectNodeContents(editor);
-      precedingRange.setEnd(range.startContainer, range.startOffset);
-      const prefix =
-        precedingRange.toString().length > 0 && !/\s$/.test(precedingRange.toString()) ? " " : "";
+      const wasFocused = document.activeElement === editor;
+      const { range, prefix, selection } = resolvePlainInsertPoint(editor, wasFocused);
       const node = document.createElement("span");
       node.dataset.voiceTranscriptPreview = "true";
       node.dataset.voicePrefix = prefix;
@@ -522,17 +528,22 @@ export const MentionInput = forwardRef<
       range.insertNode(node);
       range.setStartAfter(node);
       range.collapse(true);
-      sel?.removeAllRanges();
-      sel?.addRange(range);
+      if (wasFocused) {
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      }
       voicePreviewRef.current = node;
       checkMentionState();
       notifyTextChange();
     },
     commitVoiceTranscript(text: string) {
+      const editor = editorRef.current;
+      const wasFocused = editor !== null && document.activeElement === editor;
+      const shouldFocus = wasFocused || !isCompactLayoutViewport();
       const trimmed = text.trim();
       const preview = voicePreviewRef.current;
       if (!preview?.isConnected) {
-        undoHistory.finishEdit(() => insertPlainTextAtCaret(trimmed));
+        undoHistory.finishEdit(() => insertPlainTextAtCaret(trimmed, { focus: shouldFocus }));
         return;
       }
 
@@ -547,12 +558,15 @@ export const MentionInput = forwardRef<
         const node = document.createTextNode(`${preview.dataset.voicePrefix ?? ""}${trimmed}`);
         preview.replaceWith(node);
         voicePreviewRef.current = null;
-        const sel = window.getSelection();
-        const range = document.createRange();
-        range.setStartAfter(node);
-        range.collapse(true);
-        sel?.removeAllRanges();
-        sel?.addRange(range);
+        if (shouldFocus) {
+          if (!wasFocused) editor?.focus();
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.setStartAfter(node);
+          range.collapse(true);
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        }
         checkMentionState();
         notifyTextChange();
       });

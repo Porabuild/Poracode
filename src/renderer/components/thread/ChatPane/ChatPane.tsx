@@ -5,6 +5,7 @@ import { toast } from "@heroui/react";
 import { useShallow } from "zustand/react/shallow";
 import { isThreadTurnActive, type ProjectLocation, type Thread } from "@/shared/contracts";
 import { isHomeProjectId } from "@/shared/homeScope";
+import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import {
   useThreadHasBackgroundActivity,
@@ -119,6 +120,7 @@ export function ChatPane(props: ChatPaneProps) {
     checkpointActions,
   } = props;
   const { t } = useLingui();
+  const compactLayout = useCompactLayout();
   const { id: threadId, projectId, status, worktreePath, worktreeBranch } = thread;
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollToIndexRef = useRef<ScrollToIndex | null>(null);
@@ -439,6 +441,7 @@ export function ChatPane(props: ChatPaneProps) {
       turn={turn}
       isPaused={isTurnPaused}
       isWaitingForBackground={isWaitingForBackground && !isTurnPaused}
+      compact={compactLayout}
     />
   ) : null;
   const showEmptyHint = isEmpty && !isLive && !isConnecting && hydrationStatus === undefined;
@@ -499,11 +502,11 @@ export function ChatPane(props: ChatPaneProps) {
     <ChatReaderFollowContext.Provider value={readerFollow}>
       <ChatPaneActionsContext.Provider value={paneActionsOverride ?? paneActions}>
         <div className="flex h-full min-h-0 flex-col" data-thread-id={thread.id}>
-          {thread.config.importedFrom ? (
+          {!compactLayout && thread.config.importedFrom ? (
             <ImportedThreadNotice importedFrom={thread.config.importedFrom} />
           ) : null}
           <div className="relative flex min-h-0 flex-1 flex-col">
-            <ThreadForkOrigin threadId={threadId} />
+            {!compactLayout ? <ThreadForkOrigin threadId={threadId} /> : null}
             <ConversationSearchJump
               threadId={threadId}
               ready={isInitialScrollSettled}
@@ -547,6 +550,22 @@ export function ChatPane(props: ChatPaneProps) {
               }`}
               scrollStyle={scrollFadeStyle}
               contentClassName={`min-h-full ${isInitialScrollSettled ? "" : "pointer-events-none opacity-0"}`}
+              {...(compactLayout
+                ? {
+                    header: (
+                      <div data-chat-compact-header="">
+                        <div
+                          aria-hidden="true"
+                          className="h-[calc(var(--m-page-header-safe-zone)+0.375rem)] shrink-0"
+                        />
+                        {thread.config.importedFrom ? (
+                          <ImportedThreadNotice importedFrom={thread.config.importedFrom} />
+                        ) : null}
+                        <ThreadForkOrigin threadId={threadId} />
+                      </div>
+                    ),
+                  }
+                : {})}
               emptyContent={
                 showDelayedHydrationLoader ? (
                   <div

@@ -101,7 +101,11 @@ export function FileEditorPane(props: {
   const monacoTheme = theme === "dark" ? "poracode-dark" : "poracode-light";
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--content-background)]">
+    <div
+      className={`flex h-full min-h-0 flex-col bg-[var(--content-background)] ${
+        props.mobileControls ? "pt-[var(--m-page-header-safe-zone)]" : ""
+      }`}
+    >
       {props.mobileControls && activePath ? (
         <MobileFileEditorActions
           isDirty={isDirty}
