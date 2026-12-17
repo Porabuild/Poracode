@@ -9162,6 +9162,7 @@ mod tests {
         run(&["init", "-b", "main"]);
         run(&["config", "user.name", "Test User"]);
         run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "core.autocrlf", "false"]);
         fs::write(dir.join("README.md"), "# Hello\n").unwrap();
         run(&["add", "."]);
         run(&["commit", "-m", "initial commit"]);
@@ -9748,6 +9749,8 @@ mod tests {
         let clone_out = Command::new("git")
             .args([
                 "clone",
+                "-c",
+                "core.autocrlf=false",
                 src_repo.to_string_lossy().as_ref(),
                 dst_repo.to_string_lossy().as_ref(),
             ])

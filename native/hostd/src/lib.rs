@@ -182,6 +182,7 @@ pub fn hello_json() -> Value {
         "helper": HELPER_NAME,
         "helperVersion": hello.helper_version,
         "protocolVersion": hello.protocol_version,
+        "remoteProtocolVersion": REMOTE_PROTOCOL_VERSION,
         "platform": platform_name(),
         "arch": arch_name(),
         "capabilities": CAPABILITIES,
@@ -214,6 +215,11 @@ mod tests {
         assert_eq!(
             payload["protocolVersion"].as_u64(),
             Some(u64::from(PROTOCOL_VERSION)),
+            "{payload}"
+        );
+        assert_eq!(
+            payload["remoteProtocolVersion"].as_u64(),
+            Some(REMOTE_PROTOCOL_VERSION),
             "{payload}"
         );
         assert!(

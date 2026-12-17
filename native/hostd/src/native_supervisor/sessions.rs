@@ -5693,7 +5693,7 @@ mod tests {
                     "agentKind": "mock-cli",
                     "presentationMode": "terminal",
                     "commandOverride": "/bin/sh",
-                    "argsOverride": ["-c", "printf 'hello-pty\\n'; read line; printf 'echo:%s\\n' \"$line\""],
+                    "argsOverride": ["-c", "printf 'hello-pty\\n'; read line; printf 'echo:%s\\n' \"$line\"; sleep 30"],
                     "config": { "model": "auto" },
                     "prompt": "",
                     "initialSize": { "cols": 90, "rows": 25 }

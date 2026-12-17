@@ -911,6 +911,7 @@ fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
         let pid_path = canonical_prefix.join("poracode-server.pid");
         fs::write(&pid_path, format!("{pid}\n"))
             .map_err(|error| format!("could not write {}: {error}", pid_path.display()))?;
+        wait_for_upgraded_daemon_listen();
     }
 
     Ok(json!({
@@ -1051,6 +1052,33 @@ fn spawn_upgraded_daemon(release_dir: &Path) -> Result<Option<u32>, String> {
         return Ok(Some(child.id()));
     }
     Ok(None)
+}
+
+fn wait_for_upgraded_daemon_listen() {
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    let Some(port) = non_empty_env("PORACODE_REMOTE_ACCESS_PORT")
+        .and_then(|value| value.parse::<u16>().ok())
+        .filter(|&p| p > 0)
+    else {
+        return;
+    };
+    let host = non_empty_env("PORACODE_REMOTE_ACCESS_HOST")
+        .filter(|h| h != "0.0.0.0" && h != "::")
+        .unwrap_or_else(|| "127.0.0.1".to_owned());
+    let Ok(mut addrs) = (host.as_str(), port).to_socket_addrs() else {
+        return;
+    };
+    let Some(addr) = addrs.next() else {
+        return;
+    };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn spawn_detached(binary: &Path, args: &[OsString], cwd: &Path) -> Result<Child, String> {

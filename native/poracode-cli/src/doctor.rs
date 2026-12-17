@@ -118,12 +118,18 @@ pub struct HostServicesReport {
     pub computer_use: HostServiceStatus,
 }
 
+/// Default remote-v3 protocol version reported in `doctor --json`,
+/// matching `poracode_hostd::REMOTE_PROTOCOL_VERSION`.
+pub const REMOTE_PROTOCOL_VERSION: u64 = 17;
+
 /// Release versions reported in `doctor --json`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DoctorVersions {
     /// Application or CLI helper version.
     pub app_version: String,
+    /// Remote-v3 protocol version supported by the staged host daemon.
+    pub remote_protocol_version: u64,
 }
 
 /// Profile namespace reported in `doctor --json`.
@@ -167,6 +173,7 @@ struct Hello {
     helper: String,
     version: String,
     protocol_version: Option<u64>,
+    remote_protocol_version: Option<u64>,
 }
 
 /// Inspect the host root and every installed helper.
@@ -190,13 +197,29 @@ pub fn inspect(root: &Path, resources: Option<&Path>) -> DoctorReport {
         .unwrap_or(&root_string)
         .to_owned();
     let app_version = release_version().unwrap_or_else(|| crate::hello::HELPER_VERSION.to_owned());
+    let mut remote_protocol_version = REMOTE_PROTOCOL_VERSION;
+    let helpers: Vec<HelperReport> = HELPERS
+        .iter()
+        .map(|spec| {
+            let (report, hello_remote) = probe(spec, &roots);
+            if spec.name == "poracode-hostd"
+                && let Some(version) = hello_remote
+            {
+                remote_protocol_version = version;
+            }
+            report
+        })
+        .collect();
     DoctorReport {
         root: root_string,
         host_root_id: host_root_id_hex(root),
         resources: selected,
-        versions: DoctorVersions { app_version },
+        versions: DoctorVersions {
+            app_version,
+            remote_protocol_version,
+        },
         profile: DoctorProfile { profile_namespace },
-        helpers: HELPERS.iter().map(|spec| probe(spec, &roots)).collect(),
+        helpers,
         checks: Vec::new(),
         host_services,
     }
@@ -250,49 +273,61 @@ fn resolve_computer_use_helper(roots: &[PathBuf]) -> Option<PathBuf> {
     resolve_helper(&COMPUTER_USE_HELPER, roots)
 }
 
-fn probe(spec: &HelperSpec, roots: &[PathBuf]) -> HelperReport {
+fn probe(spec: &HelperSpec, roots: &[PathBuf]) -> (HelperReport, Option<u64>) {
     let Some(path) = resolve_helper(spec, roots) else {
-        return HelperReport {
-            name: spec.name,
-            available: false,
-            path: None,
-            version: None,
-            protocol_version: None,
-            error: Some(format!(
-                "not found; set {} or stage resources/{}",
-                spec.env, spec.resource
-            )),
-        };
+        return (
+            HelperReport {
+                name: spec.name,
+                available: false,
+                path: None,
+                version: None,
+                protocol_version: None,
+                error: Some(format!(
+                    "not found; set {} or stage resources/{}",
+                    spec.env, spec.resource
+                )),
+            },
+            None,
+        );
     };
     let displayed = path.display().to_string();
     match read_hello(&path) {
-        Ok(hello) if hello.helper == spec.name => HelperReport {
-            name: spec.name,
-            available: true,
-            path: Some(displayed),
-            version: Some(hello.version),
-            protocol_version: hello.protocol_version,
-            error: None,
-        },
-        Ok(hello) => HelperReport {
-            name: spec.name,
-            available: false,
-            path: Some(displayed),
-            version: Some(hello.version),
-            protocol_version: hello.protocol_version,
-            error: Some(format!(
-                "handshake identified {} instead of {}",
-                hello.helper, spec.name
-            )),
-        },
-        Err(error) => HelperReport {
-            name: spec.name,
-            available: false,
-            path: Some(displayed),
-            version: None,
-            protocol_version: None,
-            error: Some(error),
-        },
+        Ok(hello) if hello.helper == spec.name => (
+            HelperReport {
+                name: spec.name,
+                available: true,
+                path: Some(displayed),
+                version: Some(hello.version),
+                protocol_version: hello.protocol_version,
+                error: None,
+            },
+            hello.remote_protocol_version,
+        ),
+        Ok(hello) => (
+            HelperReport {
+                name: spec.name,
+                available: false,
+                path: Some(displayed),
+                version: Some(hello.version),
+                protocol_version: hello.protocol_version,
+                error: Some(format!(
+                    "handshake identified {} instead of {}",
+                    hello.helper, spec.name
+                )),
+            },
+            None,
+        ),
+        Err(error) => (
+            HelperReport {
+                name: spec.name,
+                available: false,
+                path: Some(displayed),
+                version: None,
+                protocol_version: None,
+                error: Some(error),
+            },
+            None,
+        ),
     }
 }
 
@@ -325,10 +360,12 @@ fn read_hello(path: &Path) -> Result<Hello, String> {
         .get("protocolVersion")
         .and_then(Value::as_u64)
         .or_else(|| value.get("relayConfigVersion").and_then(Value::as_u64));
+    let remote_protocol_version = value.get("remoteProtocolVersion").and_then(Value::as_u64);
     Ok(Hello {
         helper,
         version,
         protocol_version,
+        remote_protocol_version,
     })
 }
 
@@ -337,7 +374,7 @@ pub fn run(options: &DoctorOptions) -> i32 {
     let root = options.root.clone().unwrap_or_else(default_host_root);
     let report = inspect(&root, options.resources.as_deref());
     if options.json {
-        match serde_json::to_string_pretty(&report) {
+        match serde_json::to_string(&report) {
             Ok(text) => println!("{text}"),
             Err(error) => {
                 eprintln!("poracode-cli: could not serialize doctor report: {error}");

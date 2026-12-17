@@ -784,7 +784,17 @@ fn doctor_json_reports_checks_and_host_services_capabilities() {
         .output()
         .expect("run doctor without computer-use");
     assert!(without_cu.status.success(), "{}", stderr(&without_cu));
+    let raw_without = stdout(&without_cu);
+    assert_eq!(
+        raw_without.trim().lines().count(),
+        1,
+        "doctor --json must emit single-line JSON: {raw_without}"
+    );
     let payload = json(&without_cu);
+    assert_eq!(
+        payload["versions"]["remoteProtocolVersion"],
+        serde_json::json!(poracode_cli::doctor::REMOTE_PROTOCOL_VERSION)
+    );
     assert!(payload["checks"].is_array());
     assert!(
         !payload["checks"]
