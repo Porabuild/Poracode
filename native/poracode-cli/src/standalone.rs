@@ -32,6 +32,83 @@ const INSTALLER_SHIM_MARKER: &str = "rem poracode-installer-shim v1";
 const OWNER_STOP_POLL_MS: u64 = 50;
 const OWNER_STOP_TIMEOUT_SECS: u64 = 10;
 
+#[cfg(windows)]
+mod windows_stdio {
+    use std::ffi::c_void;
+    use std::ptr::without_provenance_mut;
+
+    const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6;
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4;
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
+        fn GetHandleInformation(h_object: *mut c_void, lpdw_flags: *mut u32) -> i32;
+        fn SetHandleInformation(h_object: *mut c_void, dw_mask: u32, dw_flags: u32) -> i32;
+    }
+
+    pub struct StdioInheritGuard {
+        saved: Vec<(*mut c_void, u32)>,
+    }
+
+    impl StdioInheritGuard {
+        /// Temporarily clear `HANDLE_FLAG_INHERIT` on standard handles so a
+        /// detached child spawned with `Stdio::null()` does not inherit pipe
+        /// ends held by a parent test/launcher process.
+        pub fn disable_inheritance() -> Self {
+            let invalid = without_provenance_mut::<c_void>(usize::MAX);
+            let mut saved = Vec::with_capacity(3);
+            for std_id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                // SAFETY: `GetStdHandle` accepts standard handle selectors and
+                // returns null, `INVALID_HANDLE_VALUE`, or a process handle.
+                let handle = unsafe { GetStdHandle(std_id) };
+                if handle.is_null() || handle == invalid {
+                    continue;
+                }
+                let mut flags = 0u32;
+                // SAFETY: `handle` is valid and `flags` is stack-allocated.
+                if unsafe { GetHandleInformation(handle, &raw mut flags) } != 0
+                    && (flags & HANDLE_FLAG_INHERIT) != 0
+                    // SAFETY: clearing `HANDLE_FLAG_INHERIT` temporarily stops
+                    // child processes from inheriting our stdio handles.
+                    && unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } != 0
+                {
+                    saved.push((handle, flags & HANDLE_FLAG_INHERIT));
+                }
+            }
+            Self { saved }
+        }
+    }
+
+    impl Drop for StdioInheritGuard {
+        fn drop(&mut self) {
+            for (handle, original_flag) in self.saved.drain(..) {
+                // SAFETY: restores the exact `HANDLE_FLAG_INHERIT` bit captured
+                // in `disable_inheritance`.
+                unsafe {
+                    SetHandleInformation(handle, HANDLE_FLAG_INHERIT, original_flag);
+                }
+            }
+        }
+    }
+}
+
+fn resolve_tar_program() -> OsString {
+    #[cfg(windows)]
+    {
+        let system_root = non_empty_env("SystemRoot")
+            .or_else(|| non_empty_env("windir"))
+            .unwrap_or_else(|| "C:\\Windows".to_owned());
+        let bsdtar = PathBuf::from(system_root).join("System32").join("tar.exe");
+        if bsdtar.is_file() {
+            return bsdtar.into_os_string();
+        }
+    }
+    OsString::from("tar")
+}
+
 fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
@@ -727,6 +804,7 @@ fn remove_prefix_tree(prefix: &Path) -> Result<&'static str, String> {
         "for /l %n in (1,1,30) do (rmdir /s /q \"{prefix_str}\" 2>nul & if not exist \"{prefix_str}\" exit /b 0 & ping -n 2 127.0.0.1 >nul)"
     );
     use std::os::windows::process::CommandExt;
+    let _stdio_guard = windows_stdio::StdioInheritGuard::disable_inheritance();
     let mut cmd = Command::new("cmd.exe");
     cmd.args(["/d", "/s", "/c", &format!("\"{loop_cmd}\"")])
         .stdin(Stdio::null())
@@ -844,8 +922,9 @@ fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
     let list_flag = if is_zip { "-tf" } else { "-tzf" };
     let verbose_flag = if is_zip { "-tvf" } else { "-tvzf" };
     let extract_flag = if is_zip { "-xf" } else { "-xzf" };
+    let tar = resolve_tar_program();
 
-    let list_out = Command::new("tar")
+    let list_out = Command::new(&tar)
         .arg(list_flag)
         .arg(&tarball)
         .output()
@@ -856,7 +935,7 @@ fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
             String::from_utf8_lossy(&list_out.stderr).trim()
         ));
     }
-    let verbose_out = Command::new("tar")
+    let verbose_out = Command::new(&tar)
         .arg(verbose_flag)
         .arg(&tarball)
         .output()
@@ -883,7 +962,7 @@ fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
     fs::create_dir_all(&release_dir)
         .map_err(|error| format!("could not create {}: {error}", release_dir.display()))?;
 
-    let extract_out = Command::new("tar")
+    let extract_out = Command::new(&tar)
         .arg(extract_flag)
         .arg(&tarball)
         .arg("-C")
@@ -980,7 +1059,7 @@ fn swap_current_link(
     if fs::symlink_metadata(current_link).is_ok() {
         let _ = fs::remove_dir(current_link).or_else(|_| fs::remove_file(current_link));
     }
-    let status = Command::new("cmd.exe")
+    let output = Command::new("cmd.exe")
         .args([
             "/d",
             "/c",
@@ -989,10 +1068,14 @@ fn swap_current_link(
             &current_link.to_string_lossy(),
             &release_dir.to_string_lossy(),
         ])
-        .status()
+        .output()
         .map_err(|error| format!("could not create current junction: {error}"))?;
-    if !status.success() {
-        return Err(format!("mklink /J failed with {status}"));
+    if !output.status.success() {
+        return Err(format!(
+            "mklink /J failed with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
     }
     Ok(())
 }
@@ -1082,6 +1165,8 @@ fn wait_for_upgraded_daemon_listen() {
 }
 
 fn spawn_detached(binary: &Path, args: &[OsString], cwd: &Path) -> Result<Child, String> {
+    #[cfg(windows)]
+    let _stdio_guard = windows_stdio::StdioInheritGuard::disable_inheritance();
     let mut command = Command::new(binary);
     command
         .args(args)
@@ -1166,5 +1251,14 @@ mod tests {
         assert_eq!(parsed["$poracodeSettingsVersion"], 3);
         assert_eq!(parsed["remoteAccess"]["bindMode"], "loopback");
         assert_eq!(parsed["remoteAccess"]["port"], 49200);
+    }
+
+    #[test]
+    fn resolve_tar_program_returns_non_empty_executable() {
+        let program = resolve_tar_program();
+        assert!(!program.is_empty());
+        if !cfg!(windows) {
+            assert_eq!(program, "tar");
+        }
     }
 }

@@ -246,6 +246,7 @@ function assertDoctorOk(entry, profile, label) {
   const doctor = execFileSync(cmd.command, cmd.args, {
     encoding: "utf8",
     env: serverEnv(profile, null),
+    timeout: 60_000,
   });
   const doctorReport = JSON.parse(doctor);
   if ((doctorReport.checks ?? []).some((check) => check.status === "error")) {
@@ -262,6 +263,7 @@ async function pairAndAuthenticate(entry, profile, httpBase, doctorReport) {
   const pairingRaw = execFileSync(pairCmd.command, pairCmd.args, {
     encoding: "utf8",
     env: serverEnv(profile, null),
+    timeout: 60_000,
   });
   const pairing = JSON.parse(pairingRaw);
   const credential = new URLSearchParams(new URL(pairing.pairingUrl).hash.replace(/^#/, "")).get(
@@ -531,6 +533,7 @@ async function runUpgradePhase({
     encoding: "utf8",
     env: serverEnv(profile, port),
     stdio: ["ignore", "pipe", "pipe"],
+    timeout: 60_000,
   });
   const result = JSON.parse(upgradeStdout.trim().split("\n").at(-1));
   if (result.ok !== true || result.rolledBack !== false) {
