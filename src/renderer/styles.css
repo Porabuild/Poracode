@@ -1359,8 +1359,8 @@ html[data-coarse-input] .lc-toast__title--reserve-2 {
     border: none;
     border-radius: var(--popover-radius);
     box-shadow: var(--overlay-shadow);
-    -webkit-backdrop-filter: blur(16px) saturate(135%);
-    backdrop-filter: blur(16px) saturate(135%);
+    -webkit-backdrop-filter: blur(24px) saturate(110%);
+    backdrop-filter: blur(24px) saturate(110%);
   }
 
   .tooltip [data-slot="overlay-arrow"],
@@ -1899,7 +1899,7 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
        a set, tinted like the sidebar (side chrome) rather than the pane beneath
        it. Derived, so it follows --sidebar-background in every theme. */
     --floating-chrome-surface: color-mix(in oklab, var(--sidebar-background) 90%, transparent);
-    --popover-surface: color-mix(in oklab, var(--overlay) 90%, transparent);
+    --popover-surface: color-mix(in oklab, var(--overlay) 96%, transparent);
     --popover-radius: var(--radius-4xl);
     --window-header-background: var(--sidebar-background);
     --window-overlay-background: rgba(0, 0, 0, 0);
@@ -2008,7 +2008,7 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
        panel surfaces. Fields/controls are lighter than this, so they read as
        raised cards on overlays instead of blending into them. */
     --overlay: #121216;
-    --popover-surface: color-mix(in oklab, var(--overlay) 84%, transparent);
+    --popover-surface: color-mix(in oklab, var(--overlay) 94%, transparent);
     /* Neutral cool-grey for secondary text — deliberately low chroma so it
        reads as grey (not the old blue/violet cast). Kept a step below the
        bright foreground so idle/secondary rows recede clearly from active
