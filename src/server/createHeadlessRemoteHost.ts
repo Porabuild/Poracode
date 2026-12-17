@@ -209,7 +209,6 @@ export async function createHeadlessRemoteHost(
   activeHeadlessHost = true;
 
   let child: ChildProcess | null = null;
-  let disposed = false;
   let readyInfo: HeadlessServerInfo | null = null;
   const readyPromise = Promise.withResolvers<HeadlessServerInfo>();
   void readyPromise.promise.catch(() => undefined);
@@ -373,24 +372,25 @@ export async function createHeadlessRemoteHost(
       },
     };
 
+    let disposePromise: Promise<void> | null = null;
     const onAbortAfterStart = () => {
-      void dispose();
+      void dispose().catch(() => undefined);
     };
     options.signal?.addEventListener("abort", onAbortAfterStart, { once: true });
 
     const onHostdPostStartupExit = () => {
-      if (!disposed) {
+      if (!disposePromise) {
         options.requestShutdown?.();
       }
     };
     proc.once("exit", onHostdPostStartupExit);
 
-    const dispose = async (): Promise<void> => {
-      if (disposed) return;
-      disposed = true;
+    const dispose = (): Promise<void> => {
+      if (disposePromise) return disposePromise;
       proc.off("exit", onHostdPostStartupExit);
       options.signal?.removeEventListener("abort", onAbortAfterStart);
-      await cleanupChild();
+      disposePromise = cleanupChild();
+      return disposePromise;
     };
 
     return {

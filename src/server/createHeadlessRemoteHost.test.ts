@@ -275,6 +275,25 @@ describe("createHeadlessRemoteHost", () => {
       else process.env.PORACODE_REMOTE_ACCESS_PORT = prevPort;
     }
   }, 30_000);
+
+  it("awaits poracode-hostd exit when signal aborts right before dispose()", async () => {
+    const baseDir = scratchProfile("poracode-headless-abort-dispose-");
+    const controller = new AbortController();
+    const first = await createHeadlessRemoteHost(
+      baseOptions(baseDir, { signal: controller.signal }),
+    );
+    hosts.push(first);
+    await first.start();
+
+    controller.abort(new Error("shutdown"));
+    await first.dispose();
+
+    const second = await createHeadlessRemoteHost(baseOptions(baseDir));
+    hosts.push(second);
+    await second.start();
+    expect(second.ownerGeneration).not.toBe(first.ownerGeneration);
+    await second.dispose();
+  }, 30_000);
 });
 
 describe("resolveLocalProxyBase", () => {
