@@ -575,6 +575,9 @@ jobs:
           -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner
           -p poracode-supervisor -p poracode-cli -p poracode-relay -p poracode-chrome-native-host -- -D warnings
 
+      - name: Build execd binary for host services integration tests
+        run: cargo build --locked -p poracode-execd
+
       - name: Test host services
         run: >-
           cargo test --locked -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner
