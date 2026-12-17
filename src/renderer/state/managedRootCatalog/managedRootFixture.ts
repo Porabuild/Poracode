@@ -350,10 +350,11 @@ async function handleSupervisorProcedure(
     const existing = hostThreadRow(threadId);
     if (!existing) {
       const now = new Date().toISOString();
+      const presentationMode = payload.presentationMode === "gui" ? "gui" : "terminal";
       getSqlite()
         .prepare(
-          `INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, sort_order, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'idle', 'none', -1, ?, ?)`,
+          `INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, sort_order, created_at, updated_at, presentation_mode)
+           VALUES (?, ?, ?, ?, ?, 'idle', 'none', -1, ?, ?, ?)`,
         )
         .run(
           threadId,
@@ -363,6 +364,7 @@ async function handleSupervisorProcedure(
           JSON.stringify(payload.config ?? { model: "sonnet" }),
           now,
           now,
+          presentationMode,
         );
       overrides.onThreadRowCommitted?.(threadId);
       activeOnThreadRowCommitted?.(threadId);
@@ -380,10 +382,11 @@ async function handleSupervisorProcedure(
     if (kind === "create") {
       const threadId = String(payload.threadId);
       const now = new Date().toISOString();
+      const presentationMode = payload.presentationMode === "gui" ? "gui" : "terminal";
       getSqlite()
         .prepare(
-          `INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, sort_order, created_at, updated_at, worktree_path, worktree_branch)
-           VALUES (?, ?, ?, ?, ?, 'inactive', 'none', -1, ?, ?, ?, ?)`,
+          `INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, sort_order, created_at, updated_at, worktree_path, worktree_branch, presentation_mode)
+           VALUES (?, ?, ?, ?, ?, 'inactive', 'none', -1, ?, ?, ?, ?, ?)`,
         )
         .run(
           threadId,
@@ -395,6 +398,7 @@ async function handleSupervisorProcedure(
           now,
           typeof payload.worktreePath === "string" ? payload.worktreePath : null,
           typeof payload.worktreeBranch === "string" ? payload.worktreeBranch : null,
+          presentationMode,
         );
       overrides.onThreadRowCommitted?.(threadId);
       activeOnThreadRowCommitted?.(threadId);
