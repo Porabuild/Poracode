@@ -282,45 +282,36 @@ vi.mock("./parts/AISettings", () => ({
   ),
 }));
 
-vi.mock("./parts/AcpRegistrySettings", () => ({
-  AcpRegistrySettings: (props: {
-    onOpenInstalled?: () => void;
-    onOpenAgentSettings?: (kind: string) => void;
+vi.mock("./parts/AgentsOverviewSettings", () => ({
+  AgentsOverviewSettings: (props: {
+    activeTab: "installed" | "registry";
+    onSelectTab: (tab: "installed" | "registry") => void;
+    onOpenAgentSettings: (kind: string) => void;
   }) => (
     <div>
-      <div>Agent Registry Settings</div>
+      <div>
+        {props.activeTab === "registry" ? "Agent Registry Settings" : "Agents General Settings"}
+      </div>
       <div role="tablist" aria-label="Agents views">
-        <button type="button" role="tab" aria-selected="false" onClick={props.onOpenInstalled}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={props.activeTab === "installed"}
+          onClick={() => props.onSelectTab("installed")}
+        >
           Installed
         </button>
-        <button type="button" role="tab" aria-selected="true">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={props.activeTab === "registry"}
+          onClick={() => props.onSelectTab("registry")}
+        >
           Registry
         </button>
       </div>
-      <button type="button" onClick={() => props.onOpenAgentSettings?.("claude")}>
-        Open Claude from Registry
-      </button>
-    </div>
-  ),
-}));
-
-vi.mock("./parts/AgentsGeneralSettings", () => ({
-  AgentsGeneralSettings: (props: {
-    onOpenRegistry?: () => void;
-    onOpenAgentSettings?: (kind: string) => void;
-  }) => (
-    <div>
-      <div>Agents General Settings</div>
-      <div role="tablist" aria-label="Agents views">
-        <button type="button" role="tab" aria-selected="true">
-          Installed
-        </button>
-        <button type="button" role="tab" aria-selected="false" onClick={props.onOpenRegistry}>
-          Registry
-        </button>
-      </div>
-      <button type="button" onClick={() => props.onOpenAgentSettings?.("claude")}>
-        Open Claude detail
+      <button type="button" onClick={() => props.onOpenAgentSettings("claude")}>
+        {props.activeTab === "registry" ? "Open Claude from Registry" : "Open Claude detail"}
       </button>
     </div>
   ),
@@ -1389,16 +1380,20 @@ describe("SettingsOverlay", () => {
     ).toBe(0);
   });
 
-  it("preserves keyboard focus across Installed and Registry tab remounts", () => {
+  it("keeps the scroll container and tablist mounted with keyboard focus across Installed and Registry switches", () => {
     usePanelStore.getState().openSettingsSection("agentsGeneral");
-    render(<SettingsOverlay onClose={() => undefined} />);
+    const { container } = render(<SettingsOverlay onClose={() => undefined} />);
     const main = screen.getByRole("main");
+    const scrollerBefore = container.querySelector("[data-settings-scroll-area]");
+    expect(scrollerBefore).not.toBeNull();
 
     const registryTab = within(main).getByRole("tab", { name: "Registry" });
     registryTab.focus();
     fireEvent.click(registryTab);
     expect(within(main).getByText("Agent Registry Settings")).toBeInTheDocument();
+    expect(container.querySelector("[data-settings-scroll-area]")).toBe(scrollerBefore);
     const activeRegistryTab = within(main).getByRole("tab", { name: "Registry" });
+    expect(activeRegistryTab).toBe(registryTab);
     expect(activeRegistryTab).toHaveAttribute("aria-selected", "true");
     expect(activeRegistryTab).toHaveFocus();
 
@@ -1406,9 +1401,38 @@ describe("SettingsOverlay", () => {
     installedTab.focus();
     fireEvent.click(installedTab);
     expect(within(main).getByText("Agents General Settings")).toBeInTheDocument();
+    expect(container.querySelector("[data-settings-scroll-area]")).toBe(scrollerBefore);
     const activeInstalledTab = within(main).getByRole("tab", { name: "Installed" });
+    expect(activeInstalledTab).toBe(installedTab);
     expect(activeInstalledTab).toHaveAttribute("aria-selected", "true");
     expect(activeInstalledTab).toHaveFocus();
+  });
+
+  it("resets scroll above 48px and clears saved list scroll when switching Agents tabs, while preserving small offsets", () => {
+    usePanelStore.getState().openSettingsSection("agentsGeneral");
+    const { container } = render(<SettingsOverlay onClose={() => undefined} />);
+    const main = screen.getByRole("main");
+    const initialScroller = container.querySelector<HTMLElement>("[data-settings-scroll-area]")!;
+
+    // Seed saved Agents list scroll from viewing an individual agent detail page,
+    // then confirm switching Agents tabs clears it while resetting large scroll offsets.
+    initialScroller.scrollTop = 190;
+    fireEvent.scroll(initialScroller);
+    fireEvent.click(within(main).getByRole("button", { name: "Open Claude detail" }));
+    fireEvent.click(within(main).getByRole("button", { name: "Back to Agents" }));
+    const overviewScroller = container.querySelector<HTMLElement>("[data-settings-scroll-area]")!;
+    expect(overviewScroller.scrollTop).toBe(190);
+
+    overviewScroller.scrollTop = 240;
+    fireEvent.scroll(overviewScroller);
+    fireEvent.click(within(main).getByRole("tab", { name: "Registry" }));
+    expect(overviewScroller.scrollTop).toBe(0);
+
+    // Small offsets (<= 48px) stay untouched so the sticky header does not jump under the cursor.
+    overviewScroller.scrollTop = 24;
+    fireEvent.scroll(overviewScroller);
+    fireEvent.click(within(main).getByRole("tab", { name: "Installed" }));
+    expect(overviewScroller.scrollTop).toBe(24);
   });
 
   it("routes split general sections from the sidebar", () => {

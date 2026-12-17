@@ -9,13 +9,16 @@ import {
 } from "@/renderer/state/agentStatusesStore";
 import { AgentDiscoveryOverlay } from "@/renderer/components/thread/AgentDiscoveryOverlay";
 import { agentProfileHarnesses } from "./agentProfileHarnesses";
-import { AgentsGeneralSettings as AgentsGeneralSettingsView } from "./AgentsGeneralSettings";
+import { AgentsOverviewSettings } from "./AgentsOverviewSettings";
 
 function AgentsGeneralSettings(props: { onOpenRegistry?: () => void }) {
   return (
-    <AgentsGeneralSettingsView
+    <AgentsOverviewSettings
+      activeTab="installed"
+      onSelectTab={(tab) => {
+        if (tab === "registry") props.onOpenRegistry?.();
+      }}
       onOpenAgentSettings={() => undefined}
-      {...(props.onOpenRegistry ? { onOpenRegistry: props.onOpenRegistry } : {})}
     />
   );
 }

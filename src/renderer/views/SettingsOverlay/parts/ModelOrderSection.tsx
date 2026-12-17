@@ -156,34 +156,34 @@ export function ModelOrderSection(props: {
       data-settings-anchor="agentsGeneral.modelOrder"
       className="scroll-mt-4 space-y-2"
     >
-      <div className="flex min-h-6 flex-wrap items-center gap-2 [html[data-compact-layout]_&]:min-h-11">
+      <div className="flex min-h-6 flex-wrap items-center gap-2.5 [html[data-compact-layout]_&]:min-h-11">
         <p className="text-sm font-medium text-foreground">
           <Trans>Providers</Trans>
         </p>
 
-        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 gap-y-1">
-          {showFilterInput ? (
-            <label className="flex h-6 items-center gap-1.5 rounded-3xl border border-[var(--hairline)] bg-[var(--field-background)] px-2 text-muted focus-within:border-[var(--hairline-strong)] focus-within:text-foreground [html[data-compact-layout]_&]:min-h-9">
-              <Search className="size-3 shrink-0" />
-              <input
-                type="search"
-                aria-label={t`Filter providers`}
-                placeholder={t`Filter…`}
-                value={filterQuery}
-                onChange={(event) => setFilterQuery(event.target.value)}
-                {...(filterQuery ? { "data-overlay-escape-owner": "" } : {})}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape" && filterQuery) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setFilterQuery("");
-                  }
-                }}
-                className="poracode-borderless-field w-24 bg-transparent text-[11px] text-foreground outline-none placeholder:text-muted sm:w-32"
-              />
-            </label>
-          ) : null}
+        {showFilterInput ? (
+          <label className="flex h-6 items-center gap-1.5 rounded-3xl border border-[var(--hairline)] bg-[var(--field-background)] px-2 text-muted focus-within:border-[var(--hairline-strong)] focus-within:text-foreground [html[data-compact-layout]_&]:min-h-9">
+            <Search className="size-3 shrink-0" />
+            <input
+              type="search"
+              aria-label={t`Filter providers`}
+              placeholder={t`Filter…`}
+              value={filterQuery}
+              onChange={(event) => setFilterQuery(event.target.value)}
+              {...(filterQuery ? { "data-overlay-escape-owner": "" } : {})}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && filterQuery) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setFilterQuery("");
+                }
+              }}
+              className="poracode-borderless-field w-24 bg-transparent text-[11px] text-foreground outline-none placeholder:text-muted sm:w-32"
+            />
+          </label>
+        ) : null}
 
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 gap-y-1 empty:hidden">
           {updates.isChecking ? (
             <span
               role="status"

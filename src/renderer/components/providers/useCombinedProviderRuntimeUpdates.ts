@@ -82,24 +82,54 @@ function updateAvailable(
  * machine has its own listing: a paired host's registry is not this client's.
  */
 const REGISTRY_LISTING_TTL_MS = 5 * 60_000;
-const registryListings = new Map<string, { at: number; promise: Promise<AcpRegistryListResult> }>();
+type CachedRegistryListing = {
+  at: number;
+  promise: Promise<AcpRegistryListResult>;
+  result?: AcpRegistryListResult;
+};
+const registryListings = new Map<string, CachedRegistryListing>();
+
+function getFreshRegistryListing(
+  hostKey: string,
+  now = Date.now(),
+): CachedRegistryListing | undefined {
+  const cached = registryListings.get(hostKey);
+  return cached && now - cached.at < REGISTRY_LISTING_TTL_MS ? cached : undefined;
+}
+
+export function peekAcpRegistryListing(
+  host: AgentManagementHost = LOCAL_AGENT_MANAGEMENT_HOST,
+): AcpRegistryListResult | undefined {
+  return getFreshRegistryListing(host.key)?.result;
+}
 
 export function loadAcpRegistryListing(
   host: AgentManagementHost = LOCAL_AGENT_MANAGEMENT_HOST,
 ): Promise<AcpRegistryListResult> {
   const now = Date.now();
-  const cached = registryListings.get(host.key);
-  if (cached && now - cached.at < REGISTRY_LISTING_TTL_MS) {
+  const cached = getFreshRegistryListing(host.key, now);
+  if (cached) {
     return cached.promise;
   }
-  const promise = host.listAcpRegistry().catch((error: unknown) => {
-    if (registryListings.get(host.key)?.promise === promise) {
-      registryListings.delete(host.key);
-    }
-    throw error;
-  });
-  registryListings.set(host.key, { at: now, promise });
-  return promise;
+  const entry: CachedRegistryListing = {
+    at: now,
+    promise: host
+      .listAcpRegistry()
+      .then((result) => {
+        if (registryListings.get(host.key) === entry) {
+          entry.result = result;
+        }
+        return result;
+      })
+      .catch((error: unknown) => {
+        if (registryListings.get(host.key) === entry) {
+          registryListings.delete(host.key);
+        }
+        throw error;
+      }),
+  };
+  registryListings.set(host.key, entry);
+  return entry.promise;
 }
 
 /** Dropped after an install/update, and by tests so one never inherits another's registry. */
