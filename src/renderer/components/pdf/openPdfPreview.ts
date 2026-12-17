@@ -6,7 +6,7 @@ import {
 } from "@/renderer/state/composerDrafts/readDraftAsset";
 import { readBridge } from "@/renderer/bridge";
 import type { ProjectLocation } from "@/shared/contracts";
-import { fileNameFromPath, toFileUrl } from "@/shared/promptContent";
+import { attachmentFileName, toFileUrl } from "@/shared/promptContent";
 import { resolveHostFilePath } from "@/renderer/utils/resolveHostFilePath";
 
 /**
@@ -27,7 +27,7 @@ export function openPdfPreview(
     if (preview) preview.opener = null;
     const reference =
       typeof file === "string"
-        ? { path: file, name: fileNameFromPath(file), mimeType: "application/pdf" }
+        ? { path: file, name: attachmentFileName(file), mimeType: "application/pdf" }
         : file;
     void readDraftAsset(reference)
       .then(async ({ blob }) => {

@@ -20,7 +20,7 @@ import {
   openThreadGallery,
 } from "@/renderer/components/thread/useThreadGalleryImages";
 import type { Attachment } from "@/renderer/components/composer/useAttachments";
-import { fileNameFromPath, isImagePath } from "@/shared/promptContent";
+import { attachmentFileName, fileNameFromPath, isImagePath } from "@/shared/promptContent";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import {
   getRuntimeItemPayload,
@@ -31,6 +31,7 @@ import { useLongPress } from "@/renderer/hooks/useLongPress";
 import { openThread } from "@/renderer/actions/threadActions";
 import { useAppStore } from "@/renderer/state/appStore";
 import { attachmentImageUrlFor } from "@/renderer/components/thread/threadImageAuthority";
+import { isClientDraftAsset } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import { isRemoteSession } from "@/renderer/bridge";
 import { useChatPaneActions } from "../../chatPaneActionsContext";
 import { normalizeChatProjectPath } from "../../chatPathUtils";
@@ -279,9 +280,12 @@ export const UserMessage = memo(function UserMessage({
                 // back to this message's attachments when the gallery cannot
                 // resolve the same URL (e.g. ephemeral preview).
                 const gallery = getThreadGalleryImages(threadId);
-                if (gallery.length > 1) {
-                  const src = attachmentImageUrl(att, imageUrlForPath);
-                  if (gallery.some((img) => img.src === src)) {
+                if (gallery.length > 1 && !isClientDraftAsset(att.path)) {
+                  const src =
+                    (hostHeldAttachmentImages
+                      ? actions?.remoteImageReadiness?.resolvePath(att.path)
+                      : undefined) || attachmentImageUrl(att, imageUrlForPath);
+                  if (src && gallery.some((img) => img.src === src)) {
                     openThreadGallery(gallery, src, 0, threadId);
                     return;
                   }
@@ -519,6 +523,12 @@ function enrichWithSelectorPayloads(
   });
 }
 
+function attachmentDisplayName(path: string, name?: string): string {
+  return name && (!isClientDraftAsset(path) || name !== fileNameFromPath(path))
+    ? name
+    : attachmentFileName(path);
+}
+
 function buildUserPromptAttachments(content: CanonicalContentBlock[]): Attachment[] {
   return content.flatMap((block, index): Attachment[] => {
     if (block.kind === "image" && block.source === "attachment" && block.path) {
@@ -526,7 +536,7 @@ function buildUserPromptAttachments(content: CanonicalContentBlock[]): Attachmen
         {
           id: `image-${index}-${block.path}`,
           path: block.path,
-          name: block.name ?? fileNameFromPath(block.path),
+          name: attachmentDisplayName(block.path, block.name),
           mimeType: block.mimeType,
           isImage: true,
         },
@@ -538,7 +548,7 @@ function buildUserPromptAttachments(content: CanonicalContentBlock[]): Attachmen
         {
           id: `${isImage ? "image" : "attachment"}-${index}-${block.path}`,
           path: block.path,
-          name: block.name ?? fileNameFromPath(block.path),
+          name: attachmentDisplayName(block.path, block.name),
           ...(block.mimeType ? { mimeType: block.mimeType } : {}),
           isImage,
         },

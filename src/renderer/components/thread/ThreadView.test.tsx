@@ -2821,7 +2821,7 @@ describe("ThreadView", () => {
     });
   });
 
-  it("hides base-checkout thread tools while a new worktree is provisioning", async () => {
+  it("keeps the thread tool menu mounted with base-checkout tools disabled while a new worktree is provisioning", async () => {
     const thread: Thread = {
       id: "thread-worktree-provisioning",
       projectId: "project-1",
@@ -2849,9 +2849,37 @@ describe("ThreadView", () => {
     });
     const { rerender } = renderThreadView(props);
 
-    expect(screen.queryByRole("button", { name: "Show thread tools" })).toBeNull();
-    expect(screen.getAllByRole("button", { name: "Thread info" })).toHaveLength(1);
+    const toolsButton = screen.getByRole("button", { name: "Show thread tools" });
+    expect(toolsButton).toBeInTheDocument();
+    expect(document.querySelector("[data-poracode-thread-info]")).toBeNull();
     expect(screen.getByText("Creating worktree…")).toBeInTheDocument();
+
+    fireEvent.click(toolsButton);
+    const menu = await screen.findByRole("menu");
+    const gitItem = within(menu).getByRole("menuitem", { name: /Git/ });
+    const filesItem = within(menu).getByRole("menuitem", { name: /Files/ });
+    const terminalItem = within(menu).getByRole("menuitem", { name: /Terminal/ });
+    const notesItem = within(menu).getByRole("menuitem", { name: "Notes" });
+    const devicesItem = within(menu).getByRole("menuitem", { name: "Devices" });
+    const infoItem = within(menu).getByRole("menuitem", { name: "Thread info" });
+
+    expect(gitItem).toHaveTextContent("Creating worktree…");
+    expect(gitItem).toHaveAttribute("aria-disabled", "true");
+    expect(filesItem).toHaveAttribute("aria-disabled", "true");
+    expect(terminalItem).toHaveAttribute("aria-disabled", "true");
+    expect(notesItem).not.toHaveAttribute("aria-disabled", "true");
+    expect(devicesItem).not.toHaveAttribute("aria-disabled", "true");
+    expect(infoItem).not.toHaveAttribute("aria-disabled", "true");
+
+    fireEvent.click(gitItem);
+    fireEvent.click(filesItem);
+    fireEvent.click(terminalItem);
+    expect(usePanelStore.getState().gitReviewAsPanel).toBe(false);
+    expect(usePanelStore.getState().filesPanelContext).toBeNull();
+    expect(useDevTerminalStore.getState().isOpen).toBe(false);
+
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
     rerender(
       <AppProvider>
@@ -2868,9 +2896,173 @@ describe("ThreadView", () => {
       </AppProvider>,
     );
 
-    expect(screen.getByRole("button", { name: "Show thread tools" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Thread info" })).toBeNull();
+    const settledToolsButton = screen.getByRole("button", { name: "Show thread tools" });
+    expect(settledToolsButton).toBeInTheDocument();
+    expect(document.querySelector("[data-poracode-thread-info]")).toBeNull();
     expect(screen.queryByText("Creating worktree…")).toBeNull();
+
+    fireEvent.click(settledToolsButton);
+    const settledMenu = await screen.findByRole("menu");
+    expect(within(settledMenu).getByRole("menuitem", { name: "Git" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    expect(within(settledMenu).getByRole("menuitem", { name: "Files" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    expect(within(settledMenu).getByRole("menuitem", { name: "Terminal" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+  });
+
+  it("renders the wide floating side rail from frame 1 while a new worktree is provisioning", async () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.hasAttribute("data-poracode-thread-pane")) {
+        return {
+          width: 1200,
+          height: 800,
+          top: 0,
+          right: 1200,
+          bottom: 800,
+          left: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return originalRect.call(this);
+    });
+    const thread: Thread = {
+      id: "thread-wide-worktree-provisioning",
+      projectId: "project-1",
+      title: "Provisioning wide rail",
+      agentKind: "codex",
+      config: { model: "gpt-5.4" },
+      status: "launching",
+      attention: "none",
+      canResumeWithConfig: false,
+      worktreeBranch: "poracode/feature",
+      archived: false,
+      done: false,
+      starred: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const props: Parameters<typeof ThreadView>[0] = {
+      thread,
+      agentStatus: undefined,
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+      paneCount: 1,
+    };
+    useAppStore.setState({
+      threads: [thread],
+      view: { kind: "thread", panes: [thread.id] },
+      focusedPaneId: thread.id,
+      provisioningWorktreeThreadIds: { [thread.id]: true },
+    });
+    closeAllPanels();
+
+    try {
+      const { rerender } = renderThreadView(props);
+
+      const rail = await waitFor(() => {
+        const element = document.querySelector(
+          '[data-poracode-thread-tool-rail][data-placement="side"]',
+        );
+        expect(element).not.toBeNull();
+        return element as HTMLElement;
+      });
+      expect(document.querySelector("[data-poracode-thread-info]")).toBeNull();
+      const buttons = within(rail).getAllByRole("button");
+      expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+        "Git",
+        "Files",
+        "Terminal",
+        "Notes",
+        "Devices",
+        "Thread info",
+      ]);
+
+      const gitBtn = within(rail).getByRole("button", { name: "Git" });
+      const filesBtn = within(rail).getByRole("button", { name: "Files" });
+      const terminalBtn = within(rail).getByRole("button", { name: "Terminal" });
+      const infoBtn = within(rail).getByRole("button", { name: "Thread info" });
+
+      expect(gitBtn).toHaveAttribute("aria-disabled", "true");
+      expect(filesBtn).toHaveAttribute("aria-disabled", "true");
+      expect(terminalBtn).toHaveAttribute("aria-disabled", "true");
+      expect(infoBtn).not.toHaveAttribute("aria-disabled", "true");
+
+      // Clicking or activating with keyboard on disabled base-checkout tools must not open panels.
+      fireEvent.click(gitBtn);
+      fireEvent.click(filesBtn);
+      fireEvent.click(terminalBtn);
+      fireEvent.focus(gitBtn);
+      expect(await screen.findByRole("dialog", { name: "Git" })).toHaveTextContent(
+        "Creating worktree…",
+      );
+      fireEvent.keyDown(gitBtn, { key: "Enter" });
+      fireEvent.keyDown(gitBtn, { key: " " });
+      expect(usePanelStore.getState().gitReviewAsPanel).toBe(false);
+      expect(usePanelStore.getState().filesPanelContext).toBeNull();
+      expect(useDevTerminalStore.getState().isOpen).toBe(false);
+
+      // Hovering disabled Git tool shows "Creating worktree…" preview card.
+      fireEvent.blur(gitBtn);
+      fireEvent.pointerEnter(gitBtn, { pointerType: "mouse" });
+      expect(await screen.findByRole("dialog", { name: "Git" })).toHaveTextContent(
+        "Creating worktree…",
+      );
+
+      // Thread info works immediately from the side rail.
+      fireEvent.click(infoBtn);
+      expect(usePanelStore.getState()).toMatchObject({
+        threadDocksPanelOpen: true,
+        rightPanelTab: "docks",
+      });
+
+      // Close side panel again and settle worktreePath.
+      act(() => closeAllPanels());
+      rerender(
+        <AppProvider>
+          <ThreadView
+            {...props}
+            thread={{
+              ...thread,
+              status: "working",
+              worktreePath: "C:\\worktrees\\feature",
+            }}
+          />
+        </AppProvider>,
+      );
+
+      const settledRail = await waitFor(() => {
+        const element = document.querySelector(
+          '[data-poracode-thread-tool-rail][data-placement="side"]',
+        );
+        expect(element).not.toBeNull();
+        return element as HTMLElement;
+      });
+      expect(within(settledRail).getByRole("button", { name: "Git" })).not.toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+      expect(within(settledRail).getByRole("button", { name: "Files" })).not.toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+      expect(within(settledRail).getByRole("button", { name: "Terminal" })).not.toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it.each([

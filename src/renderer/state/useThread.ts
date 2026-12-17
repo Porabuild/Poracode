@@ -99,3 +99,15 @@ export function useProjectIds() {
 export function useThreadIds() {
   return useAppStore(useShallow((s) => s.threads.map((t) => t.id)));
 }
+
+/** True while a newly launched thread is still provisioning its initial git worktree. */
+export function useThreadWorktreePending(
+  thread: Pick<Thread, "id" | "status" | "worktreePath">,
+): boolean {
+  const awaitingWorktree = useAppStore(
+    (state) =>
+      state.provisioningWorktreeThreadIds[thread.id] === true &&
+      (getThreadMap(state.threads).get(thread.id)?.status ?? thread.status) === "launching",
+  );
+  return awaitingWorktree && !thread.worktreePath;
+}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  attachmentFileName,
   buildPromptContentBlocks,
   formatDiffCommentPrompt,
   hasSendablePromptContent,
@@ -116,6 +117,29 @@ describe("buildPromptContentBlocks", () => {
         dataUrl: "poracode-local://local/C:/tmp/shot.png",
         path: "C:\\tmp\\shot.png",
         name: "shot.png",
+        source: "attachment",
+      },
+    ]);
+  });
+
+  it("decodes percent-encoded client draft asset filenames while keeping OS percent signs verbatim", () => {
+    const draftPath = "poracode-draft-asset:draft-1/Image%201%25copy.png";
+    expect(attachmentFileName(draftPath)).toBe("Image 1%copy.png");
+    expect(attachmentFileName("poracode-draft-asset:draft-1/bad%ZZname.png")).toBe(
+      "bad%ZZname.png",
+    );
+    expect(attachmentFileName("/tmp/100%20shot.png")).toBe("100%20shot.png");
+    expect(
+      buildPromptContentBlocks("", [
+        { kind: "attachment", path: draftPath, mimeType: "image/png" },
+      ]),
+    ).toEqual([
+      {
+        kind: "image",
+        mimeType: "image/png",
+        dataUrl: toLocalFileUrl(draftPath),
+        path: draftPath,
+        name: "Image 1%copy.png",
         source: "attachment",
       },
     ]);

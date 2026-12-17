@@ -1078,4 +1078,34 @@ describe("threadGalleryImages", () => {
     );
     expect(local.projectRoot).toBe("E:\\work\\project");
   });
+
+  it("skips client draft asset paths when collecting user attachment images", () => {
+    const draftPath = "poracode-draft-asset:11111111-1111-4111-8111-111111111111/Image%201.png";
+    const remotePath = "/remote/attachments/ready.png";
+    const item = userItem("u-draft", [
+      attachmentImage(draftPath, "Image 1.png"),
+      {
+        kind: "file",
+        source: "attachment",
+        path: draftPath,
+        name: "Image 1.png",
+        mimeType: "image/png",
+      },
+      attachmentImage(remotePath, "ready.png"),
+    ]);
+
+    const result = collectThreadGallery([item], {
+      imageUrlForPath: (path) => (path === remotePath ? "blob:ready" : `unexpected:${path}`),
+    });
+
+    expect(result.images).toEqual([
+      {
+        src: "blob:ready",
+        alt: "ready.png",
+        fileName: "ready.png",
+        mime: "image/png",
+      },
+    ]);
+    expect(result.pendingRemotePaths).toEqual([]);
+  });
 });

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { AgentSlashCommand, CanonicalContentBlock } from "@/shared/contracts";
 import {
-  fileNameFromPath,
+  attachmentFileName,
   isImagePath,
   mimeForPath,
   skillSegmentFromSlashCommand,
@@ -67,7 +67,7 @@ export function revertedPromptToDraft(
         ) {
           draft.segments.push({ kind: "file", path: block.path });
         } else {
-          const name = block.name ?? fileNameFromPath(block.path);
+          const name = block.name ?? attachmentFileName(block.path);
           const mimeType = block.mimeType ?? mimeForPath(block.path);
           draft.attachments.push({
             id: crypto.randomUUID(),

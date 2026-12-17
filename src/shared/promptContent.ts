@@ -4,6 +4,7 @@ import type {
   PromptSegment,
   SkillInvocation,
 } from "./contracts";
+import { isClientDraftAsset } from "./clientDraftAssets";
 
 export const IMAGE_EXTENSIONS = [
   "png",
@@ -106,6 +107,17 @@ export function fileNameFromPath(path: string): string {
   const bsep = path.lastIndexOf("\\");
   const lastSep = Math.max(sep, bsep);
   return lastSep >= 0 ? path.slice(lastSep + 1) : path;
+}
+
+/** Extract a display file name from a host path or percent-encoded client draft URI. */
+export function attachmentFileName(path: string): string {
+  const raw = fileNameFromPath(path);
+  if (!isClientDraftAsset(path)) return raw;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
 }
 
 export type DiffCommentSegment = Extract<PromptSegment, { kind: "diff_comment" }>;
@@ -378,12 +390,15 @@ export function buildPromptContentBlocks(
       continue;
     }
 
-    const name = fileNameFromPath(segment.path);
+    const name =
+      segment.kind === "attachment"
+        ? attachmentFileName(segment.path)
+        : fileNameFromPath(segment.path);
     if (segment.kind === "attachment") {
-      if (isImagePath(segment.path, segment.mimeType)) {
+      if (isImagePath(name, segment.mimeType)) {
         content.push({
           kind: "image",
-          mimeType: segment.mimeType ?? MIME_BY_EXT[getExtension(segment.path)] ?? "image/*",
+          mimeType: segment.mimeType ?? MIME_BY_EXT[getExtension(name)] ?? "image/*",
           dataUrl: toLocalFileUrl(segment.path),
           path: segment.path,
           name,

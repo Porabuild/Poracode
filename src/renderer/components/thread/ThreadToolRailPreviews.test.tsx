@@ -779,4 +779,44 @@ describe("Thread info preview", () => {
     expect(rowValue("Model")).toHaveTextContent("gpt-5.4");
     expect(screen.queryByRole("button")).toBeNull();
   });
+
+  it("shows Creating worktree… for git, files, and terminal while worktreePending without reading base checkout", () => {
+    useGitStore.setState({
+      statuses: {
+        [project.id]: gitStatus({ branch: "main", unstaged: [change("src/base.ts", false)] }),
+      },
+    });
+    useFileEditorStore.setState({
+      rootContext: { projectId: project.id, worktreePath: undefined } as never,
+      tabs: ["/repo/src/base.ts"],
+      activePath: "/repo/src/base.ts",
+    });
+    useDevTerminalStore.setState({
+      tabs: [terminalTab("base-term")],
+    });
+
+    for (const [toolId, title] of [
+      ["git", "Git"],
+      ["files", "Files"],
+      ["terminal", "Terminal"],
+    ] as const) {
+      const { unmount } = render(
+        <AppProvider>
+          <ThreadToolPreview
+            toolId={toolId}
+            threadId={thread.id}
+            projectId={project.id}
+            worktreePending
+          />
+        </AppProvider>,
+      );
+      expect(screen.getByText(title)).toBeInTheDocument();
+      expect(screen.getByText("Creating worktree…")).toBeInTheDocument();
+      expect(screen.queryByText("main")).toBeNull();
+      expect(screen.queryByText("base.ts")).toBeNull();
+      expect(screen.queryByText("Shell base-term")).toBeNull();
+      expect(screen.queryByText("/repo")).toBeNull();
+      unmount();
+    }
+  });
 });

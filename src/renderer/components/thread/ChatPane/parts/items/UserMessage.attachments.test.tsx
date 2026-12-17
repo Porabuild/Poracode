@@ -1,3 +1,4 @@
+import "@/renderer/testUtils/clientDraftDatabase";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -23,12 +24,14 @@ vi.mock("@/renderer/bridge", async (importOriginal) => {
 });
 import type { Thread } from "@/shared/contracts";
 import { attachmentImageUrl, type Attachment } from "@/renderer/components/composer/useAttachments";
+import { stageClientDraftAsset } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import { localImageThumbUrl } from "@/shared/localImageThumb";
 import { toLocalFileUrl } from "@/shared/promptContent";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
 import type { RemoteImageReadiness } from "@/renderer/state/remoteServers/environmentSessions";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
+import * as threadGallery from "@/renderer/components/thread/useThreadGalleryImages";
 import { ChatPaneActionsContext } from "../../chatPaneActionsContext";
 import { UserMessage } from "./UserMessage";
 
@@ -167,4 +170,145 @@ it("keeps a browser session without a remote id on the image cache", () => {
   expect(readiness.requestPath).toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Preview screenshot.png" }));
   expect(lightbox.open.mock.calls[0]?.[3]).toBe(readiness);
+});
+
+it("paints a remote optimistic user message draft asset immediately and transitions to the admitted uploaded path without a skeleton flash", async () => {
+  const createObjectURL = vi.fn<(source: Blob) => string>(() => "blob:draft-user-msg-1");
+  const revokeObjectURL = vi.fn<(url: string) => void>();
+  const prevCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+  const prevRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+  Object.assign(URL, { createObjectURL, revokeObjectURL });
+  try {
+    useAppStore.setState({ threads: [thread("desktop-1")] });
+    const staged = stageClientDraftAsset(
+      new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+      "Image 1.png",
+    );
+    await staged.saved;
+    const uploadedPath = "/Users/remote/.poracode/attachments/draft-1/Image 1.png";
+    const readiness: RemoteImageReadiness = {
+      resolveRef: () => "",
+      subscribeRef: () => () => undefined,
+      requestRef: () => undefined,
+      resolvePath: (path, variant) =>
+        path === uploadedPath && variant !== "card" ? "blob:admitted-upload-1" : "",
+      subscribePath: () => () => undefined,
+      requestPath: () => undefined,
+    };
+    const makeItem = (path: string, omitName = false): RuntimeChatItem => ({
+      id: "user-optimistic-1",
+      type: "user_message",
+      state: "completed",
+      streams: {},
+      payload: {
+        content: [
+          {
+            kind: "image",
+            mimeType: "image/png",
+            dataUrl: toLocalFileUrl(path),
+            path,
+            ...(omitName ? {} : { name: path === staged.path ? "Image%201.png" : "Image 1.png" }),
+            source: "attachment",
+          },
+          { kind: "text", text: "Please check this" },
+        ],
+      },
+    });
+
+    const { rerender, container } = render(
+      <AppProvider>
+        <ChatPaneActionsContext.Provider
+          value={{ threadId, remoteImageReadiness: readiness, remoteImageRefUrl: () => "" }}
+        >
+          <UserMessage
+            threadId={threadId}
+            item={makeItem(staged.path, true)}
+            checkpointRevert={null}
+          />
+        </ChatPaneActionsContext.Provider>
+      </AppProvider>,
+    );
+
+    const img = await screen.findByAltText("Image 1.png");
+    expect(img).toHaveAttribute("src", "blob:draft-user-msg-1");
+    expect(container.querySelector('[role="img"][aria-label="Image 1.png"]')).toBeNull();
+
+    // Still decodes legacy percent-encoded block.name values and clicks open lightbox directly.
+    const gallerySpy = vi.spyOn(threadGallery, "getThreadGalleryImages").mockReturnValue([
+      {
+        src: "",
+        alt: "Pending.png",
+        fileName: "Pending.png",
+        mime: "image/png",
+        resource: { key: "path:/remote/pending.png" } as never,
+      },
+      {
+        src: "https://host/other.png",
+        alt: "Other.png",
+        fileName: "Other.png",
+        mime: "image/png",
+      },
+    ]);
+    const openGallerySpy = vi
+      .spyOn(threadGallery, "openThreadGallery")
+      .mockImplementation(() => {});
+    rerender(
+      <AppProvider>
+        <ChatPaneActionsContext.Provider
+          value={{ threadId, remoteImageReadiness: readiness, remoteImageRefUrl: () => "" }}
+        >
+          <UserMessage threadId={threadId} item={makeItem(staged.path)} checkpointRevert={null} />
+        </ChatPaneActionsContext.Provider>
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Preview Image 1.png" }));
+    expect(openGallerySpy).not.toHaveBeenCalled();
+    expect(lightbox.open).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <AppProvider>
+        <ChatPaneActionsContext.Provider
+          value={{ threadId, remoteImageReadiness: readiness, remoteImageRefUrl: () => "" }}
+        >
+          <UserMessage threadId={threadId} item={makeItem(uploadedPath)} checkpointRevert={null} />
+        </ChatPaneActionsContext.Provider>
+      </AppProvider>,
+    );
+
+    const updatedImg = screen.getByAltText("Image 1.png");
+    expect(updatedImg).toHaveAttribute("src", "blob:admitted-upload-1");
+    expect(container.querySelector('[role="img"][aria-label="Image 1.png"]')).toBeNull();
+
+    // Admitted uploaded image resolves through readiness.resolvePath to match thread gallery.
+    remote.session = true;
+    useAppStore.setState({ threads: [thread()] });
+    gallerySpy.mockReturnValue([
+      {
+        src: "blob:admitted-upload-1",
+        alt: "Image 1.png",
+        fileName: "Image 1.png",
+        mime: "image/png",
+      },
+      {
+        src: "blob:other-2",
+        alt: "Other.png",
+        fileName: "Other.png",
+        mime: "image/png",
+      },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Preview Image 1.png" }));
+    expect(openGallerySpy).toHaveBeenCalledWith(
+      expect.any(Array),
+      "blob:admitted-upload-1",
+      0,
+      threadId,
+    );
+    gallerySpy.mockRestore();
+    openGallerySpy.mockRestore();
+  } finally {
+    if (prevCreate) Object.defineProperty(URL, "createObjectURL", prevCreate);
+    else Reflect.deleteProperty(URL, "createObjectURL");
+    if (prevRevoke) Object.defineProperty(URL, "revokeObjectURL", prevRevoke);
+    else Reflect.deleteProperty(URL, "revokeObjectURL");
+  }
 });

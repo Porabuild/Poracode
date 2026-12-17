@@ -26,7 +26,10 @@ import {
 import { setRemoteLocalImageResolver } from "@/shared/localImageDisplay";
 import { setRemoteImageRefResolver } from "@/shared/imageRefDisplay";
 import { resolveLocalFileUrlPath } from "@/shared/promptContent";
-import { RemoteEnvironmentImageCache } from "@/shared/remote/clientEnvironmentImages";
+import {
+  RemoteEnvironmentImageCache,
+  type RemoteEnvironmentImageBytes,
+} from "@/shared/remote/clientEnvironmentImages";
 import { RemoteEnvironmentClient } from "@/shared/remote/clientEnvironments";
 import type { RemoteImageReadiness } from "@/renderer/state/remoteServers/environmentSessions";
 import { createCacheImageReadiness } from "@/renderer/state/cacheImageReadiness";
@@ -162,6 +165,21 @@ export function subscribeRemoteBridgeClient(listener: () => void): () => void {
 /** Reactive, bounded browser image cache for the paired desktop. */
 export function getRemoteBridgeImageReadiness(): RemoteImageReadiness | undefined {
   return browserImageReadiness;
+}
+
+/** Admits uploaded local image bytes into the active browser bridge image cache. */
+export async function admitRemoteBridgeUploadedLocalImage(
+  client: RemoteDesktopClient,
+  absolutePath: string,
+  image: RemoteEnvironmentImageBytes,
+): Promise<void> {
+  if (activeClient !== client) return;
+  if (client instanceof RemoteEnvironmentClient) {
+    await client.admitUploadedLocalImage(absolutePath, image);
+    return;
+  }
+  if (!browserImages) return;
+  await browserImages.admitUploadedLocalImage(absolutePath, image);
 }
 
 export function subscribeRemoteBridgeImages(listener: () => void): () => void {

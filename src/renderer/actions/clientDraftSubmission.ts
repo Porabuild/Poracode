@@ -2,6 +2,7 @@ import { storableAttachments } from "@/renderer/components/composer/useAttachmen
 import { readDraftAsset } from "@/renderer/state/composerDrafts/readDraftAsset";
 import { clientDraftPersistenceError } from "@/renderer/state/composerDrafts/persistenceError";
 import { getRemoteBridgeClient } from "@/renderer/browser/remoteBridge";
+import { admitUploadedTargetLocalImage } from "@/renderer/components/thread/threadImageReadiness";
 import { RemoteClientError } from "@/shared/remote/clientErrors";
 import {
   THREAD_START_REMOTE_REQUEST_TIMEOUT_MS,
@@ -10,9 +11,15 @@ import {
 import { msg } from "@lingui/core/macro";
 import { i18n } from "@/renderer/i18n/i18n";
 import type { Project, PromptSegment, Thread } from "@/shared/contracts";
-import { mimeForPath, fileNameFromPath, toLocalFileUrl } from "@/shared/promptContent";
+import {
+  attachmentFileName,
+  fileNameFromPath,
+  isImagePath,
+  mimeForPath,
+  toLocalFileUrl,
+} from "@/shared/promptContent";
 import { readBridge } from "@/renderer/bridge";
-import { entityHost, hostHandle, isSameHost } from "@/renderer/state/entityHost";
+import { entityHost, hostHandle, isSameHost, type EntityHost } from "@/renderer/state/entityHost";
 import {
   composerDraftStorage,
   draftContentSchema,
@@ -32,6 +39,7 @@ import {
   discardClientSubmission,
   queueClientDraftAssetReclamation,
   subscribeClientDraftSubmissions,
+  warmClientDraftAssetPreviews,
   type ClientDraftSubmission,
 } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import { localizeAttachmentUploadError } from "./attachmentUploadErrors";
@@ -50,6 +58,37 @@ const storageError = clientDraftPersistenceError;
 
 /** Distinct draft attachments uploaded at once; bounded so a send stays polite to the host. */
 const DRAFT_ATTACHMENT_UPLOAD_CONCURRENCY = 3;
+
+function specificMimeType(mimeType: string | undefined): string | undefined {
+  return mimeType && mimeType !== "application/octet-stream" ? mimeType : undefined;
+}
+
+async function admitUploadedImagePreview(input: {
+  targetOwner: EntityHost | undefined;
+  boundTarget: ReturnType<typeof getRemoteBridgeClient>;
+  isTargetStillCurrent: () => boolean;
+  path: string;
+  fileName: string;
+  blob: Blob;
+  mimeType?: string;
+}): Promise<void> {
+  const { targetOwner, boundTarget, isTargetStillCurrent, path, fileName, blob, mimeType } = input;
+  const connectionKey = targetOwner?.kind === "paired" ? targetOwner.connectionKey : undefined;
+  if (!boundTarget && !connectionKey) return;
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (!isTargetStillCurrent()) return;
+  const contentType =
+    specificMimeType(mimeType) ||
+    specificMimeType(blob.type) ||
+    mimeForPath(fileName) ||
+    "image/png";
+  await admitUploadedTargetLocalImage({
+    boundTarget,
+    ...(connectionKey ? { connectionKey } : {}),
+    path,
+    image: { bytes, contentType },
+  });
+}
 
 export function hasStagedClientDraftAsset(segments: readonly PromptSegment[] | undefined): boolean {
   return Boolean(
@@ -95,12 +134,12 @@ export async function materializeDraftSegments(
   const targetOwner = entityHost(target);
   if (target.remoteServerId && !targetOwner) throw new Error(i18n._(msg`Remote server not found.`));
   const boundTarget = targetOwner ? null : getRemoteBridgeClient();
+  const isTargetStillCurrent = () =>
+    isTargetCurrent() &&
+    (!targetOwner || targetOwner.isCurrent()) &&
+    (!boundTarget || getRemoteBridgeClient() === boundTarget);
   const assertTargetStillCurrent = () => {
-    if (
-      !isTargetCurrent() ||
-      (targetOwner && !targetOwner.isCurrent()) ||
-      (boundTarget && getRemoteBridgeClient() !== boundTarget)
-    ) {
+    if (!isTargetStillCurrent()) {
       throw new Error(i18n._(msg`Remote server not found.`));
     }
   };
@@ -129,7 +168,11 @@ export async function materializeDraftSegments(
     assertTargetStillCurrent();
     return path;
   };
-  const uploadDraftBlob = async (fileName: string, blob: Blob): Promise<string> => {
+  const uploadDraftBlob = async (
+    fileName: string,
+    blob: Blob,
+    mimeType?: string,
+  ): Promise<string> => {
     assertTargetStillCurrent();
     try {
       const path = targetOwner
@@ -153,6 +196,17 @@ export async function materializeDraftSegments(
               data: new Uint8Array(await blob.arrayBuffer()),
             });
       assertTargetStillCurrent();
+      if (isImagePath(fileName, mimeType ?? blob.type)) {
+        await admitUploadedImagePreview({
+          targetOwner,
+          boundTarget,
+          isTargetStillCurrent,
+          path,
+          fileName,
+          blob,
+          ...(mimeType ? { mimeType } : {}),
+        }).catch(() => undefined);
+      }
       return path;
     } catch (error) {
       throw localizeAttachmentUploadError(error);
@@ -173,7 +227,7 @@ export async function materializeDraftSegments(
       const asset = await readClientDraftAsset(path).catch((error: unknown) => {
         throw storageError(error);
       });
-      const uploaded = await uploadDraftBlob(asset.name, asset.blob);
+      const uploaded = await uploadDraftBlob(asset.name, asset.blob, asset.mimeType);
       copied.set(path, { path: uploaded, mimeType: asset.mimeType });
     },
   );
@@ -369,6 +423,15 @@ export async function preserveDraftSubmission(input: {
     console.error("[poracode] draft submission persistence failed", error);
     throw storageError(error);
   }
+  await warmClientDraftAssetPreviews(
+    segments.flatMap((segment) =>
+      segment.kind === "attachment" &&
+      isClientDraftAsset(segment.path) &&
+      isImagePath(attachmentFileName(segment.path), segment.mimeType)
+        ? [segment.path]
+        : [],
+    ),
+  );
   return { id, checkpoint, segments, isTargetCurrent };
 }
 

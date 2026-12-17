@@ -5,6 +5,7 @@ import { environmentImageRefKey } from "@/shared/remote/clientEnvironmentImages"
 import type { RemoteImageRefValue } from "@/shared/remote";
 import {
   __resetEnvironmentSessionsForTest,
+  admitEnvironmentUploadedLocalImage,
   configureEnvironmentSessions,
   disposeEnvironmentParentSession,
   disposeEnvironmentSession,
@@ -168,6 +169,7 @@ interface FakeReadinessEnvironmentClient {
   readonly urls: Map<string, string>;
   readonly listeners: Map<string, Set<() => void>>;
   readonly requested: Set<string>;
+  admitted: Array<{ path: string; bytes: Uint8Array; contentType: string }>;
   lifecycle: RemoteTokenLifecycle | null;
   disposed: boolean;
   client: RemoteEnvironmentClient;
@@ -178,6 +180,7 @@ function fakeReadinessEnvironmentClient(): FakeReadinessEnvironmentClient {
     urls: new Map(),
     listeners: new Map(),
     requested: new Set(),
+    admitted: [],
     lifecycle: null,
     disposed: false,
     client: null as unknown as RemoteEnvironmentClient,
@@ -204,6 +207,12 @@ function fakeReadinessEnvironmentClient(): FakeReadinessEnvironmentClient {
     localImageResolution: (path: string) => {
       state.requested.add(path);
       return resolution(path);
+    },
+    admitUploadedLocalImage: async (
+      path: string,
+      image: { bytes: Uint8Array; contentType: string },
+    ) => {
+      state.admitted.push({ path, ...image });
     },
     subscribeImageKey: (key: string, listener: () => void) => {
       let listeners = state.listeners.get(key);
@@ -862,5 +871,12 @@ describe("child session parent pin identity", () => {
     expect(h.created).toHaveLength(1);
     expect(h.created[0]!.disposed).toBe(false);
     expect(h.created[0]!.listeners.get(environmentImageRefKey(IMAGE_REF))?.size).toBe(1);
+  });
+
+  it("forwards admitted uploaded local images to the active environment client", async () => {
+    const h = pinHarness("stable-pin");
+    const image = { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+    await admitEnvironmentUploadedLocalImage(CHILD_KEY, "/env/shot.png", image);
+    expect(h.created[0]!.admitted).toEqual([{ path: "/env/shot.png", ...image }]);
   });
 });

@@ -6,10 +6,12 @@ import { REMOTE_PROCEDURE_SPECS, pickRemoteSettings } from "@/shared/remote";
 import { defaultSharedSettings } from "@/shared/settings";
 import { applyDesktopSettings, resetDesktopSettings } from "./remoteSettingsSync";
 import type { RemoteDesktopClient } from "@/shared/remote/client";
+import { RemoteEnvironmentClient } from "@/shared/remote/clientEnvironments";
 import { DEFAULT_KEYBINDINGS } from "@/shared/keybindings";
 import { resolveLocalImageDisplayUrl } from "@/shared/localImageDisplay";
 import { toLocalFileUrl } from "@/shared/promptContent";
 import {
+  admitRemoteBridgeUploadedLocalImage,
   getRemoteBridgeClient,
   getRemoteBridgeImageReadiness,
   installRemoteBridge,
@@ -569,5 +571,25 @@ describe("remote bridge", () => {
 
     expect(closeShell).toHaveBeenCalledTimes(2);
     expect(closeThread).not.toHaveBeenCalled();
+  });
+
+  it("forwards admitted uploaded local images to a bound RemoteEnvironmentClient", async () => {
+    const envClient = Object.create(RemoteEnvironmentClient.prototype) as RemoteEnvironmentClient;
+    const admit = vi
+      .fn<RemoteEnvironmentClient["admitUploadedLocalImage"]>()
+      .mockResolvedValue(undefined);
+    envClient.admitUploadedLocalImage = admit;
+    envClient.fetchTicketedImageBytes = vi.fn<RemoteDesktopClient["fetchTicketedImageBytes"]>();
+    envClient.localImageUrl = () => "";
+    envClient.imageRefUrl = () => "";
+
+    setRemoteBridgeClient(envClient);
+    try {
+      const image = { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+      await admitRemoteBridgeUploadedLocalImage(envClient, "/env/upload.png", image);
+      expect(admit).toHaveBeenCalledExactlyOnceWith("/env/upload.png", image);
+    } finally {
+      setRemoteBridgeClient(null);
+    }
   });
 });

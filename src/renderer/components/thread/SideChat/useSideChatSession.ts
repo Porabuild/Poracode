@@ -1,14 +1,21 @@
-import { isClientDraftAsset } from "@/renderer/state/composerDrafts/clientDraftDatabase";
+import {
+  isClientDraftAsset,
+  retainClientDraftAsset,
+  warmClientDraftAssetPreviews,
+} from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import {
   materializeDraftSegments,
   settleClientSubmission,
 } from "@/renderer/actions/clientDraftSubmission";
-import { appendOptimisticInitialUserMessage } from "@/renderer/actions/optimisticThreadInput";
+import {
+  appendOptimisticInitialUserMessage,
+  updateOptimisticUserMessageContent,
+} from "@/renderer/actions/optimisticThreadInput";
 import { captureSideChatTurnContext } from "./sideChatTurnContext";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { DEFAULT_TERMINAL_SIZE, type PromptSegment } from "@/shared/contracts";
 import { resolveProjectLocation } from "@/shared/worktree";
-import { fileNameFromPath, hasSendablePromptContent, isImagePath } from "@/shared/promptContent";
+import { attachmentFileName, hasSendablePromptContent, isImagePath } from "@/shared/promptContent";
 import { flattenSegments } from "@/renderer/components/composer/serializeMentions";
 import { sideChatLaunchInput } from "./sideChatLaunchInput";
 import {
@@ -53,7 +60,7 @@ export function sideChatDraftFromBootstrap(
           {
             id: `side-att-${index}`,
             path: segment.path,
-            name: fileNameFromPath(segment.path),
+            name: attachmentFileName(segment.path),
             isImage: isImagePath(segment.path),
             ...(segment.mimeType ? { mimeType: segment.mimeType } : {}),
           },
@@ -334,6 +341,38 @@ export function useSideChatSession(entry: SideChatBootstrap, surface: "panel" | 
     inFlight.current = true;
     setStarting(true);
 
+    const questionSegments = segments ?? [
+      ...(entry.segments ?? []).filter((segment) => segment.kind !== "text"),
+      { kind: "text" as const, content: question },
+    ];
+    const draftAssetPaths = [
+      ...new Set(
+        questionSegments.flatMap((segment) =>
+          segment.kind === "attachment" && isClientDraftAsset(segment.path) ? [segment.path] : [],
+        ),
+      ),
+    ];
+    // Hold draft asset leases before setThreadId unmounts the draft composer so
+    // microtask reclamation cannot delete IDB bytes while bind/context await.
+    const draftAssetLeases = draftAssetPaths.map((path) => retainClientDraftAsset(path));
+    const releaseDraftAssets = () => {
+      for (const releaseAsset of draftAssetLeases.splice(0)) releaseAsset();
+    };
+    if (draftAssetPaths.length > 0) {
+      try {
+        await warmClientDraftAssetPreviews(draftAssetPaths);
+      } catch {
+        /* best-effort preview warm */
+      }
+      if (closed.current) {
+        releaseDraftAssets();
+        await settleClientSubmission(entry.id, "failed").catch(() => undefined);
+        inFlight.current = false;
+        setStarting(false);
+        return;
+      }
+    }
+
     // The side chat lives on its source thread's host, whichever host that is.
     const sourceHost = entityHost(entry.source);
     const hostThreadId =
@@ -349,10 +388,6 @@ export function useSideChatSession(entry: SideChatBootstrap, surface: "panel" | 
     const newThreadId = identity.threadId;
     releaseWindow.current?.();
     releaseWindow.current = retainAuxiliaryThreadId(newThreadId);
-    const questionSegments = segments ?? [
-      ...(entry.segments ?? []).filter((segment) => segment.kind !== "text"),
-      { kind: "text" as const, content: question },
-    ];
     const thread =
       existing ??
       store.createThread({
@@ -435,6 +470,9 @@ export function useSideChatSession(entry: SideChatBootstrap, surface: "panel" | 
       )
         ? await materializeDraftSegments(thread, questionSegments, sourceHost?.hostId ?? thread.id)
         : questionSegments;
+      if (userMessageItemId && wireSegments !== questionSegments) {
+        updateOptimisticUserMessageContent(thread.id, userMessageItemId, question, wireSegments);
+      }
       const launch = {
         ...sideChatLaunchInput(question, wireSegments),
         ...(clientContext ? { clientContext } : {}),
@@ -464,6 +502,7 @@ export function useSideChatSession(entry: SideChatBootstrap, surface: "panel" | 
       );
       if (!outcomeUncertain) markThreadLaunchFailed(thread.id, error);
     } finally {
+      releaseDraftAssets();
       // Retain a live window's session until the popup itself closes.
       if (closed.current) release();
       releaseLaunch();

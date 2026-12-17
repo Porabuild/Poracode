@@ -7,13 +7,19 @@ import { isRemoteSession } from "@/renderer/bridge";
 import { getEntryIconUrl } from "@/renderer/components/common/fileIcons";
 import { isPdfPath } from "@/shared/promptContent";
 import type { ComposerMcpServerDescriptor } from "./composerMcpServers";
-import { useRemoteImagePathUrl } from "@/renderer/state/remoteServers/useRemoteImageReadiness";
+import {
+  useRemoteImagePathSnapshot,
+  useRemoteImagePathUrl,
+} from "@/renderer/state/remoteServers/useRemoteImageReadiness";
 import type { RemoteImageReadiness } from "@/renderer/state/remoteServers/environmentSessions";
 import { attachmentImageUrl, type Attachment } from "./useAttachments";
 import { useImageViewportPriority } from "@/renderer/components/common/useImageViewportPriority";
 import { useDownsampledImageSrc } from "@/renderer/components/thread/useDownsampledImageSrc";
 import { useAttachmentImageAuthority } from "@/renderer/components/thread/threadImageAuthority";
-import { isClientDraftAsset } from "@/renderer/state/composerDrafts/clientDraftDatabase";
+import {
+  isClientDraftAsset,
+  useClientDraftAssetPreviewUrl,
+} from "@/renderer/state/composerDrafts/clientDraftDatabase";
 
 /**
  * Enabled-MCP indicator, parameterized by a {@link ComposerMcpServerDescriptor}
@@ -137,10 +143,10 @@ function AttachmentImage(props: {
 }) {
   const { attachment, imageUrlForPath, readiness, className, alt } = props;
   const sourceAuthority = useAttachmentImageAuthority(attachment.source?.remoteServerId);
-  const usesHostPath =
-    attachment.isImage &&
-    attachment.previewUrl === undefined &&
-    !isClientDraftAsset(attachment.path);
+  const needsPathLookup = attachment.isImage && attachment.previewUrl === undefined;
+  const isDraftAsset = needsPathLookup && isClientDraftAsset(attachment.path);
+  const draftPreviewUrl = useClientDraftAssetPreviewUrl(isDraftAsset ? attachment.path : undefined);
+  const usesHostPath = needsPathLookup && !isDraftAsset;
   const activeReadiness = usesHostPath
     ? attachment.source
       ? sourceAuthority.readiness
@@ -149,10 +155,10 @@ function AttachmentImage(props: {
   const { viewportRef, priority, readRank } = useImageViewportPriority(
     activeReadiness !== undefined,
   );
-  const url = useRemoteImagePathUrl(
+  const remoteUrl = useRemoteImagePathUrl(
     usesHostPath ? attachment.path : undefined,
     activeReadiness,
-    activeReadiness
+    activeReadiness || isDraftAsset
       ? ""
       : attachmentImageUrl(
           attachment,
@@ -164,6 +170,11 @@ function AttachmentImage(props: {
     "card",
     readRank,
   );
+  const fullSnapshotUrl = useRemoteImagePathSnapshot(
+    usesHostPath ? attachment.path : undefined,
+    activeReadiness,
+  );
+  const url = isDraftAsset ? draftPreviewUrl : remoteUrl || fullSnapshotUrl;
   // A full-size screenshot in this small box flickers: whenever a neighbor
   // repaints (a turn's working indicator), an async decode is re-rastered
   // low-quality, then sharp. Decode synchronously and paint a device-pixel

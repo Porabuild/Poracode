@@ -1,3 +1,4 @@
+import "@/renderer/testUtils/clientDraftDatabase";
 import { I18nProvider } from "@lingui/react";
 import { i18n } from "@/renderer/i18n/i18n";
 import type { ReactNode } from "react";
@@ -6,11 +7,20 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { SideChatBootstrap } from "@/shared/ipc/sideChat";
 import { setAuxiliaryThreadIds } from "@/renderer/state/auxiliaryThreadWindows";
 import { useComposerInputInbox } from "@/renderer/state/composerInputInbox";
+import {
+  hasStoredClientDraftAsset,
+  reclaimClientDraftAssets,
+  resolveClientDraftAssetPreview,
+  stageClientDraftAsset,
+} from "@/renderer/state/composerDrafts/clientDraftDatabase";
 const mocks = vi.hoisted(() => ({
   launch: vi.fn<(...args: unknown[]) => Promise<void>>(),
   create: vi.fn<() => unknown>(),
   bind: vi.fn<(...args: unknown[]) => Promise<void>>(),
   settle: vi.fn<(...args: unknown[]) => Promise<void>>(),
+  materialize: vi.fn<(...args: unknown[]) => Promise<unknown>>(
+    async (_target, segments) => segments,
+  ),
   applyRuntimeEvent: vi.fn<(...args: unknown[]) => void>(),
   updateThreadRuntime: vi.fn<(...args: unknown[]) => void>(),
   captureContext: vi.fn<() => Promise<{ conversationSnapshot: { text: string } }>>(),
@@ -19,7 +29,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@/renderer/actions/clientDraftSubmission", () => ({
   settleClientSubmission: mocks.settle,
-  materializeDraftSegments: async (_target: unknown, segments: unknown) => segments,
+  materializeDraftSegments: mocks.materialize,
 }));
 vi.mock("@/renderer/state/appStore", () => ({
   useAppStore: {
@@ -93,6 +103,7 @@ beforeEach(() => {
   mocks.owned = ["child"];
   mocks.launch.mockReset().mockResolvedValue();
   mocks.settle.mockResolvedValue();
+  mocks.materialize.mockReset().mockImplementation(async (_target, segments) => segments);
   mocks.bind.mockResolvedValue();
   mocks.captureContext
     .mockReset()
@@ -339,4 +350,78 @@ it("transitions to the thread view and paints the optimistic message before cont
     await pending;
   });
   hook.unmount();
+});
+
+it("warms previews, retains draft assets across async bind/context, and updates optimistic content on materialization", async () => {
+  const createObjectURL = vi.fn<(source: Blob) => string>(() => "blob:sidechat-draft-1");
+  const revokeObjectURL = vi.fn<(url: string) => void>();
+  const prevCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+  const prevRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+  Object.assign(URL, { createObjectURL, revokeObjectURL });
+  try {
+    const staged = stageClientDraftAsset(
+      new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+      "Side Shot.png",
+    );
+    await staged.saved;
+
+    let notifyCaptureStarted!: () => void;
+    const captureStarted = new Promise<void>((resolve) => {
+      notifyCaptureStarted = resolve;
+    });
+    let releaseContext!: (value: { conversationSnapshot: { text: string } }) => void;
+    mocks.captureContext.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          notifyCaptureStarted();
+          releaseContext = resolve;
+        }),
+    );
+    mocks.materialize.mockResolvedValueOnce([
+      { kind: "attachment", path: "/remote/sidechat/Side Shot.png", mimeType: "image/png" },
+      { kind: "text", content: "Inspect this" },
+    ]);
+
+    const hook = renderHook(() => useSideChatSession({ ...entry, autoStart: false }, "panel"), {
+      wrapper,
+    });
+    const segments = [
+      { kind: "attachment" as const, path: staged.path, mimeType: "image/png" },
+      { kind: "text" as const, content: "Inspect this" },
+    ];
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = hook.result.current.start("Inspect this", segments);
+      await captureStarted;
+    });
+
+    expect(hook.result.current.threadId).toBe("child");
+    expect(resolveClientDraftAssetPreview(staged.path)).toBe("blob:sidechat-draft-1");
+    // Simulating composer unmount releasing its lease while bind/context are pending.
+    await expect(reclaimClientDraftAssets([staged.path], new Set())).resolves.toEqual([]);
+    expect(await hasStoredClientDraftAsset(staged.path)).toBe(true);
+
+    await act(async () => {
+      releaseContext({ conversationSnapshot: { text: "parent" } });
+      await pending;
+    });
+
+    expect(mocks.applyRuntimeEvent).toHaveBeenCalledWith(
+      "child",
+      expect.objectContaining({
+        type: "item.updated",
+        payload: expect.objectContaining({
+          content: expect.arrayContaining([
+            expect.objectContaining({ path: "/remote/sidechat/Side Shot.png" }),
+          ]),
+        }),
+      }),
+    );
+    hook.unmount();
+  } finally {
+    if (prevCreate) Object.defineProperty(URL, "createObjectURL", prevCreate);
+    else Reflect.deleteProperty(URL, "createObjectURL");
+    if (prevRevoke) Object.defineProperty(URL, "revokeObjectURL", prevRevoke);
+    else Reflect.deleteProperty(URL, "revokeObjectURL");
+  }
 });

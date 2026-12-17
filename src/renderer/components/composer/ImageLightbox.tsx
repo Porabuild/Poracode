@@ -1,4 +1,8 @@
-import { isClientDraftAsset } from "@/renderer/state/composerDrafts/clientDraftDatabase";
+import {
+  isClientDraftAsset,
+  resolveClientDraftAssetPreview,
+  subscribeClientDraftAssetPreview,
+} from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import { readDraftAsset } from "@/renderer/state/composerDrafts/readDraftAsset";
 import { resolveThreadImageAuthority } from "../thread/threadImageAuthority";
 import { galleryImageResource } from "../thread/ChatPane/parts/items/threadGalleryImageReadiness";
@@ -188,22 +192,43 @@ export function openAttachmentLightbox(
     return;
   }
   const generation = ++attachmentOpenGeneration;
-  const urls: string[] = [];
+  const cleanups: Array<() => void> = [];
   let disposed = false;
   const release = () => {
     disposed = true;
-    for (const url of urls.splice(0)) URL.revokeObjectURL(url);
+    for (const cleanup of cleanups.splice(0)) cleanup();
   };
+  const openCachedDraft = (attachment: Attachment): LightboxImage | null => {
+    const cachedSrc = resolveClientDraftAssetPreview(attachment.path);
+    if (!cachedSrc) return null;
+    cleanups.push(subscribeClientDraftAssetPreview(attachment.path, () => undefined));
+    return {
+      src: cachedSrc,
+      alt: attachment.name,
+      fileName: attachment.name,
+      ...(attachment.mimeType ? { mime: attachment.mimeType } : {}),
+      readBytes: async () =>
+        new Uint8Array(await (await readDraftAsset(attachment)).blob.arrayBuffer()),
+    };
+  };
+  const syncImages = attachments.map((attachment): LightboxImage | null =>
+    isClientDraftAsset(attachment.path) ? openCachedDraft(attachment) : describe(attachment),
+  );
+  if (syncImages.every((image): image is LightboxImage => image !== null)) {
+    openImageLightbox(syncImages, initialIndex, { onClose: release });
+    return;
+  }
   void Promise.all(
-    attachments.map(async (attachment): Promise<LightboxImage> => {
-      if (!isClientDraftAsset(attachment.path)) return describe(attachment);
+    attachments.map(async (attachment, index): Promise<LightboxImage> => {
+      const cached = syncImages[index];
+      if (cached) return cached;
       const { blob } = await readDraftAsset(attachment);
       if (disposed || attachmentOpenGeneration !== generation) {
         release();
         throw new DOMException("Attachment preview closed", "AbortError");
       }
       const src = URL.createObjectURL(blob);
-      urls.push(src);
+      cleanups.push(() => URL.revokeObjectURL(src));
       return {
         src,
         alt: attachment.name,

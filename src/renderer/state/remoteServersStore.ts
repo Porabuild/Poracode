@@ -66,6 +66,7 @@ import {
 } from "@/renderer/state/remoteServers/refreshTokens";
 import { createRemoteServerClientBindings } from "@/renderer/state/remoteServers/storeClient";
 import {
+  admitEnvironmentUploadedLocalImage,
   configureEnvironmentSessions,
   environmentChildGrantSubject,
   environmentImageReadinessFor,
@@ -460,6 +461,15 @@ export const useRemoteServersStore = create<RemoteServersState>()(
 
         imageReadinessFor: (connectionKey) =>
           environmentImageReadinessFor(connectionKey) ?? directImagesFor(connectionKey)?.readiness,
+
+        admitUploadedLocalImage: async (connectionKey, path, image) => {
+          const direct = directImagesFor(connectionKey);
+          if (direct) {
+            await direct.cache.admitUploadedLocalImage(path, image);
+            return;
+          }
+          await admitEnvironmentUploadedLocalImage(connectionKey, path, image);
+        },
 
         listEnvironmentDependents: (connectionKey) => {
           const parentRef = { kind: "connection", connectionId: connectionKey } as const;
