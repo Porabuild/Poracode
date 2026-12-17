@@ -230,10 +230,16 @@ it("replays missed output once and returns a useful bounded tail after a durable
       { type: "item.completed", threadId: id, itemId: "reply" },
     ],
   });
-  const response = await activation.client.resumeThreadHistory(id, captured.cursor, {
-    afterSeq: captured.appliedSeq,
+  const response = await vi.waitFor(async () => {
+    const candidate = await activation.client.resumeThreadHistory(id, captured.cursor, {
+      afterSeq: captured.appliedSeq,
+    });
+    if (candidate.kind !== "events") throw new Error("Expected retained replay");
+    if (candidate.batches.flatMap((batch) => batch.events).length < 3) {
+      throw new Error("Expected published supervisor events in replay window");
+    }
+    return candidate;
   });
-  if (response.kind !== "events") throw new Error("Expected retained replay");
   expect(response.batches.flatMap((batch) => batch.events)).toHaveLength(3);
   expect(
     installHistoryResume({

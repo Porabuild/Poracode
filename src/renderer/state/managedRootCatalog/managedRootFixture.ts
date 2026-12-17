@@ -50,6 +50,7 @@ import {
   getManagedRootCatalogStatus,
   subscribeManagedRootCatalogStatus,
 } from "@/renderer/state/managedRootCatalog/rootCatalogStore";
+import { invalidateThreadRuntimeHydration } from "@/renderer/state/chatRuntimePersister";
 // Registers the host history readers the persister hydrates managed threads through.
 import "@/renderer/state/hostThreadHistory";
 import {
@@ -806,6 +807,15 @@ export async function teardownManagedRootFixture(): Promise<void> {
   activeDataRoot = "";
   activeOnThreadRowCommitted = undefined;
   await Promise.all(dataRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+  const storeSnapshot = useAppStore.getState();
+  const threadIds = new Set<string>([
+    ...storeSnapshot.threads.map((thread) => thread.id),
+    ...Object.keys(storeSnapshot.runtimeItemIdsByThread),
+    ...Object.keys(storeSnapshot.runtimeItemsByIdByThread),
+  ]);
+  for (const threadId of threadIds) {
+    invalidateThreadRuntimeHydration(threadId);
+  }
   useAppStore.setState({
     threads: [],
     projects: [],
