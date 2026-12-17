@@ -945,10 +945,14 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Version constant: `src/supervisor/runtime/usageCostScanner.ts` `USAGE_SCANNER_PROTOCOL_VERSION` (2), `native/usage-scanner/src/lib.rs` `SCANNER_PROTOCOL_VERSION` (2), `native/usage-scanner/src/cache.rs` `CACHE_VERSION` (1), crate `0.1.0`
   - Mirrored copies / consumers: `scripts/prepare-usage-scanner.mjs`, `resources/wsl-helpers/usage-scanner/<target>/poracode-usage-scanner` + `manifest.json`, `src/supervisor/runtime/usageCostScanner.ts`
   - Old artifacts: Staging checks `--hello` (`protocolVersion` 2, matching crate `helperVersion`); runtime spawns `--scan` with no JS fallback (missing or incompatible binary throws, while provider API usage remains available).
-- **Native server relay (`poracode-relay`)**
+- **Standalone runtime archive**
+  - Version constant: `scripts/server-release-install.mjs` `STANDALONE_RUNTIME_FORMAT_VERSION` (`2`), `STANDALONE_RUNTIME_LEGACY_FORMAT_VERSION` (`1`)
+  - Mirrored copies / consumers: `scripts/standalone-runtime.mjs`, `scripts/build-standalone-archive.mjs`, `scripts/verify-server-tarball-contents.mjs`
+  - Old artifacts: Format 2 ships native `poracode-cli`, `poracode-hostd`, and Rust helpers with zero bundled Node runtime (`node/` is absent). Format 1 markers remain readable during upgrade detection and fail cleanly rather than mixing runtime layouts.
+- **Native relay (`poracode-relay`)**
   - Version constant: `native/relay-server/src/protocol.rs` `PROTOCOL_VERSION` (`3`), `src/shared/remote/relayProtocol.ts` `PORACODE_RELAY_PROTOCOL_VERSION` (`3`), crate `0.1.0`
-  - Mirrored copies / consumers: `scripts/prepare-relay.mjs`, `resources/relay/<target>/poracode-relay`, `src/server/relay/rustRelayServer.ts`
-  - Old artifacts: `PORACODE_RELAY_USE_NODE` is deleted; relay startup requires `poracode-relay --serve` and refuses mismatched versions.
+  - Mirrored copies / consumers: `scripts/prepare-relay.mjs`, `resources/relay/<target>/poracode-relay`
+  - Old artifacts: `PORACODE_RELAY_USE_NODE` and `relay.cjs` are deleted; relay startup requires `poracode-relay --serve` and refuses mismatched versions.
 - **Native CLI (`poracode-cli`)**
   - Version constant: `native/poracode-cli/src/hello.rs` `PROTOCOL_VERSION` (`1`), `BACKUP_MANIFEST_VERSION` (`1`), `OWNER_JSON_FORMAT_VERSION` (`1`), workspace `0.1.0`
   - Mirrored copies / consumers: `scripts/prepare-cli.mjs`, `resources/cli/<target>/poracode-cli`, `packages/poracode-cli`
@@ -986,34 +990,6 @@ static command/flag candidates are valid for existing consumers.
 
 Passive provider inventory uses closed local admin v17 (HOST_ADMIN_V17_VERSION in src/shared/hostAdminProtocol.ts), with JSON formatVersion1 in src/shared/contracts/hostProviderInventory.ts. Prior admin1–16 requests/results remain unchanged, including v1 discovery; old/future versions refuse without fallback. The owner and supervisor reuse the shared v67 saved-status codec; the cache shape/derivation is unchanged and renderer persistence remains independently v63. Cached observations never authorize account operations; explicit refresh retains the existing supervisor path and refuses a known future cache before discovery. No outer operation/capability, public remote, supervisor IPC, DB/settings or credential-store change.
 
-### Storage shadow projection
+### Retired Phase 5 storage shadow & writer probe contracts (deleted)
 
-`SHADOW_PROJECTION_VERSION = 1` in `src/host/db/shadow/canonicalFormat.ts`
-and `SHADOW_PROJECTION_VERSION` in `native/hostdb-shadow/src/format.rs` version
-the canonical comparison projection for the storage shadowing phase (the
-format is specified by `native/hostdb-shadow/README.md`). Snapshot directories
-also carry `shadowFormatVersion` 1 in `manifest.json`, validated with the exact
-v1 shape and the database SHA-256. The TypeScript oracle and the Rust reader
-must emit identical bytes for the same snapshot; the comparator refuses any
-divergence and treats a snapshot that changed during a read as a failure.
-These artifacts are comparison-only and never feed production reads or writes.
-Any byte change (header lines, field order, escaping, sorting, latest-row
-selection) requires a new projection version on both sides and a fresh parity
-fixture; unknown or future versions refuse rather than repair.
-
-### Writer probe validation contract
-
-`native/hostdb-shadow` also builds `poracode-hostdb-writer-probe`
-(`src/bin/writer_probe.rs`). Its result and refusal codes are format 1
-(`PROBE_FORMAT_VERSION = 1`, `REGISTRY_FORMAT_VERSION = 1`). It is a dev-only
-rehearsal artifact: it receives a database **copy** and a copy-local fence
-path, acquires that fence, validates the SQLite header before opening SQLite,
-opens `immutable=1` read-only, requires the exact schema version and the
-canonical registry digest (format 1 above), verifies the required table/column
-set, runs `quick_check`, and never writes a database statement. Stable refusal
-codes are `io`, `fence-held`, `fence-invalid`, `header-invalid`,
-`schema-invalid`, `schema-version-mismatch`, `future-schema`,
-`registry-digest-mismatch`, `required-object-missing`, `constraint-violation`,
-`quick-check-failed`, `sidecar-present`, and `copy-required`. A future probe
-format or an unrecognized code must refuse rather than downgrade validation. This contract
-is registered beside the storage-shadow projection but is independent of it.
+`native/hostdb-shadow/` (`SHADOW_PROJECTION_VERSION = 1`, `poracode-hostdb-writer-probe`) was retired alongside `src/host/`, `src/backend/`, `backendHost.cjs`, `better-sqlite3`, and `proper-lockfile` in Phase 5 (`#1687`, `#1689`). No production binary or bundle references it; schema 84 compatibility and `PINNED_REGISTRY_DIGEST` enforcement now live directly in `native/hostdb-writer` + `native/hostd`.
