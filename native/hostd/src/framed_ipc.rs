@@ -20,7 +20,6 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-#[cfg(not(unix))]
 use std::time::Duration;
 
 use poracode_framing::{
@@ -304,7 +303,12 @@ impl FramedIpcListener {
             return;
         };
         self.shutdown.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(crate::shutdown::wake_addr_for(self.addr));
+        if !handle.is_finished() {
+            let _ = TcpStream::connect_timeout(
+                &crate::shutdown::wake_addr_for(self.addr),
+                Duration::from_millis(200),
+            );
+        }
         let _ = handle.join();
     }
 }
