@@ -14,31 +14,35 @@ import {
 import { localMachineKey } from "@/shared/machines";
 import { friendlyError } from "@/shared/messages";
 import { isWindows, readBridge } from "@/renderer/bridge";
+import { PixelLoader } from "@/renderer/components/common";
+import { getProviderManifest } from "@/renderer/components/providers/providerManifest";
+import {
+  distrosForAgentHost,
+  hostScopedKey,
+  useHostRegistryInstalledAgents,
+  type AgentManagementHost,
+} from "@/renderer/components/providers/settings/agentManagementHost";
+import {
+  resetAcpRegistryListingCache,
+  useCombinedProviderRuntimeUpdates,
+} from "@/renderer/components/providers/useCombinedProviderRuntimeUpdates";
 import { runAgentLoginCommand } from "@/renderer/actions/agentLoginActions";
 import { useHostAgentStatusPools } from "@/renderer/hooks/useHostAgentStatuses";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
 import { useAppStore } from "@/renderer/state/appStore";
-import { machineIdForStatus, useSelectedMachine } from "@/renderer/state/machines";
-import { buildWslProjectDistrosKey } from "@/renderer/state/projectKeys";
+import { machineIdForStatus, type MachineDescriptor } from "@/renderer/state/machines";
+import { buildWslProjectDistrosKey, parseWslProjectDistrosKey } from "@/renderer/state/projectKeys";
 import {
   agentAuthTarget,
   findProjectForMachine,
   scopeEnvForStatus,
 } from "@/renderer/utils/acpRegistryAuth";
-import { PixelLoader } from "@/renderer/components/common";
+import { AcpNativeProviderCard } from "./AcpNativeProviderCard";
 import {
-  agentManagementHostForMachine,
-  distrosForAgentHost,
-  hostScopedKey,
-  useHostRegistryInstalledAgents,
-} from "@/renderer/components/providers/settings/agentManagementHost";
-import {
-  loadAcpRegistryListing,
-  resetAcpRegistryListingCache,
-  useCombinedProviderRuntimeUpdates,
-} from "@/renderer/components/providers/useCombinedProviderRuntimeUpdates";
-import { getProviderManifest } from "@/renderer/components/providers/providerManifest";
-import { RemoteMachineNotice } from "./machineScope/MachineScopeRows";
+  AcpRegistryAgentCard,
+  detectedStatusForKinds,
+  installedRecordForMachine,
+} from "./AcpRegistryAgentCard";
 import {
   APP_SUPPORTED_ACP_AGENT_IDS,
   KNOWN_NATIVE_FAMILY_ACP_AGENT_IDS,
@@ -46,14 +50,9 @@ import {
   REGISTRY_AGENT_FAMILY_KIND,
   RETIRED_NATIVE_FAMILY_ACP_AGENT_IDS,
 } from "./agentRegistryNative";
-import {
-  AcpRegistryAgentCard,
-  detectedStatusForKinds,
-  installedRecordForMachine,
-} from "./AcpRegistryAgentCard";
-import { AcpNativeProviderCard } from "./AcpNativeProviderCard";
-import { AgentsHeader } from "./AgentsHeader";
-import { getMachineInstalledAgents } from "./machineScope/useMachineProviders";
+import type { AcpRegistryListing } from "./useAcpRegistryListing";
+
+const EMPTY_SCOPED_STATUSES: readonly AgentStatus[] = [];
 
 function registrySearchText(agent: AcpRegistryAgent): string {
   return [
@@ -83,16 +82,59 @@ function findStatusInResponse(
   return pool.find((status) => kindSet.has(status.kind));
 }
 
-export function AcpRegistrySettings(props: {
-  onOpenAgentSettings?: (kind: string) => void;
-  onOpenInstalled?: () => void;
+export function AcpRegistryRefreshButton(props: {
+  isLoading: boolean;
+  isMachineOnline: boolean;
+  onRefresh: () => void;
 }) {
   const { t } = useLingui();
-  const [listingsByHost, setListingsByHost] = useState<
-    Readonly<Record<string, AcpRegistryAgent[]>>
-  >({});
+  const { isLoading, isMachineOnline, onRefresh } = props;
+  return (
+    <Tooltip>
+      <Tooltip.Trigger role="none" tabIndex={-1}>
+        <Button
+          isIconOnly
+          size="sm"
+          variant="ghost"
+          aria-label={t`Refresh registry`}
+          isPending={isLoading}
+          isDisabled={isLoading || !isMachineOnline}
+          onPress={onRefresh}
+        >
+          {({ isPending }) =>
+            isPending ? <PixelLoader size="xs" /> : <RefreshCw className="size-4" />
+          }
+        </Button>
+      </Tooltip.Trigger>
+      <Tooltip.Content>
+        <Trans>Refresh registry</Trans>
+      </Tooltip.Content>
+    </Tooltip>
+  );
+}
+
+export function AcpRegistryPanel(props: {
+  machine: MachineDescriptor;
+  host: AgentManagementHost;
+  listing: AcpRegistryListing;
+  active: boolean;
+  onOpenAgentSettings?: (kind: string) => void;
+}) {
+  const { t } = useLingui();
+  const { machine: selectedMachine, host: agentHost, listing, active, onOpenAgentSettings } = props;
+  const { agents, isLoading, hostError, refreshToken, clearHostError } = listing;
+
+  const isRemoteHost = agentHost.isRemote;
+  const isMachineOnline = selectedMachine.status === "online";
+  const machinePools = useHostAgentStatusPools(agentHost.connectionKey);
+  const machineEnvId = localMachineKey(selectedMachine.ref.env);
+  const scopedStatuses =
+    selectedMachine.ref.env.kind === "native"
+      ? machinePools.windows
+      : machinePools.wsl.filter((status) => machineIdForStatus(status) === machineEnvId);
+
+  const settingsInstalled = useHostRegistryInstalledAgents(agentHost);
   const [query, setQuery] = useState("");
-  const [errorsByHost, setErrorsByHost] = useState<Readonly<Record<string, string>>>({});
   const [errorsByMachine, setErrorsByMachine] = useState<Readonly<Record<string, string>>>({});
   const [pendingAgentKeys, setPendingAgentKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingAuthKeys, setPendingAuthKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -102,30 +144,22 @@ export function AcpRegistrySettings(props: {
   // again so a later pass can retry.
   const requestedLatestVersionsRef = useRef<Set<string>>(new Set());
 
-  const selectedMachine = useSelectedMachine();
-  const agentHost = agentManagementHostForMachine(selectedMachine);
-  const isRemoteHost = agentHost.isRemote;
-  const isMachineOnline = selectedMachine.status === "online";
-  const machineHost =
-    selectedMachine.ref.host === "remote" ? selectedMachine.ref.desktopId : undefined;
-  const machinePools = useHostAgentStatusPools(machineHost);
-  const installedCount = getMachineInstalledAgents(machinePools, selectedMachine).length;
-  const machineEnvId = localMachineKey(selectedMachine.ref.env);
-  const scopedStatuses =
-    selectedMachine.ref.env.kind === "native"
-      ? machinePools.windows
-      : machinePools.wsl.filter((status) => machineIdForStatus(status) === machineEnvId);
+  const [prevRefreshToken, setPrevRefreshToken] = useState(refreshToken);
+  if (prevRefreshToken !== refreshToken) {
+    setPrevRefreshToken(refreshToken);
+    if (Object.keys(errorsByMachine).length > 0) {
+      setErrorsByMachine({});
+    }
+  }
 
-  const settingsInstalled = useHostRegistryInstalledAgents(agentHost);
-  const agents = listingsByHost[agentHost.key] ?? [];
   const combinedRuntimeUpdates = useCombinedProviderRuntimeUpdates(
-    scopedStatuses,
+    active && isMachineOnline ? scopedStatuses : EMPTY_SCOPED_STATUSES,
     Object.fromEntries(agents.map((agent) => [agent.id, agent.version])),
     agentHost,
   );
   const projects = useAppStore((state) => state.projects);
-  const wslProjectDistrosKey = useAppStore((state) => buildWslProjectDistrosKey(state.projects));
-  const projectWslDistros = wslProjectDistrosKey ? wslProjectDistrosKey.split("\0") : [];
+  const wslProjectDistrosKey = buildWslProjectDistrosKey(projects);
+  const projectWslDistros = parseWslProjectDistrosKey(wslProjectDistrosKey);
   const wslDistros =
     selectedMachine.ref.host === "local" &&
     selectedMachine.wslDistro !== undefined &&
@@ -135,19 +169,7 @@ export function AcpRegistrySettings(props: {
   const wslDistrosKey = wslDistros.join("\0");
   const isWindowsPlatform = isWindows();
 
-  const [loadingHostKey, setLoadingHostKey] = useState<string | undefined>(() =>
-    isMachineOnline ? agentHost.key : undefined,
-  );
-  const loadScope = `${agentHost.key}\0${isMachineOnline}`;
-  const [prevLoadScope, setPrevLoadScope] = useState(loadScope);
-  if (prevLoadScope !== loadScope) {
-    setPrevLoadScope(loadScope);
-    setLoadingHostKey(
-      isMachineOnline && !(agentHost.key in listingsByHost) ? agentHost.key : undefined,
-    );
-  }
-  const isLoading = loadingHostKey === agentHost.key;
-  const error = errorsByMachine[selectedMachine.id] ?? errorsByHost[agentHost.key];
+  const error = errorsByMachine[selectedMachine.id] ?? hostError;
 
   const clearMachineError = (machineId = selectedMachine.id, hostKey = agentHost.key) => {
     setErrorsByMachine((prev) => {
@@ -156,12 +178,7 @@ export function AcpRegistrySettings(props: {
       delete next[machineId];
       return next;
     });
-    setErrorsByHost((prev) => {
-      if (!(hostKey in prev)) return prev;
-      const next = { ...prev };
-      delete next[hostKey];
-      return next;
-    });
+    clearHostError(hostKey);
   };
 
   const setMachineError = (message: string, machineId = selectedMachine.id) => {
@@ -189,74 +206,42 @@ export function AcpRegistrySettings(props: {
   const distrosForHost = (targetHost: typeof agentHost, env: RefreshAgentScopeEnv) =>
     distrosForAgentHost(targetHost, env, wslDistros);
 
-  const requestStatusRefresh = (options?: {
+  const requestStatusRefresh = (requestOptions?: {
     reset?: boolean;
     scope?: RefreshAgentScope;
     host?: typeof agentHost;
     distros?: string[];
     rediscover?: boolean;
   }) => {
-    const targetHost = options?.host ?? agentHost;
-    const targetDistros = options?.distros ?? wslDistros;
+    const targetHost = requestOptions?.host ?? agentHost;
+    const targetDistros = requestOptions?.distros ?? wslDistros;
     if (
       !targetHost.isRemote &&
-      options?.reset !== false &&
+      requestOptions?.reset !== false &&
       !useAgentStatusesStore.getState().inFirstLaunchDiscovery
     ) {
       useAgentStatusesStore.getState().resetDiscoveredAgents();
     }
-    return options?.rediscover
-      ? targetHost.rediscoverAgents(targetDistros, options?.scope)
-      : targetHost.refreshAgentStatuses(targetDistros, options?.scope);
+    return requestOptions?.rediscover
+      ? targetHost.rediscoverAgents(targetDistros, requestOptions?.scope)
+      : targetHost.refreshAgentStatuses(targetDistros, requestOptions?.scope);
   };
 
-  const refreshStatuses = (options?: {
+  const refreshStatuses = (refreshOptions?: {
     reset?: boolean;
     scope?: RefreshAgentScope;
     host?: typeof agentHost;
     distros?: string[];
     rediscover?: boolean;
-  }) => {
-    return requestStatusRefresh(options).catch(() => undefined);
-  };
+  }) => requestStatusRefresh(refreshOptions).catch(() => undefined);
 
   useEffect(() => {
-    if (!isMachineOnline) return;
-    let cancelled = false;
-    const host = agentHost;
-    const hostKey = host.key;
-    // Through the shared listing loader: a direct call would race the
-    // combined-runtime probe's own listing and run two supervisor
-    // auto-update sweeps against the same install dirs.
-    loadAcpRegistryListing(host)
-      .then((result) => {
-        if (cancelled) return;
-        setListingsByHost((prev) => ({ ...prev, [hostKey]: result.agents }));
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setErrorsByHost((prev) => ({
-          ...prev,
-          [hostKey]: err instanceof Error ? err.message : String(err),
-        }));
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoadingHostKey((current) => (current === hostKey ? undefined : current));
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [agentHost, isMachineOnline]);
-
-  useEffect(() => {
-    if (isRemoteHost) return;
-    const distros = wslDistrosKey ? wslDistrosKey.split("\0") : [];
+    if (!active || isRemoteHost) return;
+    const distros = parseWslProjectDistrosKey(wslDistrosKey);
     void readBridge()
       .getAgentStatuses(distros)
       .catch(() => undefined);
-  }, [isRemoteHost, wslDistrosKey]);
+  }, [active, isRemoteHost, wslDistrosKey]);
 
   const installedById = new Map(Object.entries(settingsInstalled));
   const detectedInstalledByKind = new Map<string, AgentStatus[]>();
@@ -290,7 +275,7 @@ export function AcpRegistrySettings(props: {
   // concurrently — the small not-installed set resolves without one slow probe
   // blocking the rest. Results are cached supervisor-side.
   useEffect(() => {
-    if (isLoading || !statusesLoaded || !isMachineOnline) return;
+    if (!active || isLoading || !statusesLoaded || !isMachineOnline) return;
     const host = agentHost;
     const requested = requestedLatestVersionsRef.current;
     for (const id of notInstalledNativeKey ? notInstalledNativeKey.split(",") : []) {
@@ -318,7 +303,15 @@ export function AcpRegistrySettings(props: {
           );
         });
     }
-  }, [agentHost, isLoading, isMachineOnline, statusesLoaded, notInstalledNativeKey, wslDistro]);
+  }, [
+    active,
+    agentHost,
+    isLoading,
+    isMachineOnline,
+    statusesLoaded,
+    notInstalledNativeKey,
+    wslDistro,
+  ]);
 
   const normalizedQuery = query.trim().toLowerCase();
   const machineProject = findProjectForMachine(
@@ -337,6 +330,10 @@ export function AcpRegistrySettings(props: {
   });
   const installedAgents: AcpRegistryAgent[] = [];
   const availableAgents: AcpRegistryAgent[] = [];
+
+  function hasDetectedInstalledKind(kind: string): boolean {
+    return (detectedInstalledByKind.get(kind)?.length ?? 0) > 0;
+  }
 
   for (const agent of agents) {
     if (RETIRED_NATIVE_FAMILY_ACP_AGENT_IDS.has(agent.id)) continue;
@@ -406,7 +403,7 @@ export function AcpRegistrySettings(props: {
           toast.warning(t`${agent.name} needs authentication.`, {
             actionProps: {
               children: t`Open settings`,
-              onPress: () => props.onOpenAgentSettings?.(adapterKind),
+              onPress: () => onOpenAgentSettings?.(adapterKind),
             },
           });
         }
@@ -552,10 +549,6 @@ export function AcpRegistrySettings(props: {
     if (!opened) clearPending();
   };
 
-  function hasDetectedInstalledKind(kind: string): boolean {
-    return (detectedInstalledByKind.get(kind)?.length ?? 0) > 0;
-  }
-
   const renderRegistryAgentCard = (agent: AcpRegistryAgent) => {
     const actionKey = `${selectedMachine.id}\0${agent.id}`;
     return (
@@ -575,7 +568,7 @@ export function AcpRegistrySettings(props: {
         onRemove={removeAgent}
         onAuthenticate={authenticateAgent}
         onTerminalLogin={runTerminalLogin}
-        onOpenAgentSettings={props.onOpenAgentSettings}
+        {...(onOpenAgentSettings ? { onOpenAgentSettings } : {})}
       />
     );
   };
@@ -630,7 +623,7 @@ export function AcpRegistrySettings(props: {
                 selectedMachine={selectedMachine}
                 setMachineError={setMachineError}
                 wslDistro={wslDistro}
-                onOpenAgentSettings={props.onOpenAgentSettings}
+                {...(onOpenAgentSettings ? { onOpenAgentSettings } : {})}
               />
             ))}
           </div>
@@ -658,103 +651,29 @@ export function AcpRegistrySettings(props: {
   };
 
   return (
-    <div className="settings-page mx-auto min-h-full max-w-[720px]">
-      <AgentsHeader
-        activeTab="registry"
-        installedCount={installedCount}
-        onSelectTab={(tab) => {
-          if (tab === "installed") props.onOpenInstalled?.();
-        }}
-        description={
-          <>
-            <p>
-              <Trans>Install native providers first; use ACP for additional protocol agents.</Trans>
-            </p>
-            {isRemoteHost ? <RemoteMachineNotice machine={selectedMachine} /> : null}
-          </>
-        }
-        actions={
-          <Tooltip>
-            <Tooltip.Trigger role="none" tabIndex={-1}>
-              <Button
-                isIconOnly
-                size="sm"
-                variant="ghost"
-                aria-label={t`Refresh registry`}
-                isPending={isLoading}
-                isDisabled={isLoading || !isMachineOnline}
-                onPress={() => {
-                  if (isLoading || !isMachineOnline) return;
-                  const targetMachine = selectedMachine;
-                  const targetHost = agentHost;
-                  setLoadingHostKey(targetHost.key);
-                  clearMachineError(targetMachine.id, targetHost.key);
-                  // An explicit refresh must bypass the shared listing's
-                  // TTL, then leave the fresh result in the shared cache.
-                  resetAcpRegistryListingCache();
-                  loadAcpRegistryListing(targetHost)
-                    .then((result) => {
-                      setListingsByHost((prev) => ({
-                        ...prev,
-                        [targetHost.key]: result.agents,
-                      }));
-                      if (targetHost.isRemote) {
-                        void targetHost
-                          .rediscoverAgents(distrosForHost(targetHost, targetMachine.ref.env))
-                          .catch(() => undefined);
-                      } else {
-                        void refreshStatuses({
-                          reset: false,
-                          host: targetHost,
-                          distros: wslDistros,
-                        });
-                      }
-                    })
-                    .catch((err: unknown) => {
-                      setErrorsByHost((prev) => ({
-                        ...prev,
-                        [targetHost.key]: err instanceof Error ? err.message : String(err),
-                      }));
-                    })
-                    .finally(() => {
-                      setLoadingHostKey((current) =>
-                        current === targetHost.key ? undefined : current,
-                      );
-                    });
-                }}
-              >
-                {({ isPending }) =>
-                  isPending ? <PixelLoader size="xs" /> : <RefreshCw className="size-4" />
-                }
-              </Button>
-            </Tooltip.Trigger>
-            <Tooltip.Content>
-              <Trans>Refresh registry</Trans>
-            </Tooltip.Content>
-          </Tooltip>
-        }
-      />
+    <>
+      <p className="text-xs text-muted">
+        <Trans>Install native providers first; use ACP for additional protocol agents.</Trans>
+      </p>
 
-      <div className="settings-page__content space-y-5">
-        <div className="relative w-full">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
-          <Input
-            aria-label={t`Search agents`}
-            className="w-full pl-9"
-            placeholder={t`Search agents...`}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </div>
-
-        {error ? (
-          <div className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
-            {error}
-          </div>
-        ) : null}
-
-        {renderAgentList()}
+      <div className="relative w-full">
+        <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+        <Input
+          aria-label={t`Search agents`}
+          className="w-full pl-9"
+          placeholder={t`Search agents...`}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
       </div>
-    </div>
+
+      {error ? (
+        <div className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
+          {error}
+        </div>
+      ) : null}
+
+      {renderAgentList()}
+    </>
   );
 }

@@ -1515,6 +1515,12 @@ html[data-coarse-input] .lc-toast__title--reserve-2 {
   background-color: var(--field-background);
 }
 
+/* Keep HeroUI's sliding selection pill inert so an in-flight FLIP translate
+   cannot intercept clicks on earlier sibling tabs. */
+.tabs__indicator {
+  pointer-events: none;
+}
+
 /* On the compact phone layout form dialogs fill the viewport, so stretch
    body tab rails across the form instead of hugging the labels. HeroUI's
    horizontal list is already `width: max-content; min-width: 100%` with each
