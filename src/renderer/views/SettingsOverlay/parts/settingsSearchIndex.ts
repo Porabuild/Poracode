@@ -361,6 +361,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   },
   {
     section: "threads",
+    anchor: "threads.openChatPullRequests",
+    title: msg`Open GitHub pull requests in Poracode`,
+    description: msg`Chat links open in the review view when the repository is in your workspace.`,
+    keywords: "github pull request pr link chat review open browser",
+  },
+  {
+    section: "threads",
     anchor: "threads.showAllPermissionModes",
     title: msg`Show all permission modes`,
     description: msg`Permission pickers show every agent mode instead of only Auto and Trusted.`,

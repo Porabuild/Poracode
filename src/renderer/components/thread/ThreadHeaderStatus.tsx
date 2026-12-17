@@ -100,16 +100,16 @@ function ThreadHeaderStatusTooltipBody(props: {
   const errorMessage = thread.status === "error" ? thread.errorMessage?.trim() : undefined;
 
   return (
-    <div className="w-[min(22rem,calc(100vw-2rem))] space-y-3 py-3 pl-2 pr-5 [overflow-wrap:break-word] [word-break:normal] hyphens-none">
-      <div className="space-y-2.5">
-        <p className="text-sm leading-snug">
+    <div className="w-[min(20rem,calc(100vw-2rem))] space-y-2 [overflow-wrap:break-word] [word-break:normal] hyphens-none">
+      <div className="space-y-1.5">
+        <p className="text-xs leading-snug">
           <span className="text-muted">
             <Trans>Status:</Trans>{" "}
           </span>
           <span className="font-semibold text-foreground">{runtime}</span>
         </p>
         {!isServer && (
-          <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs leading-relaxed">
+          <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs leading-snug">
             <span className="text-muted">
               <Trans>Support:</Trans>
             </span>
@@ -122,11 +122,11 @@ function ThreadHeaderStatusTooltipBody(props: {
         )}
       </div>
       {errorMessage ? (
-        <p className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words border-t border-border/60 pt-2.5 text-xs leading-snug text-danger">
+        <p className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words border-t border-[var(--hairline-soft)] pt-2 text-xs leading-relaxed text-danger">
           {errorMessage}
         </p>
       ) : (
-        <p className="border-t border-border/60 pt-2.5 text-xs leading-snug text-muted [overflow-wrap:break-word] [word-break:normal] hyphens-none">
+        <p className="border-t border-[var(--hairline-soft)] pt-2 text-xs leading-relaxed text-muted [overflow-wrap:break-word] [word-break:normal] hyphens-none">
           <ThreadStatusSupportDetail source={source} />
         </p>
       )}
@@ -227,9 +227,8 @@ export function ThreadHeaderStatusButton(props: {
         )}
         <Tooltip.Content
           placement="bottom start"
-          offset={8}
-          showArrow
-          className="max-w-[min(22rem,calc(100vw-2rem))] text-left [overflow-wrap:break-word] [word-break:normal] hyphens-none"
+          offset={6}
+          className="max-w-[min(22rem,calc(100vw-2rem))] px-3.5 py-2.5 text-left [overflow-wrap:break-word] [word-break:normal] hyphens-none"
         >
           <ThreadHeaderStatusTooltipBody
             thread={thread}

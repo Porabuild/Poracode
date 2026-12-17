@@ -13,6 +13,7 @@ import {
 } from "@/renderer/components/thread/SideChat/sideChatActions";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useComposerInputInbox } from "@/renderer/state/composerInputInbox";
+import { chatPullRequest, openChatPullRequest } from "@/renderer/utils/chatPullRequest";
 import { openSystemBrowserUrl } from "@/renderer/utils/openSystemBrowserUrl";
 import { getEditableController, type EditableEditController } from "./editableEditController";
 
@@ -32,6 +33,7 @@ export type EditActionId =
   | "delete"
   | "select-all"
   | "clear"
+  | "review-pr"
   | "open-in-app-browser"
   | "open-in-system-browser"
   | "copy-link"
@@ -81,6 +83,7 @@ type EditableTarget = InputEditable | RichEditable;
 
 interface LinkTarget {
   url: string;
+  reviewThreadId?: string;
   appBrowser: boolean;
   systemBrowser: boolean;
 }
@@ -283,15 +286,19 @@ function findLink(element: HTMLElement): LinkTarget | null {
   if (!(anchor instanceof HTMLAnchorElement)) return null;
   const raw = anchor.getAttribute("href")?.trim() ?? "";
   if (!/^(https?:|mailto:)/i.test(raw)) return null;
-  let protocol = "";
+  let url: URL;
   try {
-    protocol = new URL(anchor.href).protocol;
+    url = new URL(anchor.href);
   } catch {
     return null;
   }
-  const http = protocol === "http:" || protocol === "https:";
+  const http = url.protocol === "http:" || url.protocol === "https:";
+  const threadId = anchor.dataset.chatLink;
   return {
     url: anchor.href || raw,
+    ...(threadId !== undefined && chatPullRequest(url, threadId)
+      ? { reviewThreadId: threadId }
+      : {}),
     appBrowser: http && hasClientCapability("nativeBrowserWebContents"),
     systemBrowser: bridgeHas(isBrowserClientRuntime() ? "openExternal" : "openExternalNative"),
   };
@@ -423,6 +430,7 @@ function pageEditingActions(request: {
 function linkActions(link: LinkTarget | null): EditMenuAction[] {
   if (!link) return [];
   const items: EditMenuAction[] = [];
+  if (link.reviewThreadId !== undefined) items.push(action("review-pr", true));
   if (link.appBrowser) items.push(action("open-in-app-browser", true));
   if (link.systemBrowser) items.push(action("open-in-system-browser", true));
   items.push(action("copy-link", true));
@@ -884,6 +892,10 @@ export function runEditContextAction(id: string, request: EditContextRequest): v
       return;
     case "clear":
       if (request.editable) clearEditable(request.editable);
+      return;
+    case "review-pr":
+      if (request.link?.reviewThreadId !== undefined)
+        openChatPullRequest(new URL(request.link.url), request.link.reviewThreadId);
       return;
     case "open-in-app-browser":
       if (request.link?.appBrowser) openInAppBrowser(request.link.url);

@@ -285,4 +285,6 @@
     <string name="rich_chat_html_visual_open_link_title">リンクを開きますか？</string>
     <string name="rich_chat_html_visual_open_link">開く</string>
     <string name="rich_chat_scroll_to_bottom">一番下までスクロール</string>
+    <string name="rich_chat_copy_link">リンクをコピー</string>
+    <string name="rich_chat_open_in_browser">ブラウザで開く</string>
 </resources>

@@ -4,7 +4,6 @@ import { useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { isChatSidebarSurface } from "@/renderer/clientSurface";
 import { Button } from "@/renderer/components/common";
-import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";
 import { usePanelStore } from "@/renderer/state/panelStore";
 
 export interface VoiceInputFailure {
@@ -48,7 +47,7 @@ export function VoiceInputFeedback({
         </Tooltip.Trigger>
         <Tooltip.Content
           placement="top"
-          className={`${floatingGlassSurfaceClass} pointer-events-none rounded-4xl px-2.5 py-1.5 text-xs font-normal`}
+          className="pointer-events-none px-2.5 py-1.5 text-xs font-normal"
         >
           {t`Voice input needs attention`}
         </Tooltip.Content>

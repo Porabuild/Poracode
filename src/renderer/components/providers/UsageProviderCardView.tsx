@@ -121,12 +121,12 @@ function PlanLabel(props: { plan: string; account?: string }) {
   }
 
   return (
-    <span className="group/account relative min-w-0" title={props.account}>
-      <span className="block truncate text-xs text-muted">{props.plan}</span>
-      <span className="pointer-events-none absolute left-0 top-full z-[1000] mt-1 whitespace-nowrap rounded-md bg-surface px-2 py-1 text-xs text-foreground opacity-0 shadow-lg ring-1 ring-[color:var(--separator)] transition-opacity group-hover/account:opacity-100">
-        {props.account}
-      </span>
-    </span>
+    <Tooltip delay={300}>
+      <Tooltip.Trigger tabIndex={-1} role="none" className="min-w-0 max-w-full">
+        <span className="block truncate text-xs text-muted">{props.plan}</span>
+      </Tooltip.Trigger>
+      <Tooltip.Content placement="bottom start">{props.account}</Tooltip.Content>
+    </Tooltip>
   );
 }
 

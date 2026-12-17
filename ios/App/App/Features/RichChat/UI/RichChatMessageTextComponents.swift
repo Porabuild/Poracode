@@ -184,6 +184,19 @@ enum RichChatAttributedText {
     return result
   }
 
+  static func externalLinks(in source: String) -> [URL] {
+    let attributed = presentation(source)
+    var links: [URL] = []
+    var seen = Set<String>()
+    for run in attributed.runs {
+      guard let link = run.link, let scheme = link.scheme?.lowercased(),
+        scheme == "http" || scheme == "https", seen.insert(link.absoluteString).inserted
+      else { continue }
+      links.append(link)
+    }
+    return links
+  }
+
   static func standaloneSourceReference(
     in text: AttributedString, projectLocation: ProjectLocation?
   ) -> RichChatSourceReference? {

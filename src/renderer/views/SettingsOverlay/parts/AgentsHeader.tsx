@@ -9,6 +9,7 @@ export function AgentsHeader(props: {
   installedCount: number;
   onSelectTab: (tab: AgentsViewTab) => void;
   actions?: ReactNode;
+  actionsMotionKey?: string;
   description?: ReactNode;
 }) {
   const { t } = useLingui();
@@ -47,7 +48,14 @@ export function AgentsHeader(props: {
           </Tabs>
         </div>
         {props.actions ? (
-          <div className="flex shrink-0 items-center gap-1.5">{props.actions}</div>
+          <div
+            key={props.actionsMotionKey ?? "initial"}
+            className={`flex shrink-0 items-center gap-1.5 ${
+              props.actionsMotionKey ? "poracode-right-panel-header-in" : ""
+            }`}
+          >
+            {props.actions}
+          </div>
         ) : null}
       </div>
       {props.description ? <div className="text-xs text-muted">{props.description}</div> : null}

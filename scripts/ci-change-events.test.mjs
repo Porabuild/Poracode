@@ -114,9 +114,28 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     native_ios_compile: "true",
     native_ios_app_tests: "false",
     native_android_runtime: "false",
-    native_server_install: "true",
+    native_server_install: "false",
     native_shared: "true",
     mcp_relay: "true",
+  });
+  assert.partialDeepStrictEqual(classify("merge_group", queueRef, foundation, execdCrate), {
+    native_server_install: "true",
+    native_shared: "true",
+    rust_helper: "true",
+  });
+  assert.partialDeepStrictEqual(classify("merge_group", queueRef, crate, gitCrate), {
+    native_android: "false",
+    native_android_runtime: "false",
+    native_server_install: "false",
+    native_shared: "true",
+    git_helper: "true",
+  });
+  assert.partialDeepStrictEqual(classify("push", master, crate, gitCrate), {
+    native_android: "false",
+    native_android_runtime: "true",
+    native_server_install: "true",
+    native_shared: "true",
+    git_helper: "true",
   });
   assert.partialDeepStrictEqual(classify("merge_group", queueRef, ""), {
     native_full: "true",
@@ -287,6 +306,15 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     {
       preflight: "false",
       native_full: "true",
+      native_server_install: "false",
+      native_shared: "true",
+    },
+  );
+  assert.partialDeepStrictEqual(
+    classify("merge_group", queueRef, hostdSource, hostWriterPrepare, "", "native-ci", true),
+    {
+      preflight: "false",
+      native_full: "true",
       native_server_install: "true",
       native_shared: "true",
     },
@@ -299,11 +327,37 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     native_android: "false",
     native_contract: "false",
     native_shared: "false",
-    native_server_install: "false",
+    // Pre-merge server qualification runs fast mode only, so master pushes
+    // always retain full 5-target server qualification and cache refreshes.
+    native_server_install: "true",
   });
+  // When a routine host/supervisor PR skipped server_install pre-merge, a
+  // matching merge-group proof still preserves asynchronous post-merge server
+  // qualification on master.
+  git(checkout, "checkout", "--detach", glue);
+  const glueTree = git(checkout, "rev-parse", "HEAD^{tree}");
+  writeFileSync(
+    join(root, "ci-pr-evidence.mjs"),
+    `
+    export function requiresMergeQueue(repository, token) {
+      return repository === "owner/repo" && token === "fixture";
+    }
+    export function previousPrRun(context) {
+      if (context.tree === "${tree}" && context.before === "${base}" && context.after === "${hostWriterPrepare}") return 42;
+      if (context.tree === "${glueTree}" && context.before === "${head}" && context.after === "${glue}") return 43;
+      return null;
+    }
+  `,
+  );
+  assert.partialDeepStrictEqual(classify("push", master, head, glue, "", "native-ci"), {
+    tree: glueTree,
+    native_shared: "false",
+    native_server_install: "true",
+  });
+  git(checkout, "checkout", "--detach", hostWriterPrepare);
   assert.equal(qualified("native-ci", "push", renderer).native_ios, "true");
   assert.partialDeepStrictEqual(qualified("native-ci", "pull_request"), {
-    native_android: "true",
+    native_android: "false",
     native_android_runtime: "false",
     native_ios: "true",
     native_ios_app_tests: "false",
@@ -316,28 +370,33 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   assert.equal(coreProof.rust_helper, "true");
   assert.deepEqual(JSON.parse(coreProof.rust_helper_runners), ["ubuntu-latest"]);
   // Shared host code exercises the real host and server archive without
-  // rebuilding unchanged mobile sources. Only pushes need simulator coverage.
-  for (const [before, after] of [
-    [head, glue],
-    [base, renderer],
-    [renderer, head],
-    [base, hostWriterPrepare],
+  // rebuilding unchanged mobile sources. Only pushes need simulator coverage
+  // (and post-merge server qualification for non-packaging host changes).
+  for (const [before, after, pushOnlyServerInstall, pushOnlyAndroidRuntime] of [
+    [head, glue, true, false],
+    [base, renderer, false, false],
+    [renderer, head, false, false],
+    [base, hostWriterPrepare, false, true],
   ]) {
     const push = classify("push", master, before, after);
     assert.equal(push.native_ios_app_tests, push.native_ios);
-    assert.equal(push.native_android_runtime, push.native_android);
+    assert.equal(
+      push.native_android_runtime,
+      pushOnlyAndroidRuntime ? "true" : push.native_android,
+    );
     assert.deepEqual(classify("pull_request", "refs/pull/42/merge", before, after), {
       ...push,
       native_android_runtime: "false",
       native_ios_compile: push.native_ios,
       native_ios_app_tests: "false",
+      ...(pushOnlyServerInstall ? { native_server_install: "false" } : {}),
     });
   }
   assert.partialDeepStrictEqual(relayGlue, {
     native_android: "false",
     native_ios: "false",
     native_shared: "true",
-    native_server_install: "true",
+    native_server_install: "false",
     native_full: "true",
   });
   for (const target of ["android", "ios", "mobile"]) {

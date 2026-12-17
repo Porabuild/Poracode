@@ -14,12 +14,23 @@ import com.poracode.app.model.RemoteGitSummary
 class GitSummaryIndexCache {
     private var source: GitStateSnapshot? = null
     private var index: Map<GitSummaryTargetKey, RemoteGitSummary> = emptyMap()
+    private var remoteUrls: Map<String, String> = emptyMap()
 
     fun indexFor(snapshot: GitStateSnapshot): Map<GitSummaryTargetKey, RemoteGitSummary> {
+        refresh(snapshot)
+        return index
+    }
+
+    fun remoteUrlsFor(snapshot: GitStateSnapshot): Map<String, String> {
+        refresh(snapshot)
+        return remoteUrls
+    }
+
+    private fun refresh(snapshot: GitStateSnapshot) {
         if (snapshot !== source) {
             source = snapshot
             index = GitStateJsonAdapter.decodeTargetSummaries(snapshot)
+            remoteUrls = GitStateJsonAdapter.decodeProjectRemoteUrls(snapshot)
         }
-        return index
     }
 }

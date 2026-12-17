@@ -298,4 +298,29 @@ describe("CompactThreadHeader", () => {
     });
     expect(queryByRole("button", { name: "Scroll to prompt: Second compact prompt" })).toBeNull();
   });
+
+  it("renders scrolled prompt without swap animation when animate is false", () => {
+    const { container, getByRole } = render(
+      <CompactThreadHeader thread={thread} project={project} />,
+    );
+    act(() => {
+      useThreadStickyPromptStore.getState().setPrompt(
+        thread.id,
+        Symbol("compact-no-anim"),
+        {
+          itemId: "prompt-init",
+          preview: "Initial compact prompt",
+          pieces: [],
+          promptNumber: 2,
+          totalPrompts: 4,
+          onScrollToPrompt: vi.fn<() => void>(),
+        },
+        { animate: false },
+      );
+    });
+    const button = getByRole("button", { name: "Scroll to prompt: Initial compact prompt" });
+    expect(button).toHaveTextContent("Initial compact prompt2/4");
+    expect(container.querySelector(".poracode-header-swap-in-up")).toBeNull();
+    expect(container.querySelector(".poracode-header-swap-out-up")).toBeNull();
+  });
 });

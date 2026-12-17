@@ -3528,6 +3528,11 @@ msgstr "Chat"
 msgid "Chat Commands"
 msgstr "Chat Commands"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Chat links open in the review view when the repository is in your workspace."
+msgstr "Chat links open in the review view when the repository is in your workspace."
+
 #: src/renderer/commands/registry.ts
 msgid "Chat starred"
 msgstr "Chat starred"
@@ -4043,8 +4048,8 @@ msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "Click a shortcut to record a new key, or ＋ to add another."
 
 #: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
-msgid "Click to scroll to prompt"
-msgstr "Click to scroll to prompt"
+#~ msgid "Click to scroll to prompt"
+#~ msgstr "Click to scroll to prompt"
 
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
@@ -5218,6 +5223,10 @@ msgstr "Copy password"
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 msgid "Copy Path"
 msgstr "Copy Path"
+
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+msgid "Copy prompt"
+msgstr "Copy prompt"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Copy raw address"
@@ -13525,6 +13534,11 @@ msgstr "Open Git Review"
 msgid "Open git review as a right-side panel or a full page."
 msgstr "Open git review as a right-side panel or a full page."
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Open GitHub pull requests in Poracode"
+msgstr "Open GitHub pull requests in Poracode"
+
 #. placeholder {0}: index + 1
 #. placeholder {1}: chronologicalGallery.length
 #: src/renderer/components/thread/ThreadImagesDock.tsx
@@ -16770,6 +16784,7 @@ msgstr "Review on request"
 msgid "Review plan"
 msgstr "Review plan"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Review PR"
 msgstr "Review PR"

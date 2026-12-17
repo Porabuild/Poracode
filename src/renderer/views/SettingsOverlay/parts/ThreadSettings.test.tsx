@@ -6,6 +6,10 @@ import {
   setConfirmThreadDelete,
   shouldConfirmThreadDelete,
 } from "@/renderer/state/threadDeletePreference";
+import {
+  setOpenChatPullRequests,
+  shouldOpenChatPullRequests,
+} from "@/renderer/state/chatPullRequestPreference";
 
 const bridgeMock = vi.hoisted(() => ({
   isMac: vi.fn<() => boolean>(() => false),
@@ -159,6 +163,37 @@ describe("ThreadSettings", () => {
 
     expect(confirmation).toBeChecked();
     expect(shouldConfirmThreadDelete()).toBe(true);
+  });
+
+  it("defaults to opening chat pull requests when no preference is stored", () => {
+    expect(localStorage.length).toBe(0);
+    expect(shouldOpenChatPullRequests()).toBe(true);
+  });
+
+  it("persists the open-chat-pull-requests toggle from This device", () => {
+    render(<ThreadSettings />);
+
+    const toggle = screen.getByRole("switch", {
+      name: "Open GitHub pull requests in Poracode",
+    });
+    expect(toggle).toBeChecked();
+
+    fireEvent.click(toggle);
+    expect(toggle).not.toBeChecked();
+    expect(shouldOpenChatPullRequests()).toBe(false);
+
+    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
+    expect(shouldOpenChatPullRequests()).toBe(true);
+  });
+
+  it("restores a stored open-chat-pull-requests preference", () => {
+    setOpenChatPullRequests(false);
+    render(<ThreadSettings />);
+
+    expect(
+      screen.getByRole("switch", { name: "Open GitHub pull requests in Poracode" }),
+    ).not.toBeChecked();
   });
 
   it("keeps the confirmation switch on when the opt-out cannot be stored", () => {

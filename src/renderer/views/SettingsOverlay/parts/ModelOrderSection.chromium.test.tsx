@@ -63,7 +63,7 @@ const fixture = vi.hoisted(() => {
     },
     updatePhase: undefined as "queued" | "updating" | "probing" | undefined,
   };
-  return { claude, machine, settings, entry, outdatedKinds: [] as string[] };
+  return { claude, agents: [claude], machine, settings, entry, outdatedKinds: [] as string[] };
 });
 
 vi.mock("@/renderer/state/sharedSettingsStore", async (importOriginal) => ({
@@ -82,7 +82,7 @@ vi.mock("@/renderer/state/machines", async (importOriginal) => ({
 
 vi.mock("@/renderer/hooks/useHostAgentStatuses", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/renderer/hooks/useHostAgentStatuses")>()),
-  useHostAgentStatusPools: () => ({ windows: [fixture.claude], wsl: [] }),
+  useHostAgentStatusPools: () => ({ windows: fixture.agents, wsl: [] }),
 }));
 
 vi.mock("@/renderer/components/providers/settings/agentManagementHost", () => ({
@@ -130,6 +130,7 @@ afterEach(() => {
   }
   fixture.entry.runtimeUpdate.updateAvailable = false;
   fixture.outdatedKinds.length = 0;
+  fixture.agents = [fixture.claude];
 });
 
 function Section(props: { width?: number }) {
@@ -291,4 +292,30 @@ it("wraps header controls and preserves compact row touch heights at 360px", () 
   expect(header!.scrollWidth).toBeLessThanOrEqual(header!.clientWidth + 1);
   expect(row!.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
   expect(screen.getByRole("button", { name: "Update all (1)" })).toBeVisible();
+});
+
+it("keeps Filter providers anchored left next to Providers when right-side controls appear", () => {
+  fixture.agents = ["claude", "codex", "gemini", "opencode", "qoder", "pi"].map((kind) => ({
+    ...fixture.claude,
+    kind,
+    label: kind.toUpperCase(),
+  }));
+
+  const view = renderWithI18n(<Section width={720} />);
+  const providersRect = screen.getByText("Providers").getBoundingClientRect();
+  const filterInput = screen.getByRole("searchbox", { name: "Filter providers" });
+  const filterField = filterInput.closest("label")!;
+  const beforeLeft = filterField.getBoundingClientRect().left;
+  expect(beforeLeft).toBeGreaterThan(providersRect.right);
+  expect(beforeLeft - providersRect.right).toBeLessThanOrEqual(20);
+
+  fixture.outdatedKinds.push("claude");
+  view.rerender(<Section width={720} />);
+
+  expect(screen.getByRole("button", { name: "Update all (1)" })).toBeVisible();
+  const afterLeft = screen
+    .getByRole("searchbox", { name: "Filter providers" })
+    .closest("label")!
+    .getBoundingClientRect().left;
+  expect(afterLeft - beforeLeft).toBe(0);
 });

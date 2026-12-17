@@ -431,6 +431,15 @@ const bridge: ElectronHostBridge = {
   reloadRenderer() {
     return ipcRenderer.invoke(IPC_WINDOW_CHANNELS.rendererReload);
   },
+  startWindowDrag() {
+    ipcRenderer.send(IPC_WINDOW_CHANNELS.windowDragStart);
+  },
+  moveWindowDrag() {
+    ipcRenderer.send(IPC_WINDOW_CHANNELS.windowDragMove);
+  },
+  endWindowDrag() {
+    ipcRenderer.send(IPC_WINDOW_CHANNELS.windowDragEnd);
+  },
   onQuickComposerSubmit(listener) {
     const handler = (_event: Electron.IpcRendererEvent, payload: QuickComposerSubmission) => {
       listener(payload);

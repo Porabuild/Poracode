@@ -107,6 +107,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           prefix-key: web-build-ci
 
       - name: Build canonical web client
@@ -285,6 +286,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           key: execd-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
 
       - name: Install Linux integration-test tools
@@ -403,6 +405,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Install cargo-deny
         if: runner.os == 'Linux'
@@ -473,6 +476,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           prefix-key: git-helper-ci
 
       - name: Install cargo-deny
@@ -558,6 +562,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           prefix-key: host-services-ci
 
       - name: Install cargo-deny
@@ -646,6 +651,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           prefix-key: test-helpers-ci
 
       - name: Build debug native helpers for unit tests

@@ -3528,6 +3528,11 @@ msgstr "채팅"
 msgid "Chat Commands"
 msgstr "채팅 명령"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Chat links open in the review view when the repository is in your workspace."
+msgstr "저장소가 작업 공간에 있으면 채팅 링크를 검토 화면에서 엽니다."
+
 #: src/renderer/commands/registry.ts
 msgid "Chat starred"
 msgstr "채팅에 별표 추가됨"
@@ -4043,8 +4048,8 @@ msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "단축키를 클릭하여 새 키를 기록하거나 ＋를 눌러 추가하세요."
 
 #: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
-msgid "Click to scroll to prompt"
-msgstr "클릭하여 프롬프트로 스크롤"
+#~ msgid "Click to scroll to prompt"
+#~ msgstr "클릭하여 프롬프트로 스크롤"
 
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
@@ -5218,6 +5223,10 @@ msgstr "암호 복사"
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 msgid "Copy Path"
 msgstr "경로 복사"
+
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+msgid "Copy prompt"
+msgstr "프롬프트 복사"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Copy raw address"
@@ -13525,6 +13534,11 @@ msgstr "Git 검토 열기"
 msgid "Open git review as a right-side panel or a full page."
 msgstr "Git 검토를 오른쪽 패널이나 전체 페이지로 엽니다."
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Open GitHub pull requests in Poracode"
+msgstr "Poracode에서 GitHub 풀 리퀘스트 열기"
+
 #. placeholder {0}: index + 1
 #. placeholder {1}: chronologicalGallery.length
 #: src/renderer/components/thread/ThreadImagesDock.tsx
@@ -16770,6 +16784,7 @@ msgstr "요청 시 검토"
 msgid "Review plan"
 msgstr "계획 검토"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Review PR"
 msgstr "PR 검토"

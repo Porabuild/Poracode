@@ -14,7 +14,13 @@
 type Handler = () => boolean | void;
 
 const stack: Handler[] = [];
+const popupOnlyEscapeEvents = new WeakSet<KeyboardEvent>();
 let listenerInstalled = false;
+
+/** Marks a synthetic Escape event as popup-dismissal-only so active overlays stay open. */
+export function markEscapeEventForPopupDismissalOnly(event: KeyboardEvent): void {
+  popupOnlyEscapeEvents.add(event);
+}
 
 function installListener(): void {
   if (listenerInstalled) return;
@@ -40,7 +46,14 @@ const FOCUS_RETAINS_ESCAPE =
   '.xterm, .monaco-editor, .poracode-mention-input, [data-overlay-escape-owner], [role="dialog"], [role="alertdialog"], [data-rac][data-trigger]';
 
 function onKeyDown(event: KeyboardEvent): void {
-  if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+  if (
+    event.key !== "Escape" ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    popupOnlyEscapeEvents.has(event)
+  ) {
+    return;
+  }
 
   const target = event.target instanceof Element ? event.target : null;
   if (target?.closest(FOCUS_RETAINS_ESCAPE)) return;

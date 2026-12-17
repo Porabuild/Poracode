@@ -533,9 +533,9 @@ describe("Crew follow-up rows", () => {
       2,
     );
 
-    expect(
-      within(screen.getByRole("button", { name: "Work Crew" })).getByText("5"),
-    ).toBeInTheDocument();
+    const headerCount = within(screen.getByRole("button", { name: "Work Crew" })).getByText("5");
+    expect(headerCount).toBeInTheDocument();
+    expect(headerCount.closest("span")).toHaveClass("rounded", "border", "bg-foreground/[0.04]");
     const crewList = view.container.querySelector('[data-crew-member-row="Lead"]')?.closest("ul");
     expect(crewList).not.toBeNull();
     expect(screen.queryByText("Run five")).not.toBeInTheDocument();
@@ -571,9 +571,15 @@ describe("Crew follow-up rows", () => {
 
     // Collapsing the card header hides More and its runs while keeping the count.
     fireEvent.click(screen.getByRole("button", { name: "Collapse Work Crew" }));
-    expect(
-      within(screen.getByRole("button", { name: "Work Crew" })).getByText("5"),
-    ).toBeInTheDocument();
+    const collapsedHeaderCount = within(
+      screen.getByRole("button", { name: "Work Crew" }),
+    ).getByText("5");
+    expect(collapsedHeaderCount).toBeInTheDocument();
+    expect(collapsedHeaderCount.closest("span")).toHaveClass(
+      "rounded",
+      "border",
+      "bg-foreground/[0.04]",
+    );
     expect(screen.queryByText("Run five")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /More/ })).not.toBeInTheDocument();
   });

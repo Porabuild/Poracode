@@ -151,4 +151,6 @@
     <string name="settings_profile_provider_more">%1$s на %2$d%% больше за неделю</string>
     <string name="settings_profile_switched_from_to">%1$s → %2$s</string>
     <string name="settings_profile_prompts_count">%1$s запросов</string>
+    <string name="settings_open_github_pull_requests_in_poracode">Открывать запросы на слияние GitHub в Poracode</string>
+    <string name="settings_open_github_pull_requests_in_poracode_description">Ссылки из чата открываются в режиме проверки, если репозиторий есть в вашем рабочем пространстве.</string>
 </resources>

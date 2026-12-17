@@ -2,7 +2,8 @@ import { createRoot, type Root } from "react-dom/client";
 import "./tailwind.css";
 import "./uiAnimationActivity";
 import { readBridge } from "./bridge";
-import { hasElectronHostBridge } from "./clientRuntime";
+import { hasElectronHostBridge, readElectronHostBridge } from "./clientRuntime";
+import { installHeaderWindowDrag } from "./components/layout/headerWindowDrag";
 import { captureRendererException, initializeRendererSentry } from "./diagnostics/sentry";
 import { getAppName } from "@/shared/appName";
 import {
@@ -51,7 +52,14 @@ if (import.meta.env.DEV) {
 document.title = getAppName(readBridge().channel, import.meta.env.DEV);
 initializeRendererSentry();
 const removeKeyboardFieldFocus = installKeyboardFieldFocus();
-import.meta.hot?.dispose(removeKeyboardFieldFocus);
+const electronHost = readElectronHostBridge();
+const removeHeaderWindowDrag = electronHost?.startWindowDrag
+  ? installHeaderWindowDrag(electronHost)
+  : () => {};
+import.meta.hot?.dispose(() => {
+  removeKeyboardFieldFocus();
+  removeHeaderWindowDrag();
+});
 
 document.documentElement.dataset.platform =
   typeof window !== "undefined" && "poracode" in window ? readBridge().platform : "unknown";

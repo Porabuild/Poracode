@@ -88,6 +88,22 @@ class GithubOperationsControllerTest {
     }
 
     @Test
+    fun linkedReviewWithoutBranchLoadsByNumberWithoutBranchChecks() = runTest {
+        val gateway = FakeGithubGateway()
+        val controller = GithubOperationsController(MutableStateFlow(lease()), gateway)
+        assertTrue(controller.selectPullRequest(target(), 7, "") is ProjectOperationResult.Success)
+        assertEquals(
+            listOf(
+                GithubProcedure.GetPrDetails,
+                GithubProcedure.GetPrFiles,
+                GithubProcedure.GetPrDiff,
+                GithubProcedure.GetPrReviewComments,
+            ),
+            gateway.reads,
+        )
+    }
+
+    @Test
     fun destructiveMutationRequiresConfirmationAndThenRunsOnce() = runTest {
         val gateway = FakeGithubGateway()
         val controller = GithubOperationsController(MutableStateFlow(lease()), gateway)

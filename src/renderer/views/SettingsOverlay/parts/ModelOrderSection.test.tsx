@@ -701,7 +701,9 @@ describe("ModelOrderSection provider updates", () => {
         },
       ],
     ]);
-    fireEvent.click(screen.getByRole("button", { name: "Update Grok Build Work to v1.4.1" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Update Grok Build Work to v1.4.1" }),
+    );
 
     await screen.findByText("v1.4.1");
     expect(runAgentInstallCommand).toHaveBeenCalledWith(
@@ -2051,5 +2053,23 @@ describe("ModelOrderSection provider updates", () => {
       target: { value: "does-not-exist" },
     });
     expect(screen.getByText("No matching providers.")).toBeInTheDocument();
+  });
+
+  it("anchors the Filter providers input next to the Providers heading outside the right action group", () => {
+    statusesState.agentStatuses = ["claude", "codex", "gemini", "opencode", "qoder", "pi"].map(
+      (kind) => makeStatus({ kind, label: kind.toUpperCase(), version: "1.0.0" }),
+    );
+    settingsState.providerOrder = ["pi", "qoder"];
+
+    render(<ModelOrderSection />);
+    const providersHeading = screen.getByText("Providers");
+    const filterInput = screen.getByRole("searchbox", { name: "Filter providers" });
+    const resetButton = screen.getByRole("button", { name: "Reset order" });
+    const filterLabel = filterInput.closest("label");
+
+    expect(filterLabel).not.toBeNull();
+    expect(providersHeading.nextElementSibling).toBe(filterLabel);
+    expect(filterInput.closest(".ml-auto")).toBeNull();
+    expect(resetButton.closest(".ml-auto")).not.toBeNull();
   });
 });

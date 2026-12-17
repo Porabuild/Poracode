@@ -32,7 +32,7 @@ export function ChatPromptOverlays({
   onScrollToEntry,
   onJumpToPrompt,
 }: ChatPromptOverlaysProps) {
-  const visibleRange = useVisibleRowRange(scrollElement, entries);
+  const visibleRange = useVisibleRowRange(scrollElement, entries, isEnabled);
   return (
     <>
       <StickyPrompt

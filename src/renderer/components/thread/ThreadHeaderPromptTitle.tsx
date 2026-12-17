@@ -1,30 +1,43 @@
 import {
+  useCallback,
   useEffect,
   useEffectEvent,
   useId,
   useRef,
   useState,
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { Trans, useLingui } from "@lingui/react/macro";
+import { useLingui } from "@lingui/react/macro";
 import { ArrowUp } from "lucide-react";
 import type { AgentStatus, Thread } from "@/shared/contracts";
 import { renameThread } from "@/renderer/actions/threadActions";
-import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";
+import { PopoverSurface } from "@/renderer/components/common/PopoverSurface";
+import { usePostDragClickGuard } from "@/renderer/components/common/usePostDragClickGuard";
 import { InlinePromptPieces } from "@/renderer/components/promptChips/PromptChips";
 import {
   hasChipPiece,
   type PromptInlinePiece,
 } from "@/renderer/components/promptChips/promptInlinePieces";
 import {
-  useThreadStickyPrompt,
+  useThreadStickyPromptEntry,
   type ThreadStickyPrompt,
 } from "@/renderer/state/threadStickyPromptStore";
 import { InlineRenameInput } from "@/renderer/views/MainView/parts/Sidebar/parts/InlineRenameInput";
-import { ThreadHeaderActions } from "./ThreadHeaderActions";
+import { CopyTextButton } from "./ChatPane/parts/items/CopyTextButton";
+import { ThreadHeaderActions, type ThreadHeaderActionsHandle } from "./ThreadHeaderActions";
 import { ThreadHeaderStatusButton } from "./ThreadHeaderStatus";
+import {
+  findNextTabbableAfter,
+  getTabbableElements,
+  HOVER_CLOSE_DELAY_MS,
+  isAppDragActive,
+} from "./ThreadToolRailButton";
 import {
   swapEnterClass,
   swapExitClass,
@@ -34,6 +47,7 @@ import {
 } from "./useHeaderSwapTransition";
 
 const HOVER_PREVIEW_DELAY_MS = 180;
+const POPOVER_GAP_PX = 6;
 const POPOVER_MAX_WIDTH_PX = 460;
 const POPOVER_EDGE_MARGIN_PX = 12;
 const DESKTOP_TITLE_TYPE_CLASS = "text-xs font-normal leading-tight @max-[360px]:text-[11px]";
@@ -109,22 +123,42 @@ function HeaderSwapGhost({
 
 function HeaderPromptPopover({
   id,
+  popoverRef,
   threadTitle,
   prompt,
   position,
+  onPointerEnter,
+  onPointerLeave,
+  onBlur,
 }: {
   id: string;
+  popoverRef: RefObject<HTMLDivElement | null>;
   threadTitle: string;
   prompt: ThreadStickyPrompt;
   position: { left: number; top: number };
+  onPointerEnter: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerLeave: () => void;
+  onBlur: (event: ReactFocusEvent<HTMLDivElement>) => void;
 }) {
+  const { t } = useLingui();
+  const titleId = useId();
   if (typeof document === "undefined") return null;
+  const rawCopyText = prompt.copyText !== undefined ? prompt.copyText : prompt.preview;
+  const copyText = rawCopyText && rawCopyText.trim().length > 0 ? rawCopyText : null;
+  const hasCounter = prompt.promptNumber !== null && prompt.totalPrompts !== null;
+
   return createPortal(
-    <div
+    /* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- hover keeps the popover open across the gap from its trigger; Escape and blur manage focus on the dialog */
+    <PopoverSurface
       id={id}
-      role="tooltip"
+      ref={popoverRef}
+      role="dialog"
+      aria-labelledby={titleId}
       data-poracode-header-prompt-popover=""
-      className={`poracode-header-popover-in ${floatingGlassSurfaceClass} pointer-events-none fixed z-50 rounded-4xl px-3.5 py-2.5`}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
+      onBlur={onBlur}
+      className="poracode-header-popover-in fixed z-50 px-3.5 py-2.5 before:absolute before:inset-x-0 before:-top-1.5 before:h-1.5 before:content-['']"
       style={{
         left: `${position.left}px`,
         top: `${position.top}px`,
@@ -132,24 +166,27 @@ function HeaderPromptPopover({
       }}
     >
       <div className="flex items-center justify-between gap-3 text-[11px]">
-        <span className="min-w-0 truncate text-muted">{threadTitle}</span>
-        {prompt.promptNumber !== null && prompt.totalPrompts !== null ? (
-          <span className="shrink-0 font-mono text-[10.5px] text-muted tabular-nums">
-            {prompt.promptNumber} / {prompt.totalPrompts}
-          </span>
+        <span id={titleId} className="min-w-0 truncate text-muted">
+          {threadTitle}
+        </span>
+        {hasCounter || copyText !== null ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {hasCounter ? (
+              <span className="font-mono text-[10.5px] text-muted tabular-nums">
+                {prompt.promptNumber} / {prompt.totalPrompts}
+              </span>
+            ) : null}
+            {copyText !== null ? (
+              <CopyTextButton text={copyText} label={t`Copy prompt`} className="-my-1 -mr-1.5" />
+            ) : null}
+          </div>
         ) : null}
       </div>
       <div className="my-1.5 border-t border-[var(--hairline-soft)]" />
-      <p className="line-clamp-3 break-words text-xs leading-relaxed text-foreground">
+      <p className="line-clamp-3 break-words select-text text-xs leading-relaxed text-foreground">
         <PromptInlineLabel preview={prompt.preview} pieces={prompt.pieces} />
       </p>
-      <div className="mt-1.5 flex items-center gap-1 text-[10.5px] text-muted/80">
-        <span>
-          <Trans>Click to scroll to prompt</Trans>
-        </span>
-        <ArrowUp aria-hidden="true" className="size-2.5 shrink-0" />
-      </div>
-    </div>,
+    </PopoverSurface>,
     document.body,
   );
 }
@@ -161,6 +198,10 @@ function HeaderPromptTrigger({
   outgoing,
   direction,
   step,
+  paneDraggable = false,
+  dragHandleRef,
+  isDragging = false,
+  onContextMenu,
 }: {
   threadTitle: string;
   activePrompt: ThreadStickyPrompt;
@@ -168,11 +209,30 @@ function HeaderPromptTrigger({
   outgoing: HeaderSnapshot | null;
   direction: SwapDirection | null;
   step: number;
+  paneDraggable?: boolean;
+  dragHandleRef?: ((element: Element | null) => void) | undefined;
+  isDragging?: boolean | undefined;
+  onContextMenu?:
+    | ((event: ReactMouseEvent<HTMLButtonElement>, onBeforeRestoreFocus: () => () => void) => void)
+    | undefined;
 }) {
   const { t } = useLingui();
   const popoverId = useId();
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const hoverTimerRef = useRef<{ id: number; itemId: string } | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const pointerInsideTriggerRef = useRef(false);
+  const pointerInsidePopoverRef = useRef(false);
+  const returningFocusRef = useRef(false);
+  const dragClickGuard = usePostDragClickGuard(isDragging);
+  const assignButtonRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      buttonRef.current = node;
+      if (paneDraggable) dragHandleRef?.(node);
+    },
+    [paneDraggable, dragHandleRef],
+  );
   const [popover, setPopover] = useState<{
     left: number;
     top: number;
@@ -186,10 +246,35 @@ function HeaderPromptTrigger({
     hoverTimerRef.current = null;
   };
 
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current === null) return;
+    window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = null;
+  };
+
+  const isDragSuppressed = () => isDragging || isAppDragActive();
+
+  const focusTriggerQuietly = () => {
+    returningFocusRef.current = true;
+    try {
+      buttonRef.current?.focus({ preventScroll: true });
+    } finally {
+      returningFocusRef.current = false;
+    }
+  };
+
+  const suppressTriggerFocusRestore = () => {
+    returningFocusRef.current = true;
+    return () => {
+      returningFocusRef.current = false;
+    };
+  };
+
   const openPopover = (trigger: "hover" | "focus") => {
     const button = buttonRef.current;
     if (!headerVisible || !button || !button.isConnected) return;
-    if (document.documentElement.dataset.poracodeDragActive === "true") return;
+    if (isDragSuppressed()) return;
+    clearCloseTimer();
     const rect = button.getBoundingClientRect();
     const maxWidth = Math.min(POPOVER_MAX_WIDTH_PX, window.innerWidth - POPOVER_EDGE_MARGIN_PX * 2);
     const left = Math.max(
@@ -199,61 +284,146 @@ function HeaderPromptTrigger({
     setPopover((current) =>
       current?.trigger === "focus" && trigger === "hover"
         ? current
-        : { left, top: rect.bottom + 6, itemId: activePrompt.itemId, trigger },
+        : { left, top: rect.bottom + POPOVER_GAP_PX, itemId: activePrompt.itemId, trigger },
     );
   };
 
   const closePopover = () => {
     clearHoverTimer();
+    clearCloseTimer();
+    pointerInsidePopoverRef.current = false;
     setPopover(null);
   };
 
-  const closeHoverPopover = () => {
+  const scheduleCloseHoverPopover = () => {
     clearHoverTimer();
-    setPopover((current) => (current?.trigger === "focus" ? current : null));
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      if (pointerInsideTriggerRef.current || pointerInsidePopoverRef.current) return;
+      setPopover((current) => (current?.trigger === "focus" ? current : null));
+    }, HOVER_CLOSE_DELAY_MS);
   };
 
   const isHoverStale =
     popover !== null && popover.trigger === "hover" && popover.itemId !== activePrompt.itemId;
-  const activePopover = headerVisible && popover !== null && !isHoverStale ? popover : null;
-  if (popover !== null && (!headerVisible || isHoverStale)) {
+  const activePopover =
+    headerVisible && !isDragging && popover !== null && !isHoverStale ? popover : null;
+  if (popover !== null && (!headerVisible || isHoverStale || isDragging)) {
     setPopover(null);
   }
 
   const onEscapeClose = useEffectEvent(() => {
+    const returnFocus =
+      popoverRef.current !== null &&
+      document.activeElement instanceof Node &&
+      popoverRef.current.contains(document.activeElement);
+    closePopover();
+    if (returnFocus) {
+      focusTriggerQuietly();
+    }
+  });
+
+  const onPopoverTab = useEffectEvent((event: KeyboardEvent) => {
+    const popoverEl = popoverRef.current;
+    const active = document.activeElement;
+    if (!popoverEl || !active || !popoverEl.contains(active)) return;
+    const tabbable = getTabbableElements(popoverEl);
+    if (event.shiftKey) {
+      if (tabbable.length === 0 || active === tabbable[0]) {
+        event.preventDefault();
+        event.stopPropagation();
+        closePopover();
+        focusTriggerQuietly();
+      }
+      return;
+    }
+    if (tabbable.length === 0 || active === tabbable.at(-1)) {
+      event.preventDefault();
+      event.stopPropagation();
+      const next = findNextTabbableAfter(buttonRef.current, popoverEl);
+      closePopover();
+      if (next) {
+        next.focus();
+      } else {
+        focusTriggerQuietly();
+      }
+    }
+  });
+
+  const onOutsideClose = useEffectEvent(() => {
     closePopover();
   });
 
   useEffect(() => {
     const pending = hoverTimerRef.current;
-    if (pending && (!headerVisible || pending.itemId !== activePrompt.itemId)) {
+    if (pending && (!headerVisible || isDragging || pending.itemId !== activePrompt.itemId)) {
       window.clearTimeout(pending.id);
       hoverTimerRef.current = null;
+    }
+    if (!headerVisible || isDragging) {
+      pointerInsideTriggerRef.current = false;
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
     }
     return () => {
       if (hoverTimerRef.current !== null) {
         window.clearTimeout(hoverTimerRef.current.id);
         hoverTimerRef.current = null;
       }
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
     };
-  }, [activePrompt.itemId, headerVisible]);
+  }, [activePrompt.itemId, headerVisible, isDragging]);
 
   const isPopoverOpen = activePopover !== null;
   useEffect(() => {
-    if (!isPopoverOpen) return;
+    if (!isPopoverOpen) {
+      pointerInsidePopoverRef.current = false;
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      return;
+    }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      onEscapeClose();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onEscapeClose();
+        return;
+      }
+      if (event.key === "Tab" && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        onPopoverTab(event);
+      }
+    };
+    const onOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (popoverRef.current?.contains(target) || buttonRef.current?.contains(target)) return;
+      onOutsideClose();
     };
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    document.addEventListener("pointerdown", onOutsidePointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("pointerdown", onOutsidePointerDown, true);
+    };
   }, [isPopoverOpen]);
 
   const handlePointerEnter = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (!headerVisible || event.pointerType !== "mouse" || event.buttons !== 0) return;
-    if (document.documentElement.dataset.poracodeDragActive === "true") return;
+    if (isDragSuppressed()) return;
+    pointerInsideTriggerRef.current = true;
+    clearCloseTimer();
+    if (activePopover?.itemId === activePrompt.itemId) {
+      clearHoverTimer();
+      return;
+    }
     clearHoverTimer();
     const targetItemId = activePrompt.itemId;
     hoverTimerRef.current = {
@@ -265,30 +435,70 @@ function HeaderPromptTrigger({
     };
   };
 
+  const handleTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (!activePopover || event.key !== "ArrowDown") return;
+    const first = popoverRef.current?.querySelector<HTMLElement>("button:not([disabled])");
+    if (!first) return;
+    event.preventDefault();
+    first.focus();
+  };
+
   const preview = activePrompt.preview;
   const enterClass = swapEnterClass(direction);
 
   return (
     <>
-      <div className="relative -ml-1 flex h-6 min-w-0 max-w-full items-center overflow-hidden">
+      <div className="relative -ml-1.5 flex h-6 min-w-0 max-w-full items-center overflow-hidden">
         <button
-          ref={buttonRef}
+          key={paneDraggable ? "drag" : "static"}
+          ref={assignButtonRef}
           type="button"
           data-poracode-header-prompt=""
+          data-poracode-thread-drag-target={paneDraggable ? "" : undefined}
           aria-label={t`Scroll to prompt: ${preview}`}
-          aria-describedby={activePopover ? popoverId : undefined}
+          aria-haspopup="dialog"
+          aria-expanded={isPopoverOpen}
+          {...(activePopover ? { "aria-controls": popoverId } : {})}
           onPointerEnter={handlePointerEnter}
-          onPointerLeave={closeHoverPopover}
-          onPointerDown={closePopover}
+          onPointerLeave={() => {
+            pointerInsideTriggerRef.current = false;
+            scheduleCloseHoverPopover();
+          }}
+          onPointerDown={(event) => {
+            if (event.button === 0) dragClickGuard.onPointerDown();
+            closePopover();
+          }}
           onFocus={(event) => {
+            if (returningFocusRef.current) return;
             if (event.currentTarget.matches(":focus-visible")) openPopover("focus");
           }}
-          onBlur={closePopover}
+          onBlur={(event) => {
+            const next = event.relatedTarget;
+            if (next instanceof Node && popoverRef.current?.contains(next)) return;
+            if (next === null && pointerInsidePopoverRef.current) {
+              setPopover((current) => (current ? { ...current, trigger: "hover" } : null));
+              return;
+            }
+            closePopover();
+          }}
+          onKeyDown={handleTriggerKeyDown}
           onClick={() => {
+            if (dragClickGuard.consumeWasDragging()) return;
             closePopover();
             activePrompt.onScrollToPrompt();
           }}
-          className={`group/header-prompt poracode-overlay-header__controls poracode-content-over-drag-region inline-flex h-6 w-fit max-w-full min-w-0 items-center overflow-hidden rounded-[5px] px-1.5 text-left ${DESKTOP_TITLE_TYPE_CLASS} text-foreground/90 transition-colors duration-150 hover:bg-[var(--row-hover)] hover:text-foreground outline-none focus-visible:focus-ring`}
+          onContextMenu={
+            onContextMenu
+              ? (event) => {
+                  event.preventDefault();
+                  closePopover();
+                  onContextMenu(event, suppressTriggerFocusRestore);
+                }
+              : undefined
+          }
+          className={`group/header-prompt poracode-overlay-header__controls poracode-content-over-drag-region inline-flex h-6 w-fit max-w-full min-w-0 items-center overflow-hidden rounded-[5px] pl-1 pr-1.5 text-left ${DESKTOP_TITLE_TYPE_CLASS} text-foreground/90 transition-colors duration-150 hover:bg-[var(--row-hover)] hover:text-foreground outline-none focus-visible:focus-ring ${
+            isDragging ? "cursor-grabbing" : "cursor-[var(--cursor-interactive)]"
+          }`}
         >
           <span
             key={step}
@@ -301,15 +511,39 @@ function HeaderPromptTrigger({
           outgoing={outgoing}
           direction={direction}
           step={step}
-          className={`gap-2 px-1.5 ${DESKTOP_TITLE_TYPE_CLASS} text-foreground/90`}
+          className={`gap-2 pl-1 pr-1.5 ${DESKTOP_TITLE_TYPE_CLASS} text-foreground/90`}
         />
       </div>
       {activePopover ? (
         <HeaderPromptPopover
           id={popoverId}
+          popoverRef={popoverRef}
           threadTitle={threadTitle}
           prompt={activePrompt}
           position={activePopover}
+          onPointerEnter={(event) => {
+            if (event.pointerType && event.pointerType !== "mouse") return;
+            pointerInsidePopoverRef.current = true;
+            clearCloseTimer();
+          }}
+          onPointerLeave={() => {
+            pointerInsidePopoverRef.current = false;
+            scheduleCloseHoverPopover();
+          }}
+          onBlur={(event) => {
+            const next = event.relatedTarget;
+            if (
+              next instanceof Node &&
+              (popoverRef.current?.contains(next) || buttonRef.current?.contains(next))
+            ) {
+              return;
+            }
+            if (next === null && pointerInsidePopoverRef.current) {
+              setPopover((current) => (current ? { ...current, trigger: "hover" } : null));
+              return;
+            }
+            closePopover();
+          }}
         />
       ) : null}
     </>
@@ -329,6 +563,7 @@ export function ThreadHeaderIdentitySlot(props: {
   menuEnabled?: boolean | undefined;
   paneDraggable: boolean;
   dragHandleRef: ((element: Element | null) => void) | undefined;
+  secondaryDragHandleRef?: ((element: Element | null) => void) | undefined;
   isDragging?: boolean | undefined;
   renaming: boolean;
   headerVisible?: boolean;
@@ -346,6 +581,7 @@ export function ThreadHeaderIdentitySlot(props: {
     menuEnabled,
     paneDraggable,
     dragHandleRef,
+    secondaryDragHandleRef,
     isDragging,
     renaming,
     headerVisible = true,
@@ -357,17 +593,21 @@ export function ThreadHeaderIdentitySlot(props: {
     runtimeDebug,
   } = props;
 
-  const activePrompt = useThreadStickyPrompt(thread.id);
+  const actionsRef = useRef<ThreadHeaderActionsHandle>(null);
+  const stickyEntry = useThreadStickyPromptEntry(thread.id);
+  const activePrompt = stickyEntry?.prompt ?? null;
+  const shouldAnimateSwap = headerVisible && (stickyEntry?.animate ?? true);
   const { outgoing, direction, step } = useHeaderSwapTransition(
     thread.id,
     thread.title,
     activePrompt,
     renaming,
+    shouldAnimateSwap,
   );
 
   if (renaming) {
     return (
-      <div className="poracode-overlay-header__controls flex h-6 min-h-6 min-w-0 flex-1 items-center gap-1.5 px-1.5">
+      <div className="poracode-overlay-header__controls flex h-6 min-h-6 min-w-0 flex-1 items-center gap-2 pl-1 pr-1.5">
         <ThreadHeaderStatusButton
           threadId={thread.id}
           fallbackThread={thread}
@@ -392,6 +632,8 @@ export function ThreadHeaderIdentitySlot(props: {
     );
   }
 
+  const actionsMenuEnabled = Boolean(menuEnabled && onRename);
+  const promptDraggable = Boolean(paneDraggable && secondaryDragHandleRef);
   const showingPrompt = activePrompt !== null;
   const titleEnterClass = swapEnterClass(direction);
   const titleSwapGhost =
@@ -407,11 +649,12 @@ export function ThreadHeaderIdentitySlot(props: {
   return (
     <>
       <ThreadHeaderActions
+        ref={actionsRef}
         thread={thread}
         {...(surface !== undefined ? { surface } : {})}
         {...(agentStatus?.label !== undefined ? { agentLabel: agentStatus.label } : {})}
         {...(agentStatus?.icon !== undefined ? { agentIcon: agentStatus.icon } : {})}
-        menuEnabled={Boolean(menuEnabled && onRename)}
+        menuEnabled={actionsMenuEnabled}
         {...(paneDraggable && dragHandleRef ? { dragHandleRef } : {})}
         {...(isDragging !== undefined ? { isDragging } : {})}
         hideTitle={showingPrompt}
@@ -433,6 +676,22 @@ export function ThreadHeaderIdentitySlot(props: {
           outgoing={outgoing}
           direction={direction}
           step={step}
+          paneDraggable={promptDraggable}
+          {...(promptDraggable && secondaryDragHandleRef
+            ? { dragHandleRef: secondaryDragHandleRef }
+            : {})}
+          {...(isDragging !== undefined ? { isDragging } : {})}
+          {...(actionsMenuEnabled
+            ? {
+                onContextMenu: (event, onBeforeRestoreFocus) => {
+                  actionsRef.current?.openContextMenu(
+                    event.currentTarget,
+                    { x: event.clientX, y: event.clientY },
+                    onBeforeRestoreFocus,
+                  );
+                },
+              }
+            : {})}
         />
       ) : null}
     </>
@@ -454,11 +713,15 @@ export function CompactThreadHeaderTitle({
   subtitle?: ReactNode;
 }) {
   const { t } = useLingui();
-  const activePrompt = useThreadStickyPrompt(threadId);
+  const stickyEntry = useThreadStickyPromptEntry(threadId);
+  const activePrompt = stickyEntry?.prompt ?? null;
+  const shouldAnimateSwap = stickyEntry?.animate ?? true;
   const { outgoing, direction, step } = useHeaderSwapTransition(
     threadId,
     threadTitle,
     activePrompt,
+    false,
+    shouldAnimateSwap,
   );
   const enterClass = swapEnterClass(direction);
   const preview = activePrompt?.preview ?? "";

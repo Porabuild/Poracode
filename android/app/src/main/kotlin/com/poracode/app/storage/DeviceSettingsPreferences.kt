@@ -132,6 +132,7 @@ data class DeviceSettingsState(
     val showDictationButton: Boolean = true,
     val voiceBackend: String = "hex",
     val usageDisplayMode: UsageDisplayMode = UsageDisplayMode.Used,
+    val openGithubPullRequestsInPoracode: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_THEME_ID = "default"
@@ -166,6 +167,7 @@ private data class DeviceSettingsDocument(
     val showDictationButton: Boolean = true,
     val voiceBackend: String = "hex",
     val usageDisplayMode: String = UsageDisplayMode.Used.wireId,
+    val openGithubPullRequestsInPoracode: Boolean = true,
 )
 
 interface DeviceSettingsDocumentStore {
@@ -283,6 +285,9 @@ class DeviceSettingsPreferences(
     fun setShowDictationButton(enabled: Boolean) = update { it.copy(showDictationButton = enabled) }
     fun setVoiceBackend(backend: String) = update { it.copy(voiceBackend = backend) }
     fun setUsageDisplayMode(mode: UsageDisplayMode) = update { it.copy(usageDisplayMode = mode) }
+    fun setOpenGithubPullRequestsInPoracode(enabled: Boolean) = update {
+        it.copy(openGithubPullRequestsInPoracode = enabled)
+    }
 
     private fun update(transform: (DeviceSettingsState) -> DeviceSettingsState) {
         if (preservesFutureDocument) return
@@ -328,6 +333,7 @@ class DeviceSettingsPreferences(
                 showDictationButton = document.showDictationButton,
                 voiceBackend = document.voiceBackend,
                 usageDisplayMode = UsageDisplayMode.fromWireId(document.usageDisplayMode),
+                openGithubPullRequestsInPoracode = document.openGithubPullRequestsInPoracode,
             )
             document.version > DOCUMENT_VERSION -> preservesFutureDocument = true
             else -> Unit
@@ -358,6 +364,7 @@ class DeviceSettingsPreferences(
             showDictationButton = state.showDictationButton,
             voiceBackend = state.voiceBackend,
             usageDisplayMode = state.usageDisplayMode.wireId,
+            openGithubPullRequestsInPoracode = state.openGithubPullRequestsInPoracode,
         )
         store.write(RemoteJson.encodeToString(document))
     }

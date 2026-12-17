@@ -173,6 +173,7 @@ describe("StickyPrompt", () => {
     expect(publishedPrompt()).toMatchObject({
       itemId: "prompt-1",
       preview: "First question",
+      copyText: "First question",
       promptNumber: 1,
       totalPrompts: 2,
     });
@@ -182,6 +183,7 @@ describe("StickyPrompt", () => {
     expect(second).toMatchObject({
       itemId: "prompt-2",
       preview: "Second question",
+      copyText: "Second\nquestion",
       promptNumber: 2,
       totalPrompts: 2,
     });
@@ -219,10 +221,43 @@ describe("StickyPrompt", () => {
 
     const published = publishedPrompt();
     expect(published?.preview).toBe("$finalize the release");
+    expect(published?.copyText).toBe("$finalize  the\n release");
     expect(published?.pieces).toMatchObject([
       { kind: "chip", chip: { kind: "skill", name: "finalize" } },
       { kind: "text", text: " the release" },
     ]);
+  });
+
+  it("sets copyText to null for attachment-only prompts while keeping the filename preview", () => {
+    useAppStore.setState({
+      runtimeItemsByIdByThread: {
+        [THREAD_ID]: {
+          ...useAppStore.getState().runtimeItemsByIdByThread[THREAD_ID]!,
+          "prompt-1": {
+            ...message("prompt-1", "user_message", ""),
+            payload: {
+              content: [
+                {
+                  kind: "image",
+                  source: "attachment",
+                  path: "/tmp/shot.png",
+                  name: "shot.png",
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const { scroller, scrollTo } = createScroller();
+    renderStickyPrompt(scroller);
+    scrollTo(ROW_HEIGHT);
+
+    expect(publishedPrompt()).toMatchObject({
+      itemId: "prompt-1",
+      preview: "shot.png",
+      copyText: null,
+    });
   });
 
   it("omits prompt ordinals when the thread has only one prompt", () => {
@@ -350,5 +385,89 @@ describe("StickyPrompt", () => {
 
     unmount();
     expect(publishedPrompt()).toBe(headerPrompt);
+  });
+
+  it("publishes initial scrolled prompt without swap animation, then animates subsequent live scroll changes and resets on thread switch", () => {
+    const entries2: ChatTimelineEntry[] = [
+      { kind: "item", id: "t2-prompt-1" },
+      { kind: "item", id: "t2-reply-1" },
+    ];
+    useAppStore.setState((state) => ({
+      runtimeItemsByIdByThread: {
+        ...state.runtimeItemsByIdByThread,
+        "thread-2": {
+          "t2-prompt-1": message("t2-prompt-1", "user_message", "Thread two prompt"),
+          "t2-reply-1": message("t2-reply-1", "assistant_message", "Thread two reply"),
+        },
+      },
+    }));
+
+    const { scroller, scrollTo } = createScroller();
+    // Pre-scrolled before initial settle: must not publish while disabled, and first publish on enable skips animation.
+    const { rerender } = renderStickyPrompt(scroller, { isEnabled: false });
+    scrollTo(ROW_HEIGHT);
+    expect(useThreadStickyPromptStore.getState().entries[THREAD_ID]).toBeUndefined();
+
+    rerender(
+      <AppProvider>
+        <StickyPromptWithRange
+          threadId={THREAD_ID}
+          entries={ENTRIES}
+          scrollElement={scroller}
+          isEnabled
+          onScrollToEntry={vi.fn<(index: number) => void>()}
+          onJumpToPrompt={vi.fn<(itemId: string) => void>()}
+        />
+      </AppProvider>,
+    );
+    act(() => {
+      vi.runAllTimers();
+    });
+    expect(useThreadStickyPromptStore.getState().entries[THREAD_ID]).toMatchObject({
+      animate: false,
+      prompt: { itemId: "prompt-1" },
+    });
+
+    // Subsequent live scroll on the same settled thread animates.
+    scrollTo(3 * ROW_HEIGHT);
+    expect(useThreadStickyPromptStore.getState().entries[THREAD_ID]).toMatchObject({
+      animate: true,
+      prompt: { itemId: "prompt-2" },
+    });
+
+    // Switching to another already-scrolled thread starts unsettled and skips animation again.
+    const scroller2 = createScroller(entries2);
+    scroller2.scrollTo(ROW_HEIGHT);
+    rerender(
+      <AppProvider>
+        <StickyPromptWithRange
+          threadId="thread-2"
+          entries={entries2}
+          scrollElement={scroller2.scroller}
+          isEnabled
+          onScrollToEntry={vi.fn<(index: number) => void>()}
+          onJumpToPrompt={vi.fn<(itemId: string) => void>()}
+        />
+      </AppProvider>,
+    );
+    act(() => {
+      vi.runAllTimers();
+    });
+    expect(useThreadStickyPromptStore.getState().entries["thread-2"]).toMatchObject({
+      animate: false,
+      prompt: { itemId: "t2-prompt-1" },
+    });
+  });
+
+  it("marks settlement at scroll top so scrolling down afterwards animates", () => {
+    const { scroller, scrollTo } = createScroller();
+    renderStickyPrompt(scroller);
+    expect(useThreadStickyPromptStore.getState().entries[THREAD_ID]).toBeUndefined();
+
+    scrollTo(ROW_HEIGHT);
+    expect(useThreadStickyPromptStore.getState().entries[THREAD_ID]).toMatchObject({
+      animate: true,
+      prompt: { itemId: "prompt-1" },
+    });
   });
 });

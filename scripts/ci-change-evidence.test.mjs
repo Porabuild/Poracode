@@ -263,7 +263,13 @@ void test("packaging PRs exercise the release recipe without starting unrelated 
   for (const path of [
     "native/execd/tests/windows.rs",
     "native/execd/src/lib.rs",
+    "native/pty-job-owner/main.rs",
+    "src/shared/execdArtifact.ts",
+    "src/shared/runtimeResourceInventory.ts",
     "package.json",
+    "bun.lock",
+    "src/server/server.ts",
+    "packages/poracode-cli/package.json",
     "scripts/install-server-prefix.mjs",
     "packaging/systemd/poracode-server.service",
   ]) {
@@ -273,9 +279,21 @@ void test("packaging PRs exercise the release recipe without starting unrelated 
     "android/app/build.gradle.kts",
     "scripts/ci-android-api37.sh",
     "src/server/createHeadlessRemoteHost.ts",
+    "native/git-helper/src/lib.rs",
   ]) {
+    assert.equal(pullRequestScope([path]).nativeServerInstall, false, path);
+  }
+  for (const path of ["android/app/build.gradle.kts", "scripts/ci-android-api37.sh"]) {
     assert.partialDeepStrictEqual(pullRequestScope([path]), {
       nativeAndroid: true,
+      nativeIos: false,
+    });
+  }
+  // Host/peer changes exercise the Android emulator post-merge on master rather
+  // than running static Kotlin build/lint on unchanged android/ sources in PRs.
+  for (const path of ["src/host/remote/server/index.ts", "native/git-helper/src/lib.rs"]) {
+    assert.partialDeepStrictEqual(pullRequestScope([path]), {
+      nativeAndroid: false,
       nativeIos: false,
     });
   }

@@ -32,6 +32,7 @@ export function PanelTabDragButton(props: {
   return (
     <div
       ref={elementRef}
+      data-poracode-own-drag="true"
       role="button"
       tabIndex={0}
       aria-label={props.label}

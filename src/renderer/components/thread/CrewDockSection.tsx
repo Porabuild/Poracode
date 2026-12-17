@@ -56,6 +56,7 @@ import { getRuntimeItemStoreSelector } from "./ChatPane/chatPaneSelectors";
 import { selectActiveSubAgentParentItemIds } from "@/renderer/state/subAgentSelectors";
 import { isCrossagentTool, readSubAgentType } from "./ChatPane/parts/items/toolDisplay";
 import { AnimatedFraction } from "@/renderer/components/common/AnimatedNumber";
+import { CountBadge } from "@/renderer/components/common/CountBadge";
 import { useCrewLibrary } from "@/renderer/state/crewLibrary";
 import { changeThreadConfig } from "@/renderer/actions/threadRuntimeActions";
 import { openCrewsSettings } from "@/renderer/actions/panelActions";
@@ -427,18 +428,18 @@ export function CrewDockSection(props: {
             }
           >
             {props.runIds.length > 0 || olderRunIds.length > 0 ? (
-              <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-muted">
+              <CountBadge className="ml-auto inline-flex items-center gap-1">
                 {props.runIds.length > 0 ? (
                   <AnimatedFraction value={completedCount} total={props.runIds.length} />
                 ) : (
                   olderRunIds.length
                 )}
-              </span>
+              </CountBadge>
             ) : null}
           </ThreadDockHeader>
         )}
         {!collapsed ? (
-          <ThreadDockList placement="right" collapsed={false} gap="1">
+          <ThreadDockList placement="right" collapsed={false} gap="0.5">
             <div>
               <CrewMemberRow
                 model={rosterModel}
@@ -458,7 +459,7 @@ export function CrewDockSection(props: {
                 onRoleChange={() => {}}
                 onRemoveRole={() => {}}
               />
-              <Separator className="my-1 h-px w-full bg-[var(--hairline-soft)]" />
+              <Separator className="my-0.5 h-px w-full bg-[var(--hairline-soft)]" />
             </div>
             {roleGroups.map(({ role, ids }) => {
               // The icon tone tracks live runs on every client — including
@@ -531,14 +532,12 @@ export function CrewDockSection(props: {
                 </div>
               );
             })}
-            <div className="pt-0.5">
-              <AddCrewRoleMenu
-                providers={helperOptions.providers}
-                isDisabled={props.binding.roles.length >= MAX_CREW_ROLES}
-                selectionFor={helperOptions.selectionFor}
-                onAdd={handleAddRole}
-              />
-            </div>
+            <AddCrewRoleMenu
+              providers={helperOptions.providers}
+              isDisabled={props.binding.roles.length >= MAX_CREW_ROLES}
+              selectionFor={helperOptions.selectionFor}
+              onAdd={handleAddRole}
+            />
             {otherIds.length > 0 ? (
               <div>
                 <div className="px-1.5 pb-0.5 pt-2 text-[11px] font-medium text-muted">
@@ -550,7 +549,7 @@ export function CrewDockSection(props: {
               </div>
             ) : null}
             {olderRunIds.length > 0 ? (
-              <li className="list-none pt-1">
+              <li className="list-none pt-0.5">
                 <ThreadDockOlderRows
                   key={props.threadId}
                   variant="more"

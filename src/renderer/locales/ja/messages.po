@@ -3527,6 +3527,11 @@ msgstr "チャット"
 msgid "Chat Commands"
 msgstr "チャットコマンド"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Chat links open in the review view when the repository is in your workspace."
+msgstr "ワークスペース内のリポジトリへのチャットリンクをレビュー画面で開きます。"
+
 #: src/renderer/commands/registry.ts
 msgid "Chat starred"
 msgstr "チャットにスターを付けました"
@@ -4042,8 +4047,8 @@ msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "ショートカットをクリックして新しいキーを記録するか、＋で別のキーを追加します。"
 
 #: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
-msgid "Click to scroll to prompt"
-msgstr "クリックしてプロンプトまでスクロール"
+#~ msgid "Click to scroll to prompt"
+#~ msgstr "クリックしてプロンプトまでスクロール"
 
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
@@ -5217,6 +5222,10 @@ msgstr "パスワードをコピー"
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 msgid "Copy Path"
 msgstr "パスのコピー"
+
+#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
+msgid "Copy prompt"
+msgstr "プロンプトをコピーする"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Copy raw address"
@@ -13523,6 +13532,11 @@ msgstr "Git レビューを開く"
 msgid "Open git review as a right-side panel or a full page."
 msgstr "git review を右側のパネルまたはページ全体として開きます。"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Open GitHub pull requests in Poracode"
+msgstr "GitHub のプルリクエストを Poracode で開く"
+
 #. placeholder {0}: index + 1
 #. placeholder {1}: chronologicalGallery.length
 #: src/renderer/components/thread/ThreadImagesDock.tsx
@@ -16768,6 +16782,7 @@ msgstr "リクエスト時にレビュー"
 msgid "Review plan"
 msgstr "プランをレビュー"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Review PR"
 msgstr "PRをレビューする"

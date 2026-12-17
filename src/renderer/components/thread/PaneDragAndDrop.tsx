@@ -46,9 +46,26 @@ export function usePaneDragAndDrop(input: {
   const manager = useDragDropManager();
   const paneElementRef = useRef<HTMLDivElement>(null);
   const handleElementRef = useRef<Element | null>(null);
+  const secondaryHandleElementRef = useRef<Element | null>(null);
   const draggableRef = useRef<Draggable | null>(null);
+  const secondaryDraggableRef = useRef<{
+    draggable: Draggable;
+    unregister: ReturnType<Draggable["register"]>;
+    manager: NonNullable<ReturnType<typeof useDragDropManager>>;
+    paneId: string;
+    tearOffDisabled: boolean | undefined;
+  } | null>(null);
   const droppableRef = useRef<Droppable | null>(null);
   const handleRenderedRef = useRef(input.handleRendered);
+  const paneConfigRef = useRef<{
+    manager: ReturnType<typeof useDragDropManager>;
+    paneId: string;
+    tearOffDisabled: boolean | undefined;
+  }>({
+    manager,
+    paneId: input.paneId,
+    tearOffDisabled: input.tearOffDisabled,
+  });
 
   // Keep the entity's activator in step with the DOM that is actually mounted.
   // A drivable pane with no attached handle must have both `element` and
@@ -64,7 +81,78 @@ export function usePaneDragAndDrop(input: {
     draggable.handle = active ? (handleElementRef.current ?? undefined) : undefined;
   }, []);
 
+  const clearSecondaryDraggable = useCallback((scheduleCleanup = true) => {
+    const existing = secondaryDraggableRef.current;
+    if (!existing) return;
+    secondaryDraggableRef.current = null;
+    existing.unregister?.();
+    existing.manager.registry.unregister(existing.draggable);
+    existing.draggable.handle = undefined;
+    existing.draggable.element = undefined;
+    if (scheduleCleanup) scheduleDetachedTransitionCleanup();
+  }, []);
+
+  // Register a dedicated secondary draggable only while a scrolled prompt button
+  // is mounted in the header so lone/title-only panes keep a single entity.
+  const syncSecondaryDraggable = useCallback(() => {
+    const {
+      manager: activeManager,
+      paneId: activePaneId,
+      tearOffDisabled: activeTearOffDisabled,
+    } = paneConfigRef.current;
+    const secondaryHandle = secondaryHandleElementRef.current;
+    const active = Boolean(activeManager && handleRenderedRef.current && secondaryHandle);
+    const existing = secondaryDraggableRef.current;
+    if (!active || !activeManager || !secondaryHandle) {
+      clearSecondaryDraggable();
+      return;
+    }
+    const paneElement = paneElementRef.current ?? undefined;
+    if (
+      existing &&
+      existing.manager === activeManager &&
+      existing.paneId === activePaneId &&
+      existing.tearOffDisabled === activeTearOffDisabled
+    ) {
+      existing.draggable.disabled = false;
+      existing.draggable.element = paneElement;
+      existing.draggable.handle = secondaryHandle;
+      return;
+    }
+    clearSecondaryDraggable();
+    const paneData = {
+      type: "pane",
+      paneId: activePaneId,
+      ...(activeTearOffDisabled ? { tearOffDisabled: true } : {}),
+    } satisfies DragSourceData;
+    const draggable = new Draggable(
+      {
+        id: `pane-prompt:${activePaneId}`,
+        type: "pane",
+        data: paneData,
+        disabled: false,
+        register: false,
+      },
+      activeManager,
+    );
+    draggable.element = paneElement;
+    draggable.handle = secondaryHandle;
+    const unregister = draggable.register();
+    secondaryDraggableRef.current = {
+      draggable,
+      unregister,
+      manager: activeManager,
+      paneId: activePaneId,
+      tearOffDisabled: activeTearOffDisabled,
+    };
+  }, [clearSecondaryDraggable]);
+
   useLayoutEffect(() => {
+    paneConfigRef.current = {
+      manager,
+      paneId: input.paneId,
+      tearOffDisabled: input.tearOffDisabled,
+    };
     if (!manager) {
       return;
     }
@@ -108,6 +196,7 @@ export function usePaneDragAndDrop(input: {
 
     const unregisterDraggable = draggable.register();
     const unregisterDroppable = droppable.register();
+    syncSecondaryDraggable();
 
     return () => {
       if (draggableRef.current === draggable) {
@@ -116,6 +205,7 @@ export function usePaneDragAndDrop(input: {
       if (droppableRef.current === droppable) {
         droppableRef.current = null;
       }
+      clearSecondaryDraggable(false);
       unregisterDraggable?.();
       unregisterDroppable?.();
       manager.registry.unregister(draggable);
@@ -126,7 +216,13 @@ export function usePaneDragAndDrop(input: {
       droppable.proxy = undefined;
       scheduleDetachedTransitionCleanup();
     };
-  }, [manager, input.paneId, input.tearOffDisabled]);
+  }, [
+    clearSecondaryDraggable,
+    manager,
+    input.paneId,
+    input.tearOffDisabled,
+    syncSecondaryDraggable,
+  ]);
 
   useLayoutEffect(() => {
     handleRenderedRef.current = input.handleRendered;
@@ -135,6 +231,7 @@ export function usePaneDragAndDrop(input: {
       droppable.element = paneElementRef.current ?? undefined;
     }
     syncDraggable();
+    syncSecondaryDraggable();
   });
 
   // Escape hatch: keep callback ref identity stable so React 19 does not
@@ -147,7 +244,15 @@ export function usePaneDragAndDrop(input: {
     [syncDraggable],
   );
 
-  return { paneElementRef, dragHandleRef };
+  const secondaryDragHandleRef = useCallback(
+    (element: Element | null) => {
+      secondaryHandleElementRef.current = element;
+      syncSecondaryDraggable();
+    },
+    [syncSecondaryDraggable],
+  );
+
+  return { paneElementRef, dragHandleRef, secondaryDragHandleRef };
 }
 
 /**

@@ -2,6 +2,9 @@ import { Link, Tooltip } from "@heroui/react";
 import { Globe } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { GitHubMark } from "@/renderer/components/common/BrandIcons";
+import { shouldOpenChatPullRequests } from "@/renderer/state/chatPullRequestPreference";
+import { openChatPullRequest } from "@/renderer/utils/chatPullRequest";
+import { useChatPaneActions } from "../../chatPaneActionsContext";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
 import { resolvedChatLinkLabel } from "./chatLinkLabel";
 import { useChatLinkMetadata } from "./useChatLinkMetadata";
@@ -13,6 +16,7 @@ interface ChatExternalLinkProps {
 }
 
 export function ChatExternalLink({ href, children, resolveTitle = false }: ChatExternalLinkProps) {
+  const threadId = useChatPaneActions()?.threadId;
   const destination = webDestination(href);
   const [previewRequested, setPreviewRequested] = useState(false);
   const metadata = useChatLinkMetadata(
@@ -44,12 +48,19 @@ export function ChatExternalLink({ href, children, resolveTitle = false }: ChatE
       >
         <Link
           href={href}
+          data-chat-link={threadId ?? ""}
           rel="noreferrer noopener"
           className="poracode-inline-path-chip no-underline"
           onMouseEnter={() => setPreviewRequested(true)}
           onFocus={() => setPreviewRequested(true)}
           onClick={(event) => {
             event.preventDefault();
+            if (
+              isGitHub &&
+              shouldOpenChatPullRequests() &&
+              openChatPullRequest(destination, threadId)
+            )
+              return;
             openExternalWithFeedback(href);
           }}
         >

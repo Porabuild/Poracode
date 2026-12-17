@@ -69,7 +69,7 @@ internal object SettingsSearchIndex {
             target = SettingsSearchTarget.Route(SettingsRoute.Git),
             titleRes = R.string.settings_device_git,
             icon = PoracodeIcons.Commit,
-            keywords = listOf("git", "commit", "merge", "pr", "pull request", "branch"),
+            keywords = listOf("git", "commit", "merge", "pr", "pull request", "branch", "github", "link", "chat", "review", "browser"),
         ),
         SettingsSearchEntry(
             target = SettingsSearchTarget.Route(SettingsRoute.KeyboardShortcuts),

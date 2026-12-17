@@ -28,6 +28,7 @@ import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { usePanelVisibility } from "@/renderer/views/MainView/parts/AppShell/parts/usePanelVisibility";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
+import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";
 import { useThreadToolRailDrag } from "./useThreadToolRailDrag";
 import { ThreadActionIconButton } from "./ThreadActionIconButton";
 import { ThreadInfoTooltipContent } from "./ThreadInfoButton";
@@ -47,8 +48,7 @@ import { ThreadToolPreview } from "./ThreadToolRailPreviews";
  * edge. Radii match the composer shell (`--radius-4xl`) and its HeroUI buttons
  * (`rounded-3xl`) so the two floating surfaces read as one family.
  */
-const railClass =
-  "flex flex-col items-center gap-0.5 rounded-4xl border border-[var(--hairline-soft)] bg-[color-mix(in_oklab,var(--overlay)_60%,transparent)] p-1 shadow-xl backdrop-blur-md";
+const railClass = `${floatingGlassSurfaceClass} flex flex-col items-center gap-0.5 rounded-4xl p-1`;
 
 /**
  * Pane width from which an always-open rail clears the chat column instead of

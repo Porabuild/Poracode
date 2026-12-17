@@ -151,4 +151,6 @@
     <string name="settings_profile_provider_more">本周 %1$s 增加 %2$d%%</string>
     <string name="settings_profile_switched_from_to">%1$s → %2$s</string>
     <string name="settings_profile_prompts_count">%1$s 条提示</string>
+    <string name="settings_open_github_pull_requests_in_poracode">在 Poracode 中打开 GitHub 拉取请求</string>
+    <string name="settings_open_github_pull_requests_in_poracode_description">当仓库位于你的工作区时，聊天链接将在审查视图中打开。</string>
 </resources>

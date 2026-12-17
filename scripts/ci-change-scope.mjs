@@ -209,34 +209,48 @@ function helperRunners(changed, crateDirectories) {
 
 // AppTests and the Swift packages compile checked-in iOS sources, bindings and
 // fixtures. Host-only changes exercise the real host in foundation instead.
-// Android also drives a real terminal and Git through the emulator.
+// Android also drives a real terminal and Git through the emulator (push/release
+// device runs only — unchanged Kotlin sources do not need static build/lint on PRs).
 const ANDROID_PEER_PATH =
   /^(?:src\/(?:host\/remote|shared\/remote|supervisor\/(?:pty|git)|backend|server)\/|native\/(?:execd|git-helper)\/|bun\.lock$)/u;
+// Surfaces that can break the standalone server tarball, CLI launcher, installer,
+// or bundled Windows execd/service launcher — gated pre-merge in the merge queue.
+const SERVER_PACKAGING_PATH =
+  /^(?:src\/(?:server|build)\/|src\/shared\/(?:execdArtifact|ptyJobOwnerArtifact|serverServiceLauncherArtifact|runtimeResourceInventory|contracts\/(?:execd(?:Artifact)?|serverServiceLauncher))\.ts$|native\/(?:execd|pty-job-owner|server-service-launcher)\/|native\/(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo\/)|packages\/poracode-cli\/|packaging\/|resources\/|build\/|scripts\/(?:.*(?:server|standalone|install|qualif|runtime|artifact)|prepare-|lib\/|setup-bun)|\.github\/workflows\/(?:native-ci|_server-artifact)\.yml$|tsdown\.config\.ts$)/u;
+// Broader host/supervisor/helper surfaces that also run full 5-target server
+// artifact qualification asynchronously on master pushes and releases.
 const SERVER_INSTALL_PATH =
   /^(?:src\/(?:server|build|backend|host|supervisor|shared)\/|native\/(?!locked-computer-use\/)|packages\/|packaging\/|resources\/|build\/|scripts\/(?:.*(?:server|standalone|install|qualif|runtime|artifact)|prepare-|lib\/|setup-bun)|\.github\/workflows\/(?:native-ci|_server-artifact)\.yml$|tsdown\.config\.ts$)/u;
 
-function affectsServerInstall(path) {
+function affectsServerPackaging(path) {
   if (SHARED_RENDERER_ONLY_PATH.has(path)) return false;
   // The artifact itself runs CLI installation/upgrade and real Windows
   // executor tests. Ordinary unit tests never enter the shipped tarball.
   if (/^src\/.*\.test\.tsx?$/u.test(path)) {
     return path.startsWith("src/server/");
   }
+  return SERVER_PACKAGING_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path);
+}
+
+function affectsServerInstall(path) {
+  if (SHARED_RENDERER_ONLY_PATH.has(path)) return false;
+  if (/^src\/.*\.test\.tsx?$/u.test(path)) {
+    return path.startsWith("src/server/") || path === "src/supervisor/pty/execdWindowsPty.test.ts";
+  }
   return SERVER_INSTALL_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path);
 }
 
-function nativeJobs(changed, scope, full, qualification) {
+function nativeJobs(changed, scope, full, qualification, { preMerge = false } = {}) {
+  const serverMatcher = preMerge ? affectsServerPackaging : affectsServerInstall;
   return {
     nativeShared: scope.nativeShared,
     nativeContract: scope.nativeContract,
-    nativeAndroid:
-      qualification !== "ios" &&
-      (scope.nativeAndroid || changed?.some((path) => ANDROID_PEER_PATH.test(path))),
+    nativeAndroid: qualification !== "ios" && scope.nativeAndroid,
     nativeIos: scope.nativeIos && qualification !== "android",
     nativeServerInstall:
       full &&
       (!qualification || qualification === "full") &&
-      (!changed || changed.some(affectsServerInstall)),
+      (!changed || changed.some(serverMatcher)),
   };
 }
 
@@ -281,7 +295,7 @@ export function pullRequestScope(paths, preflight = false) {
   const scope = checkScope(changed, preflight);
   return {
     ...scope,
-    ...nativeJobs(changed, scope, !scope.preflight, ""),
+    ...nativeJobs(changed, scope, !scope.preflight, "", { preMerge: true }),
     ...runnerMatrices(changed),
   };
 }
@@ -320,11 +334,18 @@ async function main() {
     mergeGroup ||
     (event === "pull_request" && !preflight) ||
     (branchPush && ref === "refs/heads/master");
-  const native = nativeJobs(changed, scope, nativeFull, qualification);
+  const preMerge = event === "pull_request" || mergeGroup;
+  const native = nativeJobs(changed, scope, nativeFull, qualification, { preMerge });
   // Compute device coverage before reusing PR build results. Neither the
   // Android emulators nor the iOS simulator can be satisfied by a PR.
+  // Host/peer changes (ANDROID_PEER_PATH) exercise the real host inside the
+  // Android emulator on master pushes/releases without forcing static Kotlin
+  // build/lint on unrelated PRs or merge-queue entries.
   const runDevices = explicitQualification || (branchPush && ref === "refs/heads/master");
-  const nativeAndroidRuntime = runDevices && native.nativeAndroid;
+  const androidPeerAffected =
+    qualification !== "ios" &&
+    (native.nativeAndroid || Boolean(changed?.some((path) => ANDROID_PEER_PATH.test(path))));
+  const nativeAndroidRuntime = runDevices && androidPeerAffected;
   const nativeIosAppTests = runDevices && native.nativeIos;
   const nativeIosCompile = !runDevices && native.nativeIos;
   const workflow = process.env.CI_WORKFLOW;
@@ -359,7 +380,14 @@ async function main() {
         console.log(note);
         appendFileSync(process.env.GITHUB_STEP_SUMMARY, note + "\n");
         if (workflow === "native-ci") {
+          // Pre-merge runs either skip server_install (for non-packaging host
+          // changes) or execute only `fast` mode (3 native targets, ci-release,
+          // read-only caches). Always preserve full 5-target post-merge server
+          // qualification on master so full release targets stay qualified and
+          // master Rust/Bun caches stay warm.
+          const keepPostMergeServerInstall = native.nativeServerInstall;
           for (const key of Object.keys(native)) native[key] = false;
+          if (keepPostMergeServerInstall) native.nativeServerInstall = true;
         } else {
           // The nightly PWA still requires a fresh Linux proof on the pushed SHA.
           for (const key of Object.keys(runners)) runners[key] = ["ubuntu-latest"];

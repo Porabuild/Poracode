@@ -214,7 +214,7 @@ export function CrewMemberRow(props: {
         isDisabled={model.isDisabled}
       />
     ) : reasoning ? (
-      <span className="inline-flex h-4 min-w-0 items-center px-1 text-[11px] leading-4 text-muted">
+      <span className="inline-flex h-3.5 min-w-0 items-center px-1 text-[11px] leading-[14px] text-muted">
         <span className="min-w-0 truncate">{reasoning}</span>
       </span>
     ) : null;
@@ -318,7 +318,7 @@ export function CrewMemberRow(props: {
   const reasoningLine = (
     <span
       data-crew-member-line="meta"
-      className="flex min-w-0 max-w-full items-center gap-1 truncate text-[11px] leading-tight text-muted"
+      className="flex min-w-0 max-w-full items-center gap-1 truncate text-[11px] leading-[14px] text-muted"
     >
       {props.subProviderInMeta && subProviderLabel ? (
         // pl-1 matches the label triggers' px-1 so this text starts under the model name.
@@ -341,7 +341,7 @@ export function CrewMemberRow(props: {
             ? "grid-rows-[minmax(44px,auto)_minmax(44px,auto)]"
             : compact
               ? "grid-rows-[minmax(44px,auto)]"
-              : "min-h-12 grid-rows-2 gap-y-1"
+              : "grid-rows-2"
         }`}
       >
         <ProviderIcon
@@ -365,7 +365,7 @@ export function CrewMemberRow(props: {
             {nameLine}
           </span>
         ) : (
-          <div className="col-start-2 row-span-2 grid min-w-0 grid-rows-2 gap-0">
+          <div className="col-start-2 row-span-2 flex min-w-0 flex-col justify-center">
             {nameLine}
             {reasoningLine}
           </div>

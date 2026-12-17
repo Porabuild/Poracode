@@ -6,6 +6,15 @@ import org.junit.Test
 
 class RichMarkdownParserTest {
     @Test
+    fun userMessagesKeepFormattingLiteralWhileLinkingPullRequests() {
+        val url = "https://github.com/acme/widgets/pull/42"
+        val prompt = "**check** ($url)."
+        val text = richInlineMarkdown(prompt, plainText = true)
+        assertEquals(prompt, text.text)
+        assertEquals(url, text.getStringAnnotations("URL", 0, text.length).single().item)
+    }
+
+    @Test
     fun longerAndTildeFencesPreserveCodeForCopying() {
         val source = listOf(
             "Intro",
@@ -110,6 +119,30 @@ class RichMarkdownParserTest {
             rendered.getStringAnnotations("URL", 0, rendered.length).single().item,
         )
         assertEquals(5, rendered.spanStyles.size)
+    }
+
+    @Test
+    fun rawHttpsLinksKeepTheirTargetAnnotation() {
+        val rendered = richInlineMarkdown(
+            "See https://github.com/Porabuild/Poracode/pull/42?tab=files, then continue.",
+        )
+        assertEquals(
+            "See https://github.com/Porabuild/Poracode/pull/42?tab=files, then continue.",
+            rendered.text,
+        )
+        assertEquals(
+            "https://github.com/Porabuild/Poracode/pull/42?tab=files",
+            rendered.getStringAnnotations("URL", 0, rendered.length).single().item,
+        )
+    }
+
+    @Test
+    fun markdownLinkWithUnsafeSchemeRetainsTargetButIsNotAWebUrl() {
+        val rendered = richInlineMarkdown("[open](javascript:alert)")
+        assertEquals("open", rendered.text)
+        val target = rendered.getStringAnnotations("URL", 0, rendered.length).single().item
+        assertEquals("javascript:alert", target)
+        assertEquals(null, ChatPullRequestLinks.webUrl(target))
     }
 
     @Test

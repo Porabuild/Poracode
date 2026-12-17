@@ -56,4 +56,15 @@ class PoracodeNavigationStateTest {
         assertEquals(SettingsIntegrationsPage.Mcp.name, navigation.settingsIntegrationsPage)
         assertEquals(true, navigation.showSettingsIntegrations)
     }
+
+    @Test
+    fun projectUtilityCarriesAndClearsInitialPullRequestNumber() {
+        val navigation = PoracodeNavigationState()
+        navigation.openProjectUtility("project-a", "connection-a", com.poracode.app.ui.home.HomeProjectUtility.PullRequests, null, 314)
+
+        assertEquals(314L, navigation.projectUtilityPullRequestNumber)
+
+        navigation.clearProjectUtility()
+        assertNull(navigation.projectUtilityPullRequestNumber)
+    }
 }

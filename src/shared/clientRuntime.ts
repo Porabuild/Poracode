@@ -148,4 +148,8 @@ export type ElectronHostBridge = Omit<PoracodeNativeBridge, "onSupervisorEvent">
    * (managed preload). Absent or unreadable values fail closed to unknown.
    */
   readonly hostCapabilities?: HostServiceCapabilities;
+  /** Header window-drag bridge (desktop Electron only, additive). */
+  startWindowDrag?(): void;
+  moveWindowDrag?(): void;
+  endWindowDrag?(): void;
 };

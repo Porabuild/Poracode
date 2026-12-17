@@ -108,3 +108,13 @@ opt-level = 2
 lto = false
 codegen-units = 16
 strip = false
+
+# Fast optimized profile for CI merge-queue qualification builds. Skips full
+# fat LTO and single-CGU serialization while keeping release optimizations.
+# Shipped release and nightly artifacts always use `[profile.release]`.
+[profile.ci-release]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16
+strip = false

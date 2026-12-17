@@ -18,6 +18,7 @@ import { getProviderManifests } from "@/renderer/components/providers/providerMa
 const statusesState = {
   agentStatuses: [] as AgentStatus[],
   wslAgentStatuses: [] as AgentStatus[],
+  discoveryScanning: false,
 };
 
 const appState = {
@@ -82,6 +83,7 @@ vi.mock("@/renderer/state/agentStatusesStore", () => {
     selector: (state: {
       agentStatuses: AgentStatus[];
       wslAgentStatuses: AgentStatus[];
+      discoveryScanning: boolean;
       resetDiscoveredAgents: () => void;
     }) => unknown,
   ) =>
@@ -146,7 +148,22 @@ vi.mock("@/renderer/components/providers/ProviderIcon", () => ({
   registerProviderIcon: vi.fn<() => void>(),
 }));
 
-import { AcpRegistrySettings } from "./AcpRegistrySettings";
+import { AgentsOverviewSettings } from "./AgentsOverviewSettings";
+
+function AcpRegistrySettings(props: {
+  onOpenAgentSettings?: (kind: string) => void;
+  onOpenInstalled?: () => void;
+}) {
+  return (
+    <AgentsOverviewSettings
+      activeTab="registry"
+      onSelectTab={(tab) => {
+        if (tab === "installed") props.onOpenInstalled?.();
+      }}
+      onOpenAgentSettings={props.onOpenAgentSettings ?? (() => undefined)}
+    />
+  );
+}
 import "@/renderer/components/providers/antigravity";
 import {
   APP_SUPPORTED_ACP_AGENT_IDS,

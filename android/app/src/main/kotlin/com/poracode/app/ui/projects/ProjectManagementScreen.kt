@@ -66,6 +66,7 @@ internal fun ProjectManagementScreen(
     onOpenAdvanced: (com.poracode.app.model.ProjectIdentity) -> Unit,
     onOpenImportSession: ((com.poracode.app.model.RemoteProject) -> Unit)? = null,
     initialProjectId: String? = null,
+    initialPullRequestNumber: Long? = null,
     initialDestination: ProjectManagementDestination = ProjectManagementDestination.Detail,
     hostName: String? = null,
 ) {
@@ -183,6 +184,7 @@ internal fun ProjectManagementScreen(
                 ?: com.poracode.app.ui.projects.workspace.ProjectWorkspaceSection.Files,
             initialGithubSection = initialWorkspace?.githubSection
                 ?: com.poracode.app.ui.projects.workspace.ProjectGithubSection.PullRequests,
+            initialPullRequestNumber = initialPullRequestNumber,
         )
         return
     }

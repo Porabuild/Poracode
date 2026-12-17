@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";
 
 const styles = readFileSync(join(process.cwd(), "src/renderer/styles.css"), "utf8");
 
@@ -39,30 +40,50 @@ describe("base control styles", () => {
     );
   });
 
-  it("uses dark, low-alpha liquid glass for macOS floating chrome", () => {
+  it("uses frosted floating glass for macOS floating chrome", () => {
     expect(styles).toMatch(
-      /html\[data-platform="darwin"\]\s*\{[^}]*--floating-chrome-surface:\s*color-mix\(in oklab, var\(--sidebar-background\) 38%, transparent\);[^}]*--floating-chrome-backdrop:\s*blur\(12px\) saturate\(140%\);/s,
+      /html\[data-platform="darwin"\]\s*\{[^}]*--floating-chrome-surface:\s*color-mix\(in oklab, var\(--sidebar-background\) 80%, transparent\);[^}]*--floating-chrome-backdrop:\s*blur\(20px\) saturate\(145%\);/s,
     );
     expect(styles).toMatch(
-      /html\[data-platform="darwin"\]\.dark,[^{]*html\[data-platform="darwin"\]\[data-theme="dark"\]\s*\{[^}]*--floating-chrome-surface:\s*color-mix\(\s*in oklab,\s*color-mix\(\s*in oklab,\s*var\(--sidebar-background\) 91%,\s*var\(--foreground\) 9%\s*\) 34%,\s*transparent\s*\);[^}]*--floating-chrome-backdrop:\s*blur\(10px\) saturate\(135%\);/s,
+      /html\[data-platform="darwin"\]\.dark,[^{]*html\[data-platform="darwin"\]\[data-theme="dark"\]\s*\{[^}]*--floating-chrome-surface:\s*color-mix\(\s*in oklab,\s*color-mix\(\s*in oklab,\s*var\(--sidebar-background\) 91%,\s*var\(--foreground\) 9%\s*\) 78%,\s*transparent\s*\);[^}]*--floating-chrome-backdrop:\s*blur\(20px\) saturate\(140%\);/s,
     );
     expect(styles).toMatch(
       /html:is\(\[data-platform="darwin"\], \[data-platform="win32"\]\) \.poracode-floating-chrome\s*\{[^}]*background-image:\s*none;[^}]*backdrop-filter:\s*var\(--floating-chrome-backdrop\);[^}]*box-shadow:\s*0 2px 10px rgb\(0 0 0 \/ 0\.18\);/s,
     );
   });
 
-  it("uses slightly denser dark liquid glass for Windows floating chrome", () => {
+  it("uses slightly denser frosted glass for Windows floating chrome", () => {
     expect(styles).toMatch(
-      /html\[data-platform="win32"\]\s*\{[^}]*--floating-chrome-surface:\s*color-mix\(in oklab, var\(--sidebar-background\) 44%, transparent\);[^}]*--floating-chrome-backdrop:\s*blur\(12px\) saturate\(135%\);/s,
+      /html\[data-platform="win32"\]\s*\{[^}]*--floating-chrome-surface:\s*color-mix\(in oklab, var\(--sidebar-background\) 86%, transparent\);[^}]*--floating-chrome-backdrop:\s*blur\(20px\) saturate\(140%\);/s,
     );
     expect(styles).toMatch(
-      /html\[data-platform="win32"\]\.dark,[^{]*html\[data-platform="win32"\]\[data-theme="dark"\]\s*\{[^}]*--floating-chrome-surface:\s*color-mix\(\s*in oklab,\s*color-mix\(\s*in oklab,\s*var\(--sidebar-background\) 91%,\s*var\(--foreground\) 9%\s*\) 40%,\s*transparent\s*\);[^}]*--floating-chrome-backdrop:\s*blur\(10px\) saturate\(130%\);/s,
+      /html\[data-platform="win32"\]\.dark,[^{]*html\[data-platform="win32"\]\[data-theme="dark"\]\s*\{[^}]*--floating-chrome-surface:\s*color-mix\(\s*in oklab,\s*color-mix\(\s*in oklab,\s*var\(--sidebar-background\) 91%,\s*var\(--foreground\) 9%\s*\) 84%,\s*transparent\s*\);[^}]*--floating-chrome-backdrop:\s*blur\(20px\) saturate\(135%\);/s,
+    );
+  });
+
+  it("uses frosted fallback chrome for web/Linux, compact PWA, and reduced-transparency bubbles", () => {
+    expect(styles).toMatch(
+      /@layer base\s*\{\s*:root\s*\{[^}]*--floating-chrome-surface:\s*color-mix\(in oklab, var\(--sidebar-background\) 90%, transparent\);/s,
+    );
+    expect(floatingGlassSurfaceClass).toContain("backdrop-blur-xl");
+    expect(floatingGlassSurfaceClass).toContain("bg-[var(--floating-chrome-surface)]");
+    expect(styles).toMatch(/--m-glass-alpha:\s*86%;/);
+    expect(styles).toMatch(/--m-glass-blur:\s*blur\(20px\);/);
+    expect(ruleFor('html[data-compact-layout]:not([data-mobile-platform="ios"])')).toContain(
+      "--m-glass-alpha: 88%",
+    );
+    expect(styles).toMatch(
+      /@media \(prefers-reduced-transparency: reduce\)[\s\S]*?html:is\(\[data-platform="darwin"\], \[data-platform="win32"\]\) \.poracode-floating-chrome,[\s\S]*?backdrop-filter:\s*none;[\s\S]*?html \.poracode-floating-chrome\.poracode-floating-chrome--bubble,[\s\S]*?html \.poracode-floating-chrome\.poracode-floating-chrome--bubble-elevated\s*\{[^}]*background-color:\s*var\(--composer-surface\);/,
+    );
+    // LightningCSS drops the unprefixed backdrop-filter when -webkit-backdrop-filter follows it.
+    expect(styles).not.toMatch(
+      /\bbackdrop-filter:\s*(?:var\(--(?:floating-chrome-backdrop|m-glass-blur)\)|blur\(24px\) saturate\(145%\)|blur\(16px\)|none);\s*-webkit-backdrop-filter:/,
     );
   });
 
   it("reads composer bubbles as a quiet translucent layer without an open-panel highlight", () => {
     expect(styles).toMatch(
-      /html \.poracode-floating-chrome\.poracode-floating-chrome--bubble\s*\{[^}]*background-color:\s*color-mix\(\s*in oklab,\s*var\(--composer-surface\) 70%,\s*transparent\s*\);[^}]*border-color:\s*color-mix\(in oklab, var\(--foreground\) 2%, transparent\);[^}]*box-shadow:\s*0 1px 2px rgb\(0 0 0 \/ 0\.1\),\s*0 3px 10px rgb\(0 0 0 \/ 0\.14\);/s,
+      /html \.poracode-floating-chrome\.poracode-floating-chrome--bubble\s*\{[^}]*background-color:\s*color-mix\(\s*in oklab,\s*var\(--composer-surface\) 84%,\s*transparent\s*\);[^}]*border-color:\s*color-mix\(in oklab, var\(--foreground\) 2%, transparent\);[^}]*box-shadow:\s*0 1px 2px rgb\(0 0 0 \/ 0\.1\),\s*0 3px 10px rgb\(0 0 0 \/ 0\.14\);/s,
     );
     expect(styles).not.toContain("poracode-floating-chrome--bubble-active");
     expect(styles).not.toContain("poracode-floating-chrome--active");
@@ -71,7 +92,7 @@ describe("base control styles", () => {
 
   it("elevates a lone floating scope bubble without losing the frosted material", () => {
     expect(styles).toMatch(
-      /html \.poracode-floating-chrome\.poracode-floating-chrome--bubble-elevated\s*\{[^}]*background-color:\s*color-mix\(in oklab, var\(--composer-surface\) 76%, transparent\);[^}]*border-color:\s*color-mix\(in oklab, var\(--foreground\) 7%, transparent\);[^}]*box-shadow:\s*0 1px 2px rgb\(0 0 0 \/ 0\.16\),\s*0 8px 24px rgb\(0 0 0 \/ 0\.26\);/s,
+      /html \.poracode-floating-chrome\.poracode-floating-chrome--bubble-elevated\s*\{[^}]*background-color:\s*color-mix\(in oklab, var\(--composer-surface\) 88%, transparent\);[^}]*border-color:\s*color-mix\(in oklab, var\(--foreground\) 7%, transparent\);[^}]*box-shadow:\s*0 1px 2px rgb\(0 0 0 \/ 0\.16\),\s*0 8px 24px rgb\(0 0 0 \/ 0\.26\);/s,
     );
     expect(styles).toMatch(
       /html \.poracode-floating-chrome\.poracode-floating-chrome--bubble-elevated:hover\s*\{[^}]*border-color:\s*color-mix\(in oklab, var\(--foreground\) 10%, transparent\);/s,
@@ -320,13 +341,14 @@ describe("base control styles", () => {
 
   it("applies floating glass styling, reduced-motion/transparency fallbacks, and compact/iOS toast sizing", () => {
     const darkToast = ruleFor("html .poracode-floating-chrome.poracode-floating-chrome--toast");
-    expect(darkToast).toContain("backdrop-filter: blur(16px) saturate(135%)");
-    expect(darkToast).toContain("color-mix(in oklab, var(--composer-surface) 84%, transparent)");
-    expect(
-      ruleFor(
-        'html:is(.light, [data-theme="light"]) .poracode-floating-chrome.poracode-floating-chrome--toast',
-      ),
-    ).toContain("color-mix(in oklab, var(--surface) 92%, transparent)");
+    expect(darkToast).toContain("backdrop-filter: blur(24px) saturate(145%)");
+    expect(darkToast).toContain("color-mix(in oklab, var(--composer-surface) 94%, transparent)");
+    expect(darkToast).toContain("color-mix(in oklab, var(--foreground) 10%, transparent)");
+    const lightToast = ruleFor(
+      'html:is(.light, [data-theme="light"]) .poracode-floating-chrome.poracode-floating-chrome--toast',
+    );
+    expect(lightToast).toContain("color-mix(in oklab, var(--surface) 96%, transparent)");
+    expect(lightToast).toContain("color-mix(in oklab, var(--foreground) 10%, transparent)");
     expect(styles).toMatch(
       /@media \(prefers-reduced-transparency: reduce\)[\s\S]*?html \.poracode-floating-chrome\.poracode-floating-chrome--toast\s*\{[^}]*backdrop-filter:\s*none;[^}]*\}[\s\S]*?html \.poracode-floating-chrome\.poracode-floating-chrome--toast\s*\{[^}]*background-color:\s*var\(--overlay\);[^}]*\}[\s\S]*?html:is\(\.light, \[data-theme="light"\]\)\s*\.poracode-floating-chrome\.poracode-floating-chrome--toast\s*\{[^}]*background-color:\s*var\(--surface\);/,
     );
@@ -469,6 +491,26 @@ describe("base control styles", () => {
     );
     expect(ruleFor(".poracode-menu .list-box-item > [data-row-tooltip]")).toContain(
       "padding-inline: var(--poracode-menu-item-px) var(--poracode-menu-item-pe);",
+    );
+  });
+
+  it("unifies popover, dropdown, tooltip, and custom popover surfaces on borderless frosted overlay", () => {
+    expect(styles).toContain(
+      "--popover-surface: color-mix(in oklab, var(--overlay) 90%, transparent);",
+    );
+    expect(styles).toContain(
+      "--popover-surface: color-mix(in oklab, var(--overlay) 84%, transparent);",
+    );
+    expect(styles).toContain("--popover-radius: var(--radius-4xl);");
+    // Keep `-webkit-backdrop-filter` before `backdrop-filter` so LightningCSS preserves the standard property.
+    expect(styles).toMatch(
+      /\.poracode-popover-surface,\s*\.poracode-mention-popover,\s*\.popover,\s*\.dropdown__popover,[\s\S]*?\.tooltip\s*\{\s*background-color:\s*var\(--popover-surface\);\s*border:\s*none;\s*border-radius:\s*var\(--popover-radius\);\s*box-shadow:\s*var\(--overlay-shadow\);\s*-webkit-backdrop-filter:\s*blur\(16px\) saturate\(135%\);\s*backdrop-filter:\s*blur\(16px\) saturate\(135%\);/s,
+    );
+    expect(ruleFor(".poracode-mention-popover")).not.toContain("border:");
+    expect(ruleFor(".poracode-mention-popover")).not.toContain("border-radius:");
+    expect(ruleFor(".poracode-mention-popover")).not.toContain("box-shadow:");
+    expect(styles).toMatch(
+      /@media \(prefers-reduced-transparency: reduce\)[\s\S]*?\.poracode-popover-surface,[\s\S]*?\.poracode-mention-popover\s*\{[^}]*--popover-surface:\s*var\(--overlay\);[^}]*-webkit-backdrop-filter:\s*none;\s*backdrop-filter:\s*none;\s*background-color:\s*var\(--overlay\);/s,
     );
   });
 });

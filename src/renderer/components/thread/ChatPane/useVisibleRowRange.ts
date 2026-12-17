@@ -30,8 +30,12 @@ interface VisibleRowIds {
 export function useVisibleRowRange(
   scrollElement: HTMLDivElement | null,
   entries: readonly ChatTimelineEntry[],
+  isEnabled = true,
 ): VisibleRowRange | null {
   const [visibleIds, setVisibleIds] = useState<VisibleRowIds | null>(null);
+  if (!isEnabled && visibleIds !== null) {
+    setVisibleIds(null);
+  }
 
   const syncRange = useEffectEvent((currentEntries: readonly ChatTimelineEntry[]) => {
     if (!scrollElement) return;
@@ -71,7 +75,7 @@ export function useVisibleRowRange(
   });
 
   useEffect(() => {
-    if (!scrollElement) return;
+    if (!scrollElement || !isEnabled) return;
     let frame: number | null = null;
     const schedule = () => {
       if (frame !== null) return;
@@ -86,9 +90,9 @@ export function useVisibleRowRange(
       scrollElement.removeEventListener("scroll", schedule);
       if (frame !== null) cancelAnimationFrame(frame);
     };
-  }, [scrollElement, entries]);
+  }, [scrollElement, entries, isEnabled]);
 
-  if (visibleIds === null) return null;
+  if (!isEnabled || visibleIds === null) return null;
   const first =
     entries[visibleIds.first]?.id === visibleIds.firstId
       ? visibleIds.first

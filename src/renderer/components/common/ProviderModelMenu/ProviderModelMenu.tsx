@@ -521,7 +521,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
         triggerAppearance === "field"
           ? "w-full min-w-0 justify-between px-2"
           : triggerAppearance === "label"
-            ? "h-4 min-w-0 max-w-full gap-0 rounded px-1 text-xs leading-4 hover:bg-foreground/5"
+            ? "h-4 min-w-0 max-w-full gap-0 rounded px-1 text-xs font-normal leading-4 text-inherit hover:bg-foreground/5 hover:text-foreground"
             : "poracode-composer-menu poracode-composer-model-control min-w-0 px-2.5"
       }
       {...(mobile ? { onPress: () => handleOpenChange(true) } : {})}

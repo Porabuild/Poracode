@@ -708,6 +708,96 @@ mod tests {
         assert_eq!(admitted["route"]["rateLimited"], false);
         Ok(())
     }
+
+    #[test]
+    fn admits_file_origin_websocket_upgrades_without_granting_loopback_to_remote_peers()
+    -> Result<(), String> {
+        let root = tempdir().map_err(|e| e.to_string())?;
+        let mut routes = ManagedRoutes::default();
+        let mut auth = crate::managed_auth::ManagedAuth::default();
+        let invitation = auth.dispatch(root.path(), "host.auth.startupInvitation", &json!({}))?;
+        let exchanged = auth.dispatch(
+            root.path(),
+            "host.auth.exchangePairing",
+            &json!({"credential": invitation["credential"], "scopes":["session:read"]}),
+        )?;
+        let access_token = &exchanged["reply"]["accessToken"];
+
+        let issue_ticket = |auth: &mut crate::managed_auth::ManagedAuth| -> Result<String, String> {
+            Ok(auth.dispatch(
+                root.path(),
+                "host.auth.issueWebSocketTicket",
+                &json!({"accessToken": access_token}),
+            )?["ticket"]
+                .as_str()
+                .ok_or("missing ticket")?
+                .to_owned())
+        };
+
+        let loopback_ticket = issue_ticket(&mut auth)?;
+        let loopback_reply = routes.dispatch(
+            root.path(),
+            "host.route.target",
+            &json!({
+                "target": format!("/ws?ticket={loopback_ticket}&desktopInternal=1"),
+                "method": "UPGRADE",
+                "allowPrimary": true,
+                "security": {
+                    "origin": "file://",
+                    "canonicalOrigin": null,
+                    "allowedOrigins": [],
+                    "host": "127.0.0.1:4123",
+                    "localPort": 4123,
+                    "peer": "127.0.0.1",
+                    "peerPresent": true,
+                    "trustedProxies": []
+                }
+            }),
+            &mut auth,
+        )?;
+        assert_eq!(loopback_reply["security"]["allowed"], true);
+        assert_eq!(loopback_reply["security"]["originAllowed"], true);
+        assert_eq!(loopback_reply["security"]["corsOrigin"], Value::Null);
+        assert_eq!(loopback_reply["security"]["directLoopbackPeer"], true);
+        assert!(loopback_reply["socket"]["sessionId"].is_string());
+        assert_eq!(
+            loopback_reply["socket"]["capabilities"]["desktopInternal"],
+            true
+        );
+
+        let remote_ticket = issue_ticket(&mut auth)?;
+        let remote_reply = routes.dispatch(
+            root.path(),
+            "host.route.target",
+            &json!({
+                "target": format!("/ws?ticket={remote_ticket}&desktopInternal=1"),
+                "method": "UPGRADE",
+                "allowPrimary": true,
+                "security": {
+                    "origin": "file://",
+                    "canonicalOrigin": null,
+                    "allowedOrigins": [],
+                    "host": "good.example:443",
+                    "hostnames": ["good.example"],
+                    "hostnamePorts": {"good.example": [443]},
+                    "peer": "192.0.2.10",
+                    "peerPresent": true,
+                    "trustedProxies": []
+                }
+            }),
+            &mut auth,
+        )?;
+        assert_eq!(remote_reply["security"]["allowed"], true);
+        assert_eq!(remote_reply["security"]["originAllowed"], true);
+        assert_eq!(remote_reply["security"]["corsOrigin"], Value::Null);
+        assert_eq!(remote_reply["security"]["directLoopbackPeer"], false);
+        assert!(remote_reply["socket"]["sessionId"].is_string());
+        assert_eq!(
+            remote_reply["socket"]["capabilities"]["desktopInternal"],
+            false
+        );
+        Ok(())
+    }
 }
 
 /// Evaluate the listener's browser-facing host, origin and direct-peer gates.
@@ -732,6 +822,13 @@ fn security_admission(params: &Value) -> Result<Value, String> {
     let mut cors_origin = None;
     let origin_allowed = if raw.is_empty() {
         true
+    } else if params["method"] == "UPGRADE" && raw.trim().eq_ignore_ascii_case("file://") {
+        // Packaged Electron renderers loaded via `window.loadFile` omit `Origin`
+        // on `fetch()` but Chromium always sends `Origin: file://` on WebSocket
+        // upgrades (both co-located loopback and paired remote hosts). Keep
+        // `cors_origin` unset and keep HTTP requests with `Origin: file://`
+        // blocked; WebSocket upgrades still require a short-lived one-use ticket.
+        true
     } else if policy
         .get("chromeExtensionOrigin")
         .and_then(Value::as_bool)
@@ -739,10 +836,6 @@ fn security_admission(params: &Value) -> Result<Value, String> {
         && direct_loopback
     {
         cors_origin = Some(raw.to_owned());
-        true
-    } else if direct_loopback && raw.trim().eq_ignore_ascii_case("file://") {
-        // Packaged Electron renders from file:// and reaches only the loopback listener.
-        cors_origin = Some("file://".to_owned());
         true
     } else if let Some(origin) = normalize_origin(raw) {
         let exact = policy
@@ -1018,53 +1111,55 @@ mod security_tests {
         Ok(())
     }
     #[test]
-    fn packaged_file_origin_is_allowed_only_on_direct_loopback_and_null_stays_rejected()
-    -> Result<(), String> {
-        let allowed = security_admission(&json!({
-            "security": {
-                "origin": "file://",
-                "host": "127.0.0.1:49200",
-                "localPort": 49200,
-                "peer": "127.0.0.1",
-                "peerPresent": true
-            }
-        }))?;
-        assert_eq!(allowed["allowed"], true);
-        assert_eq!(allowed["originAllowed"], true);
-        assert_eq!(allowed["corsOrigin"], "file://");
+    fn allows_file_origin_only_on_websocket_upgrade_without_cors() -> Result<(), String> {
+        let loopback_security = json!({
+            "origin": "file://",
+            "canonicalOrigin": null,
+            "allowedOrigins": [],
+            "host": "127.0.0.1:4123",
+            "localPort": 4123,
+            "peer": "127.0.0.1",
+            "peerPresent": true,
+            "trustedProxies": []
+        });
+        for origin in ["file://", " FILE:// "] {
+            let mut security = loopback_security.clone();
+            security["origin"] = json!(origin);
+            let upgrade =
+                security_admission(&json!({ "method": "UPGRADE", "security": security }))?;
+            assert_eq!(upgrade["allowed"], true);
+            assert_eq!(upgrade["originAllowed"], true);
+            assert_eq!(upgrade["corsOrigin"], Value::Null);
+            assert_eq!(upgrade["directLoopbackPeer"], true);
+        }
 
-        for denied in [
-            json!({
-                "security": {
-                    "origin": "file://",
-                    "host": "192.0.2.10:49200",
-                    "peer": "192.0.2.10",
-                    "peerPresent": true
-                }
-            }),
-            json!({
-                "security": {
-                    "origin": "file://",
-                    "host": "127.0.0.1:49200",
-                    "localPort": 49200,
-                    "peer": "127.0.0.1",
-                    "peerPresent": true,
-                    "relayHop": true
-                }
-            }),
-            json!({
-                "security": {
-                    "origin": "null",
-                    "host": "127.0.0.1:49200",
-                    "localPort": 49200,
-                    "peer": "127.0.0.1",
-                    "peerPresent": true
-                }
-            }),
-        ] {
-            let decision = security_admission(&denied)?;
-            assert_eq!(decision["originAllowed"], false, "{decision}");
-            assert_eq!(decision["allowed"], false, "{decision}");
+        let mut remote_security = loopback_security.clone();
+        remote_security["host"] = json!("good.example:443");
+        remote_security["hostnames"] = json!(["good.example"]);
+        remote_security["hostnamePorts"] = json!({"good.example": [443]});
+        remote_security["peer"] = json!("192.0.2.10");
+        let remote_upgrade =
+            security_admission(&json!({ "method": "UPGRADE", "security": remote_security }))?;
+        assert_eq!(remote_upgrade["allowed"], true);
+        assert_eq!(remote_upgrade["originAllowed"], true);
+        assert_eq!(remote_upgrade["corsOrigin"], Value::Null);
+        assert_eq!(remote_upgrade["directLoopbackPeer"], false);
+
+        for method in ["GET", "POST", "OPTIONS"] {
+            let http =
+                security_admission(&json!({ "method": method, "security": loopback_security }))?;
+            assert_eq!(http["allowed"], false);
+            assert_eq!(http["originAllowed"], false);
+            assert_eq!(http["corsOrigin"], Value::Null);
+        }
+
+        for rejected_origin in ["null", "file:///etc/passwd", "file://localhost"] {
+            let mut security = loopback_security.clone();
+            security["origin"] = json!(rejected_origin);
+            let decision =
+                security_admission(&json!({ "method": "UPGRADE", "security": security }))?;
+            assert_eq!(decision["allowed"], false);
+            assert_eq!(decision["originAllowed"], false);
         }
         Ok(())
     }

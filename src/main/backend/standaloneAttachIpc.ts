@@ -30,6 +30,7 @@ import { notifyRendererStartupReady } from "../window/deferredDevTools";
 import { requestTrackedRendererReload } from "../window/windowHardening";
 import { registerSideChatWindowIpc, isSideChatWindow } from "../window/sideChatWindows";
 import { registerThreadWindowIpc, isThreadWindow } from "../window/threadWindows";
+import { registerWindowDragIpc } from "../window/windowDrag";
 import type { SideChatBootstrap } from "@/shared/ipc/sideChat";
 import type { ThreadWindowBootstrap, ThreadWindowNavigation } from "@/shared/ipc/threadWindow";
 import type { QuickComposerLifecycle } from "../window/quickComposerLifecycle";
@@ -222,6 +223,7 @@ export function registerStandaloneAttachIpc(deps: StandaloneAttachIpcDeps): Auto
     const window = BrowserWindow.fromWebContents(event.sender);
     if (window && !window.isDestroyed()) requestTrackedRendererReload(window);
   });
+  registerWindowDragIpc(ipcMain);
 
   return autoUpdater;
 }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useLingui } from "@lingui/react/macro";
 import { useShallow } from "zustand/react/shallow";
-import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";
+import { PopoverSurface } from "@/renderer/components/common/PopoverSurface";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useChatFindStore } from "@/renderer/state/chatFindStore";
 import type { ChatTimelineEntry } from "./chatPaneSelectors";
@@ -344,16 +344,14 @@ function PromptPreviewCard({
       className="pointer-events-none absolute left-8 top-0 transition-transform duration-150 motion-reduce:transition-none"
       style={{ transform: `translateY(calc(${offset}px - 50%))` }}
     >
-      <div
-        className={`poracode-prompt-rail-card ${floatingGlassSurfaceClass} w-72 rounded-lg px-2.5 py-2 text-[11px] leading-snug`}
-      >
+      <PopoverSurface className="poracode-prompt-rail-card w-72 px-2.5 py-2 text-[11px] leading-snug">
         {promptText !== null ? (
           <p className="line-clamp-2 text-xs font-medium text-foreground">{promptText}</p>
         ) : null}
         {reply !== null ? (
           <p className={`line-clamp-3 text-muted ${promptText !== null ? "mt-1" : ""}`}>{reply}</p>
         ) : null}
-      </div>
+      </PopoverSurface>
     </div>
   );
 }

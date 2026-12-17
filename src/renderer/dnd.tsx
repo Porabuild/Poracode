@@ -498,6 +498,9 @@ function DesktopAppDndProvider(props: AppDndProviderProps) {
         preventActivation: (event, source) => {
           const target = source.handle ?? source.element;
           if (event.target !== target) return true;
+          if (target?.hasAttribute("data-poracode-header-prompt")) {
+            return true;
+          }
           // Menu-trigger drag activators (e.g. the thread header breadcrumb button)
           // reserve Enter for opening their menu and keep Space for keyboard drag.
           if (target?.getAttribute("aria-haspopup") === "menu" && event.key === "Enter") {
