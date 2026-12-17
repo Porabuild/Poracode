@@ -1019,23 +1019,14 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             let mut requests = Vec::new();
-            for response in [
-                "HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n{\"id\":\"ses_resum\"}",
-                "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"interrupted\":true}",
+            for body in [
+                br#"{"id":"ses_resum"}"#.as_slice(),
+                br#"{"interrupted":true}"#.as_slice(),
             ] {
                 let (mut socket, _) = listener.accept().expect("accept");
-                let mut reader = BufReader::new(&mut socket);
-                let mut line = String::new();
-                reader.read_line(&mut line).expect("request line");
-                requests.push(line.trim_end().to_owned());
-                loop {
-                    let mut header = String::new();
-                    reader.read_line(&mut header).expect("header");
-                    if header.trim().is_empty() {
-                        break;
-                    }
-                }
-                socket.write_all(response.as_bytes()).expect("write");
+                let (request_line, _, _) = read_request(&mut socket);
+                requests.push(request_line);
+                write_response(&mut socket, "200 OK", Some("application/json"), body);
             }
             requests
         });
