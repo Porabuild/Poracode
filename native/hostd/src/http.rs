@@ -1406,7 +1406,7 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
         }
         let schema_version = state.schema_version();
         let ws_active = state.ws_active();
-        let body = json!({
+        let mut body = json!({
             "ok": true,
             "uptimeMs": state.uptime_ms(),
             "ownerGeneration": state.owner_generation,
@@ -1418,6 +1418,13 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
             "websocketConnections": ws_active,
             "wsConnections": ws_active,
         });
+        if let Some(native) = &state.native_supervisor
+            && let Some(Ok(admission)) =
+                native.try_dispatch("getResourceAdmissionStatus", &json!({}))
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("hostResourceAdmission".to_owned(), admission);
+        }
         return Dispatch::Respond(Response::json(200, body));
     }
     if method == "GET" && route_path == "/ws" {
@@ -4878,5 +4885,46 @@ mod tests {
             header_val(&cached_resp, "etag").as_deref(),
             Some(etag.as_str())
         );
+    }
+
+    #[test]
+    fn metrics_includes_host_resource_admission_only_when_supervisor_is_attached() {
+        let req = Request {
+            method: "GET".to_owned(),
+            path: "/metrics".to_owned(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let without_sup = state();
+        let Dispatch::Respond(resp_without) = dispatch(&req, loopback_peer(), &without_sup) else {
+            panic!("expected direct /metrics response");
+        };
+        assert_eq!(resp_without.status, 200);
+        let body_without: Value = serde_json::from_slice(&resp_without.body).expect("json without");
+        assert!(body_without.get("hostResourceAdmission").is_none());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let events = Arc::new(EventBus::new());
+        let scrollback = Arc::new(
+            crate::scrollback::TerminalScrollbackPersistence::with_defaults(Arc::clone(&db)),
+        );
+        let sessions = Arc::new(SupervisorSessionRegistry::new());
+        let native = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
+            dir.path().join("home"),
+            Arc::clone(&db),
+            Arc::clone(&events),
+            scrollback,
+            sessions,
+        ));
+        let with_sup = state().with_native_supervisor(native);
+        let Dispatch::Respond(resp_with) = dispatch(&req, loopback_peer(), &with_sup) else {
+            panic!("expected direct /metrics response");
+        };
+        assert_eq!(resp_with.status, 200);
+        let body_with: Value = serde_json::from_slice(&resp_with.body).expect("json with");
+        assert!(body_with["hostResourceAdmission"]["gitProcesses"]["short"]["limit"].is_u64());
+        assert!(body_with["hostResourceAdmission"]["gitProcesses"]["environments"].is_object());
     }
 }

@@ -1458,16 +1458,7 @@ fn build_describe_result(config: &DurableConfig, rt: &ControlRuntimeState) -> Va
         "mode": config.mode,
         "state": rt.state,
         "operations": ["describe", "issue-pairing"],
-        "capabilities": {
-            "ssh": false,
-            "browserPanel": false,
-            "chromeBridge": false,
-            "computerUse": false,
-            "nativeSecrets": false,
-            "portForward": true,
-            "autoUpdate": false,
-            "osNotifications": false
-        },
+        "capabilities": crate::http_v3::session::host_capabilities(),
         "remoteProtocolVersion": crate::REMOTE_PROTOCOL_VERSION,
         "endpoint": rt.endpoint,
     })

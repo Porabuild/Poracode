@@ -19,6 +19,10 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
 
+use super::git_admission::{
+    GitProcessClass, GitProcessEnvironment, classify_git_process, first_git_subcommand_token,
+    global_git_admission, is_git_admission_error,
+};
 use crate::events::EventBus;
 
 const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -172,7 +176,6 @@ enum ProjectLocation {
 }
 
 impl ProjectLocation {
-    #[allow(dead_code)]
     fn kind_str(&self) -> &'static str {
         match self {
             Self::Posix { .. } => "posix",
@@ -666,6 +669,37 @@ fn read_bounded_stream<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u
     Ok(out)
 }
 
+fn kill_child_process_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id();
+        if pid > 0
+            && let Ok(pgid) = libc::pid_t::try_from(pid)
+        {
+            // SAFETY: `cmd.process_group(0)` placed this child in its own
+            // process group whose pgid equals `pid`, and `child` has not been
+            // waited/reaped yet so the pgid is still valid.
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let pid = child.id();
+        if pid > 0 {
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn run_command_bounded(
     program: &str,
     args: &[String],
@@ -685,6 +719,12 @@ fn run_command_bounded(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     for (k, v) in extra_env {
         cmd.env(k, v);
@@ -729,8 +769,7 @@ fn run_command_bounded(
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_child_process_tree(&mut child);
                     let _ = stdout_handle.join();
                     let _ = stderr_handle.join();
                     return Err(GitCommandError {
@@ -744,8 +783,7 @@ fn run_command_bounded(
                 thread::sleep(Duration::from_millis(5));
             }
             Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_child_process_tree(&mut child);
                 let _ = stdout_handle.join();
                 let _ = stderr_handle.join();
                 return Err(GitCommandError {
@@ -796,6 +834,21 @@ fn exec_git_detailed(
     let mut env_pairs: Vec<(&str, &str)> = Vec::with_capacity(opts.env.len() + 1);
     env_pairs.push(("GIT_OPTIONAL_LOCKS", "0"));
     env_pairs.extend_from_slice(opts.env);
+
+    let _admission_guard = global_git_admission()
+        .admit(
+            classify_git_process(args),
+            1,
+            GitProcessEnvironment::from_kind(location.kind_str()),
+            first_git_subcommand_token(args),
+        )
+        .map_err(|message| GitCommandError {
+            command: subcommand.clone(),
+            code: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            message,
+        })?;
 
     let (status, stdout, stderr) = match location {
         ProjectLocation::Wsl {
@@ -1807,6 +1860,9 @@ fn strip_commit_message_comments(raw: &str) -> String {
 }
 
 fn is_non_repo_error(location: &ProjectLocation, err: &GitCommandError) -> bool {
+    if is_git_admission_error(&err.message) {
+        return false;
+    }
     let combined = format!("{}\n{}", err.stderr, err.message);
     let lower = combined.to_lowercase();
     if lower.contains("not a git repository") || lower.contains("must be run in a work tree") {
@@ -2230,20 +2286,30 @@ impl GitWorkspaceService {
     ) -> Result<GitStatusResult, String> {
         // Try native helper for single local checkout if available
         if !location.is_wsl() {
-            let mut helper = self.helper.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(resp) = helper.query(
-                &self.base_dir,
-                json!({
-                    "kind": "statusBatch",
-                    "paths": [location.fs_path()],
-                    "detail": detail,
-                    "timeoutMs": GIT_STATUS_TIMEOUT.as_millis() as u64,
-                    "maxConcurrency": 4,
-                }),
-            ) && let Some(entry_val) = resp
-                .get("statuses")
-                .and_then(Value::as_object)
-                .and_then(|m| m.get(&location.fs_path()))
+            let helper_resp = {
+                let _admission_guard = global_git_admission().admit(
+                    GitProcessClass::Short,
+                    1,
+                    GitProcessEnvironment::from_kind(location.kind_str()),
+                    Some("status"),
+                )?;
+                let mut helper = self.helper.lock().unwrap_or_else(|p| p.into_inner());
+                helper.query(
+                    &self.base_dir,
+                    json!({
+                        "kind": "statusBatch",
+                        "paths": [location.fs_path()],
+                        "detail": detail,
+                        "timeoutMs": GIT_STATUS_TIMEOUT.as_millis() as u64,
+                        "maxConcurrency": 4,
+                    }),
+                )
+            };
+            if let Some(resp) = helper_resp
+                && let Some(entry_val) = resp
+                    .get("statuses")
+                    .and_then(Value::as_object)
+                    .and_then(|m| m.get(&location.fs_path()))
                 && let Ok(mut parsed) = serde_json::from_value::<Value>(entry_val.clone())
                 && let Some(obj) = parsed.as_object_mut()
             {
@@ -2300,12 +2366,15 @@ impl GitWorkspaceService {
                 }
                 Err(err) => return Err(err.message),
             };
-            let untracked_out = exec_git_opts(
+            let untracked_out = match exec_git_opts(
                 location,
                 &["ls-files", "--others", "--exclude-standard", "-z"],
                 &status_opts,
-            )
-            .unwrap_or_default();
+            ) {
+                Ok(out) => out,
+                Err(err) if is_git_admission_error(&err) => return Err(err),
+                Err(_) => String::new(),
+            };
             let mut parsed = parse_status_porcelain_v2(&status_out);
             expand_untracked_entries(&mut parsed, &untracked_out);
             self.clear_inherited_start_point_upstream(
@@ -2374,11 +2443,22 @@ impl GitWorkspaceService {
 
         let status_out =
             exec_git_opts(location, &["status", "--porcelain=v2", "-b"], &status_opts)?;
-        let remote_out =
-            exec_git_opts(location, &["remote", "-v"], &status_opts).unwrap_or_default();
+        let remote_out = match exec_git_opts(location, &["remote", "-v"], &status_opts) {
+            Ok(out) => out,
+            Err(err) if is_git_admission_error(&err) => return Err(err),
+            Err(_) => String::new(),
+        };
         let staged_numstat =
-            exec_git_opts(location, &["diff", "--cached", "--numstat"], &status_opts).ok();
-        let unstaged_numstat = exec_git_opts(location, &["diff", "--numstat"], &status_opts).ok();
+            match exec_git_opts(location, &["diff", "--cached", "--numstat"], &status_opts) {
+                Ok(out) => Some(out),
+                Err(err) if is_git_admission_error(&err) => return Err(err),
+                Err(_) => None,
+            };
+        let unstaged_numstat = match exec_git_opts(location, &["diff", "--numstat"], &status_opts) {
+            Ok(out) => Some(out),
+            Err(err) if is_git_admission_error(&err) => return Err(err),
+            Err(_) => None,
+        };
 
         let mut parsed = parse_status_porcelain_v2(&status_out);
         self.clear_inherited_start_point_upstream(
@@ -2396,12 +2476,15 @@ impl GitWorkspaceService {
         );
 
         if parsed.unstaged.iter().any(|f| f.status == "?") {
-            let ls_out = exec_git_opts(
+            let ls_out = match exec_git_opts(
                 location,
                 &["ls-files", "--others", "--exclude-standard", "-z"],
                 &status_opts,
-            )
-            .unwrap_or_default();
+            ) {
+                Ok(out) => out,
+                Err(err) if is_git_admission_error(&err) => return Err(err),
+                Err(_) => String::new(),
+            };
             expand_untracked_entries(&mut parsed, &ls_out);
             let root_fs = location.fs_path();
             for entry in &mut parsed.unstaged {
@@ -5469,10 +5552,14 @@ impl GitWorkspaceService {
         let mut statuses = Map::new();
         for wt_path in worktree_paths {
             let wt_loc = location.with_worktree_path(&wt_path);
-            if let Ok(st) = self.get_status_internal(&wt_loc, detail)
-                && let Ok(val) = serde_json::to_value(st)
-            {
-                statuses.insert(wt_path, val);
+            match self.get_status_internal(&wt_loc, detail) {
+                Ok(st) => {
+                    if let Ok(val) = serde_json::to_value(st) {
+                        statuses.insert(wt_path, val);
+                    }
+                }
+                Err(err) if is_git_admission_error(&err) => return Err(err),
+                Err(_) => {}
             }
         }
         Ok(json!({ "statuses": statuses }))
@@ -9861,5 +9948,32 @@ mod tests {
         )
         .unwrap();
         svc.clean_shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_bounded_kills_descendant_process_group_on_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let err = run_command_bounded(
+            "sh",
+            &["-c".to_owned(), "sleep 10 & wait".to_owned()],
+            dir.path(),
+            &[],
+            None,
+            Duration::from_millis(80),
+            64 * 1024,
+        )
+        .expect_err("expected timeout");
+        assert!(
+            err.message.contains("timed out"),
+            "unexpected error: {}",
+            err.message
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "timeout hung on grandchild holding pipes: {:?}",
+            started.elapsed()
+        );
     }
 }

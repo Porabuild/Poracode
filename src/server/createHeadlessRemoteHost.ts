@@ -219,6 +219,12 @@ export async function createHeadlessRemoteHost(
     ...(options.environmentKey !== undefined
       ? { PORACODE_SECRET_STORAGE_KEY: options.environmentKey }
       : {}),
+    ...(options.agentPluginsDir !== undefined
+      ? { PORACODE_AGENT_PLUGINS_DIR: options.agentPluginsDir }
+      : {}),
+    ...(options.computerUseHelperRoot !== undefined
+      ? { PORACODE_COMPUTER_USE_HELPER_ROOT: options.computerUseHelperRoot }
+      : {}),
   };
 
   const cleanupChild = async (): Promise<void> => {

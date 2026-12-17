@@ -1615,7 +1615,8 @@ impl TerminalAndCoreService {
                 "generationHelpers": { "active": 0, "pending": 0, "retiring": 0 },
                 "total": total,
                 "refusals": refusals,
-            }
+            },
+            "gitProcesses": super::git_admission::global_git_admission().usage_json(),
         })
     }
 
@@ -1955,22 +1956,11 @@ fn publish_terminal_output_chunk(
         );
     }
 
-    let mut data_event = Map::new();
-    data_event.insert("type".to_owned(), json!("terminal-data"));
-    data_event.insert("threadId".to_owned(), json!(chunk.thread_id));
-    data_event.insert("data".to_owned(), json!(chunk.text));
-    data_event.insert("fromCursor".to_owned(), json!(chunk.from_cursor));
-    data_event.insert("outputLength".to_owned(), json!(chunk.output_length));
-    data_event.insert("terminalInstanceId".to_owned(), json!(chunk.instance_id));
-    if let Some(c) = chunk.cols {
-        data_event.insert("terminalColumns".to_owned(), json!(c));
-    }
-    events.publish(Value::Object(data_event));
-
     let mut thread_out = Map::new();
     thread_out.insert("type".to_owned(), json!("thread-output"));
     thread_out.insert("threadId".to_owned(), json!(chunk.thread_id));
     thread_out.insert("data".to_owned(), json!(chunk.text));
+    thread_out.insert("fromCursor".to_owned(), json!(chunk.from_cursor));
     thread_out.insert("outputLength".to_owned(), json!(chunk.output_length));
     thread_out.insert("terminalInstanceId".to_owned(), json!(chunk.instance_id));
     if let Some(c) = chunk.cols {
@@ -3206,6 +3196,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let (service, bus) = make_service(temp.path());
         let (_sub_id, rx) = bus.subscribe();
+        let (_v3_sub_id, v3_rx) = bus.subscribe_v3(true);
 
         let location = json!({
             "kind": "posix",
@@ -3309,23 +3300,26 @@ mod tests {
             .expect("controlWorkspaceTerminal close");
         assert_eq!(ctrl_close, json!({ "action": "close", "confirmed": true }));
 
-        // Verify EventBus published terminal-data and terminal-exited events.
-        let mut saw_data = false;
+        // Verify EventBus published thread-output (with fromCursor) and terminal-exited events.
+        let mut saw_output = false;
         let mut saw_exited = false;
         let drain_until = Instant::now() + Duration::from_secs(1);
-        while Instant::now() < drain_until && (!saw_data || !saw_exited) {
-            if let Ok((_seq, frame_str)) = rx.recv_timeout(Duration::from_millis(50))
-                && let Ok(frame) = serde_json::from_str::<Value>(&frame_str)
+        while Instant::now() < drain_until && (!saw_output || !saw_exited) {
+            if let Ok(crate::events::BusMessage::TerminalOutput(ev)) =
+                v3_rx.recv_timeout(Duration::from_millis(25))
+                && ev.get("type").and_then(Value::as_str) == Some("thread-output")
+                && ev.get("fromCursor").and_then(Value::as_u64).is_some()
             {
-                let etype = frame["event"]["type"].as_str();
-                if etype == Some("terminal-data") {
-                    saw_data = true;
-                } else if etype == Some("terminal-exited") {
-                    saw_exited = true;
-                }
+                saw_output = true;
+            }
+            if let Ok((_seq, frame_str)) = rx.recv_timeout(Duration::from_millis(25))
+                && let Ok(frame) = serde_json::from_str::<Value>(&frame_str)
+                && frame["event"]["type"].as_str() == Some("terminal-exited")
+            {
+                saw_exited = true;
             }
         }
-        assert!(saw_data, "expected terminal-data event on EventBus");
+        assert!(saw_output, "expected thread-output event on EventBus");
         assert!(saw_exited, "expected terminal-exited event on EventBus");
     }
 

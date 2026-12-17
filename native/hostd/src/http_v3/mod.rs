@@ -448,6 +448,19 @@ fn map_supervisor_reply_error(msg: &str) -> V3Response {
     if msg == FILE_SAVE_CONFLICT_MESSAGE {
         return V3Response::error(409, "file_save_conflict", msg);
     }
+    for code in [
+        "git_admission_queue_full",
+        "git_admission_wait_timeout",
+        "git_admission_cancelled",
+        "host_resource_busy",
+        "host_resource_policy_unavailable",
+    ] {
+        if let Some(rest) = msg.strip_prefix(code)
+            && rest.starts_with(':')
+        {
+            return V3Response::error(503, code, msg);
+        }
+    }
     V3Response::error(502, "supervisor_bridge_error", msg)
 }
 

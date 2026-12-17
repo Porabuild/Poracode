@@ -3460,20 +3460,19 @@ mod tests {
         (dir, svc)
     }
 
+    #[cfg(unix)]
     #[test]
     fn probes_declarative_agent_detection_spec() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = tempfile::tempdir().expect("tempdir");
         let bin_dir = dir.path().join("bin");
         fs::create_dir_all(&bin_dir).unwrap();
         let fake_bin = bin_dir.join("claude");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::write(&fake_bin, "#!/bin/sh\necho \"claude 2.1.42\"\n").unwrap();
-            let mut perms = fs::metadata(&fake_bin).unwrap().permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&fake_bin, perms).unwrap();
-        }
+        fs::write(&fake_bin, "#!/bin/sh\necho \"claude 2.1.42\"\n").unwrap();
+        let mut perms = fs::metadata(&fake_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_bin, perms).unwrap();
 
         let spec = find_detection_spec("claude").expect("claude spec exists");
         let status = probe_spec_native(spec, Some(&[bin_dir]));

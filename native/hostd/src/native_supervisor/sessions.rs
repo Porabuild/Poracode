@@ -5203,22 +5203,11 @@ fn publish_terminal_output_chunk(
         );
     }
 
-    let mut data_event = Map::new();
-    data_event.insert("type".to_owned(), json!("terminal-data"));
-    data_event.insert("threadId".to_owned(), json!(thread_id));
-    data_event.insert("data".to_owned(), json!(text));
-    data_event.insert("fromCursor".to_owned(), json!(from_cursor));
-    data_event.insert("outputLength".to_owned(), json!(output_length));
-    data_event.insert("terminalInstanceId".to_owned(), json!(instance_id));
-    if let Some(c) = cols {
-        data_event.insert("terminalColumns".to_owned(), json!(c));
-    }
-    events.publish(Value::Object(data_event));
-
     let mut thread_out = Map::new();
     thread_out.insert("type".to_owned(), json!("thread-output"));
     thread_out.insert("threadId".to_owned(), json!(thread_id));
     thread_out.insert("data".to_owned(), json!(text));
+    thread_out.insert("fromCursor".to_owned(), json!(from_cursor));
     thread_out.insert("outputLength".to_owned(), json!(output_length));
     thread_out.insert("terminalInstanceId".to_owned(), json!(instance_id));
     if let Some(c) = cols {
@@ -5250,9 +5239,9 @@ mod tests {
     use std::sync::mpsc::Receiver;
     use std::time::{Duration, Instant};
 
-    use poracode_supervisor::{
-        AGENT_EVENT_PROTOCOL_VERSION, AcpProviderManifest, MIN_AGENT_EVENT_PROTOCOL_VERSION,
-    };
+    use poracode_supervisor::AcpProviderManifest;
+    #[cfg(unix)]
+    use poracode_supervisor::{AGENT_EVENT_PROTOCOL_VERSION, MIN_AGENT_EVENT_PROTOCOL_VERSION};
     use tempfile::TempDir;
 
     use super::super::execd_client::ExecdClientConfig;
@@ -5629,6 +5618,7 @@ mod tests {
             out
         }
 
+        #[cfg(unix)]
         fn wait_for_event<F>(&self, timeout: Duration, mut pred: F) -> Option<Value>
         where
             F: FnMut(&Value) -> bool,

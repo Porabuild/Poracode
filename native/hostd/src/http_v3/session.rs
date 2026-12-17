@@ -1,6 +1,7 @@
 //! Remote-v3 session, ops, profile, settings, and memory route handlers.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Map, Value, json};
@@ -87,21 +88,25 @@ fn handle_metrics(ctx: &V3DispatchContext<'_>) -> V3Response {
         );
     }
     let schema_version = ctx.db.map(|db| db.schema_version());
-    V3Response::json(
-        200,
-        json!({
-            "ok": true,
-            "uptimeMs": ctx.uptime_ms,
-            "ownerGeneration": ctx.owner_generation,
-            "requestsTotal": ctx.requests_total,
-            "helpers": ctx.helpers.cloned().unwrap_or(Value::Null),
-            "schemaVersion": schema_version,
-            "dbSchemaVersion": schema_version,
-            "activeWebSocketConnections": ctx.ws_active,
-            "websocketConnections": ctx.ws_active,
-            "wsConnections": ctx.ws_active,
-        }),
-    )
+    let mut body = json!({
+        "ok": true,
+        "uptimeMs": ctx.uptime_ms,
+        "ownerGeneration": ctx.owner_generation,
+        "requestsTotal": ctx.requests_total,
+        "helpers": ctx.helpers.cloned().unwrap_or(Value::Null),
+        "schemaVersion": schema_version,
+        "dbSchemaVersion": schema_version,
+        "activeWebSocketConnections": ctx.ws_active,
+        "websocketConnections": ctx.ws_active,
+        "wsConnections": ctx.ws_active,
+    });
+    if let Some(native) = ctx.native_supervisor
+        && let Some(Ok(admission)) = native.try_dispatch("getResourceAdmissionStatus", &json!({}))
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert("hostResourceAdmission".to_owned(), admission);
+    }
+    V3Response::json(200, body)
 }
 
 pub(crate) fn build_environment_descriptor(ctx: &V3DispatchContext<'_>) -> Value {
@@ -796,20 +801,108 @@ fn handle_agent_slash_commands(
     V3Response::json(200, json!({ "kind": kind, "commands": [] }))
 }
 
+fn computer_use_target_dir() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", _) => Some("darwin-universal"),
+        ("windows", "x86_64") => Some("win32-x64"),
+        ("windows", "aarch64") => Some("win32-arm64"),
+        ("linux", "x86_64") => Some("linux-x64"),
+        ("linux", "aarch64") => Some("linux-arm64"),
+        _ => None,
+    }
+}
+
+fn computer_use_exe_name() -> &'static str {
+    if cfg!(windows) {
+        "poracode-computer-use.exe"
+    } else {
+        "poracode-computer-use"
+    }
+}
+
+fn computer_use_available_in_root(root: &Path, target_dir: &str, exe_name: &str) -> bool {
+    let manifest_path = root.join("manifest.json");
+    let Ok(raw) = std::fs::read_to_string(&manifest_path) else {
+        return false;
+    };
+    let Ok(manifest) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let has_target = manifest
+        .get("targets")
+        .and_then(Value::as_array)
+        .is_some_and(|targets| targets.iter().any(|item| item.as_str() == Some(target_dir)));
+    if !has_target {
+        return false;
+    }
+    root.join(target_dir).join(exe_name).is_file()
+}
+
+/// Whether the native `poracode-computer-use` helper backend is available for
+/// the current host target (`PORACODE_COMPUTER_USE_HELPER_PATH`,
+/// `PORACODE_COMPUTER_USE_HELPER_ROOT`, or `<exe_dir>/.../resources/computer-use-helper`).
+pub(crate) fn computer_use_backend_available() -> bool {
+    if let Ok(raw_override) = std::env::var("PORACODE_COMPUTER_USE_HELPER_PATH") {
+        let trimmed = raw_override.trim();
+        if !trimmed.is_empty() {
+            let candidate = Path::new(trimmed);
+            return candidate.is_absolute() && candidate.is_file();
+        }
+    }
+    let Some(target_dir) = computer_use_target_dir() else {
+        return false;
+    };
+    let exe_name = computer_use_exe_name();
+    let mut candidate_roots: Vec<PathBuf> = Vec::new();
+    if let Ok(root_env) = std::env::var("PORACODE_COMPUTER_USE_HELPER_ROOT") {
+        let trimmed = root_env.trim();
+        if !trimmed.is_empty() {
+            candidate_roots.push(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        candidate_roots.push(
+            exe_dir
+                .join("..")
+                .join("resources")
+                .join("computer-use-helper"),
+        );
+        candidate_roots.push(exe_dir.join("resources").join("computer-use-helper"));
+        candidate_roots.push(
+            exe_dir
+                .join("..")
+                .join("..")
+                .join("resources")
+                .join("computer-use-helper"),
+        );
+    }
+    candidate_roots
+        .iter()
+        .any(|root| computer_use_available_in_root(root, target_dir, exe_name))
+}
+
+/// Shared host-level service capabilities advertised on both
+/// `GET /api/host/describe` and the durable HostControlServer `describe` reply.
+pub(crate) fn host_capabilities() -> Value {
+    json!({
+        "ssh": true,
+        "browserPanel": false,
+        "chromeBridge": false,
+        "computerUse": computer_use_backend_available(),
+        "nativeSecrets": false,
+        "portForward": true,
+        "autoUpdate": false,
+        "osNotifications": false,
+    })
+}
+
 fn handle_host_describe(_ctx: &V3DispatchContext<'_>) -> V3Response {
     V3Response::json(
         200,
         json!({
-            "capabilities": {
-                "ssh": true,
-                "browserPanel": false,
-                "chromeBridge": false,
-                "computerUse": false,
-                "nativeSecrets": false,
-                "portForward": true,
-                "autoUpdate": false,
-                "osNotifications": false,
-            },
+            "capabilities": host_capabilities(),
         }),
     )
 }
@@ -2299,5 +2392,43 @@ mod tests {
             delete_json,
             json!({ "action": "delete", "result": { "ok": true } })
         );
+    }
+
+    #[test]
+    fn computer_use_available_in_root_checks_manifest_and_binary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        assert!(!computer_use_available_in_root(
+            root,
+            "win32-x64",
+            "poracode-computer-use.exe"
+        ));
+
+        std::fs::write(
+            root.join("manifest.json"),
+            r#"{"targets":["win32-x64","darwin-universal"]}"#,
+        )
+        .expect("write manifest");
+        // Manifest declares win32-x64, but binary does not exist yet.
+        assert!(!computer_use_available_in_root(
+            root,
+            "win32-x64",
+            "poracode-computer-use.exe"
+        ));
+        // linux-arm64 is absent from targets.
+        assert!(!computer_use_available_in_root(
+            root,
+            "linux-arm64",
+            "poracode-computer-use"
+        ));
+
+        let bin_dir = root.join("win32-x64");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir");
+        std::fs::write(bin_dir.join("poracode-computer-use.exe"), b"helper").expect("write helper");
+        assert!(computer_use_available_in_root(
+            root,
+            "win32-x64",
+            "poracode-computer-use.exe"
+        ));
     }
 }

@@ -19,6 +19,7 @@ pub mod detection_usage;
 pub mod execd_client;
 pub mod forges;
 pub mod generation;
+pub mod git_admission;
 pub mod git_workspace;
 pub mod mcp;
 pub mod providers;

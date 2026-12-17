@@ -51,6 +51,7 @@ pub const NATIVE_THREAD_ACTIVITY_MAX_CHANGES_PER_MESSAGE: usize = 512;
 const FRAME_LIMIT: FrameLimit = FrameLimit::new(FRAMED_IPC_MAX_FRAME_BYTES);
 const BRIDGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const READ_POLL: Duration = Duration::from_millis(50);
+#[cfg(unix)]
 const CHILD_GRACE_MS: u64 = 5_000;
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -77,6 +78,7 @@ struct ActivityState {
 
 struct ActivityInner {
     state: Mutex<ActivityState>,
+    emit_lock: Mutex<()>,
     wake: Condvar,
     flush_interval: Duration,
     max_changes_per_message: usize,
@@ -108,6 +110,7 @@ impl NativeThreadActivityProjection {
                 next_flush_at: None,
                 disposed: false,
             }),
+            emit_lock: Mutex::new(()),
             wake: Condvar::new(),
             flush_interval,
             max_changes_per_message: max_changes_per_message.max(1),
@@ -205,6 +208,9 @@ impl Drop for NativeThreadActivityProjection {
 }
 
 fn flush_once(inner: &ActivityInner) -> usize {
+    // Serialize pop + emit so a concurrent `flush_now()` and timer wakeup can
+    // never deliver an older batch after a newer remainder batch.
+    let _emit_guard = lock_unpoisoned(&inner.emit_lock);
     let changes = {
         let mut state = lock_unpoisoned(&inner.state);
         if state.disposed || state.pending.is_empty() {
