@@ -1120,17 +1120,18 @@ fn handle_thread_start_existing(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if ensure_running {
-        if body.get("prompt").is_some_and(|v| !v.is_null())
-            || body.get("segments").is_some_and(|v| !v.is_null())
-            || body.get("providerSwitch").is_some_and(|v| !v.is_null())
-        {
+        if crate::native_supervisor::sessions::has_reopen_input_or_switch(&body) {
             return V3Response::error(
                 400,
                 "invalid_reopen",
                 "Thread reopen cannot include new input or a provider switch.",
             );
         }
-        return match ctx.call_supervisor("ensureThreadRunning", body) {
+        let launch = match build_reopen_launch_payload(db, thread_id, &body) {
+            Ok(payload) => payload,
+            Err(resp) => return resp,
+        };
+        return match ctx.call_supervisor("ensureThreadRunning", launch) {
             Ok(val) => V3Response::json(200, val),
             Err(resp) => resp,
         };
@@ -1326,18 +1327,103 @@ fn handle_checkpoint_revert(
     }
 }
 
-fn build_worktree_location(project_location: &Value, worktree_path: &str) -> Value {
-    match project_location.get("kind").and_then(Value::as_str) {
-        Some("wsl") => {
-            let mut loc = project_location.clone();
-            if let Some(obj) = loc.as_object_mut() {
-                obj.insert("linuxPath".to_owned(), json!(worktree_path));
-            }
-            loc
-        }
-        Some("windows") => json!({ "kind": "windows", "path": worktree_path }),
-        _ => json!({ "kind": "posix", "path": worktree_path }),
+fn build_reopen_launch_payload(
+    db: &crate::db::EmbeddedDb,
+    thread_id: &str,
+    body: &Value,
+) -> Result<Value, V3Response> {
+    let persisted = db
+        .execute_op("read_thread", &json!({ "id": thread_id }))
+        .map_err(|e| V3Response::error(400, &e.code, &e.message))?;
+    if persisted.is_null() {
+        return Err(V3Response::error(
+            404,
+            "thread_not_found",
+            "Thread not found.",
+        ));
     }
+    let Some(project_id) = persisted.get("projectId").and_then(Value::as_str) else {
+        return Err(V3Response::error(
+            404,
+            "project_not_found",
+            "Project not found.",
+        ));
+    };
+    let project = db
+        .execute_op("read_project", &json!({ "id": project_id }))
+        .map_err(|e| V3Response::error(400, &e.code, &e.message))?;
+    if project.is_null() {
+        return Err(V3Response::error(
+            404,
+            "project_not_found",
+            "Project not found.",
+        ));
+    }
+
+    let project_location = match persisted
+        .get("worktreePath")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        Some(wp) => crate::native_supervisor::sessions::apply_reopen_worktree_location(
+            &project["location"],
+            wp,
+        ),
+        None => project["location"].clone(),
+    };
+    let agent_kind = persisted
+        .get("agentKind")
+        .and_then(Value::as_str)
+        .or_else(|| body.get("agentKind").and_then(Value::as_str))
+        .unwrap_or("claude");
+    let config = persisted
+        .get("config")
+        .filter(|v| v.is_object())
+        .cloned()
+        .or_else(|| body.get("config").filter(|v| v.is_object()).cloned())
+        .unwrap_or_else(|| json!({}));
+
+    let mut launch = Map::new();
+    launch.insert("threadId".to_owned(), json!(thread_id));
+    launch.insert("projectLocation".to_owned(), project_location);
+    launch.insert("agentKind".to_owned(), json!(agent_kind));
+    if let Some(inst) = persisted
+        .get("agentInstanceId")
+        .filter(|v| !v.is_null())
+        .or_else(|| body.get("agentInstanceId").filter(|v| !v.is_null()))
+    {
+        launch.insert("agentInstanceId".to_owned(), inst.clone());
+    }
+    launch.insert("config".to_owned(), config);
+    launch.insert("prompt".to_owned(), json!(""));
+    launch.insert(
+        "initialSize".to_owned(),
+        body.get("initialSize")
+            .filter(|v| !v.is_null())
+            .cloned()
+            .unwrap_or_else(|| json!({ "cols": 120, "rows": 30 })),
+    );
+    if let Some(sref) = persisted
+        .get("sessionRef")
+        .filter(|v| v.is_object())
+        .or_else(|| body.get("sessionRef").filter(|v| v.is_object()))
+    {
+        launch.insert("sessionRef".to_owned(), sref.clone());
+    }
+    if let Some(mode) = persisted
+        .get("presentationMode")
+        .and_then(Value::as_str)
+        .or_else(|| body.get("presentationMode").and_then(Value::as_str))
+    {
+        launch.insert("presentationMode".to_owned(), json!(mode));
+    }
+    if let Some(can_resume) = persisted
+        .get("canResumeWithConfig")
+        .and_then(Value::as_bool)
+    {
+        launch.insert("canResumeWithConfig".to_owned(), json!(can_resume));
+    }
+    Ok(Value::Object(launch))
 }
 
 fn persist_and_prepare_thread_start(
@@ -1489,7 +1575,10 @@ fn persist_and_prepare_thread_start(
     .map_err(|e| V3Response::error(400, "invalid_thread", &e.message))?;
 
     let project_location = match &worktree_path {
-        Some(wp) => build_worktree_location(&project["location"], wp),
+        Some(wp) => crate::native_supervisor::sessions::apply_reopen_worktree_location(
+            &project["location"],
+            wp,
+        ),
         None => project["location"].clone(),
     };
     let mut launch = Map::new();
@@ -3564,5 +3653,211 @@ mod tests {
         )
         .expect("missing matched");
         assert_eq!(missing_resp.status, 404);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_existing_ensure_running_allows_empty_prompt_hydrates_persisted_and_rejects_new_input()
+    {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let db = std::sync::Arc::new(
+            crate::db::EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db"),
+        );
+        let events = std::sync::Arc::new(crate::events::EventBus::new());
+        let auth = crate::auth::AuthStore::open(&tmp.path().join("auth.json"));
+        let scrollback = std::sync::Arc::new(
+            crate::scrollback::TerminalScrollbackPersistence::with_defaults(std::sync::Arc::clone(
+                &db,
+            )),
+        );
+        let sessions = std::sync::Arc::new(poracode_supervisor::SupervisorSessionRegistry::new());
+        let supervisor =
+            std::sync::Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
+                tmp.path().join("home"),
+                std::sync::Arc::clone(&db),
+                std::sync::Arc::clone(&events),
+                scrollback,
+                sessions,
+            ));
+
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .expect("mint");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        let repo_dir = tmp.path().join("repo");
+        let worktree_dir = tmp.path().join("repo-wt");
+        std::fs::create_dir_all(&repo_dir).expect("repo dir");
+        std::fs::create_dir_all(&worktree_dir).expect("worktree dir");
+        db.upsert_project(
+            &json!({
+                "id": "p-reopen",
+                "name": "Repo",
+                "location": { "kind": "posix", "path": repo_dir },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("project");
+        db.upsert_thread(
+            &json!({
+                "id": "old-term-1",
+                "projectId": "p-reopen",
+                "title": "Old thread",
+                "agentKind": "claude",
+                "config": { "model": "sonnet" },
+                "sessionRef": { "providerSessionId": "old-sess-1", "discoveredAt": "2026-01-01T00:00:00.000Z" },
+                "worktreePath": worktree_dir,
+                "status": "idle",
+                "attention": "none",
+                "canResumeWithConfig": true,
+                "archived": false,
+                "done": false,
+                "starred": false,
+                "presentationMode": "terminal",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("thread");
+
+        let headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Host",
+            host_mode: "desktop",
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            db: Some(db.as_ref()),
+            auth: Some(&auth),
+            events: events.as_ref(),
+            native_supervisor: Some(&supervisor),
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            settings: None,
+            base_dir: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+        };
+
+        // 1. Persisted metadata is hydrated including worktreePath location & sessionRef.
+        let hydrated = build_reopen_launch_payload(
+            &db,
+            "old-term-1",
+            &json!({ "threadId": "old-term-1", "prompt": "", "segments": [], "ensureRunning": true }),
+        )
+        .expect("hydrated launch");
+        assert_eq!(hydrated["projectLocation"]["path"], json!(worktree_dir));
+        assert_eq!(hydrated["agentKind"], json!("claude"));
+        assert_eq!(hydrated["config"], json!({ "model": "sonnet" }));
+        assert_eq!(
+            hydrated["sessionRef"]["providerSessionId"],
+            json!("old-sess-1")
+        );
+        assert_eq!(hydrated["canResumeWithConfig"], json!(true));
+
+        // 2. Start the terminal thread live with a harmless command, then reopen via /api/threads/start with prompt: "" & segments: [].
+        supervisor
+            .try_dispatch(
+                "startThread",
+                &json!({
+                    "threadId": "old-term-1",
+                    "projectLocation": { "kind": "posix", "path": worktree_dir },
+                    "agentKind": "claude",
+                    "presentationMode": "terminal",
+                    "commandOverride": "/bin/sh",
+                    "argsOverride": ["-c", "sleep 5"],
+                    "config": { "model": "sonnet" },
+                    "prompt": "",
+                    "initialSize": { "cols": 120, "rows": 30 }
+                }),
+            )
+            .expect("start live")
+            .expect("live thread ok");
+
+        let ok_body = serde_json::to_vec(&json!({
+            "threadId": "old-term-1",
+            "projectLocation": { "kind": "posix", "path": repo_dir },
+            "agentKind": "claude",
+            "config": { "model": "sonnet" },
+            "prompt": "",
+            "segments": [],
+            "ensureRunning": true
+        }))
+        .expect("ok json");
+        let ok_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/threads/start",
+                query: &[],
+                headers: &headers,
+                body: &ok_body,
+            },
+            &ctx,
+        )
+        .expect("route matched");
+        assert_eq!(ok_resp.status, 200);
+        let ok_json: Value = serde_json::from_slice(&ok_resp.body).expect("ok parse");
+        assert_eq!(ok_json["threadId"], json!("old-term-1"));
+
+        // 3. Reopen with non-empty prompt, segments, providerSwitch, or userMessageItemId returns 400 invalid_reopen.
+        for bad_payload in [
+            json!({ "threadId": "old-term-1", "prompt": "hello", "ensureRunning": true }),
+            json!({ "threadId": "old-term-1", "segments": [{ "kind": "text", "text": "hello" }], "ensureRunning": true }),
+            json!({ "threadId": "old-term-1", "providerSwitch": { "fromAgentKind": "claude" }, "ensureRunning": true }),
+            json!({ "threadId": "old-term-1", "userMessageItemId": "item-1", "ensureRunning": true }),
+        ] {
+            let bad_body = serde_json::to_vec(&bad_payload).expect("bad json");
+            let bad_resp = dispatch_v3_api(
+                &V3Request {
+                    method: "POST",
+                    path: "/api/threads/start",
+                    query: &[],
+                    headers: &headers,
+                    body: &bad_body,
+                },
+                &ctx,
+            )
+            .expect("bad route matched");
+            assert_eq!(bad_resp.status, 400);
+            let bad_json: Value = serde_json::from_slice(&bad_resp.body).expect("bad parse");
+            assert_eq!(bad_json["error"]["code"], json!("invalid_reopen"));
+        }
+
+        supervisor.clean_shutdown();
     }
 }

@@ -925,6 +925,45 @@ struct ThreadSessionInner {
     disposed: AtomicBool,
 }
 
+/// Returns `true` if a thread reopen payload carries non-empty new input or a
+/// provider switch (matching the remote-v3 `invalid_reopen` contract).
+pub(crate) fn has_reopen_input_or_switch(payload: &Value) -> bool {
+    let has_prompt = payload.get("prompt").is_some_and(|v| match v {
+        Value::Null => false,
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    });
+    let has_segments = payload.get("segments").is_some_and(|v| match v {
+        Value::Null => false,
+        Value::Array(arr) => !arr.is_empty(),
+        _ => true,
+    });
+    let has_switch = payload.get("providerSwitch").is_some_and(|v| !v.is_null());
+    let has_user_item_id = payload.get("userMessageItemId").is_some_and(|v| match v {
+        Value::Null => false,
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    });
+    has_prompt || has_segments || has_switch || has_user_item_id
+}
+
+pub(crate) fn apply_reopen_worktree_location(
+    project_location: &Value,
+    worktree_path: &str,
+) -> Value {
+    match project_location.get("kind").and_then(Value::as_str) {
+        Some("wsl") => {
+            let mut loc = project_location.clone();
+            if let Some(obj) = loc.as_object_mut() {
+                obj.insert("linuxPath".to_owned(), json!(worktree_path));
+            }
+            loc
+        }
+        Some("windows") => json!({ "kind": "windows", "path": worktree_path }),
+        _ => json!({ "kind": "posix", "path": worktree_path }),
+    }
+}
+
 impl ThreadSessionService {
     /// Construct a new [`ThreadSessionService`] backed by [`ProviderExecutor`].
     pub fn new(
@@ -1459,13 +1498,7 @@ impl ThreadSessionService {
 
     fn ensure_thread_running(&self, payload: &Value) -> Result<Value, String> {
         let thread_id = req_str(payload, "threadId")?;
-        let prompt = payload.get("prompt").and_then(Value::as_str).unwrap_or("");
-        let has_segments = payload
-            .get("segments")
-            .and_then(Value::as_array)
-            .is_some_and(|arr| !arr.is_empty());
-        let has_switch = payload.get("providerSwitch").is_some_and(|v| !v.is_null());
-        if !prompt.is_empty() || has_segments || has_switch {
+        if has_reopen_input_or_switch(payload) {
             return Err(
                 "Thread reopen requires an existing id and no new input or provider switch."
                     .to_owned(),
@@ -1482,7 +1515,86 @@ impl ThreadSessionService {
         if already_live {
             return Ok(json!({ "threadId": thread_id }));
         }
-        self.start_thread(payload, false)
+
+        let needs_hydration = !payload.get("agentKind").is_some_and(|v| v.is_string())
+            || !payload.get("config").is_some_and(|v| v.is_object())
+            || !payload
+                .get("projectLocation")
+                .is_some_and(|v| v.is_object());
+        if !needs_hydration {
+            return self.start_thread(payload, false);
+        }
+
+        let persisted = self
+            .inner
+            .db
+            .execute_op("read_thread", &json!({ "id": thread_id }))
+            .map_err(|e| e.message)?;
+        if persisted.is_null() {
+            return Err(format!("Thread \"{thread_id}\" not found."));
+        }
+        let project_id = persisted
+            .get("projectId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("Thread \"{thread_id}\" is missing projectId."))?;
+        let project = self
+            .inner
+            .db
+            .execute_op("read_project", &json!({ "id": project_id }))
+            .map_err(|e| e.message)?;
+        if project.is_null() {
+            return Err(format!("Project \"{project_id}\" not found."));
+        }
+
+        let mut hydrated = payload.as_object().cloned().unwrap_or_default();
+        hydrated
+            .entry("projectLocation".to_owned())
+            .or_insert_with(|| {
+                match persisted
+                    .get("worktreePath")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    Some(wp) => apply_reopen_worktree_location(&project["location"], wp),
+                    None => project["location"].clone(),
+                }
+            });
+        hydrated.entry("agentKind".to_owned()).or_insert_with(|| {
+            persisted
+                .get("agentKind")
+                .cloned()
+                .unwrap_or_else(|| json!("claude"))
+        });
+        hydrated.entry("config".to_owned()).or_insert_with(|| {
+            persisted
+                .get("config")
+                .filter(|v| v.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({}))
+        });
+        if !hydrated.contains_key("agentInstanceId")
+            && let Some(inst) = persisted.get("agentInstanceId").filter(|v| !v.is_null())
+        {
+            hydrated.insert("agentInstanceId".to_owned(), inst.clone());
+        }
+        if !hydrated.contains_key("sessionRef")
+            && let Some(sref) = persisted.get("sessionRef").filter(|v| v.is_object())
+        {
+            hydrated.insert("sessionRef".to_owned(), sref.clone());
+        }
+        if !hydrated.contains_key("presentationMode")
+            && let Some(mode) = persisted.get("presentationMode").and_then(Value::as_str)
+        {
+            hydrated.insert("presentationMode".to_owned(), json!(mode));
+        }
+        if !hydrated.contains_key("canResumeWithConfig")
+            && let Some(can_resume) = persisted
+                .get("canResumeWithConfig")
+                .and_then(Value::as_bool)
+        {
+            hydrated.insert("canResumeWithConfig".to_owned(), json!(can_resume));
+        }
+        self.start_thread(&Value::Object(hydrated), false)
     }
 
     fn start_thread(&self, payload: &Value, controlled: bool) -> Result<Value, String> {
@@ -1676,7 +1788,11 @@ impl ThreadSessionService {
             .map_err(|err| err.to_string())?;
 
         let mcp_title = first_line_trimmed(&prompt);
-        let can_resume = initial_session_ref.is_some();
+        let can_resume = initial_session_ref.is_some()
+            || payload
+                .get("canResumeWithConfig")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
         let initial_provider_sid = initial_session_ref
             .as_ref()
             .and_then(|sr| sr.get("providerSessionId"))
@@ -5975,6 +6091,78 @@ mod tests {
             .expect("ensureThreadRunning");
         assert_eq!(reopened, json!({ "threadId": "gui-1" }));
         assert_eq!(h.backend.opened_configs().len(), 1);
+
+        // ensureThreadRunning accepts empty prompt/segments/userMessageItemId and hydrates from DB
+        h.db.upsert_project(
+            &json!({
+                "id": "p-reopen",
+                "name": "Reopen Repo",
+                "location": { "kind": "posix", "path": "/tmp/reopen-repo" },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &h.events,
+        )
+        .expect("reopen project");
+        h.db.upsert_thread(
+            &json!({
+                "id": "gui-db-reopen",
+                "projectId": "p-reopen",
+                "title": "Persisted thread",
+                "agentKind": "mock-acp",
+                "config": { "model": "persisted-model" },
+                "sessionRef": { "providerSessionId": "persisted-sid-1", "discoveredAt": "2026-01-01T00:00:00.000Z" },
+                "worktreePath": "/tmp/reopen-wt",
+                "status": "idle",
+                "attention": "none",
+                "canResumeWithConfig": true,
+                "archived": false,
+                "done": false,
+                "starred": false,
+                "presentationMode": "gui",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &h.events,
+        )
+        .expect("reopen thread");
+        let hydrated_reopen = h
+            .service
+            .dispatch(
+                "ensureThreadRunning",
+                &json!({
+                    "threadId": "gui-db-reopen",
+                    "prompt": "",
+                    "segments": [],
+                    "userMessageItemId": ""
+                }),
+            )
+            .expect("ensureThreadRunning hydrated");
+        assert_eq!(hydrated_reopen, json!({ "threadId": "gui-db-reopen" }));
+        let opened_after_hydrate = h.backend.opened_configs();
+        assert_eq!(opened_after_hydrate.len(), 2);
+        assert_eq!(opened_after_hydrate[1].cwd, "/tmp/reopen-wt");
+        assert_eq!(
+            opened_after_hydrate[1].resume_session_id.as_deref(),
+            Some("persisted-sid-1")
+        );
+        assert_eq!(
+            opened_after_hydrate[1].model.as_deref(),
+            Some("persisted-model")
+        );
+        for bad_reopen in [
+            json!({ "threadId": "gui-1", "prompt": "hi" }),
+            json!({ "threadId": "gui-1", "segments": [{ "kind": "text", "text": "hi" }] }),
+            json!({ "threadId": "gui-1", "providerSwitch": { "fromAgentKind": "claude" } }),
+            json!({ "threadId": "gui-1", "userMessageItemId": "msg-1" }),
+        ] {
+            let err = h
+                .service
+                .dispatch("ensureThreadRunning", &bad_reopen)
+                .expect_err("non-empty reopen must fail");
+            assert!(err.contains("Thread reopen"), "unexpected error: {err}");
+        }
 
         // stageThreadInput rejects GUI threads
         let err = h
