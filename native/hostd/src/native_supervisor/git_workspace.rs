@@ -4557,7 +4557,8 @@ fn ensure_worktree_parent_exists(
                     None,
                     GIT_DEFAULT_TIMEOUT,
                     64 * 1024,
-                )?;
+                )
+                .map_err(|err| err.message)?;
             }
         }
         return Ok(());

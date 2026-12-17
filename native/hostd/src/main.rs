@@ -44,7 +44,9 @@ use poracode_hostd::local_image::LocalImages;
 use poracode_hostd::managed_upload::Uploads;
 use poracode_hostd::native_supervisor::NativeSupervisor;
 use poracode_hostd::native_supervisor::execd_client::{ExecdClient, ExecdClientConfig};
-use poracode_hostd::ownership::{CustodyGuard, DataFence, DelegatedCustody, OwnerLease};
+use poracode_hostd::ownership::{
+    CustodyGuard, DataFence, DelegatedCustody, OwnerLease, ensure_host_root_manifest,
+};
 use poracode_hostd::relay_client::{
     RelayClientConfig, RelayHostClient, RelayRequest, RelayResponse,
 };
@@ -1460,6 +1462,14 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             return Err(format!("data fence refused: {error}"));
         }
     };
+    let manifest_namespace = (options.profile_namespace != "default"
+        && !options.profile_namespace.trim().is_empty())
+    .then_some(options.profile_namespace.as_str());
+    if let Err(error) = ensure_host_root_manifest(&root, manifest_namespace) {
+        fence.release();
+        lease.release();
+        return Err(format!("host root manifest failed: {error}"));
+    }
 
     // Embedded host database: opened and migrated in-process; the owner
     // lease above already guarantees this process is the sole owner.
@@ -2465,6 +2475,15 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
                 return Err(format!("data fence refused: {error}"));
             }
         };
+        let manifest_namespace = (options.profile_namespace != "default"
+            && !options.profile_namespace.trim().is_empty())
+        .then_some(options.profile_namespace.as_str());
+        if let Err(error) = ensure_host_root_manifest(&root, manifest_namespace) {
+            let mut fence = fence;
+            fence.release();
+            lease.release();
+            return Err(format!("host root manifest failed: {error}"));
+        }
         DesktopCustody::Owned {
             lease: Box::new(lease),
             fence,

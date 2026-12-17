@@ -2,18 +2,23 @@
 
 use std::path::Path;
 use std::sync::{Arc, mpsc};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use poracode_hostd::db::EmbeddedDb;
 use poracode_hostd::events::{BusMessage, EventBus};
 use poracode_hostd::native_supervisor::NativeSupervisor;
 use poracode_hostd::native_supervisor::execd_client::{ExecdClient, ExecdClientConfig};
+#[cfg(unix)]
 use poracode_hostd::native_supervisor::providers::default_class1_acp_manifests;
 use poracode_hostd::native_supervisor::sidecar_host::SidecarHostConfig;
 use poracode_hostd::scrollback::TerminalScrollbackPersistence;
 use poracode_hostd::supervisor_core::{
-    HookCoordinator, ProviderRuntimeDispatcher, SidecarLifecycleState, SidecarPolicy,
-    SupervisorSessionRegistry, ThreadAttention, ThreadStatus,
+    HookCoordinator, ProviderRuntimeDispatcher, SupervisorSessionRegistry,
+};
+#[cfg(unix)]
+use poracode_hostd::supervisor_core::{
+    SidecarLifecycleState, SidecarPolicy, ThreadAttention, ThreadStatus,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -29,6 +34,7 @@ fn write_exec_script(dir: &Path, name: &str, body: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
+#[cfg(unix)]
 fn drain_bus_events(rx: &mpsc::Receiver<BusMessage>) -> Vec<Value> {
     let mut out = Vec::new();
     while let Ok(msg) = rx.try_recv() {
@@ -40,6 +46,7 @@ fn drain_bus_events(rx: &mpsc::Receiver<BusMessage>) -> Vec<Value> {
     out
 }
 
+#[cfg(unix)]
 fn wait_for_bus_event<F>(
     rx: &mpsc::Receiver<BusMessage>,
     timeout: Duration,

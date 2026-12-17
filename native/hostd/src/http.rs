@@ -803,7 +803,8 @@ fn handle_connection(
     };
     let request = parse_request(&head, body);
     match dispatch(&request, peer, &state) {
-        Dispatch::Respond(response) => {
+        Dispatch::Respond(mut response) => {
+            finalize_http_response(&request, &mut response);
             write_response(&mut stream, &response, &request.method);
         }
         Dispatch::Upgrade {
@@ -831,6 +832,142 @@ fn handle_connection(
                 revocation,
                 options,
             );
+        }
+    }
+}
+
+fn is_compressible_content_type(content_type: &str) -> bool {
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    media_type == "application/json"
+        || media_type.starts_with("text/")
+        || media_type == "application/javascript"
+        || media_type == "image/svg+xml"
+}
+
+fn accepts_gzip(header: Option<&str>) -> bool {
+    let Some(header) = header else {
+        return false;
+    };
+    for part in header.split(',') {
+        let mut segments = part.split(';');
+        let encoding = segments.next().unwrap_or("").trim().to_ascii_lowercase();
+        if encoding != "gzip" && encoding != "x-gzip" {
+            continue;
+        }
+        let mut q_value = 1.0_f32;
+        for param in segments {
+            let Some((key, raw_val)) = param.split_once('=') else {
+                continue;
+            };
+            if key.trim().eq_ignore_ascii_case("q")
+                && let Ok(parsed) = raw_val.trim().parse::<f32>()
+            {
+                q_value = parsed;
+            }
+        }
+        if q_value > 0.0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn normalize_etag_token(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let without_weak = trimmed
+        .strip_prefix("W/")
+        .or_else(|| trimmed.strip_prefix("w/"))
+        .unwrap_or(trimmed);
+    without_weak.trim().trim_matches('"')
+}
+
+fn if_none_match_matches(header: Option<&str>, etag: &str) -> bool {
+    let Some(header) = header else {
+        return false;
+    };
+    let target = normalize_etag_token(etag);
+    header.split(',').any(|candidate| {
+        let token = candidate.trim();
+        token == "*" || (!target.is_empty() && normalize_etag_token(token) == target)
+    })
+}
+
+fn sha256_hex_digest(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn finalize_http_response(request: &Request, response: &mut Response) {
+    if response.status != 200 || response.content_length.is_some() {
+        return;
+    }
+
+    if (request.method == "GET" || request.method == "HEAD")
+        && response.content_type.starts_with("application/json")
+        && !response.body.is_empty()
+    {
+        let existing_etag = response
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("etag"))
+            .map(|(_, value)| value.clone());
+        let etag = match existing_etag {
+            Some(tag) => tag,
+            None => {
+                let tag = format!("\"{}\"", sha256_hex_digest(&response.body));
+                response.headers.push(("ETag".to_owned(), tag.clone()));
+                tag
+            }
+        };
+        if if_none_match_matches(request.header("if-none-match"), &etag) {
+            response.status = 304;
+            response.body.clear();
+            response
+                .headers
+                .retain(|(name, _)| !name.eq_ignore_ascii_case("content-encoding"));
+            return;
+        }
+    }
+
+    let has_content_encoding = response
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("content-encoding"));
+    if request.method != "HEAD"
+        && response.body.len() >= 1024
+        && is_compressible_content_type(&response.content_type)
+        && !has_content_encoding
+        && accepts_gzip(request.header("accept-encoding"))
+    {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        if encoder.write_all(&response.body).is_ok()
+            && let Ok(compressed) = encoder.finish()
+        {
+            response.body = compressed;
+            response
+                .headers
+                .push(("Content-Encoding".to_owned(), "gzip".to_owned()));
+            let has_vary_accept_encoding = response.headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("vary")
+                    && value
+                        .split(',')
+                        .any(|part| part.trim().eq_ignore_ascii_case("accept-encoding"))
+            });
+            if !has_vary_accept_encoding {
+                response
+                    .headers
+                    .push(("Vary".to_owned(), "Accept-Encoding".to_owned()));
+            }
         }
     }
 }
@@ -885,6 +1022,7 @@ fn reason_for(status: u16) -> &'static str {
         202 => "Accepted",
         204 => "No Content",
         206 => "Partial Content",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -4669,6 +4807,76 @@ mod tests {
         assert_eq!(
             header_value(&evil_resp, "access-control-allow-origin"),
             None
+        );
+    }
+
+    #[test]
+    fn http_compression_and_etag_conditional_304() {
+        let header_val = |resp: &Response, name: &str| -> Option<String> {
+            resp.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+        };
+        let payload = json!({ "items": vec!["hello world ".repeat(16); 32] });
+        let body_bytes = serde_json::to_vec(&payload).expect("serialize payload");
+
+        let plain_req = Request {
+            method: "GET".to_owned(),
+            path: "/api/threads/t1/history/items".to_owned(),
+            query: Vec::new(),
+            headers: vec![("accept-encoding".to_owned(), "identity".to_owned())],
+            body: Vec::new(),
+        };
+        let mut plain_resp = Response::json(200, payload.clone());
+        finalize_http_response(&plain_req, &mut plain_resp);
+        assert_eq!(plain_resp.status, 200);
+        assert_eq!(header_val(&plain_resp, "content-encoding"), None);
+        assert_eq!(plain_resp.body, body_bytes);
+        let etag = header_val(&plain_resp, "etag").expect("etag header");
+
+        let gzip_req = Request {
+            method: "GET".to_owned(),
+            path: "/api/threads/t1/history/items".to_owned(),
+            query: Vec::new(),
+            headers: vec![("accept-encoding".to_owned(), "deflate, gzip".to_owned())],
+            body: Vec::new(),
+        };
+        let mut gzip_resp = Response::json(200, payload.clone());
+        finalize_http_response(&gzip_req, &mut gzip_resp);
+        assert_eq!(gzip_resp.status, 200);
+        assert_eq!(
+            header_val(&gzip_resp, "content-encoding").as_deref(),
+            Some("gzip")
+        );
+        assert_eq!(
+            header_val(&gzip_resp, "etag").as_deref(),
+            Some(etag.as_str())
+        );
+        assert!(gzip_resp.body.len() < body_bytes.len());
+        let mut decoder = flate2::read::GzDecoder::new(&gzip_resp.body[..]);
+        let mut decoded = Vec::new();
+        std::io::Read::read_to_end(&mut decoder, &mut decoded).expect("gunzip");
+        assert_eq!(decoded, body_bytes);
+
+        let cached_req = Request {
+            method: "GET".to_owned(),
+            path: "/api/threads/t1/history/items".to_owned(),
+            query: Vec::new(),
+            headers: vec![
+                ("accept-encoding".to_owned(), "gzip".to_owned()),
+                ("if-none-match".to_owned(), etag.clone()),
+            ],
+            body: Vec::new(),
+        };
+        let mut cached_resp = Response::json(200, payload);
+        finalize_http_response(&cached_req, &mut cached_resp);
+        assert_eq!(cached_resp.status, 304);
+        assert!(cached_resp.body.is_empty());
+        assert_eq!(header_val(&cached_resp, "content-encoding"), None);
+        assert_eq!(
+            header_val(&cached_resp, "etag").as_deref(),
+            Some(etag.as_str())
         );
     }
 }

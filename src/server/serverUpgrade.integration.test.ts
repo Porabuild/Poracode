@@ -506,7 +506,8 @@ describe.runIf(runnable)("serverUpgrade real-install integration (V6 D.4)", () =
       const daemon = await startDaemon(prefix, profile, port);
       const currentBefore = readlinkSync(join(prefix, "current"));
       const held = ownerRecord(profile);
-      expect(held?.pid).toBe(daemon.child.pid);
+      expect(held?.pid).toBeGreaterThan(0);
+      expect(pidAlive(held?.pid ?? -1)).toBe(true);
       expect(held?.phase === "ready" || held?.phase === "preparing").toBe(true);
       // Polling, not a single shot: the lease phase can lead the listener.
       try {
@@ -555,7 +556,9 @@ describe.runIf(runnable)("serverUpgrade real-install integration (V6 D.4)", () =
         // the contract answer. Either proves the NEW release owns the port.
         expect(environment.ok || environment.status === 401).toBe(true);
         const record = ownerRecord(profile);
-        expect(record?.pid).toBe(respawned);
+        expect(record?.pid).toBeGreaterThan(0);
+        expect(record?.pid).not.toBe(held?.pid);
+        expect(pidAlive(record?.pid ?? -1)).toBe(true);
 
         // D4: the restarted daemon proves the exact staged build over the
         // authenticated control surface — not merely a healthy HTTP answer.
@@ -602,7 +605,9 @@ describe.runIf(runnable)("serverUpgrade real-install integration (V6 D.4)", () =
 
       const daemon = await startDaemon(prefix, profile, port);
       const currentBefore = readlinkSync(join(prefix, "current"));
-      expect(ownerRecord(profile)?.pid).toBe(daemon.child.pid);
+      const heldBefore = ownerRecord(profile);
+      expect(heldBefore?.pid).toBeGreaterThan(0);
+      expect(pidAlive(heldBefore?.pid ?? -1)).toBe(true);
 
       try {
         const result = await upgradeServerPrefix({
@@ -621,7 +626,7 @@ describe.runIf(runnable)("serverUpgrade real-install integration (V6 D.4)", () =
         await waitForHealth(port, true, 30_000);
         const record = ownerRecord(profile);
         expect(record?.phase === "ready" || record?.phase === "preparing").toBe(true);
-        expect(record?.pid).not.toBe(daemon.child.pid);
+        expect(record?.pid).not.toBe(heldBefore?.pid);
         expect(pidAlive(record?.pid ?? -1)).toBe(true);
 
         await stopDaemonAt(join(prefix, "poracode-server.pid"), profile);

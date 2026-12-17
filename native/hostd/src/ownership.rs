@@ -38,10 +38,44 @@ pub const DATA_DB_FILE: &str = ".host-data.sqlite";
 pub const OWNER_JSON_FORMAT_VERSION: u64 = 1;
 /// Durable fencing-epoch counter, kept across owner releases.
 pub const FENCING_EPOCH_FILE: &str = ".host-fencing-epoch";
+/// Owned-root manifest compatible with `readHostRootManifest`.
+pub const HOST_ROOT_MANIFEST_FILE: &str = "host-root.json";
 /// Owned-root suffix shared with the TypeScript host layout: a
 /// `<namespace>.host-v1` data root pairs with the sibling TS owner lease
 /// `<namespace>.host-owner.sqlite` in the same parent directory.
 const HOST_V1_SUFFIX: &str = ".host-v1";
+
+/// Publish `host-root.json` on an owned data root when no manifest exists yet.
+/// Existing manifests (including activated offline-backup receipts) are left untouched.
+pub fn ensure_host_root_manifest(
+    root: &Path,
+    profile_namespace: Option<&str>,
+) -> std::io::Result<()> {
+    let path = root.join(HOST_ROOT_MANIFEST_FILE);
+    if std::fs::symlink_metadata(&path).is_ok() {
+        return Ok(());
+    }
+    let root_str = root.to_string_lossy();
+    let namespace = profile_namespace
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| root_str.strip_suffix(HOST_V1_SUFFIX).map(str::to_owned))
+        .unwrap_or_else(|| root_str.as_ref().to_owned());
+    let payload = json!({
+        "layoutVersion": 1,
+        "profileNamespace": namespace,
+        "dataRoot": root_str.as_ref(),
+        "createdAt": poracode_hostdb_writer::writer::now_iso(),
+        "source": {
+            "kind": "empty",
+            "activation": "ready",
+        },
+    });
+    let serialized = serde_json::to_string_pretty(&payload)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    crate::private_file::replace(&path, &format!("{serialized}\n"))
+}
 
 // SQLITE_BUSY / SQLITE_LOCKED primary result codes.
 const SQLITE_BUSY: i32 = 5;
@@ -1054,5 +1088,30 @@ mod tests {
                 .expect("json");
         assert_eq!(stopped["phase"], "stopped");
         assert_eq!(stopped["generation"], lease.generation());
+    }
+
+    #[test]
+    fn ensure_host_root_manifest_writes_once_and_preserves_existing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("demo.host-v1");
+        std::fs::create_dir_all(&root).expect("create root");
+        ensure_host_root_manifest(&root, Some("/custom/ns")).expect("create manifest");
+
+        let manifest_path = root.join(HOST_ROOT_MANIFEST_FILE);
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).expect("read manifest"))
+                .expect("json");
+        assert_eq!(parsed["layoutVersion"], 1);
+        assert_eq!(parsed["profileNamespace"], "/custom/ns");
+        assert_eq!(parsed["dataRoot"], root.to_string_lossy().as_ref());
+        assert_eq!(parsed["source"]["kind"], "empty");
+        assert_eq!(parsed["source"]["activation"], "ready");
+
+        std::fs::write(&manifest_path, "{\"keep\":true}\n").expect("custom manifest");
+        ensure_host_root_manifest(&root, Some("/other/ns")).expect("preserve existing");
+        assert_eq!(
+            std::fs::read_to_string(&manifest_path).expect("read preserved"),
+            "{\"keep\":true}\n"
+        );
     }
 }

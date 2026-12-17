@@ -528,32 +528,32 @@ impl DirectProcessExecution {
         if data.is_empty() {
             return Ok(());
         }
-        let mut writer_clone = {
-            let guard = lock_unpoisoned(&self.state.0);
-            if guard.closing || guard.exited {
-                return Err("Terminal execution has already closed or exited.".to_owned());
-            }
-            #[cfg(unix)]
-            {
+        #[cfg(unix)]
+        {
+            let mut writer_clone = {
+                let guard = lock_unpoisoned(&self.state.0);
+                if guard.closing || guard.exited {
+                    return Err("Terminal execution has already closed or exited.".to_owned());
+                }
                 guard
                     .writer
                     .as_ref()
                     .ok_or_else(|| "Execution input writer is unavailable.".to_owned())?
                     .try_clone()
                     .map_err(|e| format!("Failed to access execution writer: {e}"))?
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = guard;
-                return Err("Direct input write requires Unix or execd.".to_owned());
-            }
-        };
-        #[cfg(unix)]
-        {
+            };
             writer_clone
                 .write_all(data)
                 .and_then(|()| writer_clone.flush())
                 .map_err(|e| format!("Failed to write to execution input: {e}"))
+        }
+        #[cfg(not(unix))]
+        {
+            let guard = lock_unpoisoned(&self.state.0);
+            if guard.closing || guard.exited {
+                return Err("Terminal execution has already closed or exited.".to_owned());
+            }
+            Err("Direct input write requires Unix or execd.".to_owned())
         }
     }
 

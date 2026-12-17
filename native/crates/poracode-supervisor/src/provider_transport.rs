@@ -1917,11 +1917,12 @@ fn invalid_input(message: &str) -> io::Error {
 mod tests {
     use super::{
         CodexInputBudget, DEFAULT_MAX_FRAME_BYTES, Event, FrameLimit, MAX_ONE_SHOT_TIMEOUT_MS,
-        MAX_PENDING_CODEX_INPUT_BYTES, ProcessCustody, RunningProvider, StdinCommand,
-        graceful_stdin_eof, is_valid_hello, one_shot_timeout_ms,
-        relay_one_shot_output_after_host_closed, spawn_stdout_reader, wait_after_host_closed,
+        MAX_PENDING_CODEX_INPUT_BYTES, StdinCommand, graceful_stdin_eof, is_valid_hello,
+        one_shot_timeout_ms, relay_one_shot_output_after_host_closed, spawn_stdout_reader,
         write_codex_rpc_result, write_message,
     };
+    #[cfg(unix)]
+    use super::{ProcessCustody, RunningProvider, wait_after_host_closed};
     use serde_json::json;
     use std::sync::Arc;
 

@@ -5688,6 +5688,7 @@ mod tests {
         assert!(!h.service.handles_method("startShell"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn presentation_mode_terminal_opens_pty_streams_output_and_updates_scrollback() {
         let h = Harness::new(vec![]);
@@ -6477,6 +6478,7 @@ mod tests {
         }));
     }
 
+    #[cfg(unix)]
     #[test]
     fn accept_hook_event_validates_updates_registry_and_publishes_thread_state() {
         let h = Harness::new(vec![fake_manifest("mock-acp")]);

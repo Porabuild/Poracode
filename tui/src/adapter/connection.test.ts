@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:tls";
 import { describe, expect, it } from "bun:test";
-import { generateSelfSignedTlsMaterial } from "@/host/remote/server/tlsMaterial";
+import { generateSelfSignedTlsMaterial } from "@/shared/host/remote/server/tlsMaterial";
 import {
   TUI_SESSION_FILE_NAME,
   TUI_SESSION_LOCK_NAME,

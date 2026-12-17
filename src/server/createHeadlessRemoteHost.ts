@@ -372,9 +372,17 @@ export async function createHeadlessRemoteHost(
     };
     options.signal?.addEventListener("abort", onAbortAfterStart, { once: true });
 
+    const onHostdPostStartupExit = () => {
+      if (!disposed) {
+        options.requestShutdown?.();
+      }
+    };
+    proc.once("exit", onHostdPostStartupExit);
+
     const dispose = async (): Promise<void> => {
       if (disposed) return;
       disposed = true;
+      proc.off("exit", onHostdPostStartupExit);
       options.signal?.removeEventListener("abort", onAbortAfterStart);
       await cleanupChild();
     };

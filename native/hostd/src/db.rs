@@ -2316,6 +2316,22 @@ fn item_row_view(row: Value) -> Value {
         if let Some(position) = map.get("position").cloned() {
             map.insert("seq".to_owned(), position);
         }
+        if let Some(parsed) = map
+            .get("payload")
+            .or_else(|| map.get("payload_json"))
+            .and_then(Value::as_str)
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        {
+            map.insert("payload".to_owned(), parsed);
+        }
+        if let Some(parsed) = map
+            .get("streams")
+            .or_else(|| map.get("streams_json"))
+            .and_then(Value::as_str)
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        {
+            map.insert("streams".to_owned(), parsed);
+        }
     }
     view
 }
@@ -2900,5 +2916,35 @@ mod tests {
         }
         assert!(saw_upserted);
         db.clean_shutdown();
+    }
+
+    #[test]
+    fn item_row_view_populates_parsed_payload_and_streams() {
+        let legacy_view = item_row_view(json!({
+            "item_id": "item-1",
+            "position": 4,
+            "payload_json": r#"{"title":"hi"}"#,
+            "streams_json": r#"{"text":"streamed body"}"#,
+        }));
+        assert_eq!(legacy_view["id"], json!("item-1"));
+        assert_eq!(legacy_view["seq"], json!(4));
+        assert_eq!(legacy_view["payloadJson"], json!(r#"{"title":"hi"}"#));
+        assert_eq!(
+            legacy_view["streamsJson"],
+            json!(r#"{"text":"streamed body"}"#)
+        );
+        assert_eq!(legacy_view["payload"], json!({ "title": "hi" }));
+        assert_eq!(legacy_view["streams"], json!({ "text": "streamed body" }));
+
+        let column_view = item_row_view(json!({
+            "item_id": "item-2",
+            "position": 5,
+            "payload": r#"{"title":"from column"}"#,
+            "streams": r#"{"text":"column stream"}"#,
+        }));
+        assert_eq!(column_view["id"], json!("item-2"));
+        assert_eq!(column_view["seq"], json!(5));
+        assert_eq!(column_view["payload"], json!({ "title": "from column" }));
+        assert_eq!(column_view["streams"], json!({ "text": "column stream" }));
     }
 }

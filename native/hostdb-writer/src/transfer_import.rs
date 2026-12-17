@@ -139,8 +139,29 @@ pub enum ImportMode<'a> {
     },
 }
 
+#[cfg(target_os = "linux")]
+fn parse_proc_status_vm_hwm_bytes(contents: &str) -> Option<u64> {
+    for line in contents.lines() {
+        let Some(rest) = line.strip_prefix("VmHWM:") else {
+            continue;
+        };
+        let kib = rest.split_whitespace().next()?.parse::<u64>().ok()?;
+        return kib.checked_mul(1024);
+    }
+    None
+}
+
 /// Peak resident set size of this process, in bytes (0 where unavailable).
 pub fn peak_rss_bytes() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(status) = std::fs::read_to_string("/proc/self/status")
+            && let Some(bytes) = parse_proc_status_vm_hwm_bytes(&status)
+            && bytes > 0
+        {
+            return bytes;
+        }
+    }
     #[cfg(unix)]
     {
         let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
@@ -1704,6 +1725,20 @@ mod tests {
             error
                 .message
                 .starts_with("Invalid thread transfer package: ")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parses_proc_status_vm_hwm_in_kib() {
+        let sample = "Name:\tporacode-hostdb\nVmPeak:\t   12345 kB\nVmHWM:\t    4096 kB\n";
+        assert_eq!(
+            super::parse_proc_status_vm_hwm_bytes(sample),
+            Some(4096 * 1024)
+        );
+        assert_eq!(
+            super::parse_proc_status_vm_hwm_bytes("VmPeak:\t100 kB\n"),
+            None
         );
     }
 }

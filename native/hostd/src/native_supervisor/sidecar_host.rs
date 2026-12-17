@@ -946,6 +946,7 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
+    #[cfg(unix)]
     #[derive(Default)]
     struct RecordedEvents {
         started: Vec<String>,
@@ -955,11 +956,13 @@ mod tests {
         errors: Vec<(Option<String>, String, String, bool)>,
     }
 
+    #[cfg(unix)]
     struct RecordingSink {
         events: Mutex<RecordedEvents>,
         cv: Condvar,
     }
 
+    #[cfg(unix)]
     impl RecordingSink {
         fn new() -> Arc<Self> {
             Arc::new(Self {
@@ -986,6 +989,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl SidecarSessionSink for RecordingSink {
         fn on_session_started(&self, session_id: &str) {
             lock_unpoisoned(&self.events)
@@ -1042,6 +1046,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn write_fake_sidecar_script(dir: &TempDir, spawn_marker: &Path, log_file: &Path) -> PathBuf {
         let script_path = dir.path().join("fake-sidecar.sh");
         let script = format!(
@@ -1107,6 +1112,7 @@ done
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn lazy_spawn_handshake_events_cancel_and_idle_reap() {
         let dir = TempDir::new().expect("tempdir");

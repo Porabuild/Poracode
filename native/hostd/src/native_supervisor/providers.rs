@@ -4125,17 +4125,24 @@ fn open_sidecar_session(
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::native_supervisor::execd_client::ExecdClientConfig;
+    #[cfg(unix)]
     use crate::native_supervisor::sidecar_host::SidecarHostConfig;
+    #[cfg(unix)]
     use poracode_supervisor::sidecar::SidecarPolicy;
+    #[cfg(unix)]
     use std::fs;
+    #[cfg(unix)]
     use tempfile::TempDir;
 
+    #[cfg(unix)]
     struct CollectingSink {
         events: Mutex<Vec<Value>>,
         cv: Condvar,
     }
 
+    #[cfg(unix)]
     impl CollectingSink {
         fn new() -> Arc<Self> {
             Arc::new(Self {
@@ -4169,6 +4176,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl ProviderEventSink for CollectingSink {
         fn on_runtime_event(&self, event: Value) {
             lock_unpoisoned(&self.events).push(event);
@@ -4176,6 +4184,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn write_exec_script(dir: &TempDir, name: &str, body: &str) -> String {
         let path = dir.path().join(name);
         fs::write(&path, body).expect("write test script");
@@ -4189,6 +4198,7 @@ mod tests {
         path.to_string_lossy().into_owned()
     }
 
+    #[cfg(unix)]
     fn make_executor(
         dir: &TempDir,
         sidecar_cfg: SidecarHostConfig,
@@ -4235,6 +4245,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn execd_pipe_io_reads_writes_and_reaches_eof() {
         let dir = TempDir::new().expect("tempdir");
@@ -4263,6 +4274,7 @@ mod tests {
         assert!(writer.is_eof());
     }
 
+    #[cfg(unix)]
     #[test]
     fn execd_pipe_io_wakes_blocked_reader_on_close_and_tracks_acked_bytes() {
         let dir = TempDir::new().expect("tempdir");
@@ -4313,6 +4325,7 @@ mod tests {
         assert!(writer.is_eof());
     }
 
+    #[cfg(unix)]
     #[test]
     fn acp_lane_streams_canonical_events_and_resolves_permission_request() {
         let dir = TempDir::new().expect("tempdir");
@@ -4404,6 +4417,7 @@ done
         executor.clean_shutdown();
     }
 
+    #[cfg(unix)]
     #[test]
     fn codex_lane_and_claude_spike_run_one_shot_work() {
         let dir = TempDir::new().expect("tempdir");
@@ -4456,6 +4470,7 @@ done
         executor.clean_shutdown();
     }
 
+    #[cfg(unix)]
     #[test]
     fn node_sidecar_lane_bridges_sidecar_events() {
         let dir = TempDir::new().expect("tempdir");
