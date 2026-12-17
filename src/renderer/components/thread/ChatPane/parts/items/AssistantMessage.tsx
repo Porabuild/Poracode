@@ -27,6 +27,7 @@ import {
   getRuntimeItemPayload,
   type RuntimeChatItem,
 } from "@/renderer/state/slices/runtimeEventSlice";
+import { useThreadRuntimeItem } from "@/renderer/state/useThreadRuntimeItem";
 import { chatMessageSurfaceClass } from "./chatMessageSurface";
 import { useChatPaneActions } from "../../chatPaneActionsContext";
 import { ChatReaderFollowContext } from "../../chatReaderFollow";
@@ -46,19 +47,40 @@ import { selectAssistantTurnRowState } from "../../chatPaneSelectors";
 import { ThreadForkTurnAction } from "../../../ThreadForkControls";
 import { MarkdownCodeFenceWrapScope } from "./markdownCodeFenceWrap";
 
-interface AssistantMessageProps {
-  threadId: string;
-  item: RuntimeChatItem;
-  isTurnActive: boolean;
-}
+type AssistantMessageProps =
+  | {
+      threadId: string;
+      item: RuntimeChatItem;
+      itemId?: undefined;
+      isTurnActive: boolean;
+    }
+  | {
+      threadId: string;
+      itemId: string;
+      item?: undefined;
+      isTurnActive: boolean;
+    };
+
+const EMPTY_ASSISTANT_TURN_ROW_STATE = {
+  completedTurnStartedAt: undefined,
+  completedTurnEndedAt: undefined,
+  latestCompletedAnswerId: undefined,
+  finalAnswerStatus: "none" as const,
+};
 
 export const AssistantMessage = memo(function AssistantMessage({
   threadId,
-  item,
+  item: itemProp,
+  itemId,
   isTurnActive,
 }: AssistantMessageProps) {
   const { t, i18n } = useLingui();
   const actions = useChatPaneActions();
+  // Read live streamed items directly from the store subscription rather than via
+  // React props so React DEV component-render logging does not slice/flatten
+  // multi-megabyte ConsString streams on every delta.
+  const subscribedItem = useThreadRuntimeItem(threadId, itemProp ? undefined : itemId);
+  const item = itemProp ?? subscribedItem;
   // The copy action only appears under a turn's *final* answer: the message
   // must be the last top-level item of its turn — any trailing item (another
   // message, a tool call, an error from a failed turn) means the text was an
@@ -74,17 +96,14 @@ export const AssistantMessage = memo(function AssistantMessage({
     latestCompletedAnswerId,
     finalAnswerStatus,
   } = useAppStore(
-    useShallow((state) => selectAssistantTurnRowState(state, threadId, item, isTurnActive)),
+    useShallow((state) =>
+      item
+        ? selectAssistantTurnRowState(state, threadId, item, isTurnActive)
+        : EMPTY_ASSISTANT_TURN_ROW_STATE,
+    ),
   );
-  const payload = getRuntimeItemPayload<MessageItemPayload>(item, "assistant_message");
-  const isStreaming = item.state !== "completed";
-  // Stream/payload arbitration lives in the shared helper so find-in-chat and
-  // transcript exports always agree with what this component renders.
-  const rawText = assistantDisplayText(item);
-  const isStreamText = rawText === item.streams.assistant_text;
-  const retention = isStreamText ? item.streamRetention?.assistant_text : undefined;
-  const liveTailCache = isStreamText
-    ? getAssistantStreamTailCache(item, rawText.length)
+  const payload = item
+    ? getRuntimeItemPayload<MessageItemPayload>(item, "assistant_message")
     : undefined;
   // Agents (e.g. ACP providers) can embed images directly in a message as image
   // content blocks; render them inline beneath any text.
@@ -104,6 +123,16 @@ export const AssistantMessage = memo(function AssistantMessage({
         .filter((s): s is NonNullable<typeof s> => s !== null),
     [actions?.remoteImageRefUrl, actions?.remoteImageReadiness, payload?.content],
   );
+  if (!item) return null;
+  const isStreaming = item.state !== "completed";
+  // Stream/payload arbitration lives in the shared helper so find-in-chat and
+  // transcript exports always agree with what this component renders.
+  const rawText = assistantDisplayText(item);
+  const isStreamText = rawText === item.streams.assistant_text;
+  const retention = isStreamText ? item.streamRetention?.assistant_text : undefined;
+  const liveTailCache = isStreamText
+    ? getAssistantStreamTailCache(item, rawText.length)
+    : undefined;
   const showCopyButton = finalAnswerStatus === "confirmed" && !isStreaming && rawText.length > 0;
   const keepActionsVisible = showCopyButton && item.id === latestCompletedAnswerId;
   const videos = (payload?.content ?? []).filter(
@@ -126,7 +155,8 @@ export const AssistantMessage = memo(function AssistantMessage({
     rawText.length > 0 && !isMessageReplyFormFallback(item, rawText) ? (
       <AssistantTextBody
         key={isStreamText ? "stream" : "payload"}
-        text={rawText}
+        readText={() => rawText}
+        textLength={rawText.length}
         isStreaming={isStreaming}
         threadId={threadId}
         itemId={item.id}
@@ -136,7 +166,7 @@ export const AssistantMessage = memo(function AssistantMessage({
             ? streamRevealKey(threadId, item.id, "assistant_text")
             : undefined
         }
-        {...(retention ? { retention } : {})}
+        {...(retention ? { readRetention: () => retention } : {})}
         {...(liveTailCache ? { liveTailCache } : {})}
       />
     ) : null;
@@ -214,18 +244,20 @@ export const AssistantMessage = memo(function AssistantMessage({
 });
 
 function AssistantTextBody({
-  text,
+  readText,
+  textLength: _textLength,
   isStreaming,
-  retention,
+  readRetention,
   liveTailCache,
   threadId,
   itemId,
   isTurnActive,
   initialRevealKey,
 }: {
-  text: string;
+  readText: () => string;
+  textLength: number;
   isStreaming: boolean;
-  retention?: RuntimeStreamRetention;
+  readRetention?: () => RuntimeStreamRetention;
   liveTailCache?: LiveStreamTailCache;
   threadId: string;
   itemId: string;
@@ -233,6 +265,8 @@ function AssistantTextBody({
   initialRevealKey: string | undefined;
 }) {
   const splitHtmlVisualFileReferences = useChatPaneActions()?.splitHtmlVisualFileReferences;
+  const text = readText();
+  const retention = readRetention?.();
   // Retained head/tail text cannot prove a fenced source block is intact.
   // Hydrated history has no local offsets, so also recognize its prefix notice.
   const elided =
@@ -284,7 +318,8 @@ function AssistantTextBody({
       ) : (
         <AssistantProseTextBody
           key={index}
-          text={part.text}
+          readText={() => part.text}
+          textLength={part.text.length}
           isStreaming={isStreaming}
           initialRevealKey={
             initialRevealKey ? streamRevealSegmentKey(initialRevealKey, index) : undefined
@@ -295,10 +330,11 @@ function AssistantTextBody({
   }
   return (
     <AssistantProseTextBody
-      text={text}
+      readText={readText}
+      textLength={text.length}
       isStreaming={isStreaming}
       initialRevealKey={initialRevealKey}
-      {...(retention ? { retention } : {})}
+      {...(readRetention ? { readRetention } : {})}
       {...(liveTailCache ? { liveTailCache } : {})}
     />
   );
@@ -324,19 +360,23 @@ function splitAssistantVisuals(
 }
 
 function AssistantProseTextBody({
-  text,
+  readText,
+  textLength: _textLength,
   isStreaming,
-  retention,
+  readRetention,
   liveTailCache,
   initialRevealKey,
 }: {
-  text: string;
+  readText: () => string;
+  textLength: number;
   isStreaming: boolean;
-  retention?: RuntimeStreamRetention;
+  readRetention?: () => RuntimeStreamRetention;
   liveTailCache?: LiveStreamTailCache;
   initialRevealKey: string | undefined;
 }) {
   const readerFollow = useContext(ChatReaderFollowContext);
+  const text = readText();
+  const retention = readRetention?.();
   const body = useWindowedAssistantText(text, isStreaming, retention, readerFollow, liveTailCache);
   return body.window ? (
     <WindowedPlainText

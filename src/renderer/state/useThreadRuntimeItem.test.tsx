@@ -104,4 +104,26 @@ describe("useThreadRuntimeItem", () => {
     });
     expect(result.current).toBe(hydrated);
   });
+
+  it("returns undefined without subscribing when itemId is undefined", () => {
+    let renders = 0;
+    const { result } = renderHook(() => {
+      renders++;
+      return useThreadRuntimeItem("a", undefined);
+    });
+    expect(result.current).toBeUndefined();
+    const initialRenders = renders;
+
+    act(() =>
+      useAppStore.getState().applyRuntimeEvent("a", {
+        type: "item.started",
+        threadId: "a",
+        itemId: "item",
+        itemType: "assistant_message",
+      }),
+    );
+
+    expect(result.current).toBeUndefined();
+    expect(renders).toBe(initialRenders);
+  });
 });

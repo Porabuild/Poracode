@@ -141,7 +141,7 @@ function renderItem(
     case "question_answer":
       return <QuestionAnswer item={item} checkpointRevert={checkpointRevert} />;
     case "assistant_message":
-      return <AssistantMessage threadId={threadId} item={item} isTurnActive={isTurnActive} />;
+      return <AssistantMessage threadId={threadId} itemId={item.id} isTurnActive={isTurnActive} />;
     case "plan":
       return <PlanItem item={item} />;
     case "command_execution":
