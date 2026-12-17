@@ -538,8 +538,8 @@ mod tests {
             bind_desktop_tcp_listener(router, "desktop-ipc-token").expect("bind listener");
         let mut client = connect_desktop_tcp_client(
             listener.local_addr(),
-            "main",
             "host",
+            "supervisor",
             Some("desktop-ipc-token"),
         )
         .expect("connect");

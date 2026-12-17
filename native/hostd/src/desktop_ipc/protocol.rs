@@ -143,9 +143,9 @@ pub struct DesktopHandshakeConfig {
     pub protocol_version: u32,
     /// Role advertised in this side's hello frame.
     ///
-    /// Use `"supervisor"` when Electron main connects via `childChannel` /
-    /// `FramedIpcTransport({ role: "host" })`, or `"host"` when the peer uses
-    /// `role: "main"`.
+    /// Both `child_pipe()` (Unix `--fd3`) and `tcp_server()` (Windows loopback TCP)
+    /// advertise `"supervisor"` so Electron main's `FramedIpcTransport({ role: "host" })`
+    /// completes the handshake identically across transports.
     pub local_role: String,
     /// Peer roles accepted in the incoming hello frame.
     pub accepted_peer_roles: Vec<String>,
@@ -169,10 +169,13 @@ impl DesktopHandshakeConfig {
     }
 
     /// Preset for a loopback TCP listener requiring a shared session token.
+    ///
+    /// Advertises `"supervisor"` to match Electron main's
+    /// `TcpDesktopReadyChannel` / `FramedIpcTransport({ role: "host", token })`.
     pub fn tcp_server(expected_token: impl Into<String>) -> Self {
         Self {
             protocol_version: FRAMED_IPC_PROTOCOL_VERSION,
-            local_role: FRAMED_IPC_ROLE_HOST.to_owned(),
+            local_role: FRAMED_IPC_ROLE_SUPERVISOR.to_owned(),
             accepted_peer_roles: vec![
                 FRAMED_IPC_ROLE_HOST.to_owned(),
                 FRAMED_IPC_ROLE_MAIN.to_owned(),
@@ -2297,7 +2300,7 @@ mod tests {
         let addr = listener.local_addr();
 
         // Wrong token is refused.
-        let bad = DesktopIpcClient::connect_tcp(addr, "main", "host", Some("wrong"));
+        let bad = DesktopIpcClient::connect_tcp(addr, "main", "supervisor", Some("wrong"));
         if let Ok(mut client) = bad {
             assert!(
                 client
@@ -2310,7 +2313,7 @@ mod tests {
 
         // Valid role "main" + matching token succeeds.
         let mut client =
-            DesktopIpcClient::connect_tcp(addr, "main", "host", Some("secret-token-123"))
+            DesktopIpcClient::connect_tcp(addr, "main", "supervisor", Some("secret-token-123"))
                 .expect("connect main client");
 
         // Trigger a handler that sends a bidirectional native-request and waits for resolve-native-request.
@@ -2393,6 +2396,12 @@ mod tests {
         assert!(disposed.load(Ordering::SeqCst));
         assert_eq!(lock_unpoisoned(&browser_events).len(), 1);
         client.close();
+
+        // Valid role "host" (Electron main's FramedIpcTransport) + matching token also succeeds.
+        let mut host_client =
+            DesktopIpcClient::connect_tcp(addr, "host", "supervisor", Some("secret-token-123"))
+                .expect("connect host client");
+        host_client.close();
         listener.shutdown();
     }
 

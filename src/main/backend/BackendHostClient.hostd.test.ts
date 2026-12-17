@@ -1,0 +1,153 @@
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  BACKEND_HOST_PROTOCOL_VERSION,
+  isBackendHostOutboundMessage,
+} from "@/shared/backendHostProtocol";
+import { tcpDesktopReadyChannel } from "@/shared/ipc/transport/framedChild";
+import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
+import { BackendHostClient } from "./BackendHostClient";
+
+const realHostdBinary = tryResolveHostdBinary();
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  for (const dir of tempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe.skipIf(!realHostdBinary)("BackendHostClient (real hostd)", () => {
+  it("completes the desktop-ipc handshake, initializes, queries DB, and disposes cleanly", async () => {
+    const root = await mkdtemp(join(tmpdir(), "poracode-backend-hostd-"));
+    tempDirs.push(root);
+    const dbPath = join(root, "state.sqlite");
+
+    const client = new BackendHostClient({
+      backendHostPath: realHostdBinary!,
+      initialize: {
+        baseDir: root,
+        dbPath,
+        supervisor: {
+          appVersion: "2.0.0-test",
+          isDev: true,
+          supervisorPath: join(root, "supervisor.cjs"),
+          wslHelpersDir: join(root, "wsl"),
+          secretStorageKey: "test-secret-key",
+          preferUiResponsiveness: false,
+        },
+      },
+      resolveExtraEnv: () => ({}),
+      onReset: () => undefined,
+    });
+
+    try {
+      const projects = await client.callDatabase("dbGetProjects", {});
+      expect(Array.isArray(projects)).toBe(true);
+      await client.startSupervisor();
+    } finally {
+      await client.disposeAsync();
+    }
+  }, 30_000);
+
+  it("completes the Windows loopback TCP framed IPC handshake against real hostd --desktop-ipc", async () => {
+    const root = await mkdtemp(join(tmpdir(), "poracode-backend-hostd-tcp-"));
+    tempDirs.push(root);
+    const dbPath = join(root, "state.sqlite");
+
+    const child = spawn(
+      realHostdBinary!,
+      [
+        "--desktop-ipc",
+        "--delegated-owner",
+        "--root",
+        root,
+        "--database",
+        dbPath,
+        "--exit-on-stdin-eof",
+      ],
+      {
+        stdio: ["pipe", "pipe", "pipe"],
+        env: process.env,
+        windowsHide: true,
+      },
+    );
+
+    const channel = tcpDesktopReadyChannel(child);
+    try {
+      const initReply = await new Promise<{ ok: boolean; error?: string }>((resolve, reject) => {
+        const stopMsg = channel.onMessage((raw) => {
+          if (!isBackendHostOutboundMessage(raw)) return;
+          if (raw.kind === "reply" && raw.replyTo === "tcp-init-1") {
+            stopMsg();
+            stopClose();
+            resolve(raw.ok ? { ok: true } : { ok: false, error: raw.error });
+          }
+        });
+        const stopClose = channel.onClose((error) => {
+          stopMsg();
+          stopClose();
+          reject(error ?? new Error("TCP desktop IPC channel closed before initialize reply."));
+        });
+        channel.send({
+          version: BACKEND_HOST_PROTOCOL_VERSION,
+          id: "tcp-init-1",
+          operation: "initialize",
+          payload: {
+            baseDir: root,
+            dbPath,
+            supervisor: {
+              appVersion: "2.0.0-test",
+              isDev: true,
+              supervisorPath: join(root, "supervisor.cjs"),
+              wslHelpersDir: join(root, "wsl"),
+              secretStorageKey: "test-secret-key",
+              preferUiResponsiveness: false,
+            },
+          },
+        });
+      });
+      expect(initReply).toEqual({ ok: true });
+
+      await new Promise<void>((resolve, reject) => {
+        const stopMsg = channel.onMessage((raw) => {
+          if (!isBackendHostOutboundMessage(raw)) return;
+          if (raw.kind === "reply" && raw.replyTo === "tcp-dispose-1") {
+            stopMsg();
+            stopClose();
+            resolve();
+          }
+        });
+        const stopClose = channel.onClose((error) => {
+          stopMsg();
+          stopClose();
+          if (error) reject(error);
+          else resolve();
+        });
+        channel.send({
+          version: BACKEND_HOST_PROTOCOL_VERSION,
+          id: "tcp-dispose-1",
+          operation: "dispose",
+        });
+      });
+    } finally {
+      channel.close();
+      child.stdin?.end();
+      if (child.exitCode === null && child.signalCode === null) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            child.kill("SIGKILL");
+            resolve();
+          }, 5_000);
+          child.once("exit", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+    }
+  }, 30_000);
+});
