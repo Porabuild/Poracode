@@ -77,5 +77,6 @@ export interface ThreadDraftViewProps {
   onClose?: (() => void) | undefined;
   dragHandleRef?: RefCallback<Element>;
   onProjectChange?: (projectId: string) => void;
+  onActiveInputChange?: (active: boolean) => void;
   onStart: (input: DraftStartInput) => DraftStartResult | Promise<DraftStartResult>;
 }

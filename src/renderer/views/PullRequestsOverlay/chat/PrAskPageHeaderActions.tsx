@@ -14,6 +14,7 @@ export function PrAskPageHeaderActions(props: { session: PrAskChatSession }) {
   return (
     <MobilePageHeaderActions>
       <MobileCircleButton
+        surface="header"
         aria-label={t`Open as thread`}
         isDisabled={!session.threadId || session.starting}
         onPress={session.openAsThread}

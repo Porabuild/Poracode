@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { toast } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
@@ -62,6 +62,9 @@ import { HomeView } from "@/renderer/views/HomeView";
 import { ExperimentView } from "@/renderer/views/ExperimentView/ExperimentView";
 import { BrowserRemoteConnectionGate } from "@/renderer/views/MainView/parts/BrowserRemoteConnectionGate";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
+import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
+import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
+import { useSettingsHostServer, useSettingsHostStore } from "@/renderer/state/settingsHostStore";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { useAuxiliaryThreadWindows } from "@/renderer/state/auxiliaryThreadWindows";
 import { ThreadPane } from "./parts/ThreadPane";
@@ -89,6 +92,41 @@ function DeferredPageLoader() {
       <PixelLoader size="lg" />
     </div>
   );
+}
+
+function CompactRemotePageFrame(props: {
+  readonly scrollUtility?: boolean;
+  readonly children: (desktopProps: {
+    readonly remoteDesktopId?: string;
+    readonly onRemoteDesktopChange?: (desktopId: string | null) => void;
+  }) => ReactNode;
+}) {
+  const firstServer = useRemoteServersStore((state) => state.servers[0]);
+  const selectedServer = useSettingsHostServer() ?? firstServer;
+  const chooseSettingsHost = useSettingsHostStore((state) => state.choose);
+  const remoteDesktopId = selectedServer ? remoteConnectionKey(selectedServer) : undefined;
+  const onRemoteDesktopChange = (desktopId: string | null) => {
+    if (desktopId) chooseSettingsHost(desktopId);
+  };
+  const body = (
+    <BrowserRemoteConnectionGate allowOffline>
+      <Suspense fallback={<DeferredPageLoader />}>
+        <Fragment key={remoteDesktopId ?? "local"}>
+          {props.children(
+            remoteDesktopId !== undefined ? { remoteDesktopId, onRemoteDesktopChange } : {},
+          )}
+        </Fragment>
+      </Suspense>
+    </BrowserRemoteConnectionGate>
+  );
+  if (props.scrollUtility) {
+    return (
+      <div className="relative flex h-full min-h-0 flex-col">
+        <div className="m-utility-page min-h-0 flex-1 overflow-y-auto">{body}</div>
+      </div>
+    );
+  }
+  return <div className="relative h-full min-h-0">{body}</div>;
 }
 
 function ReclaimedPageScrollFrame(props: { children: ReactNode }) {
@@ -311,7 +349,11 @@ export function AppContent() {
   }
 
   if (view.kind === "schedules") {
-    return (
+    return compactLayout ? (
+      <CompactRemotePageFrame scrollUtility>
+        {(remoteProps) => <DeferredSchedulesView {...remoteProps} />}
+      </CompactRemotePageFrame>
+    ) : (
       <ReclaimedPageScrollFrame>
         <BrowserRemoteConnectionGate>
           <Suspense fallback={<DeferredPageLoader />}>
@@ -323,7 +365,11 @@ export function AppContent() {
   }
 
   if (view.kind === "pullRequests") {
-    return (
+    return compactLayout ? (
+      <CompactRemotePageFrame>
+        {(remoteProps) => <DeferredPullRequestsView {...remoteProps} />}
+      </CompactRemotePageFrame>
+    ) : (
       <ReclaimedPageScrollFrame>
         <BrowserRemoteConnectionGate>
           <Suspense fallback={<DeferredPageLoader />}>

@@ -21,6 +21,7 @@ export function MobileFileEditorActions(props: {
         <Tooltip delay={200}>
           <Tooltip.Trigger>
             <MobileCircleButton
+              surface="header"
               aria-label={t`Save`}
               className="text-muted"
               isDisabled={!props.isDirty}

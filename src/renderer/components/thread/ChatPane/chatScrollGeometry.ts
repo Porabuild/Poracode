@@ -232,3 +232,23 @@ export function writeChatEndSpaceSize(
   if (size === null) delete el.dataset.chatEndSpaceSize;
   else el.dataset.chatEndSpaceSize = String(size);
 }
+
+/**
+ * Top offset in px needed for compact overlays whose translucent `.poracode-overlay-header`
+ * floats above the transcript scroller. Returns `0` outside compact layout.
+ */
+export function readCompactOverlayHeaderOffsetPx(
+  scrollElement: HTMLElement | null | undefined,
+): number {
+  if (
+    typeof document === "undefined" ||
+    !document.documentElement.hasAttribute("data-compact-layout")
+  ) {
+    return 0;
+  }
+  const header = scrollElement
+    ?.closest("[data-poracode-shell-content]")
+    ?.querySelector<HTMLElement>(".poracode-overlay-header");
+  const headerHeight = Math.round(header?.getBoundingClientRect().height ?? 0);
+  return headerHeight > 0 ? headerHeight + 6 : 0;
+}

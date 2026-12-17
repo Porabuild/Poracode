@@ -226,6 +226,7 @@ export function GitReviewPanel(props: {
         {compactHeaderActions ? (
           <MobilePageHeaderActions>
             <MobileCircleButton
+              surface="header"
               aria-label={t`Refresh`}
               className="text-muted"
               onPress={() => void handleRefresh()}

@@ -15,6 +15,10 @@ import {
 } from "@/renderer/state/machines";
 import { PageLayout } from "@/renderer/components/layout/PageLayout";
 import { MobileMachineToolbar } from "@/renderer/components/common/MobileMachineToolbar";
+import {
+  consumeTopMobileBackHandler,
+  useMobileBackHandler,
+} from "@/renderer/components/common/mobileSheetStack";
 import { FloatingScopeBar } from "@/renderer/components/machineScope/FloatingScopeBar";
 import { MachineSelect } from "@/renderer/components/machineScope/MachineSelect";
 import { LOCAL_NATIVE_MACHINE_KEY, machineKey } from "@/shared/machines";
@@ -84,6 +88,7 @@ const DESKTOP_MOBILE_SECTIONS = new Set<SettingsSection>([
   "agentsGeneral",
   "crews",
   "import",
+  "worktrees",
   "git",
   "archived",
 ]);
@@ -321,6 +326,8 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     requestedSection === null ? "root" : "main",
   );
   const [mobileDesktopParent, setMobileDesktopParent] = useState<"root" | "connections">("root");
+  const [mobileConnectionsParent, setMobileConnectionsParent] =
+    useState<MobileSettingsParent>("root");
   const [archiveMachineId, setArchiveMachineId] = useState(LOCAL_ARCHIVE_MACHINE_ID);
   const remoteSession = isRemoteSession();
   const [mcpMachineId, setMcpMachineId] = useState(LOCAL_NATIVE_MACHINE_KEY);
@@ -568,6 +575,7 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     handleBackToAgents,
     (desktopId) => {
       changeMobileDesktop(desktopId);
+      setMobileConnectionsParent(mobileDetailParent);
       setMobileDesktopParent("connections");
       setMobileScreen("desktop");
     },
@@ -576,11 +584,48 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     hosts.length > 1,
   );
   const showMobileDesktopPicker =
-    compactLayout &&
-    remoteSession &&
-    selectedDesktop !== undefined &&
-    (mobileScreen === "desktop" || (mobileScreen === "detail" && activeSection === "memory"));
+    compactLayout && remoteSession && selectedDesktop !== undefined && mobileScreen === "desktop";
   const openSchedules = useAppStore((state) => state.openSchedules);
+  const connectionsBackDepth =
+    mobileConnectionsParent === "main" ? 0 : mobileConnectionsParent === "desktop" ? 2 : 1;
+  const internalMobileBackDepth = !compactLayout
+    ? 0
+    : mobileScreen === "desktop"
+      ? mobileDesktopParent === "connections"
+        ? connectionsBackDepth + 1
+        : 1
+      : mobileScreen === "detail" && mobileDetailParent !== "main"
+        ? (mobileDetailParent === "desktop"
+            ? mobileDesktopParent === "connections"
+              ? connectionsBackDepth + 2
+              : 2
+            : 1) + (activeSection.startsWith("agents:") || activeSection === "acpRegistry" ? 1 : 0)
+        : 0;
+  const stepInternalSettingsBack = () => {
+    if (mobileScreen === "desktop") {
+      if (mobileDesktopParent === "connections") {
+        setActiveSection("remoteServers");
+        setMobileDetailParent(mobileConnectionsParent);
+        setMobileDesktopParent("root");
+        setMobileScreen("detail");
+      } else {
+        setMobileScreen("root");
+      }
+      return;
+    }
+    if (mobileScreen === "detail" && mobileDetailParent !== "main") {
+      if (activeSection.startsWith("agents:") || activeSection === "acpRegistry") {
+        navigateToSection("agentsGeneral", undefined, mobileDetailParent);
+      } else {
+        setMobileScreen(mobileDetailParent);
+      }
+    }
+  };
+  useMobileBackHandler(
+    internalMobileBackDepth > 0,
+    stepInternalSettingsBack,
+    internalMobileBackDepth,
+  );
   const detailTitle = (() => {
     if (isAgentsOverviewSection(activeSection)) {
       return t`Agents`;
@@ -600,7 +645,10 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
       screen={mobileScreen === "desktop" ? "desktop" : "device"}
       hasDesktop={!remoteSession || selectedDesktop !== undefined}
       showArchived={!remoteSession || selectedDesktop !== undefined}
-      onOpenDesktop={() => setMobileScreen("desktop")}
+      onOpenDesktop={() => {
+        setMobileDesktopParent("root");
+        setMobileScreen("desktop");
+      }}
       onOpenSchedules={() => {
         onClose();
         openSchedules();
@@ -623,15 +671,38 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     : activeSection;
 
   const detailContent = compactLayout ? (
-    <div
-      ref={detailScrollAreaRef}
-      key={scrollSectionKey}
-      data-settings-scroll-area="true"
-      onScroll={saveAgentsListScroll}
-      onPointerDownCapture={saveAgentsListScroll}
-      className="m-settings__body relative"
-    >
-      {section}
+    <div className="relative flex h-full min-h-0 flex-col">
+      <div
+        ref={detailScrollAreaRef}
+        key={
+          remoteSession && selectedDesktop && remountsOnRemoteHostChange
+            ? `${scrollSectionKey}:${remoteConnectionKey(selectedDesktop)}`
+            : scrollSectionKey
+        }
+        data-settings-scroll-area="true"
+        onScroll={saveAgentsListScroll}
+        onPointerDownCapture={saveAgentsListScroll}
+        className={`m-settings__body relative${
+          showsScopeBar
+            ? showMobileDesktopPicker
+              ? " m-settings__body--with-double-bar"
+              : " m-settings__body--with-scope"
+            : ""
+        }`}
+      >
+        {section}
+      </div>
+      {showsScopeBar ? (
+        <div
+          className={
+            showMobileDesktopPicker
+              ? "m-settings__scope m-settings__scope--lifted"
+              : "m-settings__scope"
+          }
+        >
+          {scopeBar}
+        </div>
+      ) : null}
     </div>
   ) : (
     <div className="relative flex h-full min-h-0 flex-col">
@@ -685,23 +756,8 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
       compactHome={false}
       compactTitle={compactTitle}
       onCompactBack={() => {
-        if (mobileScreen === "root") {
-          onBack();
-        } else if (mobileScreen === "desktop") {
-          if (mobileDesktopParent === "connections") {
-            setActiveSection("remoteServers");
-            setMobileDetailParent("main");
-            setMobileScreen("detail");
-          } else {
-            setMobileScreen("root");
-          }
-        } else if (mobileDetailParent === "main") {
-          onBack();
-        } else if (activeSection.startsWith("agents:")) {
-          navigateToSection("agentsGeneral", undefined, mobileDetailParent);
-        } else {
-          setMobileScreen(mobileDetailParent);
-        }
+        if (internalMobileBackDepth > 0 && consumeTopMobileBackHandler()) return;
+        onBack();
       }}
       mobileNavigation
       sidebar={

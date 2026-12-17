@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "@heroui/react";
 import { Trans } from "@lingui/react/macro";
+import { useCompactLayout } from "@/renderer/adaptiveLayout";
+import { useMobileBackHandler } from "@/renderer/components/common/mobileSheetStack";
 import { Button, PixelLoader } from "@/renderer/components/common";
 import { PluginDetail } from "@/renderer/components/plugins/PluginDetail";
 import { PluginMarketplace } from "@/renderer/components/plugins/PluginMarketplace";
@@ -350,9 +352,14 @@ function PluginsBody(props: {
   loadError: boolean;
   onRetry: () => void;
 }) {
+  const compactLayout = useCompactLayout();
   const [selection, setSelection] = useState<
     { type: "plugin"; id: string } | { type: "catalog"; target: PluginCatalogTarget }
   >();
+  useMobileBackHandler(compactLayout && selection !== undefined, () => {
+    props.catalog.clearReview();
+    setSelection(undefined);
+  });
   const returnFocusPluginId = useRef<string | undefined>(undefined);
   const plugins = props.plugins;
   const selectedPlugin =

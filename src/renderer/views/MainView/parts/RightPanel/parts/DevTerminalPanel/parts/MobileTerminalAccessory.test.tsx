@@ -42,4 +42,64 @@ describe("MobileTerminalAccessory", () => {
     expect(sendTerminalInput).toHaveBeenCalledWith("term-1", "\x14");
     expect(sendTerminalInput).toHaveBeenCalledWith("term-1", "\x1b[9;5u");
   });
+
+  it("toggles focus on the active terminal textarea via the keyboard button", () => {
+    const host = document.createElement("div");
+    host.className = "m-terminal-page__surface";
+    const textarea = document.createElement("textarea");
+    textarea.className = "xterm-helper-textarea";
+    host.append(textarea);
+    document.body.append(host);
+
+    try {
+      render(<MobileTerminalAccessory terminalId="term-1" />);
+      const toggle = screen.getByRole("button", { name: "Show keyboard" });
+      expect(document.activeElement).not.toBe(textarea);
+
+      fireEvent.click(toggle);
+      expect(document.activeElement).toBe(textarea);
+
+      fireEvent.click(toggle);
+      expect(document.activeElement).not.toBe(textarea);
+    } finally {
+      host.remove();
+    }
+  });
+
+  it("targets the matching data-terminal-id textarea across multi-tab surfaces and prevents focus steal on pointerDown", () => {
+    const surface = document.createElement("div");
+    surface.className = "m-terminal-page__surface";
+    const pane1 = document.createElement("div");
+    pane1.setAttribute("data-terminal-id", "term-1");
+    const ta1 = document.createElement("textarea");
+    ta1.className = "xterm-helper-textarea";
+    pane1.append(ta1);
+
+    const pane2 = document.createElement("div");
+    pane2.setAttribute("data-terminal-id", "term-2");
+    const ta2 = document.createElement("textarea");
+    ta2.className = "xterm-helper-textarea";
+    pane2.append(ta2);
+
+    surface.append(pane1, pane2);
+    document.body.append(surface);
+
+    try {
+      render(<MobileTerminalAccessory terminalId="term-2" />);
+      const toggle = screen.getByRole("button", { name: "Show keyboard" });
+
+      const pointerDownEvent = new Event("pointerdown", { bubbles: true, cancelable: true });
+      toggle.dispatchEvent(pointerDownEvent);
+      expect(pointerDownEvent.defaultPrevented).toBe(true);
+
+      fireEvent.click(toggle);
+      expect(document.activeElement).toBe(ta2);
+      expect(document.activeElement).not.toBe(ta1);
+
+      fireEvent.click(toggle);
+      expect(document.activeElement).not.toBe(ta2);
+    } finally {
+      surface.remove();
+    }
+  });
 });

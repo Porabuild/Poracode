@@ -18,6 +18,7 @@ import { retryManagedRootCatalog } from "@/renderer/state/managedRootCatalog/roo
 import { ManagedRootCatalogStatusNotice } from "@/renderer/state/managedRootCatalog/ManagedRootCatalogStatusNotice";
 import { showSubAgentPanel } from "@/renderer/actions/panelActions";
 import { useAppStore } from "@/renderer/state/appStore";
+import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { useBrowserPanelStore } from "@/renderer/state/browserPanelStore";
 import { selectPullRequestsOverlayVisible, usePanelStore } from "@/renderer/state/panelStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
@@ -96,7 +97,10 @@ function MobileUtilityPageContent() {
         <DeferredDevTerminalPanel
           hideHeader
           positionOverride="mobile"
-          onEmpty={() => usePanelStore.getState().closeMobileUtilityPage()}
+          onEmpty={() => {
+            useDevTerminalStore.getState().closePanel();
+            usePanelStore.getState().closeMobileUtilityPage();
+          }}
         />
       </Suspense>
     );
@@ -154,8 +158,8 @@ function MobileUtilityPageContent() {
       notesProjects[0];
     return project ? (
       <BrowserRemoteConnectionGate allowOffline>
-        <div className="relative flex h-full min-h-0 flex-col">
-          <div className="min-h-0 flex-1 pb-[calc(var(--m-floating-control-height)+1.5rem+env(safe-area-inset-bottom))]">
+        <div className="relative flex h-full min-h-0 flex-col pt-[var(--m-page-header-safe-zone)]">
+          <div className="min-h-0 flex-1 pb-[var(--m-floating-dock-clearance)]">
             <NotesPanel key={project.id} projectId={project.id} />
           </div>
           <div className="m-utility-floating-actions m-utility-floating-actions--centered">

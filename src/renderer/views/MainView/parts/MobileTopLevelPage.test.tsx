@@ -1,8 +1,26 @@
+import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { fireEvent, screen } from "@testing-library/react";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import { useMobileBackHandler } from "@/renderer/components/common/mobileSheetStack";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { MobileTopLevelPage } from "./MobileTopLevelPage";
+
+function MockSettingsOverlay(props: { onBack?: () => void }) {
+  const [inSection, setInSection] = useState(true);
+  useMobileBackHandler(inSection, () => {
+    setInSection(false);
+    return true;
+  });
+  return (
+    <div>
+      <span>{inSection ? "Settings section" : "Settings index"}</span>
+      <button type="button" onClick={props.onBack}>
+        Settings back
+      </button>
+    </div>
+  );
+}
 
 vi.mock("@/renderer/deferredFeatures", () => ({
   DeferredGitHubActionsView: () => null,
@@ -11,11 +29,7 @@ vi.mock("@/renderer/deferredFeatures", () => ({
       Close Git and Files
     </button>
   ),
-  DeferredSettingsOverlay: (props: { onBack?: () => void }) => (
-    <button type="button" onClick={props.onBack}>
-      Settings back
-    </button>
-  ),
+  DeferredSettingsOverlay: MockSettingsOverlay,
   DeferredProjectSettingsOverlay: (props: { projectId: string; onClose: () => void }) => (
     <button type="button" onClick={props.onClose}>
       Project settings for {props.projectId}
@@ -25,21 +39,10 @@ vi.mock("@/renderer/deferredFeatures", () => ({
 
 afterEach(() => {
   usePanelStore.setState({ mobileUtilityPage: null, projectSettingsId: null });
-  window.history.replaceState(null, "");
   vi.restoreAllMocks();
 });
 
-it("returns from settings through mobile history without rendering Home first", () => {
-  const back = vi.spyOn(window.history, "back").mockImplementation(() => undefined);
-  window.history.replaceState(
-    {
-      __poracodeMobilePage: {
-        page: "settings",
-        settingsSection: "usage",
-      },
-    },
-    "",
-  );
+it("consumes internal mobile back handlers before closing Settings", () => {
   usePanelStore.setState({
     mobileUtilityPage: "settings",
     settingsSection: "usage",
@@ -47,10 +50,16 @@ it("returns from settings through mobile history without rendering Home first", 
 
   render(<MobileTopLevelPage />);
 
+  expect(screen.getByText("Settings section")).toBeInTheDocument();
+
   fireEvent.click(screen.getByRole("button", { name: "Settings back" }));
 
-  expect(back).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Settings index")).toBeInTheDocument();
   expect(usePanelStore.getState().mobileUtilityPage).toBe("settings");
+
+  fireEvent.click(screen.getByRole("button", { name: "Settings back" }));
+
+  expect(usePanelStore.getState().mobileUtilityPage).toBeNull();
 });
 
 it("renders compact project settings and closes the page through its back action", () => {

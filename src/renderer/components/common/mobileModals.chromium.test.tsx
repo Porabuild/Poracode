@@ -68,6 +68,10 @@ it.each([390, 700])(
     await waitFor(() => expect(bounds(dialog)).toEqual({ top: 0, left: 0, width, height: 800 }));
     expect(getComputedStyle(dialog).borderRadius).toBe("0px");
     expect(getComputedStyle(dialog).maxWidth).toBe("none");
+    const body = dialog.querySelector(".modal__body");
+    expect(body).not.toBeNull();
+    expect(getComputedStyle(body!).minHeight).toBe("0px");
+    expect(getComputedStyle(body!).overflowY).toBe("auto");
   },
 );
 
@@ -214,4 +218,34 @@ it("paints a Modal opened from a BottomSheet above the sheet on a compact viewpo
     expect(hit).not.toBeNull();
     expect(modalDialog.contains(hit)).toBe(true);
   });
+});
+
+it("positions compact modal container with marginTop instead of CSS transform under visualViewport top offset", async () => {
+  await useViewport(390, 800);
+  const root = document.documentElement;
+  root.setAttribute("data-compact-layout", "");
+  root.setAttribute("data-visual-keyboard-open", "");
+  root.style.setProperty("--m-visual-viewport-top", "40px");
+
+  try {
+    render(
+      <I18nTestWrapper>
+        <CrewLikeModal />
+      </I18nTestWrapper>,
+    );
+
+    const dialog = await screen.findByRole("dialog", { name: "Edit crew" });
+    const container = dialog.closest<HTMLElement>(".modal__container");
+    expect(container).not.toBeNull();
+
+    await waitFor(() => {
+      const style = getComputedStyle(container!);
+      expect(style.marginTop).toBe("40px");
+      expect(style.transform).toBe("none");
+    });
+  } finally {
+    root.style.removeProperty("--m-visual-viewport-top");
+    root.removeAttribute("data-visual-keyboard-open");
+    root.removeAttribute("data-compact-layout");
+  }
 });

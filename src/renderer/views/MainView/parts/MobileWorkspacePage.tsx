@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useLingui } from "@lingui/react/macro";
+import { Folder, GitBranch } from "lucide-react";
 import { LightballTabs, type LightballTab } from "@/renderer/components/common";
 import { MobilePageBottomBar } from "@/renderer/components/layout/MobilePageBottomActions";
 import { PageLayout } from "@/renderer/components/layout/PageLayout";
@@ -14,7 +15,7 @@ import {
 } from "@/renderer/components/mobileComposer/keyboardFocusShared";
 import { isAndroidRuntime } from "@/renderer/components/mobileComposer/mobilePlatform";
 import { useKeyboardOffset } from "@/renderer/components/mobileComposer/useKeyboardOffset";
-import { showFilesPanel } from "@/renderer/actions/panelActions";
+import { showFilesPanel, showGitReviewPanel } from "@/renderer/actions/panelActions";
 import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { buildFileEditorContext, resolveWorktreeBranch } from "@/renderer/utils/gitHelpers";
@@ -32,6 +33,7 @@ export function MobileWorkspacePage() {
   const [inputFocused, setInputFocused] = useState(false);
   const [viewportSpanOffset, setViewportSpanOffset] = useState(0);
   const gitReviewContext = usePanelStore((state) => state.gitReviewContext);
+  const filesPanelContext = usePanelStore((state) => state.filesPanelContext);
 
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -70,23 +72,42 @@ export function MobileWorkspacePage() {
 
   useEffect(() => () => unlockComposeScroll(), []);
   const rightPanelTab = usePanelStore((state) => state.rightPanelTab);
+  const activeTab: MobileWorkspaceTab = rightPanelTab === "files" ? "files" : "changes";
+  const activeContext =
+    activeTab === "files"
+      ? (filesPanelContext ?? gitReviewContext)
+      : (gitReviewContext ?? filesPanelContext);
   const project = useAppStore((state) =>
-    gitReviewContext
-      ? state.projects.find((candidate) => candidate.id === gitReviewContext.projectId)
+    activeContext
+      ? state.projects.find((candidate) => candidate.id === activeContext.projectId)
       : undefined,
   );
-  const activeTab: MobileWorkspaceTab = rightPanelTab === "files" ? "files" : "changes";
-  const worktreePath = gitReviewContext?.worktreePath;
+  const worktreePath = activeContext?.worktreePath;
   const resolvedWorktreeBranch =
     project && worktreePath ? resolveWorktreeBranch(project.id, worktreePath) : undefined;
   const filesRootContext = project
     ? buildFileEditorContext(project, worktreePath, resolvedWorktreeBranch)
     : null;
+  const effectiveGitContext = activeContext
+    ? {
+        projectId: activeContext.projectId,
+        ...(activeContext.worktreePath ? { worktreePath: activeContext.worktreePath } : {}),
+      }
+    : null;
   const tabs: ReadonlyArray<LightballTab<MobileWorkspaceTab>> = [
-    { id: "files", label: t`Files` },
-    { id: "changes", label: t`Git` },
+    {
+      id: "files",
+      icon: <Folder className="size-4" aria-hidden />,
+      label: <span className="sr-only">{t`Files`}</span>,
+    },
+    {
+      id: "changes",
+      icon: <GitBranch className="size-4" aria-hidden />,
+      label: <span className="sr-only">{t`Git`}</span>,
+    },
   ];
   const pageTitle = activeTab === "files" ? t`Files` : t`Git`;
+  const workspaceSubtitle = [project?.name, resolvedWorktreeBranch].filter(Boolean).join(" · ");
 
   function closePage() {
     if (navigateBackMobilePage()) return;
@@ -99,11 +120,17 @@ export function MobileWorkspacePage() {
 
   function selectTab(tab: MobileWorkspaceTab) {
     if (tab === "changes") {
-      usePanelStore.getState().setRightPanelTab("git");
+      if (project) {
+        showGitReviewPanel(project.id, worktreePath);
+      } else {
+        usePanelStore.getState().setRightPanelTab("git");
+      }
       return;
     }
     if (project) {
       showFilesPanel(project.id, worktreePath);
+    } else {
+      usePanelStore.getState().setRightPanelTab("files");
     }
   }
 
@@ -112,8 +139,13 @@ export function MobileWorkspacePage() {
       title={t`Git`}
       compactTitle={pageTitle}
       compactHeaderChildren={
-        <div className="pointer-events-none absolute left-1/2 min-w-0 max-w-[60%] -translate-x-1/2 truncate text-sm font-semibold">
-          {pageTitle}
+        <div className="pointer-events-none absolute left-1/2 flex min-w-0 max-w-[60%] -translate-x-1/2 flex-col items-center leading-tight">
+          <span className="w-full truncate text-center text-sm font-semibold">{pageTitle}</span>
+          {workspaceSubtitle ? (
+            <span className="w-full truncate text-center text-[11px] font-normal text-muted">
+              {workspaceSubtitle}
+            </span>
+          ) : null}
         </div>
       }
       onCompactBack={closePage}
@@ -122,10 +154,13 @@ export function MobileWorkspacePage() {
       content={
         <section
           ref={workspaceRef}
-          className="m-mobile-workspace flex h-full min-h-0 flex-col bg-[var(--background)]"
+          className="m-mobile-workspace relative flex h-full min-h-0 flex-col bg-[var(--background)]"
           style={
             effectiveLift > 0
-              ? ({ paddingBottom: `${effectiveLift}px` } as CSSProperties)
+              ? ({
+                  paddingBottom: `${effectiveLift}px`,
+                  "--m-workspace-lift": `${effectiveLift}px`,
+                } as CSSProperties)
               : undefined
           }
           onFocusCapture={(event) => {
@@ -150,7 +185,7 @@ export function MobileWorkspacePage() {
               className="h-full min-h-0 flex-1 overflow-hidden"
             >
               <GitReviewPanelContent
-                gitPanelContext={gitReviewContext}
+                gitPanelContext={effectiveGitContext}
                 onClose={closePage}
                 onExpandToOverlay={() => undefined}
                 hideToolbar
@@ -175,14 +210,14 @@ export function MobileWorkspacePage() {
             </div>
           </div>
 
-          <MobilePageBottomBar className="m-mobile-workspace__tabbar mx-3 mt-1.5 shrink-0">
+          <MobilePageBottomBar className="m-mobile-workspace__tabbar">
             <LightballTabs
               tabs={tabs}
               active={activeTab}
               onChange={selectTab}
               ariaLabel={t`Workspace view`}
-              className="m-floating-selector m-mobile-workspace__tabs w-full"
-              equalWidth
+              className="m-floating-selector m-mobile-workspace__tabs mx-auto w-auto"
+              hideDividers
               delayActiveText
               shape="pill"
             />

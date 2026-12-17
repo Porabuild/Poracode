@@ -803,7 +803,10 @@ export const XTermSurface = forwardRef<
     };
     mount.addEventListener("pointerdown", focusTerminalOnPointerDown, { capture: true });
 
+    let touchStartX: number | null = null;
+    let touchStartY: number | null = null;
     let touchScrollY: number | null = null;
+    let touchDragged = false;
     let touchScrollRemainder = 0;
     // Resolved once: xterm creates the viewport synchronously in open() and keeps
     // it for the surface's lifetime, so we skip a DOM query per touchmove.
@@ -827,11 +830,17 @@ export const XTermSurface = forwardRef<
         event.preventDefault();
       }
       if (event.touches.length !== 1) {
+        touchStartX = null;
+        touchStartY = null;
         touchScrollY = null;
+        touchDragged = true;
         touchScrollRemainder = 0;
         return;
       }
-      touchScrollY = event.touches[0]?.clientY ?? null;
+      touchStartX = event.touches[0]?.clientX ?? null;
+      touchStartY = event.touches[0]?.clientY ?? null;
+      touchScrollY = touchStartY;
+      touchDragged = false;
       touchScrollRemainder = 0;
     };
     const onTouchMove = (event: TouchEvent) => {
@@ -841,6 +850,15 @@ export const XTermSurface = forwardRef<
       if (!touch) return;
       event.preventDefault();
       event.stopPropagation();
+
+      if (
+        !touchDragged &&
+        touchStartX !== null &&
+        touchStartY !== null &&
+        Math.hypot(touch.clientX - touchStartX, touch.clientY - touchStartY) > 8
+      ) {
+        touchDragged = true;
+      }
 
       const deltaY = touchScrollY - touch.clientY;
       touchScrollY = touch.clientY;
@@ -857,9 +875,19 @@ export const XTermSurface = forwardRef<
       terminal.scrollLines(lines);
       checkScrollPosition();
     };
-    const onTouchEnd = () => {
+    const onTouchEnd = (event: TouchEvent) => {
+      const wasTap =
+        event.type === "touchend" &&
+        suppressTouchKeyboard &&
+        touchScrollY !== null &&
+        !touchDragged &&
+        !readOnly;
+      touchStartX = null;
+      touchStartY = null;
       touchScrollY = null;
+      touchDragged = false;
       touchScrollRemainder = 0;
+      if (wasTap) terminal.focus();
     };
     mount.addEventListener("touchstart", onTouchStart, { capture: true, passive: false });
     mount.addEventListener("touchmove", onTouchMove, { capture: true, passive: false });

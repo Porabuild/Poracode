@@ -533,7 +533,11 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
     );
 
     return (
-      <span className="inline-flex shrink-0 items-center">
+      <span
+        className="poracode-composer-voice inline-flex shrink-0 items-center"
+        data-composer-voice=""
+        data-voice-state={state}
+      >
         {failure && state === "idle" ? (
           <VoiceInputFeedback
             failure={failure}
@@ -570,7 +574,8 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
               >
                 {isRecording ? (
                   // The level meter shows the mic is listening; hover or focus
-                  // reveals the stop action the press performs.
+                  // reveals the stop action on pointer devices while touch
+                  // devices keep showing the animated level bars.
                   <span className="relative inline-flex items-center justify-center">
                     <VoiceLevelBars
                       levelRef={levelRef}
@@ -578,7 +583,7 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
                     />
                     <Square
                       aria-hidden="true"
-                      className="absolute size-3.5 fill-current opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+                      className="poracode-voice-hover-stop absolute size-3.5 fill-current opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
                     />
                   </span>
                 ) : canCancel ? (
@@ -589,7 +594,7 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
                     />
                     <X
                       aria-hidden="true"
-                      className="absolute size-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+                      className="poracode-voice-hover-stop absolute size-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
                     />
                   </span>
                 ) : isStarting || isTranscribing ? (

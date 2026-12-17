@@ -72,18 +72,14 @@ export function CrewRosterMenu(props: {
       {...(mobile ? { onPress: () => handleOpenChange(true) } : {})}
     >
       <SlidersHorizontal className="size-3.5 shrink-0" />
-      {mobile ? (
-        <span className="min-w-0 truncate text-xs">{t`+${props.model.binding.roles.length}`}</span>
-      ) : (
-        <span
-          data-collapse-tier={props.collapseTier}
-          className={`poracode-composer-label-hideable min-w-0 truncate${
-            hideLabel ? " is-hidden" : ""
-          }`}
-        >
-          {props.model.summary}
-        </span>
-      )}
+      <span
+        data-collapse-tier={props.collapseTier}
+        className={`poracode-composer-label-hideable min-w-0 truncate${
+          hideLabel ? " is-hidden" : ""
+        }`}
+      >
+        {props.model.summary}
+      </span>
       <ChevronDown
         data-collapse-tier={props.collapseTier}
         className={`poracode-composer-label-hideable size-3.5 shrink-0 text-muted${

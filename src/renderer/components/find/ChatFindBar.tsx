@@ -149,7 +149,7 @@ function ActiveChatFind({ threadId, scrollToIndexRef, scrollElement }: ChatFindB
   }, [scrollElement]);
 
   return (
-    <div className="pointer-events-auto absolute right-4 top-2 z-20">
+    <div className="poracode-chat-find-bar pointer-events-auto absolute right-4 top-2 z-20">
       <FindBar
         ref={inputRef}
         query={query}

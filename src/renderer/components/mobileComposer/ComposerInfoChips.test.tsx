@@ -17,6 +17,7 @@ vi.mock("@/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile", 
 
 describe("ComposerInfoChips", () => {
   afterEach(() => {
+    vi.useRealTimers();
     useAppStore.setState({ runtimeBackgroundTasksByThread: {} });
     resetThreadBackgroundTasksDockStore();
   });
@@ -198,5 +199,38 @@ describe("ComposerInfoChips", () => {
 
     unmount();
     expect(useComposerBubbleSlotStore.getState().control["thread-slot-2"]).toBeUndefined();
+  });
+
+  it("renders the active goal icon and elapsed time inside the goal chip", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+
+    render(
+      <ComposerInfoChips
+        threadId="thread-goal"
+        agentStatus={undefined}
+        project={undefined}
+        projectLocation={{ kind: "posix", path: "/repo" }}
+        todoDockState={null}
+        goalDockState={{
+          sourceItemId: "goal-1",
+          itemState: "completed",
+          status: "active",
+          action: "set",
+          objective: "Ship mobile polish",
+          timeUsedSeconds: 7200,
+          updatedAt: 1_000_000,
+        }}
+        errorDockStates={[]}
+        onGoalDockDismiss={() => undefined}
+        onDismissError={() => undefined}
+        hidden={false}
+      />,
+    );
+
+    const chip = screen.getByRole("button", { name: "Goal" });
+    expect(chip).toHaveAttribute("data-chip", "goal");
+    expect(chip.querySelector(".poracode-goal-active-icon")).not.toBeNull();
+    expect(chip).toHaveTextContent("2h");
   });
 });

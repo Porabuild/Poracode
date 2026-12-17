@@ -1,3 +1,5 @@
+import { isCompactLayoutViewport } from "@/renderer/adaptiveLayout";
+import { isBrowserClientRuntime } from "@/renderer/clientRuntime";
 import { retainPendingThreadConfigs } from "./pendingThreadConfig";
 import { create } from "zustand";
 import { persist, subscribeWithSelector } from "zustand/middleware";
@@ -113,8 +115,12 @@ export const useAppStore = create<AppStoreState>()(
             : currentState.threads;
           const threads = remapThreadProjectIds(selectedThreads, deduped.duplicateIds);
           // Preserve user edits made while persisted preferences were loading.
-          const selectedView =
-            state.view !== undefined && isPristineView(currentState.view)
+          // Compact browser/PWA launches and reloads always return to Home
+          // unless a push-notification deep link opened a thread during startup.
+          const resetCompactStartView = isBrowserClientRuntime() && isCompactLayoutViewport();
+          const selectedView = resetCompactStartView
+            ? currentState.view
+            : state.view !== undefined && isPristineView(currentState.view)
               ? state.view
               : currentState.view;
           const view =

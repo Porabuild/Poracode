@@ -50,6 +50,8 @@ export function LightballTabs<K extends string>(props: {
   /** Drop the container background and border; useful when embedding into
    *  a parent surface that already provides chrome. */
   transparent?: boolean;
+  /** Hide hairline vertical dividers between tabs (used for compact icon pills). */
+  hideDividers?: boolean;
 }) {
   const {
     tabs,
@@ -61,6 +63,7 @@ export function LightballTabs<K extends string>(props: {
     delayActiveText = false,
     shape = "pill",
     transparent = false,
+    hideDividers = false,
   } = props;
   const containerRadiusClass = shape === "rounded" ? "rounded-xl" : "rounded-full";
   const tabRadiusClass = shape === "rounded" ? "rounded-lg" : "rounded-full";
@@ -141,7 +144,7 @@ export function LightballTabs<K extends string>(props: {
         const trailing = typeof tab.trailing === "function" ? tab.trailing(isActive) : tab.trailing;
         return (
           <Fragment key={tab.id}>
-            {i > 0 && <div className="h-3 w-px bg-foreground/20" aria-hidden />}
+            {i > 0 && !hideDividers && <div className="h-3 w-px bg-foreground/20" aria-hidden />}
             <button
               ref={(el) => {
                 buttonRefs.current[tab.id] = el;

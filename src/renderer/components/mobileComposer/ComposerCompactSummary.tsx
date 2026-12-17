@@ -3,7 +3,7 @@ import { agentStatusForPresentation } from "@/shared/agentSelection";
 import { canonicalProviderModelId } from "@/renderer/components/providers/modelConfig";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { PoracodeGlyph } from "@/renderer/components/common/PoracodeGlyph";
-import { ChevronDown, Lock, SlidersHorizontal } from "lucide-react";
+import { Lock, SlidersHorizontal } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { threadCrewBinding } from "@/shared/crew";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -131,11 +131,10 @@ function ComposerSummaryBody(props: {
         <>
           <PoracodeGlyph className="size-3.5 shrink-0 text-foreground" />
           <span className="m-compose-summary__model">{props.crewName || t`Crew`}</span>
-          <span className="m-compose-summary__item">
-            <SlidersHorizontal className="size-3" />
-            {t`+${props.crewRoleCount ?? 0}`}
-            {props.crewOnly ? <Lock className="size-3" /> : null}
-            <ChevronDown className="size-3 text-muted" />
+          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted">
+            <SlidersHorizontal className="size-3 shrink-0" />
+            <span>{t`+${props.crewRoleCount ?? 0}`}</span>
+            {props.crewOnly ? <Lock className="size-3 shrink-0" /> : null}
           </span>
         </>
       ) : (

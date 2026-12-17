@@ -5,6 +5,7 @@ import { CopyMinus, FilePlus, FolderOpen, FolderPlus, RefreshCw, Search, X } fro
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { ProjectTreeEntry } from "@/shared/contracts";
 import { ContextMenu, PixelLoader } from "@/renderer/components/common";
+import { useMobileBackHandler } from "@/renderer/components/common/mobileSheetStack";
 import { getEntryIconUrl } from "@/renderer/components/common/fileIcons";
 import { MobilePageBottomAction } from "@/renderer/components/layout/MobilePageBottomActions";
 import { panelHeaderIconButtonClass } from "@/renderer/components/layout/sidebarChrome";
@@ -49,8 +50,21 @@ export function ProjectTreeView(props: {
   const compactSearchSawKeyboardRef = useRef(false);
   const keyboardVisibilityOffset = useKeyboardVisibilityOffset();
   const setSearchQuery = tree.setSearchQuery;
+  const hasSearchQuery = tree.searchQuery.trim().length > 0;
   const treeFocusToken = useFindFocusStore((state) => state.treeFocusToken);
   const lastTreeFocusToken = useRef(treeFocusToken);
+  const backHandlerActive = Boolean(
+    props.compact &&
+    compactSearchOpen &&
+    props.visible !== false &&
+    props.compactActionsVisible !== false,
+  );
+  useMobileBackHandler(backHandlerActive, () => {
+    window.clearTimeout(compactSearchBlurTimerRef.current);
+    compactSearchSawKeyboardRef.current = false;
+    setCompactSearchOpen(false);
+    setSearchQuery("");
+  });
   useEffect(() => {
     if (treeFocusToken === lastTreeFocusToken.current) return;
     lastTreeFocusToken.current = treeFocusToken;
@@ -75,11 +89,11 @@ export function ProjectTreeView(props: {
       compactSearchSawKeyboardRef.current = true;
       return;
     }
-    if (!compactSearchSawKeyboardRef.current) return;
+    if (!compactSearchSawKeyboardRef.current || hasSearchQuery) return;
     compactSearchSawKeyboardRef.current = false;
     setCompactSearchOpen(false);
     setSearchQuery("");
-  }, [compactSearchOpen, keyboardVisibilityOffset, props.compact, setSearchQuery]);
+  }, [compactSearchOpen, hasSearchQuery, keyboardVisibilityOffset, props.compact, setSearchQuery]);
   useEffect(
     () => () => {
       window.clearTimeout(compactSearchBlurTimerRef.current);
@@ -138,6 +152,7 @@ export function ProjectTreeView(props: {
     >
       <div
         className={`flex h-full min-h-0 flex-col bg-inherit ${props.compact ? "m-project-tree--touch" : ""}`}
+        data-has-toolbar={!props.compact || compactSearchOpen ? "true" : undefined}
         onDragOver={(event) => {
           event.preventDefault();
           useProjectTreeStore.getState().setDropTargetPath("");
@@ -192,6 +207,7 @@ export function ProjectTreeView(props: {
             </MobilePageBottomAction>
             <MobilePageBottomAction side="right">
               <ProjectTreeCreateMenu
+                compact={props.compact}
                 onCreate={(type) =>
                   void tree.handleRootAction(type === "file" ? "new-file" : "new-folder")
                 }
@@ -214,9 +230,25 @@ export function ProjectTreeView(props: {
                 value={tree.searchQuery}
                 onChange={(event) => tree.setSearchQuery(event.target.value)}
                 onFocus={() => window.clearTimeout(compactSearchBlurTimerRef.current)}
-                onBlur={() => {
+                onBlur={(event) => {
+                  if (!props.compact || hasSearchQuery) return;
+                  const nextTarget = event.relatedTarget;
+                  if (
+                    nextTarget instanceof Element &&
+                    nextTarget.closest('[data-poracode-find-scope="tree"]')
+                  ) {
+                    return;
+                  }
                   window.clearTimeout(compactSearchBlurTimerRef.current);
                   compactSearchBlurTimerRef.current = window.setTimeout(() => {
+                    const active = document.activeElement;
+                    if (
+                      active instanceof Element &&
+                      active !== event.target &&
+                      active.closest('[data-poracode-find-scope="tree"]')
+                    ) {
+                      return;
+                    }
                     compactSearchSawKeyboardRef.current = false;
                     setCompactSearchOpen(false);
                     setSearchQuery("");
@@ -322,6 +354,7 @@ export function ProjectTreeView(props: {
                           onMovePath={tree.handleMovePath}
                           onHandleRename={tree.handleRenameEntry}
                           onHandleCreate={tree.handleCreateEntry}
+                          {...(props.compact ? { compact: true } : {})}
                         />
                       </div>
                     );
@@ -378,6 +411,7 @@ function ProjectTreeVirtualRow(props: {
   onMovePath: (sourcePath: string, nextParentPath: string) => Promise<void>;
   onHandleRename: (path: string, nextName: string) => Promise<void>;
   onHandleCreate: (parentPath: string, type: "file" | "directory", value: string) => Promise<void>;
+  compact?: boolean;
 }) {
   const { row } = props;
   if (row.kind === "loading") {
@@ -421,6 +455,7 @@ function ProjectTreeVirtualRow(props: {
       onMovePath={props.onMovePath}
       onHandleRename={props.onHandleRename}
       onHandleCreate={props.onHandleCreate}
+      {...(props.compact ? { compact: true } : {})}
       renderChildren={false}
     />
   );

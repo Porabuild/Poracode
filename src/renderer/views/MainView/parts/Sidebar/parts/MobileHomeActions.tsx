@@ -12,11 +12,16 @@ import {
   Search,
   Server,
   Settings2,
+  SquareTerminal,
 } from "lucide-react";
+import { isHomeProject } from "@/shared/homeScope";
 import { closeAllPanels, openSettings } from "@/renderer/actions/panelActions";
+import { selectCurrentProjectIdForView } from "@/renderer/actions/currentProject";
+import { openTerminal } from "@/renderer/actions/terminalActions";
 import { BottomSheet } from "@/renderer/components/common/BottomSheet";
 import { SidebarButton } from "@/renderer/components/common/SidebarButton";
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
+import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore, type MobileUtilityPage } from "@/renderer/state/panelStore";
 import { isBrowserClientRuntime } from "@/renderer/clientRuntime";
 import {
@@ -33,8 +38,15 @@ export function MobileHomeActions() {
   const [moreOpen, setMoreOpen] = useState(false);
   const [moreClosing, setMoreClosing] = useState(false);
   const exitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const navigationFrame = useRef<number | null>(null);
   const shortcuts = useSidebarShortcuts();
+  const terminalProjectId = useAppStore((state) => {
+    const currentProjectId = selectCurrentProjectIdForView(state);
+    return (
+      state.projects.find((project) => project.id === currentProjectId && !project.disabled)?.id ??
+      state.projects.find((project) => !project.disabled && !isHomeProject(project))?.id ??
+      state.projects.find((project) => !project.disabled)?.id
+    );
+  });
   const browserPanelAvailable = useRemoteServersStore(selectBrowserPanelAvailable);
   const projectServer = useRemoteServersStore(
     (state) => selectBrowserBridgeServer(state) ?? state.servers[0],
@@ -49,7 +61,6 @@ export function MobileHomeActions() {
   useEffect(
     () => () => {
       if (exitTimer.current) clearTimeout(exitTimer.current);
-      if (navigationFrame.current !== null) cancelAnimationFrame(navigationFrame.current);
     },
     [],
   );
@@ -62,20 +73,20 @@ export function MobileHomeActions() {
   };
 
   const closeMore = (action?: () => void) => {
+    if (action) {
+      if (exitTimer.current) clearTimeout(exitTimer.current);
+      exitTimer.current = null;
+      setMoreClosing(false);
+      setMoreOpen(false);
+      action();
+      return;
+    }
     if (exitTimer.current) return;
     setMoreClosing(true);
     exitTimer.current = setTimeout(() => {
       exitTimer.current = null;
       setMoreClosing(false);
       setMoreOpen(false);
-      if (action) {
-        // Let React unmount the modal and release its focus scope before the
-        // destination hides the canonical home sidebar.
-        navigationFrame.current = requestAnimationFrame(() => {
-          navigationFrame.current = null;
-          action();
-        });
-      }
     }, SHEET_EXIT_MS);
   };
 
@@ -92,12 +103,11 @@ export function MobileHomeActions() {
       <div className="m-home-compose-actions">
         <MobileCircleButton
           aria-label={t`Search`}
-          onPointerDown={() => useCommandPaletteStore.getState().open()}
           onPress={() => useCommandPaletteStore.getState().open()}
         >
           <Search className="size-5" />
         </MobileCircleButton>
-        <MobileCircleButton aria-label={t`More`} onPointerDown={openMore} onPress={openMore}>
+        <MobileCircleButton aria-label={t`More`} onPress={openMore}>
           <Ellipsis className="size-5" />
         </MobileCircleButton>
       </div>
@@ -164,6 +174,14 @@ export function MobileHomeActions() {
                 isDisabled={remoteToolsDisabled}
                 onPress={() => openPage("notes")}
               />
+              {terminalProjectId ? (
+                <SidebarButton
+                  icon={<SquareTerminal className="size-4" />}
+                  label={t`Terminal`}
+                  isDisabled={remoteToolsDisabled}
+                  onPress={() => run(() => openTerminal(terminalProjectId))}
+                />
+              ) : null}
               {shortcuts.map((shortcut) => (
                 <SidebarButton
                   key={shortcut.id}

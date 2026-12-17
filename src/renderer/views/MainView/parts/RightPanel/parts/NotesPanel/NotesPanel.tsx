@@ -131,7 +131,9 @@ export function NotesPanel(props: { projectId: string }) {
           type="button"
           title={t`Swap notes and to-dos`}
           aria-label={t`Swap notes and to-dos`}
-          className="absolute z-10 flex size-5 items-center justify-center rounded-full border border-[color-mix(in_oklab,var(--foreground)_12%,transparent)] bg-[var(--content-background)] text-muted opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/divider:opacity-100"
+          className={`absolute z-10 flex items-center justify-center rounded-full border border-[color-mix(in_oklab,var(--foreground)_12%,transparent)] bg-[var(--content-background)] text-muted transition-opacity hover:text-foreground focus-visible:opacity-100 ${
+            compact ? "size-7 opacity-100" : "size-5 opacity-0 group-hover/divider:opacity-100"
+          }`}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => {
             const nextRatio = clampRatio(1 - topRatio);

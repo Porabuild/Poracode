@@ -276,15 +276,20 @@ export function normalizeEmptyEditor(editor: HTMLDivElement): void {
   editor.innerHTML = "";
 }
 
+export function createEdgeRange(editor: HTMLDivElement, edge: "start" | "end" = "end"): Range {
+  const range = document.createRange();
+  range.selectNodeContents(editor);
+  range.collapse(edge === "start");
+  return range;
+}
+
 export function placeCaretAtEdge(
   editor: HTMLDivElement,
   edge: "start" | "end" = "end",
 ): Range | null {
   const sel = window.getSelection();
   if (!sel) return null;
-  const range = document.createRange();
-  range.selectNodeContents(editor);
-  range.collapse(edge === "start");
+  const range = createEdgeRange(editor, edge);
   sel.removeAllRanges();
   sel.addRange(range);
   return range;

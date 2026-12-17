@@ -130,4 +130,70 @@ describe("adaptive layout", () => {
 
     visibility.mockRestore();
   });
+
+  it("skips redundant visualViewport DOM writes and clears keyboard vars when closed", () => {
+    installMatchMedia(true);
+    let vvHeight = 844;
+    let vvOffsetTop = 0;
+    const vvListeners = new Map<string, Set<() => void>>();
+    vi.stubGlobal("innerHeight", 844);
+    vi.stubGlobal("visualViewport", {
+      get height() {
+        return vvHeight;
+      },
+      get offsetTop() {
+        return vvOffsetTop;
+      },
+      addEventListener: (type: string, cb: () => void) => {
+        if (!vvListeners.has(type)) vvListeners.set(type, new Set());
+        vvListeners.get(type)!.add(cb);
+      },
+      removeEventListener: (type: string, cb: () => void) => {
+        vvListeners.get(type)?.delete(cb);
+      },
+    });
+    const emitVv = (type: "resize" | "scroll") => {
+      for (const cb of vvListeners.get(type) ?? []) cb();
+    };
+
+    initializeAdaptiveLayout();
+    const root = document.documentElement;
+    expect(root).not.toHaveAttribute("data-visual-keyboard-open");
+    expect(root.style.getPropertyValue("--m-visual-viewport-height")).toBe("");
+    expect(root.style.getPropertyValue("--m-visual-viewport-top")).toBe("");
+
+    const setAttrSpy = vi.spyOn(root, "setAttribute");
+    const setPropSpy = vi.spyOn(root.style, "setProperty");
+
+    // Duplicate resize with keyboard closed performs zero DOM writes.
+    act(() => emitVv("resize"));
+    expect(setAttrSpy).not.toHaveBeenCalled();
+    expect(setPropSpy).not.toHaveBeenCalled();
+
+    // Open soft keyboard: sets attribute and viewport vars once.
+    vvHeight = 520;
+    vvOffsetTop = 36;
+    act(() => emitVv("resize"));
+    expect(root).toHaveAttribute("data-visual-keyboard-open");
+    expect(root.style.getPropertyValue("--m-visual-viewport-height")).toBe("520px");
+    expect(root.style.getPropertyValue("--m-visual-viewport-top")).toBe("36px");
+
+    setAttrSpy.mockClear();
+    setPropSpy.mockClear();
+    // Duplicate scroll with unchanged metrics skips writes.
+    act(() => emitVv("scroll"));
+    expect(setAttrSpy).not.toHaveBeenCalled();
+    expect(setPropSpy).not.toHaveBeenCalled();
+
+    // Close soft keyboard: clears attribute and viewport vars.
+    vvHeight = 844;
+    vvOffsetTop = 0;
+    act(() => emitVv("resize"));
+    expect(root).not.toHaveAttribute("data-visual-keyboard-open");
+    expect(root.style.getPropertyValue("--m-visual-viewport-height")).toBe("");
+    expect(root.style.getPropertyValue("--m-visual-viewport-top")).toBe("");
+
+    setAttrSpy.mockRestore();
+    setPropSpy.mockRestore();
+  });
 });

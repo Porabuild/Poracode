@@ -1,31 +1,25 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
+import { flushSync } from "react-dom";
 import type { AppView } from "@/shared/contracts";
+import { isBrowserClientRuntime } from "@/renderer/clientRuntime";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
+import { usePanelStore, type MobileUtilityPage } from "@/renderer/state/panelStore";
 import {
-  usePanelStore,
-  type GitHubActionsContext,
-  type MobileUtilityPage,
-} from "@/renderer/state/panelStore";
+  consumeTopMobileBackHandler,
+  readMobileBackStackDepth,
+  useMobileBackStackDepth,
+} from "@/renderer/components/common/mobileSheetStack";
+import { parsePushThreadPath } from "@/renderer/pwa/push/pushThreadDeepLink";
 
-const HISTORY_KEY = "__poracodeMobilePage";
+const LEGACY_HISTORY_KEY = "__poracodeMobilePage";
+const NAV_HISTORY_KEY = "__poracodeMobileNav";
 
-const MOBILE_PAGES = new Set<MobileUtilityPage>([
-  "profile",
-  "usage",
-  "projects",
-  "terminal",
-  "browser",
-  "ports",
-  "notes",
-  "workspace",
-  "pullRequests",
-  "schedules",
-  "githubActions",
-  "subagent",
-  "projectSettings",
-  "settings",
-]);
+interface MobileNavHistoryMarker {
+  readonly sessionId: string;
+  readonly depth: number;
+  readonly seq: number;
+}
 
 type CompactViewEntry =
   | { readonly kind: "home" }
@@ -35,22 +29,10 @@ type CompactViewEntry =
   | { readonly kind: "pullRequests" }
   | { readonly kind: "schedules" };
 
-interface MobileHistoryEntry {
-  readonly page?: MobileUtilityPage;
-  readonly settingsSection?: string;
-  readonly githubActionsContext?: GitHubActionsContext;
-  readonly projectSettingsId?: string;
-  readonly workspaceContext?: {
-    readonly projectId: string;
-    readonly worktreePath?: string;
-  };
-  readonly subagentContext?: SubAgentHistoryContext;
-  readonly view?: CompactViewEntry;
-}
-
-interface SubAgentHistoryContext {
-  readonly threadId: string;
-  readonly parentItemId: string;
+function createSessionId(): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `mnav-${Math.random().toString(36).slice(2)}`;
 }
 
 function readHistoryObject(): Record<string, unknown> {
@@ -58,99 +40,31 @@ function readHistoryObject(): Record<string, unknown> {
   return state !== null && typeof state === "object" ? (state as Record<string, unknown>) : {};
 }
 
-/** Only the durable target — never the panel's project location or origin flags. */
-function readSubAgentHistoryContext(candidate: unknown): SubAgentHistoryContext | undefined {
-  if (candidate === null || typeof candidate !== "object") return undefined;
-  const record = candidate as Record<string, unknown>;
-  if (
-    typeof record.threadId !== "string" ||
-    record.threadId.length === 0 ||
-    typeof record.parentItemId !== "string" ||
-    record.parentItemId.length === 0
-  ) {
-    return undefined;
-  }
-  return { threadId: record.threadId, parentItemId: record.parentItemId };
+function cleanHistoryObject(): Record<string, unknown> {
+  const next = { ...readHistoryObject() };
+  delete next[LEGACY_HISTORY_KEY];
+  delete next[NAV_HISTORY_KEY];
+  return next;
 }
 
-function readCompactViewEntry(candidate: unknown): CompactViewEntry | undefined {
-  if (candidate === null || typeof candidate !== "object") return undefined;
-  const record = candidate as Record<string, unknown>;
-  if (record.kind === "home") return { kind: "home" };
-  if (record.kind === "thread" && typeof record.threadId === "string" && record.threadId.length > 0)
-    return { kind: "thread", threadId: record.threadId };
-  if (
-    record.kind === "draft" &&
-    typeof record.projectId === "string" &&
-    record.projectId.length > 0
-  )
-    return { kind: "draft", projectId: record.projectId };
-  if (
-    record.kind === "experiment" &&
-    typeof record.experimentId === "string" &&
-    record.experimentId.length > 0 &&
-    typeof record.projectId === "string" &&
-    record.projectId.length > 0
-  ) {
-    return { kind: "experiment", experimentId: record.experimentId, projectId: record.projectId };
-  }
-  if (record.kind === "pullRequests") return { kind: "pullRequests" };
-  if (record.kind === "schedules") return { kind: "schedules" };
-  return undefined;
-}
-
-function readHistoryEntry(): MobileHistoryEntry | null {
-  const candidate = readHistoryObject()[HISTORY_KEY];
+function readNavMarker(): MobileNavHistoryMarker | null {
+  const candidate = readHistoryObject()[NAV_HISTORY_KEY];
   if (candidate === null || typeof candidate !== "object") return null;
   const record = candidate as Record<string, unknown>;
-
-  const page =
-    typeof record.page === "string" && MOBILE_PAGES.has(record.page as MobileUtilityPage)
-      ? (record.page as MobileUtilityPage)
-      : undefined;
-  const view = readCompactViewEntry(record.view);
-  if (page === undefined && view === undefined) return null;
-
-  const subagentContext = readSubAgentHistoryContext(record.subagentContext);
-  // A malformed subagent page must not discard a valid parent view that was
-  // serialized alongside it. Drop only the unusable page.
-  const usablePage = page === "subagent" && subagentContext === undefined ? undefined : page;
-  if (usablePage === undefined && view === undefined) return null;
-
-  const settingsSection =
-    typeof record.settingsSection === "string" ? record.settingsSection : undefined;
-  const githubCandidate = record.githubActionsContext;
-  const githubActionsContext =
-    githubCandidate !== null && typeof githubCandidate === "object"
-      ? (githubCandidate as GitHubActionsContext)
-      : undefined;
-  const projectSettingsId =
-    typeof record.projectSettingsId === "string" ? record.projectSettingsId : undefined;
-  const workspaceCandidate = record.workspaceContext;
-  const workspaceRecord =
-    workspaceCandidate !== null && typeof workspaceCandidate === "object"
-      ? (workspaceCandidate as Record<string, unknown>)
-      : null;
-  const workspaceContext =
-    workspaceRecord && typeof workspaceRecord.projectId === "string"
-      ? {
-          projectId: workspaceRecord.projectId,
-          ...(typeof workspaceRecord.worktreePath === "string"
-            ? { worktreePath: workspaceRecord.worktreePath }
-            : {}),
-        }
-      : undefined;
-
-  if (page === "projectSettings" && projectSettingsId === undefined) return null;
-
+  if (
+    typeof record.sessionId !== "string" ||
+    record.sessionId.length === 0 ||
+    typeof record.depth !== "number" ||
+    !Number.isFinite(record.depth) ||
+    record.depth < 0 ||
+    typeof record.seq !== "number"
+  ) {
+    return null;
+  }
   return {
-    ...(usablePage !== undefined ? { page: usablePage } : {}),
-    ...(settingsSection !== undefined ? { settingsSection } : {}),
-    ...(githubActionsContext !== undefined ? { githubActionsContext } : {}),
-    ...(projectSettingsId !== undefined ? { projectSettingsId } : {}),
-    ...(workspaceContext !== undefined ? { workspaceContext } : {}),
-    ...(subagentContext !== undefined && usablePage === "subagent" ? { subagentContext } : {}),
-    ...(view !== undefined ? { view } : {}),
+    sessionId: record.sessionId,
+    depth: Math.floor(record.depth),
+    seq: record.seq,
   };
 }
 
@@ -170,321 +84,350 @@ function compactViewFromAppState(view: AppView, focusedPaneId: string | null): C
   return { kind: "home" };
 }
 
-function routeKeyFor(
-  page: MobileUtilityPage | null,
-  view: CompactViewEntry,
-  subagentContext?: SubAgentHistoryContext,
-): string {
-  if (page === "subagent") {
-    return subagentContext
-      ? `page:subagent:${subagentContext.threadId}:${subagentContext.parentItemId}`
-      : "page:subagent";
-  }
-  if (page !== null) return `page:${page}`;
-  if (view.kind === "thread") return `thread:${view.threadId}`;
-  if (view.kind === "draft") return `draft:${view.projectId}`;
-  if (view.kind === "experiment") return `experiment:${view.experimentId}`;
-  if (view.kind === "pullRequests") return "view:pullRequests";
-  if (view.kind === "schedules") return "view:schedules";
-  return "home";
-}
+function computeCanonicalStateFromInputs(input: {
+  readonly view: AppView;
+  readonly focusedPaneId: string | null;
+  readonly page: MobileUtilityPage | null;
+  readonly subagentStackLen: number;
+  readonly subagentThreadId: string | undefined;
+  readonly subagentParentItemId: string | undefined;
+  readonly backStackDepth: number;
+}): {
+  readonly logicalDepth: number;
+  readonly routeKey: string;
+} {
+  const compactView = compactViewFromAppState(input.view, input.focusedPaneId);
+  const { page, subagentStackLen, subagentThreadId, subagentParentItemId, backStackDepth } = input;
+  const baseDepth = compactView.kind === "home" ? 0 : 1;
+  const pageDepth = page !== null ? 1 : 0;
+  const subagentStackDepth = page === "subagent" ? subagentStackLen : 0;
+  const logicalDepth = baseDepth + pageDepth + subagentStackDepth + backStackDepth;
 
-function routeKeyFromHistoryEntry(entry: MobileHistoryEntry | null): string {
-  if (!entry) return "home";
-  return routeKeyFor(entry.page ?? null, entry.view ?? { kind: "home" }, entry.subagentContext);
-}
+  let viewKey = "home";
+  if (compactView.kind === "thread") viewKey = `thread:${compactView.threadId}`;
+  else if (compactView.kind === "draft") viewKey = `draft:${compactView.projectId}`;
+  else if (compactView.kind === "experiment") viewKey = `experiment:${compactView.experimentId}`;
+  else if (compactView.kind === "pullRequests") viewKey = "view:pullRequests";
+  else if (compactView.kind === "schedules") viewKey = "view:schedules";
 
-/**
- * Traverse away from the current compact page or thread without clearing it
- * first. Clearing the store before calling Back briefly renders Home and can
- * lose the page-to-page return target (for example Usage -> Settings -> Usage,
- * or Home -> Thread -> Notes -> Thread -> Home).
- */
-export function navigateBackMobilePage(): boolean {
-  if (readHistoryEntry() === null) return false;
-  window.history.back();
-  return true;
-}
+  const pageKey =
+    page === "subagent" && subagentThreadId && subagentParentItemId
+      ? `page:subagent:${subagentThreadId}:${subagentParentItemId}:${subagentStackDepth}`
+      : page !== null
+        ? `page:${page}`
+        : "";
 
-function applyCompactView(view: CompactViewEntry): void {
-  const app = useAppStore.getState();
-  if (view.kind === "home") {
-    if (app.view.kind !== "home") app.openHome();
-    return;
-  }
-  if (view.kind === "thread") {
-    const exists = app.threads.some((thread) => thread.id === view.threadId);
-    if (exists) {
-      app.openThread(view.threadId);
-    } else if (app.view.kind !== "home") {
-      app.openHome();
-    }
-    return;
-  }
-  if (view.kind === "draft") {
-    const exists = app.projects.some((project) => project.id === view.projectId);
-    if (exists) {
-      app.openDraft(view.projectId);
-    } else if (app.view.kind !== "home") {
-      app.openHome();
-    }
-    return;
-  }
-  if (view.kind === "experiment") {
-    app.openExperiment(view.experimentId, view.projectId);
-    return;
-  }
-  if (view.kind === "pullRequests") {
-    app.openPullRequests();
-    return;
-  }
-  if (view.kind === "schedules") {
-    app.openSchedules();
-  }
-}
-
-function applyHistoryEntry(entry: MobileHistoryEntry | null): void {
-  const state = usePanelStore.getState();
-  const previousPage = state.mobileUtilityPage;
-  const nextPage = entry?.page ?? null;
-  const subagentContext = nextPage === "subagent" ? entry?.subagentContext : undefined;
-  if (state.mobileUtilityPage === "terminal" && nextPage !== "terminal") {
-    useDevTerminalStore.getState().closePanel();
-  }
-  const workspaceContext =
-    nextPage === "workspace" ? (entry?.workspaceContext ?? state.gitReviewContext) : null;
-  const leavingWorkspace = state.mobileUtilityPage === "workspace" && nextPage !== "workspace";
-  usePanelStore.setState({
-    mobileUtilityPage: nextPage,
-    settingsOpen: false,
-    settingsSection: nextPage === "settings" ? (entry?.settingsSection ?? null) : null,
-    githubActionsContext:
-      nextPage === "githubActions"
-        ? (entry?.githubActionsContext ?? state.githubActionsContext)
-        : null,
-    projectSettingsId: nextPage === "projectSettings" ? (entry?.projectSettingsId ?? null) : null,
-    // History restores the page, not a one-shot deep link into one of its sections.
-    projectSettingsSection: null,
-    ...(nextPage === "subagent" && subagentContext
-      ? { subAgentPanelContext: subagentContext, subAgentPanelOpen: true }
-      : previousPage === "subagent"
-        ? { subAgentPanelContext: null, subAgentPanelOpen: false }
-        : {}),
-    ...(nextPage === "workspace" && workspaceContext
-      ? { gitReviewContext: workspaceContext }
-      : leavingWorkspace
-        ? { gitOverlayOpen: false, gitReviewContext: null, filesPanelContext: null }
-        : {}),
-  });
-  if (entry === null) {
-    applyCompactView({ kind: "home" });
-  } else if (subagentContext !== undefined) {
-    // Reload/Back/Forward restores the subagent page together with its owning
-    // parent thread. When the catalog has not arrived yet, the page keeps its
-    // loading surface and MobileUtilityPage focuses the thread once it appears.
-    const app = useAppStore.getState();
-    if (app.threads.some((thread) => thread.id === subagentContext.threadId)) {
-      app.openThread(subagentContext.threadId);
-    }
-  } else if (entry.view !== undefined) {
-    applyCompactView(entry.view);
-  }
-}
-
-function buildHistoryEntry(
-  page: MobileUtilityPage | null,
-  settingsSection: string | null,
-  githubActionsContext: GitHubActionsContext | null,
-  projectSettingsId: string | null,
-  workspaceContext: { readonly projectId: string; readonly worktreePath?: string } | null,
-  subagentContext: SubAgentHistoryContext | null,
-  view: CompactViewEntry,
-): MobileHistoryEntry {
   return {
-    ...(page !== null ? { page } : {}),
-    ...(page === "settings" && settingsSection !== null ? { settingsSection } : {}),
-    ...(page === "githubActions" && githubActionsContext !== null ? { githubActionsContext } : {}),
-    ...(page === "projectSettings" && projectSettingsId !== null ? { projectSettingsId } : {}),
-    ...(page === "workspace" && workspaceContext !== null ? { workspaceContext } : {}),
-    ...(page === "subagent" && subagentContext !== null ? { subagentContext } : {}),
-    ...(view.kind !== "home" ? { view } : {}),
+    logicalDepth,
+    routeKey: `${viewKey}|${pageKey}|s:${backStackDepth}|d:${logicalDepth}`,
   };
 }
 
+function computeCanonicalState(backStackDepth = readMobileBackStackDepth()): {
+  readonly logicalDepth: number;
+  readonly routeKey: string;
+} {
+  const app = useAppStore.getState();
+  const panel = usePanelStore.getState();
+  return computeCanonicalStateFromInputs({
+    view: app.view,
+    focusedPaneId: app.focusedPaneId,
+    page: panel.mobileUtilityPage,
+    subagentStackLen: panel.subAgentHistoryStack.length,
+    subagentThreadId: panel.subAgentPanelContext?.threadId,
+    subagentParentItemId: panel.subAgentPanelContext?.parentItemId,
+    backStackDepth,
+  });
+}
+
+function writeHistoryMarker(
+  sessionIdRef: { current: string | null },
+  seqRef: { current: number },
+  browserDepthRef: { current: number },
+  mode: "replace" | "push",
+  depth: number,
+): void {
+  if (!sessionIdRef.current) sessionIdRef.current = createSessionId();
+  seqRef.current += 1;
+  const marker: MobileNavHistoryMarker = {
+    sessionId: sessionIdRef.current,
+    depth,
+    seq: seqRef.current,
+  };
+  const nextState = { ...cleanHistoryObject(), [NAV_HISTORY_KEY]: marker };
+  if (mode === "replace") {
+    window.history.replaceState(nextState, "");
+  } else {
+    window.history.pushState(nextState, "");
+  }
+  browserDepthRef.current = depth;
+}
+
 /**
- * Gives compact PWA pages and threads native-feeling Back/Forward (including
- * iOS edge swipe-back) and reload semantics without adding a URL router to the
- * shared Electron renderer.
+ * Deterministic one-step app-level Back navigation for compact mobile layouts.
+ * Returns `false` only when already at root `Home` with no open overlays/pages.
+ */
+export function navigateBackMobilePage(): boolean {
+  if (consumeTopMobileBackHandler()) return true;
+
+  const panel = usePanelStore.getState();
+  if (panel.mobileUtilityPage === "subagent" && panel.popSubAgentPanelContext()) {
+    return true;
+  }
+
+  if (panel.mobileUtilityPage !== null) {
+    const leavingPage = panel.mobileUtilityPage;
+    if (leavingPage === "terminal") {
+      useDevTerminalStore.getState().closePanel();
+    }
+    panel.closeMobileUtilityPage();
+    if (leavingPage === "workspace") {
+      usePanelStore.setState({
+        gitOverlayOpen: false,
+        gitReviewContext: null,
+        filesPanelContext: null,
+      });
+    } else if (leavingPage === "githubActions") {
+      usePanelStore.setState({ githubActionsContext: null });
+    }
+    return true;
+  }
+
+  const app = useAppStore.getState();
+  if (app.view.kind !== "home") {
+    app.openHome();
+    return true;
+  }
+
+  return false;
+}
+
+function clearCompactTransientOverlays(): void {
+  const panel = usePanelStore.getState();
+  if (panel.mobileUtilityPage === "terminal") {
+    useDevTerminalStore.getState().closePanel();
+  }
+  usePanelStore.setState({
+    mobileUtilityPage: null,
+    settingsOpen: false,
+    settingsSection: null,
+    gitOverlayOpen: false,
+    pullRequestsOverlayOpen: false,
+    prReviewContext: null,
+    subAgentPanelOpen: false,
+    subAgentPanelContext: null,
+    subAgentHistoryStack: [],
+    projectSettingsId: null,
+    projectSettingsSection: null,
+    githubActionsContext: null,
+  });
+}
+
+/**
+ * Canonical mobile PWA navigation and browser swipe-back controller.
+ *
+ * 1. Cold start / reload / SW update on compact mobile browser runtimes
+ *    returns cleanly to Home (preserving only explicit push `/thread/<id>`
+ *    deep links and `?pair=` onboarding) instead of replaying stale history.
+ * 2. Lateral switches (`Thread A -> Thread B`) replace the active depth level
+ *    instead of accumulating thread breadcrumbs.
+ * 3. Browser edge swipe-back (`popstate`) executes deterministic `navigateBackMobilePage()`
+ *    steps through sheets, dialogs, nested settings/PR/subagent levels, utility
+ *    pages, and threads back to Home, preventing browser Forward from resurrecting
+ *    dismissed state.
  */
 export function useMobilePageHistory(compactLayout: boolean): void {
   const page = usePanelStore((state) => state.mobileUtilityPage);
-  const settingsSection = usePanelStore((state) => state.settingsSection);
-  const githubActionsContext = usePanelStore((state) => state.githubActionsContext);
-  const projectSettingsId = usePanelStore((state) => state.projectSettingsId);
-  const gitReviewContext = usePanelStore((state) => state.gitReviewContext);
-  const subAgentPanelContext = usePanelStore((state) => state.subAgentPanelContext);
-  const subagentThreadId = subAgentPanelContext?.threadId;
-  const subagentParentItemId = subAgentPanelContext?.parentItemId;
+  const subagentStackLen = usePanelStore((state) => state.subAgentHistoryStack.length);
+  const subagentThreadId = usePanelStore((state) => state.subAgentPanelContext?.threadId);
+  const subagentParentItemId = usePanelStore((state) => state.subAgentPanelContext?.parentItemId);
   const appView = useAppStore((state) => state.view);
   const focusedPaneId = useAppStore((state) => state.focusedPaneId);
-  const compactView = compactViewFromAppState(appView, focusedPaneId);
-  const subagentContext =
-    page === "subagent" && subagentThreadId && subagentParentItemId
-      ? { threadId: subagentThreadId, parentItemId: subagentParentItemId }
-      : null;
-  const routeKey = routeKeyFor(page, compactView, subagentContext ?? undefined);
-  const applyingHistoryRef = useRef<{ routeKey: string } | null>(null);
-  const previousRouteRef = useRef<string>(routeKey);
-  const historyDepthRef = useRef<number>(0);
+  const backStackDepth = useMobileBackStackDepth();
+
+  const sessionIdRef = useRef<string | null>(null);
+  const seqRef = useRef(0);
+  const browserDepthRef = useRef(0);
+  const canonicalDepthRef = useRef(0);
+  const lastRouteKeyRef = useRef<string>("");
+  const stalePreResetRouteKeyRef = useRef<string | null>(null);
+  const programmaticBackRef = useRef<{
+    targetDepth: number;
+    displacedByPush: boolean;
+    timer: number | null;
+  } | null>(null);
+  const initializedRef = useRef(false);
+  const sawNonCompactMountRef = useRef(false);
+
+  const { logicalDepth: currentLogicalDepth, routeKey: currentRouteKey } =
+    computeCanonicalStateFromInputs({
+      view: appView,
+      focusedPaneId,
+      page,
+      subagentStackLen,
+      subagentThreadId,
+      subagentParentItemId,
+      backStackDepth,
+    });
 
   useLayoutEffect(() => {
-    if (!compactLayout) return;
-    const entry = readHistoryEntry();
-    if (entry === null) return;
-    const restoredKey = routeKeyFromHistoryEntry(entry);
-    applyingHistoryRef.current = { routeKey: restoredKey };
-    previousRouteRef.current = restoredKey;
-    historyDepthRef.current = Math.max(historyDepthRef.current, 1);
-    applyHistoryEntry(entry);
+    if (!compactLayout) {
+      sawNonCompactMountRef.current = true;
+      initializedRef.current = false;
+      return;
+    }
+
+    const beforeResetRouteKey = computeCanonicalState().routeKey;
+    const isPushDeepLink = parsePushThreadPath(window.location.pathname) !== null;
+    if (!sawNonCompactMountRef.current && !isPushDeepLink) {
+      clearCompactTransientOverlays();
+      if (isBrowserClientRuntime() && useAppStore.getState().view.kind !== "home") {
+        useAppStore.getState().openHome();
+      }
+    }
+
+    sessionIdRef.current = createSessionId();
+    const { logicalDepth, routeKey } = computeCanonicalState();
+    canonicalDepthRef.current = logicalDepth;
+    lastRouteKeyRef.current = routeKey;
+    stalePreResetRouteKeyRef.current =
+      routeKey !== beforeResetRouteKey ? beforeResetRouteKey : null;
+    initializedRef.current = true;
+
+    // Seed clean root at depth 0, then build canonical entries up to
+    // logicalDepth (for example when resizing from an open desktop thread).
+    writeHistoryMarker(sessionIdRef, seqRef, browserDepthRef, "replace", 0);
+    for (let depth = 1; depth <= logicalDepth; depth += 1) {
+      writeHistoryMarker(sessionIdRef, seqRef, browserDepthRef, "push", depth);
+    }
   }, [compactLayout]);
 
   useEffect(() => {
     if (!compactLayout) return;
     const onPopState = () => {
-      const entry = readHistoryEntry();
-      const restoredKey = routeKeyFromHistoryEntry(entry);
-      applyingHistoryRef.current = { routeKey: restoredKey };
-      previousRouteRef.current = restoredKey;
-      historyDepthRef.current = entry === null ? 0 : Math.max(1, historyDepthRef.current - 1);
-      applyHistoryEntry(entry);
+      if (!initializedRef.current) return;
+      const sessionId = sessionIdRef.current;
+      const marker = readNavMarker();
+      const incomingDepth = marker !== null && marker.sessionId === sessionId ? marker.depth : 0;
+      const currentCanonicalDepth = canonicalDepthRef.current;
+      browserDepthRef.current = incomingDepth;
+
+      const pendingBack = programmaticBackRef.current;
+      if (pendingBack) {
+        if (pendingBack.timer !== null) window.clearTimeout(pendingBack.timer);
+        programmaticBackRef.current = null;
+        if (pendingBack.displacedByPush && incomingDepth === pendingBack.targetDepth) {
+          for (let d = incomingDepth + 1; d <= currentCanonicalDepth; d += 1) {
+            writeHistoryMarker(sessionIdRef, seqRef, browserDepthRef, "push", d);
+          }
+          return;
+        }
+      }
+
+      // Programmatic depth sync calls history.back()/go(delta) after React has
+      // already reduced canonicalDepth. When that popstate arrives, depths match.
+      if (incomingDepth === currentCanonicalDepth) return;
+
+      // Disallow browser Forward past canonical app state: snap history back.
+      if (incomingDepth > currentCanonicalDepth) {
+        const delta = currentCanonicalDepth - incomingDepth;
+        browserDepthRef.current = currentCanonicalDepth;
+        if (delta !== 0) window.history.go(delta);
+        return;
+      }
+
+      // User swiped / tapped browser Back from currentCanonicalDepth down to
+      // incomingDepth: step app state back deterministically step-by-step.
+      const steps = currentCanonicalDepth - incomingDepth;
+      let stoppedEarly = false;
+      for (let i = 0; i < steps; i += 1) {
+        let stepped = false;
+        flushSync(() => {
+          stepped = navigateBackMobilePage();
+        });
+        if (!stepped) {
+          stoppedEarly = true;
+          break;
+        }
+      }
+
+      const nextCanonical = computeCanonicalState();
+      canonicalDepthRef.current = nextCanonical.logicalDepth;
+      lastRouteKeyRef.current = nextCanonical.routeKey;
+
+      if (stoppedEarly || nextCanonical.logicalDepth > incomingDepth) {
+        // A vetoed Back (e.g. cancelled dirty-buffer confirmation prompt) or
+        // depth mismatch restores protective history entries up to logicalDepth.
+        for (let d = incomingDepth + 1; d <= nextCanonical.logicalDepth; d += 1) {
+          writeHistoryMarker(sessionIdRef, seqRef, browserDepthRef, "push", d);
+        }
+      }
     };
+
     window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
+    return () => {
+      if (programmaticBackRef.current?.timer != null) {
+        window.clearTimeout(programmaticBackRef.current.timer);
+      }
+      programmaticBackRef.current = null;
+      window.removeEventListener("popstate", onPopState);
+    };
   }, [compactLayout]);
 
   useEffect(() => {
-    // Restoration runs in a layout effect. Its synchronous store write can
-    // leave this commit's passive effect holding the previous route snapshot.
-    // Wait for the matching render rather than consuming the restoration and
-    // pushing the restored route again on the next commit.
-    const liveApp = useAppStore.getState();
-    const livePanel = usePanelStore.getState();
-    const liveSubagentContext =
-      livePanel.mobileUtilityPage === "subagent" && livePanel.subAgentPanelContext
-        ? {
-            threadId: livePanel.subAgentPanelContext.threadId,
-            parentItemId: livePanel.subAgentPanelContext.parentItemId,
-          }
-        : undefined;
-    const liveRouteKey = routeKeyFor(
-      livePanel.mobileUtilityPage,
-      compactViewFromAppState(liveApp.view, liveApp.focusedPaneId),
-      liveSubagentContext,
-    );
-    if (routeKey !== liveRouteKey) return;
     if (!compactLayout) {
       if (page !== null) usePanelStore.setState({ mobileUtilityPage: null });
       return;
     }
-
-    const restoration = applyingHistoryRef.current;
-    if (restoration) {
-      applyingHistoryRef.current = null;
-      if (restoration.routeKey === routeKey) {
-        previousRouteRef.current = routeKey;
-        return;
-      }
+    if (!initializedRef.current) return;
+    if (stalePreResetRouteKeyRef.current !== null) {
+      if (currentRouteKey === stalePreResetRouteKeyRef.current) return;
+      stalePreResetRouteKeyRef.current = null;
     }
 
-    const previousRoute = previousRouteRef.current;
-    if (routeKey === previousRoute) return;
-    previousRouteRef.current = routeKey;
+    canonicalDepthRef.current = currentLogicalDepth;
+    const browserDepth = browserDepthRef.current;
 
-    const currentHistory = readHistoryEntry();
-    const workspaceContext = gitReviewContext
-      ? {
-          projectId: gitReviewContext.projectId,
-          ...(gitReviewContext.worktreePath !== undefined
-            ? { worktreePath: gitReviewContext.worktreePath }
-            : {}),
-        }
-      : null;
-    const historySubagentContext =
-      subagentThreadId && subagentParentItemId
-        ? { threadId: subagentThreadId, parentItemId: subagentParentItemId }
-        : null;
-    // Closing a utility page while on a thread/draft/etc. must pop the utility
-    // page back to the underlying view instead of pushing a duplicate thread
-    // entry on top of the closed utility page.
-    if (previousRoute.startsWith("page:") && !routeKey.startsWith("page:")) {
-      if (currentHistory?.page !== undefined) {
-        if (historyDepthRef.current > 1 || routeKey === "home") {
-          historyDepthRef.current = Math.max(0, historyDepthRef.current - 1);
-          window.history.back();
-          return;
-        }
-        if (routeKey !== "home") {
-          window.history.replaceState(
-            {
-              ...readHistoryObject(),
-              [HISTORY_KEY]: buildHistoryEntry(
-                null,
-                settingsSection,
-                githubActionsContext,
-                projectSettingsId,
-                workspaceContext,
-                historySubagentContext,
-                compactView,
-              ),
-            },
-            "",
-          );
-          return;
-        }
+    if (currentLogicalDepth > browserDepth) {
+      if (programmaticBackRef.current) {
+        programmaticBackRef.current.displacedByPush = true;
       }
-    }
-
-    if (routeKey !== "home") {
-      historyDepthRef.current += 1;
-      window.history.pushState(
-        {
-          ...readHistoryObject(),
-          [HISTORY_KEY]: buildHistoryEntry(
-            page,
-            settingsSection,
-            githubActionsContext,
-            projectSettingsId,
-            workspaceContext,
-            historySubagentContext,
-            compactView,
-          ),
-        },
-        "",
-      );
+      lastRouteKeyRef.current = currentRouteKey;
+      for (let d = browserDepth + 1; d <= currentLogicalDepth; d += 1) {
+        writeHistoryMarker(sessionIdRef, seqRef, browserDepthRef, "push", d);
+      }
       return;
     }
 
-    if (previousRoute !== "home" && currentHistory !== null) {
-      if (historyDepthRef.current <= 1) {
-        historyDepthRef.current = 0;
+    if (currentLogicalDepth < browserDepth) {
+      lastRouteKeyRef.current = currentRouteKey;
+      const delta = currentLogicalDepth - browserDepth;
+      browserDepthRef.current = currentLogicalDepth;
+      if (programmaticBackRef.current?.timer != null) {
+        window.clearTimeout(programmaticBackRef.current.timer);
+      }
+      const timer = window.setTimeout(() => {
+        programmaticBackRef.current = null;
+      }, 250);
+      programmaticBackRef.current = {
+        targetDepth: currentLogicalDepth,
+        displacedByPush: false,
+        timer,
+      };
+      if (delta === -1) {
         window.history.back();
       } else {
-        historyDepthRef.current = 0;
-        const nextState = { ...readHistoryObject() };
-        delete nextState[HISTORY_KEY];
-        window.history.replaceState(nextState, "");
+        window.history.go(delta);
       }
+      return;
     }
-  }, [
-    compactLayout,
-    compactView,
-    gitReviewContext,
-    githubActionsContext,
-    page,
-    projectSettingsId,
-    routeKey,
-    settingsSection,
-    subagentParentItemId,
-    subagentThreadId,
-  ]);
+
+    // Same depth (`currentLogicalDepth === browserDepth`): replace current slot
+    // only when the canonical route changed (e.g. Thread A -> Thread B), leaving
+    // root history untouched beyond its initial marker.
+    if (currentRouteKey !== lastRouteKeyRef.current) {
+      lastRouteKeyRef.current = currentRouteKey;
+      writeHistoryMarker(sessionIdRef, seqRef, browserDepthRef, "replace", currentLogicalDepth);
+    }
+  }, [compactLayout, currentLogicalDepth, currentRouteKey, page]);
 }

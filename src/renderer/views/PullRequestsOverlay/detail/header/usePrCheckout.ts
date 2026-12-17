@@ -323,6 +323,7 @@ export function usePrCheckout(): PrCheckout {
 
   function openWorktreeInApp(): void {
     if (!headBranch || !appWorktreePath || unreachable) return;
+    usePanelStore.getState().closeMobileUtilityPage();
     openNewThreadInWorktree({
       projectId: scope.projectId,
       worktreePath: appWorktreePath,

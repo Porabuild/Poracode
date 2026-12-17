@@ -1,12 +1,63 @@
+import { useState } from "react";
 import { Dropdown, Label } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import { FilePlus, FolderPlus, Plus } from "lucide-react";
+import { useCompactLayout } from "@/renderer/adaptiveLayout";
+import { BottomSheet } from "@/renderer/components/common/BottomSheet";
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
 
 export function ProjectTreeCreateMenu(props: {
+  readonly compact?: boolean;
   readonly onCreate: (type: "file" | "directory") => void;
 }) {
   const { t } = useLingui();
+  const compact = useCompactLayout() || Boolean(props.compact);
+  const [sheetOpen, setSheetOpen] = useState(false);
+
+  if (compact) {
+    return (
+      <>
+        <MobileCircleButton
+          aria-label={t`Add`}
+          className="text-muted"
+          onPress={() => setSheetOpen(true)}
+        >
+          <Plus className="size-4" />
+        </MobileCircleButton>
+        <BottomSheet isOpen={sheetOpen} label={t`Add`} onClose={() => setSheetOpen(false)}>
+          <div className="m-sheet-head">
+            <span>{t`Add`}</span>
+          </div>
+          <div className="m-sheet-list" role="menu" aria-label={t`Add`}>
+            <button
+              type="button"
+              role="menuitem"
+              className="m-sheet-action"
+              onClick={() => {
+                setSheetOpen(false);
+                props.onCreate("file");
+              }}
+            >
+              <FilePlus className="size-4 shrink-0 text-muted" />
+              <span>{t`New File`}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="m-sheet-action"
+              onClick={() => {
+                setSheetOpen(false);
+                props.onCreate("directory");
+              }}
+            >
+              <FolderPlus className="size-4 shrink-0 text-muted" />
+              <span>{t`New Folder`}</span>
+            </button>
+          </div>
+        </BottomSheet>
+      </>
+    );
+  }
 
   return (
     <Dropdown>

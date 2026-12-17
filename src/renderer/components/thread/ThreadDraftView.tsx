@@ -1935,6 +1935,9 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
             onRememberPresentationMode={() => {
               if (!props.chatOnly) setLastPresentationMode(selectedAgent.kind, presentationMode);
             }}
+            {...(props.onActiveInputChange
+              ? { onActiveInputChange: props.onActiveInputChange }
+              : {})}
             onStart={onStart}
           />
         </div>

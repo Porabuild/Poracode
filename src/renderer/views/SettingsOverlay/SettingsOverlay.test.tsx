@@ -785,6 +785,7 @@ describe("SettingsOverlay", () => {
       "AgentsInstalled agents, registry, and model order",
       "CrewsSaved crews for the model picker",
       "Import sessions",
+      "WorktreesStorage location and base folder",
       "ThreadsFollow-up and archive behavior",
       "SearchFile search exclusions",
       "Archived ThreadsRestore or delete",
@@ -1859,5 +1860,107 @@ describe("SettingsOverlay", () => {
     );
     expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "mac");
     expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "Studio Mac");
+  });
+
+  it("supports Worktrees in compact Desktop Settings, tracks Connections -> Desktop -> detail depth, and hides duplicate picker on Memory", () => {
+    stubCompactLayout();
+    bridgeState.remote = true;
+    const prevConnectAll = useRemoteServersStore.getState().connectAll;
+    useRemoteServersStore.setState({
+      connectAll: vi.fn<() => Promise<void>>(async () => undefined),
+      servers: [
+        {
+          desktopId: "desktop-1",
+          label: "Studio",
+          endpoint: "https://desktop.example.test",
+          accessToken: "token",
+          scopes: ["projects:manage"],
+        },
+        {
+          desktopId: "desktop-2",
+          label: "Workstation",
+          endpoint: "https://workstation.example.test",
+          accessToken: "token",
+          scopes: ["projects:manage"],
+        },
+      ],
+      runtime: {
+        "desktop-1": { status: "online", projects: [], threads: [] },
+        "desktop-2": { status: "online", projects: [], threads: [] },
+      },
+    });
+
+    try {
+      const onClose = vi.fn<() => void>();
+      usePanelStore.setState({ settingsSection: "remoteServers" });
+      const { container } = render(<SettingsOverlay onClose={onClose} />);
+      const main = screen.getByRole("main");
+
+      // Connections -> Studio -> Desktop Settings -> AI Helpers has depth 3 and steps back one level at a time.
+      expect(container.querySelector("[data-compact-title]")).toHaveAttribute(
+        "data-compact-title",
+        "Connections",
+      );
+      fireEvent.click(within(main).getByRole("button", { name: /Studio/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Desktop Settings" }));
+      expect(container.querySelector("[data-compact-title]")).toHaveAttribute(
+        "data-compact-title",
+        "Desktop Settings",
+      );
+      fireEvent.click(within(main).getByRole("button", { name: /^AI Helpers/ }));
+      expect(container.querySelector("[data-compact-title]")).toHaveAttribute(
+        "data-compact-title",
+        "AI Helpers",
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+      expect(container.querySelector("[data-compact-title]")).toHaveAttribute(
+        "data-compact-title",
+        "Desktop Settings",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+      expect(container.querySelector("[data-compact-title]")).toHaveAttribute(
+        "data-compact-title",
+        "Connections",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      // Re-opening Desktop Settings from root resets mobileDesktopParent and opens Worktrees & Memory cleanly.
+      cleanup();
+      usePanelStore.setState({ settingsSection: null });
+      const rootRender = render(<SettingsOverlay onClose={() => undefined} />);
+      const rootMain = screen.getByRole("main");
+      fireEvent.click(within(rootMain).getByRole("button", { name: /Desktop Settings/ }));
+      fireEvent.click(within(rootMain).getByRole("button", { name: /^Worktrees/ }));
+      expect(rootRender.container.querySelector("[data-compact-title]")).toHaveAttribute(
+        "data-compact-title",
+        "Worktrees",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+      expect(rootRender.container.querySelector("[data-compact-title]")).toHaveAttribute(
+        "data-compact-title",
+        "Desktop Settings",
+      );
+
+      fireEvent.click(within(rootMain).getByRole("button", { name: /^Memory/ }));
+      expect(rootRender.container.querySelector("[data-compact-title]")).toHaveAttribute(
+        "data-compact-title",
+        "Memory",
+      );
+      expect(rootRender.container.querySelector(".m-settings__scope--lifted")).toBeNull();
+      expect(
+        rootRender.container.querySelectorAll('.m-settings__scope [data-testid="machine-select"]'),
+      ).toHaveLength(1);
+
+      fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+      fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+      expect(rootRender.container.querySelector("[data-compact-title]")).toHaveAttribute(
+        "data-compact-title",
+        "Settings",
+      );
+    } finally {
+      useRemoteServersStore.setState({ connectAll: prevConnectAll });
+    }
   });
 });
