@@ -51,7 +51,7 @@ export function CrewRoleDetails(props: {
   const templateOptions = roleTemplates.map((template) => ({
     id: template.id,
     label: template.label,
-    ...(template.brief ? { hint: template.brief } : {}),
+    ...(template.brief ? { description: template.brief } : {}),
   }));
 
   return (

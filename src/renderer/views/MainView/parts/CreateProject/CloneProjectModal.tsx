@@ -559,7 +559,7 @@ function GitHubBrowser(props: {
             </span>
             <ChevronDown className="size-3.5 text-muted/60" />
           </Button>
-          <Dropdown.Popover className="min-w-[--trigger-width]">
+          <Dropdown.Popover className="min-w-(--trigger-width)">
             <Dropdown.Menu
               aria-label={t`Account options`}
               selectionMode="single"

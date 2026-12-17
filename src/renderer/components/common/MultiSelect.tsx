@@ -142,7 +142,7 @@ export function MultiSelect(props: MultiSelectProps) {
               {...(option.isDisabled ? { isDisabled: true } : {})}
               className="relative pe-7"
             >
-              {option.label}
+              <span className="min-w-0 flex-1 truncate">{option.label}</span>
               <ListBox.ItemIndicator />
             </ListBox.Item>
           ))}

@@ -14,6 +14,9 @@ import { Check } from "lucide-react";
 import {
   LARGE_DROPDOWN_VIRTUALIZATION_THRESHOLD,
   SELECT_DROPDOWN_ROW_HEIGHT,
+  SELECT_SINGLE_LINE_ROW_HEIGHT,
+  SELECT_VIRTUALIZED_GAP,
+  SELECT_VIRTUALIZED_PADDING,
 } from "./dropdownVirtualization";
 import { ResponsiveMenuSurface, useResponsiveMenu } from "./ResponsiveMenuSurface";
 
@@ -48,7 +51,6 @@ export function Select(props: SelectProps) {
   const [focusState, setFocusState] = useState({ isFocused: false, isFocusVisible: false });
   const selectedValue = value && options.some((option) => option.id === value) ? value : null;
   const selectedOption = options.find((option) => option.id === selectedValue);
-  const isVirtualized = options.length > LARGE_DROPDOWN_VIRTUALIZATION_THRESHOLD;
   const selectedContent = selectedOption ? (
     <span className="flex min-w-0 items-center gap-2">
       {selectedOption.icon}
@@ -158,9 +160,9 @@ export function Select(props: SelectProps) {
               >
                 {option.icon}
                 <div className="flex min-w-0 flex-1 flex-col items-start text-left">
-                  <span className="min-w-0 truncate">{option.label}</span>
+                  <span className="w-full truncate">{option.label}</span>
                   {option.detail ? (
-                    <span className="min-w-0 truncate font-mono text-[11px] text-muted/70">
+                    <span className="w-full truncate font-mono text-[11px] text-muted/70">
                       {option.detail}
                     </span>
                   ) : null}
@@ -173,8 +175,20 @@ export function Select(props: SelectProps) {
       </ResponsiveMenuSurface>
     );
   }
+  const isVirtualized = options.length > LARGE_DROPDOWN_VIRTUALIZATION_THRESHOLD;
+  const virtualizedRowHeight =
+    isVirtualized && options.some((option) => Boolean(option.detail))
+      ? SELECT_DROPDOWN_ROW_HEIGHT
+      : SELECT_SINGLE_LINE_ROW_HEIGHT;
   const listBox = (
-    <ListBox {...(isVirtualized ? { className: "max-h-60 overflow-y-auto" } : {})}>
+    <ListBox
+      {...(isVirtualized
+        ? {
+            "data-virtualized": "true",
+            className: "max-h-60 overflow-y-auto overflow-x-hidden p-0",
+          }
+        : {})}
+    >
       {options.map((option) => (
         // HeroUI's select popover sets `px-2.5` on items with the same
         // specificity as the base `:has(.list-box-item__indicator) { pe-7 }`
@@ -194,18 +208,18 @@ export function Select(props: SelectProps) {
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
               {option.icon}
               <div className="flex min-w-0 flex-1 flex-col py-0.5">
-                <Label className="truncate text-sm font-medium text-foreground">
+                <Label className="max-w-full truncate text-sm font-medium text-foreground">
                   {option.label}
                 </Label>
                 {option.detail ? (
-                  <Description className="truncate font-mono text-[11px] text-muted">
+                  <Description className="max-w-full truncate font-mono text-[11px] text-muted">
                     {option.detail}
                   </Description>
                 ) : null}
               </div>
             </div>
           ) : (
-            option.label
+            <span className="min-w-0 flex-1 truncate">{option.label}</span>
           )}
           <ListBox.ItemIndicator />
         </ListBox.Item>
@@ -234,7 +248,11 @@ export function Select(props: SelectProps) {
         {isVirtualized ? (
           <Virtualizer
             layout={ListLayout}
-            layoutOptions={{ rowHeight: SELECT_DROPDOWN_ROW_HEIGHT }}
+            layoutOptions={{
+              rowHeight: virtualizedRowHeight,
+              padding: SELECT_VIRTUALIZED_PADDING,
+              gap: SELECT_VIRTUALIZED_GAP,
+            }}
           >
             {listBox}
           </Virtualizer>

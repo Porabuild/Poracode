@@ -118,6 +118,23 @@ impl Daemon {
         }
         messages
     }
+    fn wait_only_changed(&self, expected_id: u64) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let message = loop {
+            let message = self
+                .messages
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("changed event before deadline");
+            assert_eq!(message["protocolVersion"], GIT_HELPER_PROTOCOL_VERSION);
+            assert_ne!(message["kind"], "error", "{message}");
+            if message["kind"] == "changed" {
+                break message;
+            }
+        };
+        assert_eq!(message["id"], expected_id, "{message}");
+        let extra = self.changed_for(Duration::from_millis(500));
+        assert!(extra.is_empty(), "{extra:?}");
+    }
 }
 impl Drop for Daemon {
     fn drop(&mut self) {
@@ -439,9 +456,7 @@ fn coalesces_real_changes_and_filters_noise_without_crossing_scopes() {
     daemon.wait("unwatched", 1, None);
     root.write("src/late.ts", "retired\n");
     other.write("active.ts", "live\n");
-    let messages = daemon.changed_for(Duration::from_millis(700));
-    assert_eq!(messages.len(), 1, "{messages:?}");
-    assert_eq!(messages[0]["id"], 2);
+    daemon.wait_only_changed(2);
 }
 
 #[test]
@@ -485,9 +500,7 @@ fn replacement_and_eof_drop_pending_notifications_and_handles() {
     daemon.watch(2, &new.0);
     old.write("retired.ts", "old\n");
     new.write("live.ts", "new\n");
-    let messages = daemon.changed_for(Duration::from_millis(700));
-    assert_eq!(messages.len(), 1, "{messages:?}");
-    assert_eq!(messages[0]["id"], 2);
+    daemon.wait_only_changed(2);
     daemon.stdin.take();
     let deadline = Instant::now() + Duration::from_secs(3);
     while daemon.child.try_wait().expect("poll child exit").is_none() && Instant::now() < deadline {

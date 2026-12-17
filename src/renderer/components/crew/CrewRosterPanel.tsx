@@ -42,7 +42,7 @@ export function CrewRosterPanel(props: {
   const templateOptions = CREW_TEMPLATE_DESCRIPTORS.map((template) => ({
     id: template.id,
     label: t(template.name),
-    hint: t(template.description),
+    description: t(template.description),
   }));
 
   // A new crew can start from a ready-made template: its roles, instructions
