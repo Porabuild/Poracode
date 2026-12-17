@@ -28,10 +28,6 @@ beforeAll(async () => {
     join(directory, "cancel-probe.cjs"),
     `const {writeFileSync} = require('node:fs'); globalThis.__cliFixture = {onImport() {process.emit('SIGINT');}, create() {throw new Error('Cancelled composition must not be constructed');}, stopDiagnostics() {writeFileSync(${JSON.stringify(join(directory, "diagnostics-stopped"))}, 'joined'); return Promise.resolve();}};`,
   );
-  writeFileSync(
-    join(directory, "cancel-persistence-probe.cjs"),
-    `const {writeFileSync} = require('node:fs'); globalThis.__cliFixture = {onPersistenceImport() {process.emit('SIGINT');}, create() {throw new Error('Cancelled persistence must not construct the host');}, stopDiagnostics() {writeFileSync(${JSON.stringify(join(directory, "persistence-diagnostics-stopped"))}, 'joined'); return Promise.resolve();}};`,
-  );
   await buildSyntheticCliEntry(entry, marker);
 });
 afterAll(async () => {
@@ -93,16 +89,14 @@ it.concurrent.for(
     const caseProfile = join(directory, `profile-${slug}`);
     await run(args, "probe.cjs", { marker: caseMarker, profile: caseProfile });
     expect(existsSync(caseMarker)).toBe(false);
-    expect(existsSync(caseMarker + ".persistence")).toBe(false);
     expect(existsSync(caseMarker + ".database")).toBe(false);
     expect(existsSync(caseProfile + ".host-v1")).toBe(false);
   },
 );
-it("redirects composition and persistence probes to per-invocation markers", async () => {
+it("redirects composition probes to per-invocation markers", async () => {
   const controlMarker = join(directory, "marker-redirect-control");
   const controlProfile = join(directory, "profile-redirect-control");
   rmSync(marker, { force: true });
-  rmSync(marker + ".persistence", { force: true });
   rmSync(marker + ".database", { force: true });
   await expect(
     run(["serve", "--host", "127.0.0.1", "--port", "0", "--no-open"], "probe.cjs", {
@@ -110,13 +104,11 @@ it("redirects composition and persistence probes to per-invocation markers", asy
       profile: controlProfile,
     }),
   ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("Owned composition probe") });
-  // The env override wins over the bundled fallback: the redirected markers
-  // appear while the shared fallback marker stays untouched, so the
+  // The env override wins over the bundled fallback: the redirected marker
+  // appears while the shared fallback marker stays untouched, so the
   // concurrent cases' marker-absence assertions are not vacuous.
   expect(existsSync(controlMarker)).toBe(true);
-  expect(existsSync(controlMarker + ".persistence")).toBe(true);
   expect(existsSync(marker)).toBe(false);
-  expect(existsSync(marker + ".persistence")).toBe(false);
 });
 it("loads the same composition when serve actually starts and reports a bounded startup failure", async () => {
   rmSync(marker, { force: true });
@@ -124,7 +116,6 @@ it("loads the same composition when serve actually starts and reports a bounded 
     run(["serve", "--host", "127.0.0.1", "--port", "0", "--no-open"]),
   ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("Owned composition probe") });
   expect(existsSync(marker)).toBe(true);
-  expect(existsSync(marker + ".persistence")).toBe(true);
 });
 it("reads the selected root's local log without evaluating composition or creating authority", async () => {
   rmSync(marker, { force: true });
@@ -187,18 +178,4 @@ it("handles shutdown during composition loading before acquiring ownership or co
   expect(existsSync(join(directory, "diagnostics-stopped"))).toBe(true);
   expect(existsSync(join(directory, "profile.host-v1"))).toBe(false);
   expect(result.stderr).not.toContain("Cancelled composition must not be constructed");
-});
-
-it("joins shutdown during persistence loading before evaluating composition or acquiring ownership", async () => {
-  rmSync(marker, { force: true });
-  rmSync(marker + ".persistence", { force: true });
-  const result = await run(
-    ["serve", "--host", "127.0.0.1", "--port", "0", "--no-open"],
-    "cancel-persistence-probe.cjs",
-  );
-  expect(existsSync(marker + ".persistence")).toBe(true);
-  expect(existsSync(marker)).toBe(false);
-  expect(existsSync(join(directory, "persistence-diagnostics-stopped"))).toBe(true);
-  expect(existsSync(join(directory, "profile.host-v1"))).toBe(false);
-  expect(result.stderr).not.toContain("Cancelled persistence must not construct the host");
 });

@@ -4215,6 +4215,16 @@ fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
         .to_owned();
     assert_eq!(descriptor["eventSeq"], json!(2), "{descriptor}");
 
+    // First WS connection on this session with a positive lastSeenSeq and no
+    // epoch must resync, not replay.
+    let (mut ws, _ready) = ws_connect(&addr, &access, "&lastSeenSeq=1");
+    let resync = read_ws_json(&mut ws);
+    assert_eq!(resync["type"], json!("resync-required"), "{resync}");
+    assert_eq!(resync["reason"], json!("missing_epoch"), "{resync}");
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    drop(ws);
+
     // Reconnect after seq 1 with the right epoch: ready, then replay seq 2.
     let (mut ws, ready) = ws_connect(&addr, &access, &format!("&afterSeq=1&epoch={epoch}"));
     assert_eq!(ready["seq"], json!(2), "{ready}");
@@ -4273,8 +4283,17 @@ fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
     let _ = ws.read_frame();
     drop(ws);
 
-    // A positive lastSeenSeq without any epoch must resync, not replay.
+    // An observed same-process session reconnecting with lastSeenSeq replays
+    // seamlessly, whereas explicit eventEpoch=v1 without lastSeenEpoch resyncs.
     let (mut ws, _ready) = ws_connect(&addr, &access, "&lastSeenSeq=1");
+    let replay = read_ws_json(&mut ws);
+    assert_eq!(replay["type"], json!("event"), "{replay}");
+    assert_eq!(replay["seq"], json!(2), "{replay}");
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    drop(ws);
+
+    let (mut ws, _ready) = ws_connect(&addr, &access, "&eventEpoch=v1&lastSeenSeq=1");
     let resync = read_ws_json(&mut ws);
     assert_eq!(resync["type"], json!("resync-required"), "{resync}");
     assert_eq!(resync["reason"], json!("missing_epoch"), "{resync}");

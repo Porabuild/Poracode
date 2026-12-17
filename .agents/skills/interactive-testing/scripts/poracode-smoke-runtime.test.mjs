@@ -478,7 +478,6 @@ void test(
         electron:
           'module.exports=require("node:path").join(__dirname,"dist",require("node:fs").readFileSync(require("node:path").join(__dirname,"path.txt"),"utf8").trim());',
         "node-pty": "module.exports={};",
-        "better-sqlite3": "module.exports=class Database {close(){}};",
       };
       for (const [name, source] of Object.entries(packages)) {
         const directory = join(repoRoot, "node_modules", name);
@@ -517,13 +516,13 @@ void test(
       });
       await assert.rejects(readFile(join(electronRoot, "path.txt")), { code: "ENOENT" });
       assert.equal(
-        JSON.parse(
-          await readFile(
-            join(appRoot, "node_modules", ".cache", "poracode", "electron-native.json"),
-            "utf8",
-          ),
-        ).electronVersion,
-        "1.0.0",
+        await readFile(join(appRoot, "node_modules", "electron", "path.txt"), "utf8"),
+        "electron",
+      );
+      assert.equal(
+        (await readFile(join(appRoot, "node_modules", "electron", "dist", "electron"), "utf8"))
+          .length > 0,
+        true,
       );
     } finally {
       await rm(temporary, { recursive: true, force: true });

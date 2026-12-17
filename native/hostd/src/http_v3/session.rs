@@ -975,7 +975,11 @@ fn handle_settings_read(ctx: &V3DispatchContext<'_>) -> V3Response {
     };
     match db.settings() {
         Ok(doc) => {
-            let raw = doc.get("settings").cloned().unwrap_or_else(|| json!({}));
+            let raw = doc
+                .pointer("/settings/shared-settings")
+                .filter(|v| v.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             V3Response::json(
                 200,
                 json!({
@@ -1758,9 +1762,22 @@ fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
     };
     let res = match action {
         "status" => db.execute_op("read_memory_status", &body),
-        "list" => db.execute_op("list_memory_entries", &body),
-        "save" => db.execute_op("save_user_memory", &body),
-        "delete" => db.execute_op("delete_memory_entry", &body),
+        "list" => db.execute_op("read_memory_entries", &body),
+        "save" => {
+            let mut params = body
+                .get("entry")
+                .and_then(Value::as_object)
+                .cloned()
+                .or_else(|| body.as_object().cloned())
+                .unwrap_or_default();
+            if !params.contains_key("now") {
+                params.insert("now".to_owned(), json!(now_iso()));
+            }
+            db.execute_op("save_user_memory", &Value::Object(params))
+        }
+        "delete" => db
+            .execute_op("delete_memory_entry", &body)
+            .map(|_| json!({ "ok": true })),
         "thread-mode" => db.execute_op("set_memory_thread_state", &body),
         "suggestions" => db.execute_op("read_memory_suggestions", &body),
         "undo" => db.execute_op("undo_memory_dream", &body),
@@ -1773,7 +1790,7 @@ fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         }
     };
     match res {
-        Ok(val) => V3Response::json(200, val),
+        Ok(val) => V3Response::json(200, json!({ "action": action, "result": val })),
         Err(err) => V3Response::error(400, &err.code, &err.message),
     }
 }
@@ -2177,5 +2194,110 @@ mod tests {
         assert_eq!(del_resp.status, 200);
         let proj_raw_final = read_project_raw(&db, "smoke-project").expect("final project");
         assert_eq!(proj_raw_final["mcpServers"], json!([]));
+    }
+
+    #[test]
+    fn memory_catalog_save_list_and_delete_round_trip() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&tmp.path().join("auth.json"));
+        let events = EventBus::new();
+
+        db.upsert_project(
+            &json!({
+                "id": "mem-project",
+                "name": "project",
+                "location": { "kind": "posix", "path": "/tmp/mem-project" },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("project");
+
+        let (ctx, token) = test_ctx(&db, &auth, &events, "desktop");
+        let headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+
+        let save_body = serde_json::to_vec(&json!({
+            "action": "save",
+            "entry": {
+                "scope": "project",
+                "projectId": "mem-project",
+                "category": "project",
+                "summary": "Use the fixture ledger",
+                "body": "Use the fixture ledger",
+                "polarity": "fact",
+                "pinned": false,
+            }
+        }))
+        .expect("save body");
+        let save_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/memory/catalog",
+                query: &[],
+                headers: &headers,
+                body: &save_body,
+            },
+            &ctx,
+        )
+        .expect("matched save");
+        assert_eq!(save_resp.status, 200);
+        let save_json: Value = serde_json::from_slice(&save_resp.body).expect("save json");
+        assert_eq!(save_json["action"], json!("save"));
+        let entry_id = save_json["result"]["id"]
+            .as_str()
+            .expect("saved id")
+            .to_owned();
+
+        let list_body = serde_json::to_vec(&json!({
+            "action": "list",
+            "projectId": "mem-project",
+        }))
+        .expect("list body");
+        let list_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/memory/catalog",
+                query: &[],
+                headers: &headers,
+                body: &list_body,
+            },
+            &ctx,
+        )
+        .expect("matched list");
+        assert_eq!(list_resp.status, 200);
+        let list_json: Value = serde_json::from_slice(&list_resp.body).expect("list json");
+        assert_eq!(list_json["action"], json!("list"));
+        assert_eq!(list_json["result"], json!([save_json["result"]]));
+
+        let delete_body = serde_json::to_vec(&json!({
+            "action": "delete",
+            "id": entry_id,
+        }))
+        .expect("delete body");
+        let delete_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/memory/catalog",
+                query: &[],
+                headers: &headers,
+                body: &delete_body,
+            },
+            &ctx,
+        )
+        .expect("matched delete");
+        assert_eq!(delete_resp.status, 200);
+        let delete_json: Value = serde_json::from_slice(&delete_resp.body).expect("delete json");
+        assert_eq!(
+            delete_json,
+            json!({ "action": "delete", "result": { "ok": true } })
+        );
     }
 }

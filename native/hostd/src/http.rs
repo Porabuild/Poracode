@@ -79,10 +79,10 @@ use crate::static_web::{StaticOutcome, StaticWeb, is_reserved, normalized_path};
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
 /// Max concurrent connection handlers (upgrade connections hold a slot).
-const MAX_HANDLERS: usize = 64;
+const MAX_HANDLERS: usize = 128;
 /// Max concurrent upgraded WebSocket connections; long-lived upgrades must
 /// not be able to exhaust `MAX_HANDLERS` and starve the HTTP API.
-pub(crate) const MAX_WS_HANDLERS: u64 = 8;
+pub(crate) const MAX_WS_HANDLERS: u64 = 64;
 /// Max request-head bytes read before headers must terminate.
 const MAX_HEAD_BYTES: usize = 128 * 1024;
 /// Max request body bytes buffered for ordinary JSON payloads. Attachment
@@ -551,6 +551,7 @@ impl HttpServer {
             }
             match self.listener.accept() {
                 Ok((stream, peer)) => {
+                    let _ = stream.set_nodelay(true);
                     if shutdown.load(Ordering::SeqCst) {
                         self.shutdown.store(true, Ordering::SeqCst);
                         return;
@@ -1451,11 +1452,20 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
         .or_else(|| parse_cursor("lastSeenSeq"))
         .or_else(|| parse_cursor("lastSeq"))
         .or_else(|| parse_cursor("seq"));
-    let declared_epoch = request
+    let raw_declared_epoch = request
         .query_param("epoch")
         .or_else(|| request.query_param("lastSeenEpoch"))
         .map(str::to_owned)
         .filter(|epoch| !epoch.is_empty());
+    let strict_epoch = request.query_param("eventEpoch") == Some("v1");
+    let inferred_epoch = state
+        .events
+        .claim_ws_session_epoch(&session_id, raw_declared_epoch.clone());
+    let declared_epoch = if strict_epoch {
+        raw_declared_epoch
+    } else {
+        inferred_epoch
+    };
     let revocation = crate::ws::WsRevocation::register(&state.ws_revocations, session_id.clone());
     // A revocation racing the handshake may have flipped latches before this
     // one existed; re-checking the store after registration closes that window.
@@ -1475,6 +1485,8 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
         .and_then(parse_thread_item_interests_param);
     let scopes: std::collections::HashSet<String> =
         auth.session_scopes(&session_id).into_iter().collect();
+    let permessage_deflate_header =
+        negotiate_permessage_deflate(request.header("sec-websocket-extensions"));
     Dispatch::Upgrade {
         key: key.to_owned(),
         reservation,
@@ -1490,8 +1502,67 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
             scopes,
             native_supervisor: state.native_supervisor.clone(),
             supervisor_bridge: state.supervisor_bridge.clone(),
+            max_outbound_bytes: None,
+            permessage_deflate_header,
         },
     }
+}
+
+fn negotiate_permessage_deflate(header: Option<&str>) -> Option<String> {
+    let raw = header?;
+    for offer in raw.split(',').map(str::trim) {
+        let mut parts = offer.split(';').map(str::trim);
+        if !parts.next()?.eq_ignore_ascii_case("permessage-deflate") {
+            continue;
+        }
+        let mut server_bits = false;
+        let mut client_bits = false;
+        let mut supported = true;
+        for parameter in parts {
+            let (name, value) = parameter
+                .split_once('=')
+                .map_or((parameter, None), |(name, value)| {
+                    (name.trim(), Some(value.trim()))
+                });
+            match name.to_ascii_lowercase().as_str() {
+                "server_no_context_takeover" | "client_no_context_takeover" if value.is_none() => {}
+                "server_max_window_bits" => {
+                    if value
+                        .and_then(|v| v.parse::<u8>().ok())
+                        .is_none_or(|bits| bits != 15)
+                    {
+                        supported = false;
+                    }
+                    server_bits = true;
+                }
+                "client_max_window_bits" => {
+                    if value.is_some_and(|v| {
+                        v.parse::<u8>()
+                            .ok()
+                            .is_none_or(|bits| !(8..=15).contains(&bits) || bits < 15)
+                    }) {
+                        supported = false;
+                    }
+                    client_bits = true;
+                }
+                _ => supported = false,
+            }
+        }
+        if !supported {
+            continue;
+        }
+        let mut response = String::from(
+            "permessage-deflate; server_no_context_takeover; client_no_context_takeover",
+        );
+        if server_bits {
+            response.push_str("; server_max_window_bits=15");
+        }
+        if client_bits {
+            response.push_str("; client_max_window_bits=15");
+        }
+        return Some(response);
+    }
+    None
 }
 
 fn oauth_token(request: &Request, peer: SocketAddr, state: &ServerState) -> Response {
@@ -1762,7 +1833,6 @@ fn is_legacy_non_v1_api_route(method: &str, route_path: &str) -> bool {
             | ("GET", ["api", "schedules"])
             | ("GET", ["api", "pr-watches"])
             | ("GET", ["api", "search", "conversations"])
-            | ("GET", ["api", "threads", _, "history"])
             | ("GET", ["api", "threads", _, "items"])
             | ("GET", ["api", "threads", _, "turns"])
             | ("GET", ["api", "threads", _, "history", "items"])

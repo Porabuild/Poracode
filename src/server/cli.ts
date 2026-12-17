@@ -24,7 +24,7 @@ import {
 } from "./cliRuntime";
 import { chromeNativeHostEnabled } from "@/shared/host/browser/external/chromeNativeHost";
 import type { HeadlessRemoteHost } from "./createHeadlessRemoteHost";
-import { HeadlessCompositionShutdownError } from "./createHeadlessRemoteHost";
+import { HeadlessCompositionShutdownError } from "./headlessCompositionShutdownError";
 import { createHostDataBackup } from "./serverBackup";
 import {
   defaultTlsSubjectNames,
@@ -279,6 +279,8 @@ async function serve(
       appVersion: version,
       isDev,
       baseDir: profileNamespace(),
+      ...(settings.remoteAccessHost !== undefined ? { host: settings.remoteAccessHost } : {}),
+      ...(settings.remoteAccessPort !== undefined ? { port: settings.remoteAccessPort } : {}),
       supervisorPath: join(__dirname, "sidecarEntry.cjs"),
       wslHelpersDir: resources.wslHelpersDir,
       buildIdentity,

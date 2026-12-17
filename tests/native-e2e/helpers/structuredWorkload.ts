@@ -382,9 +382,12 @@ function createFixtureAcpHandle(
   let nextRpcId = 1;
   let turnSeq = 0;
   let activeTurnId = "";
+  let assistantSeq = 0;
+  let reasoningSeq = 0;
   let openAssistantItemId: string | undefined;
   let openReasoningItemId: string | undefined;
   const startedTools = new Set<string>();
+  const openToolPayloads = new Map<string, Record<string, unknown>>();
   const pendingRpc = new Map<
     number,
     { resolve: (value: unknown) => void; reject: (err: Error) => void }
@@ -394,7 +397,7 @@ function createFixtureAcpHandle(
     listener?.onRuntimeEvent(event);
   };
 
-  const closeOpenTextStreams = (_turnId: string): void => {
+  const closeOpenReasoning = (): void => {
     if (openReasoningItemId) {
       emitRuntime({
         type: "item.completed",
@@ -403,6 +406,9 @@ function createFixtureAcpHandle(
       });
       openReasoningItemId = undefined;
     }
+  };
+
+  const closeOpenAssistant = (): void => {
     if (openAssistantItemId) {
       emitRuntime({
         type: "item.completed",
@@ -411,6 +417,23 @@ function createFixtureAcpHandle(
       });
       openAssistantItemId = undefined;
     }
+  };
+
+  const closeOpenTextStreams = (): void => {
+    closeOpenReasoning();
+    closeOpenAssistant();
+  };
+
+  const closeOpenTools = (): void => {
+    for (const [toolCallId, initialPayload] of openToolPayloads) {
+      emitRuntime({
+        type: "item.completed",
+        threadId,
+        itemId: toolCallId,
+        payload: { ...initialPayload, toolCallId, status: "cancelled" },
+      });
+    }
+    openToolPayloads.clear();
   };
 
   const sendRpc = (method: string, params: unknown): Promise<unknown> => {
@@ -431,8 +454,10 @@ function createFixtureAcpHandle(
       const content = update.content as { text?: string } | undefined;
       const text = typeof content?.text === "string" ? content.text : "";
       if (!text) return;
+      closeOpenAssistant();
       if (!openReasoningItemId) {
-        openReasoningItemId = `${turnId}-reasoning`;
+        reasoningSeq += 1;
+        openReasoningItemId = `${turnId}-reasoning-${String(reasoningSeq)}`;
         emitRuntime({
           type: "item.started",
           threadId,
@@ -451,8 +476,10 @@ function createFixtureAcpHandle(
       const content = update.content as { text?: string } | undefined;
       const text = typeof content?.text === "string" ? content.text : "";
       if (!text) return;
+      closeOpenReasoning();
       if (!openAssistantItemId) {
-        openAssistantItemId = `${turnId}-assistant`;
+        assistantSeq += 1;
+        openAssistantItemId = `${turnId}-assistant-${String(assistantSeq)}`;
         emitRuntime({
           type: "item.started",
           threadId,
@@ -470,26 +497,32 @@ function createFixtureAcpHandle(
     } else if (kind === "tool_call") {
       const toolCallId = String(update.toolCallId ?? "");
       if (!startedTools.has(toolCallId)) {
+        closeOpenTextStreams();
         startedTools.add(toolCallId);
         const rawInput = (update.rawInput as Record<string, unknown> | undefined) ?? {};
+        const payload = {
+          command:
+            typeof rawInput.command === "string" ? rawInput.command : String(update.title ?? ""),
+          args: rawInput,
+        };
+        openToolPayloads.set(toolCallId, payload);
         emitRuntime({
           type: "item.started",
           threadId,
           itemId: toolCallId,
           itemType: "command_execution",
-          payload: {
-            command:
-              typeof rawInput.command === "string" ? rawInput.command : String(update.title ?? ""),
-          },
+          payload,
         });
       }
     } else if (kind === "tool_call_update") {
       const toolCallId = String(update.toolCallId ?? "");
       if (update.status === "completed") {
+        openToolPayloads.delete(toolCallId);
         emitRuntime({
           type: "item.completed",
           threadId,
           itemId: toolCallId,
+          payload: (update.rawOutput as Record<string, unknown> | undefined) ?? { toolCallId },
         });
       }
     }
@@ -551,9 +584,12 @@ function createFixtureAcpHandle(
       turnSeq += 1;
       const turnId = `turn-${String(turnSeq)}`;
       activeTurnId = turnId;
+      assistantSeq = 0;
+      reasoningSeq = 0;
       openAssistantItemId = undefined;
       openReasoningItemId = undefined;
       startedTools.clear();
+      openToolPayloads.clear();
       listener?.onUpdate({ status: "working" });
       emitRuntime({ type: "turn.started", threadId, turnId });
       emitRuntime({
@@ -571,7 +607,8 @@ function createFixtureAcpHandle(
         sessionId,
         prompt: [{ type: "text", text: prompt }],
       })) as { stopReason?: string };
-      closeOpenTextStreams(turnId);
+      closeOpenTextStreams();
+      closeOpenTools();
       const state = res?.stopReason === "cancelled" ? "cancelled" : "completed";
       emitRuntime({ type: "turn.completed", threadId, turnId, state });
       listener?.onUpdate({ status: "idle" });

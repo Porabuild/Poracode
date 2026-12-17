@@ -34,8 +34,8 @@ import { applyRuntimeEventsToState } from "../../../src/renderer/state/slices/ru
 import {
   canAppendTerminalCursorRange,
   isStaleTerminalWatchId,
-} from "../../../src/host/remote/server/terminalCursorSync";
-import { MAX_ATTACHMENT_BODY_BYTES } from "../../../src/host/remote/server/requestBody";
+  MAX_ATTACHMENT_BODY_BYTES,
+} from "../../../src/shared/remote/terminalCursorSync";
 import { readMcpAppReference } from "../../../src/shared/contracts/mcpApps";
 import { readMcpAppResource } from "../../../src/shared/mcpAppResources";
 import {

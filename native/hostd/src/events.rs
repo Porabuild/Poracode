@@ -9,9 +9,9 @@
 //! epoch changed, the cursor is ahead of the log, or the missed events were
 //! evicted from the retained window.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -66,6 +66,27 @@ pub enum BusMessage {
     TerminalOutput(Value),
 }
 
+pub type V3LiveSink = Arc<dyn Fn(&BusMessage) + Send + Sync>;
+
+pub struct V3SubscriptionSnapshot {
+    pub connection_id: String,
+    pub receiver: Receiver<BusMessage>,
+    pub epoch: String,
+    pub current_seq: u64,
+    pub current_desktop_seq: u64,
+    pub replay_plan: ReplayPlan,
+    pub desktop_replay_plan: ReplayPlan,
+}
+
+pub struct V3SinkSnapshot {
+    pub connection_id: String,
+    pub epoch: String,
+    pub current_seq: u64,
+    pub current_desktop_seq: u64,
+    pub replay_plan: ReplayPlan,
+    pub desktop_replay_plan: ReplayPlan,
+}
+
 struct Inner {
     epoch: String,
     seq: u64,
@@ -74,6 +95,8 @@ struct Inner {
     desktop_log: VecDeque<(u64, Value)>,
     subscribers: HashMap<String, Sender<(u64, String)>>,
     v3_subscribers: HashMap<String, (bool, Sender<BusMessage>)>,
+    v3_sinks: HashMap<String, (bool, V3LiveSink)>,
+    observed_ws_sessions: HashSet<String>,
     /// Per-connection declared `thread-item-interests` (`None` = never declared,
     /// `Some(vec)` = explicitly scoped, including empty list `[]`).
     thread_interests: HashMap<String, Vec<String>>,
@@ -109,6 +132,8 @@ impl EventBus {
                 desktop_log: VecDeque::new(),
                 subscribers: HashMap::new(),
                 v3_subscribers: HashMap::new(),
+                v3_sinks: HashMap::new(),
+                observed_ws_sessions: HashSet::new(),
                 thread_interests: HashMap::new(),
                 git_interests: HashMap::new(),
                 replay_epoch: uuid::Uuid::new_v4().to_string(),
@@ -171,6 +196,15 @@ impl EventBus {
             inner
                 .v3_subscribers
                 .retain(|_, (_, sender)| sender.send(msg.clone()).is_ok());
+            let sinks: Vec<V3LiveSink> = inner
+                .v3_sinks
+                .values()
+                .map(|(_, sink)| Arc::clone(sink))
+                .collect();
+            drop(inner);
+            for sink in sinks {
+                sink(&msg);
+            }
             return 0;
         }
         if event_type.is_some_and(crate::ws_scoping::is_desktop_internal_event_type) {
@@ -190,6 +224,16 @@ impl EventBus {
                         true
                     }
                 });
+            let sinks: Vec<V3LiveSink> = inner
+                .v3_sinks
+                .values()
+                .filter(|(desktop_internal, _)| *desktop_internal)
+                .map(|(_, sink)| Arc::clone(sink))
+                .collect();
+            drop(inner);
+            for sink in sinks {
+                sink(&msg);
+            }
             return dseq;
         }
         inner.seq += 1;
@@ -213,6 +257,15 @@ impl EventBus {
         inner
             .v3_subscribers
             .retain(|_, (_, sender)| sender.send(msg.clone()).is_ok());
+        let sinks: Vec<V3LiveSink> = inner
+            .v3_sinks
+            .values()
+            .map(|(_, sink)| Arc::clone(sink))
+            .collect();
+        drop(inner);
+        for sink in sinks {
+            sink(&msg);
+        }
         seq
     }
 
@@ -223,43 +276,12 @@ impl EventBus {
         declared_epoch: Option<&str>,
     ) -> ReplayPlan {
         let inner = self.lock();
-        let Some(after) = after_desktop_seq else {
-            return ReplayPlan::Replay(Vec::new());
-        };
-        if after > 0 && declared_epoch.is_none() {
-            return ReplayPlan::ResyncRequired {
-                reason: "missing_epoch",
-            };
-        }
-        if let Some(declared) = declared_epoch
-            && declared != inner.epoch
-        {
-            return ReplayPlan::ResyncRequired {
-                reason: "epoch_mismatch",
-            };
-        }
-        if after > inner.desktop_seq {
-            return ReplayPlan::ResyncRequired {
-                reason: "seq_ahead",
-            };
-        }
-        let oldest = inner
-            .desktop_log
-            .front()
-            .map(|(seq, _)| *seq)
-            .unwrap_or(inner.desktop_seq + 1);
-        if after + 1 < oldest {
-            return ReplayPlan::ResyncRequired {
-                reason: "seq_evicted",
-            };
-        }
-        ReplayPlan::Replay(
-            inner
-                .desktop_log
-                .iter()
-                .filter(|(seq, _)| *seq > after)
-                .cloned()
-                .collect(),
+        compute_log_replay_plan(
+            &inner.desktop_log,
+            inner.desktop_seq,
+            &inner.epoch,
+            after_desktop_seq,
+            declared_epoch,
         )
     }
 
@@ -267,47 +289,107 @@ impl EventBus {
     /// seq the client saw; `declared_epoch` is the epoch from that session.
     pub fn replay_plan(&self, after_seq: Option<u64>, declared_epoch: Option<&str>) -> ReplayPlan {
         let inner = self.lock();
-        let Some(after) = after_seq else {
-            return ReplayPlan::Replay(Vec::new());
-        };
-        // A positive cursor without its epoch cannot prove continuity with
-        // this process's stream (seq spaces restart per process), so the
-        // client must resync even if the numbers happen to line up.
-        if after > 0 && declared_epoch.is_none() {
-            return ReplayPlan::ResyncRequired {
-                reason: "missing_epoch",
-            };
-        }
-        if let Some(declared) = declared_epoch
-            && declared != inner.epoch
-        {
-            return ReplayPlan::ResyncRequired {
-                reason: "epoch_mismatch",
-            };
-        }
-        if after > inner.seq {
-            return ReplayPlan::ResyncRequired {
-                reason: "seq_ahead",
-            };
-        }
-        let oldest = inner
-            .log
-            .front()
-            .map(|(seq, _)| *seq)
-            .unwrap_or(inner.seq + 1);
-        if after + 1 < oldest {
-            return ReplayPlan::ResyncRequired {
-                reason: "seq_evicted",
-            };
-        }
-        ReplayPlan::Replay(
-            inner
-                .log
-                .iter()
-                .filter(|(seq, _)| *seq > after)
-                .cloned()
-                .collect(),
+        compute_log_replay_plan(
+            &inner.log,
+            inner.seq,
+            &inner.epoch,
+            after_seq,
+            declared_epoch,
         )
+    }
+
+    /// Atomically resolve an observed WS bearer session's epoch when a
+    /// reconnecting client omits `epoch` on the same host process.
+    pub fn claim_ws_session_epoch(
+        &self,
+        session_id: &str,
+        declared_epoch: Option<String>,
+    ) -> Option<String> {
+        let mut inner = self.lock();
+        let observed = !inner.observed_ws_sessions.insert(session_id.to_owned());
+        declared_epoch.or_else(|| observed.then(|| inner.epoch.clone()))
+    }
+
+    pub fn subscribe_v3_sink_and_plan(
+        &self,
+        desktop_internal: bool,
+        after_seq: Option<u64>,
+        declared_epoch: Option<&str>,
+        after_desktop_seq: Option<u64>,
+        sink: V3LiveSink,
+    ) -> V3SinkSnapshot {
+        let connection_id = uuid::Uuid::new_v4().to_string();
+        let mut inner = self.lock();
+        let epoch = inner.epoch.clone();
+        let current_seq = inner.seq;
+        let current_desktop_seq = inner.desktop_seq;
+        let replay_plan =
+            compute_log_replay_plan(&inner.log, current_seq, &epoch, after_seq, declared_epoch);
+        let desktop_replay_plan = if desktop_internal {
+            compute_log_replay_plan(
+                &inner.desktop_log,
+                current_desktop_seq,
+                &epoch,
+                after_desktop_seq,
+                declared_epoch,
+            )
+        } else {
+            ReplayPlan::Replay(Vec::new())
+        };
+        inner
+            .v3_sinks
+            .insert(connection_id.clone(), (desktop_internal, sink));
+        V3SinkSnapshot {
+            connection_id,
+            epoch,
+            current_seq,
+            current_desktop_seq,
+            replay_plan,
+            desktop_replay_plan,
+        }
+    }
+
+    /// Subscribe to the Remote-v3 stream and compute `ready` + replay plans
+    /// under one lock so concurrent publications cannot duplicate or fall
+    /// between replay and live fan-out.
+    pub fn subscribe_v3_and_plan(
+        &self,
+        desktop_internal: bool,
+        after_seq: Option<u64>,
+        declared_epoch: Option<&str>,
+        after_desktop_seq: Option<u64>,
+    ) -> V3SubscriptionSnapshot {
+        let (sender, receiver) = channel();
+        let connection_id = uuid::Uuid::new_v4().to_string();
+        let mut inner = self.lock();
+        let epoch = inner.epoch.clone();
+        let current_seq = inner.seq;
+        let current_desktop_seq = inner.desktop_seq;
+        let replay_plan =
+            compute_log_replay_plan(&inner.log, current_seq, &epoch, after_seq, declared_epoch);
+        let desktop_replay_plan = if desktop_internal {
+            compute_log_replay_plan(
+                &inner.desktop_log,
+                current_desktop_seq,
+                &epoch,
+                after_desktop_seq,
+                declared_epoch,
+            )
+        } else {
+            ReplayPlan::Replay(Vec::new())
+        };
+        inner
+            .v3_subscribers
+            .insert(connection_id.clone(), (desktop_internal, sender));
+        V3SubscriptionSnapshot {
+            connection_id,
+            receiver,
+            epoch,
+            current_seq,
+            current_desktop_seq,
+            replay_plan,
+            desktop_replay_plan,
+        }
     }
 
     /// Subscribe a live connection. Returns its connection id and the
@@ -336,6 +418,7 @@ impl EventBus {
         let mut inner = self.lock();
         inner.subscribers.remove(connection_id);
         inner.v3_subscribers.remove(connection_id);
+        inner.v3_sinks.remove(connection_id);
         inner.thread_interests.remove(connection_id);
         inner.git_interests.remove(connection_id);
     }
@@ -384,7 +467,7 @@ impl EventBus {
     /// Number of live subscribers (diagnostics/tests).
     pub fn subscriber_count(&self) -> usize {
         let inner = self.lock();
-        inner.subscribers.len() + inner.v3_subscribers.len()
+        inner.subscribers.len() + inner.v3_subscribers.len() + inner.v3_sinks.len()
     }
 
     /// Encode a thread-bound `hr1.` history-resume cursor for `thread_id` at `seq`.
@@ -650,6 +733,47 @@ fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64) {
     prune_replay_windows(inner);
 }
 
+fn compute_log_replay_plan(
+    log: &VecDeque<(u64, Value)>,
+    current_seq: u64,
+    epoch: &str,
+    after_seq: Option<u64>,
+    declared_epoch: Option<&str>,
+) -> ReplayPlan {
+    let Some(after) = after_seq else {
+        return ReplayPlan::Replay(Vec::new());
+    };
+    if after > 0 && declared_epoch.is_none() {
+        return ReplayPlan::ResyncRequired {
+            reason: "missing_epoch",
+        };
+    }
+    if let Some(declared) = declared_epoch
+        && declared != epoch
+    {
+        return ReplayPlan::ResyncRequired {
+            reason: "epoch_mismatch",
+        };
+    }
+    if after > current_seq {
+        return ReplayPlan::ResyncRequired {
+            reason: "seq_ahead",
+        };
+    }
+    let oldest = log.front().map(|(seq, _)| *seq).unwrap_or(current_seq + 1);
+    if after + 1 < oldest {
+        return ReplayPlan::ResyncRequired {
+            reason: "seq_evicted",
+        };
+    }
+    ReplayPlan::Replay(
+        log.iter()
+            .filter(|(seq, _)| *seq > after)
+            .cloned()
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
@@ -762,6 +886,23 @@ mod tests {
         bus.unsubscribe(&id);
         assert!(bus.interests_for(&id).is_none());
         assert_eq!(bus.subscriber_count(), 0);
+    }
+
+    #[test]
+    fn claim_ws_session_epoch_resolves_same_process_reconnect_without_declared_epoch() {
+        let bus = EventBus::new();
+        assert_eq!(bus.claim_ws_session_epoch("sess-1", None), None);
+        assert_eq!(
+            bus.claim_ws_session_epoch("sess-1", None),
+            Some(bus.epoch())
+        );
+        assert_eq!(
+            bus.claim_ws_session_epoch("sess-1", Some("stale".to_owned())),
+            Some("stale".to_owned())
+        );
+        let snap = bus.subscribe_v3_and_plan(false, None, None, None);
+        assert_eq!(snap.epoch, bus.epoch());
+        assert_eq!(snap.current_seq, 0);
     }
 
     #[test]

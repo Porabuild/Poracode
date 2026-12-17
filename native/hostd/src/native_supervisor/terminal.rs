@@ -799,7 +799,8 @@ impl TerminalAndCoreService {
             guard.sessions.insert(id.to_owned(), Arc::clone(&session));
         }
 
-        let callbacks = self.build_callbacks(id.to_owned(), instance_id, Arc::clone(&session));
+        let callbacks =
+            self.build_callbacks(id.to_owned(), instance_id, is_shell, Arc::clone(&session));
         let handle = match self.execd.open_execution(params, callbacks) {
             Ok(h) => h,
             Err(err) => {
@@ -823,6 +824,7 @@ impl TerminalAndCoreService {
         &self,
         thread_id: String,
         instance_id: String,
+        is_shell: bool,
         session: Arc<Mutex<LiveTerminalSession>>,
     ) -> ExecutionCallbacks {
         let state_out = Arc::clone(&self.state);
@@ -857,7 +859,7 @@ impl TerminalAndCoreService {
                 let (from, to) = s.scrollback.append(&text, col_opt);
                 (text, to, from, col_opt)
             };
-            let ack_target = if sb_out.is_none() || id_out.starts_with("shell:") {
+            let ack_target = if is_shell || sb_out.is_none() || id_out.starts_with("shell:") {
                 chunk
                     .stream_commit
                     .map(|c| (c.execution_generation_id.to_owned(), c.high_water_byte))
@@ -870,6 +872,7 @@ impl TerminalAndCoreService {
                 TerminalOutputChunkPayload {
                     thread_id: &id_out,
                     instance_id: &inst_out,
+                    is_shell,
                     text: &decoded,
                     from_cursor,
                     output_length,
@@ -1002,6 +1005,7 @@ impl TerminalAndCoreService {
                     TerminalOutputChunkPayload {
                         thread_id: &id_exit,
                         instance_id: &inst_exit,
+                        is_shell,
                         text: &tail,
                         from_cursor: tail_from,
                         output_length: tail_to,
@@ -1011,6 +1015,7 @@ impl TerminalAndCoreService {
                 );
             }
             if let Some(sb) = &sb_exit
+                && !is_shell
                 && !id_exit.starts_with("shell:")
             {
                 let _ = sb.flush_thread(&id_exit);
@@ -1913,6 +1918,7 @@ impl Drop for TerminalAndCoreService {
 struct TerminalOutputChunkPayload<'a> {
     thread_id: &'a str,
     instance_id: &'a str,
+    is_shell: bool,
     text: &'a str,
     from_cursor: usize,
     output_length: usize,
@@ -1926,6 +1932,7 @@ fn publish_terminal_output_chunk(
     chunk: TerminalOutputChunkPayload<'_>,
 ) {
     if let Some(sb) = scrollback_persistence
+        && !chunk.is_shell
         && !chunk.thread_id.starts_with("shell:")
     {
         let commit_ref = chunk.stream_commit.map(|c| StreamCommitRef {

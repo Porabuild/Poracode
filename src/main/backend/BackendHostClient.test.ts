@@ -491,7 +491,7 @@ describe("BackendHostClient", () => {
     const { client, reportError } = createClient();
     await startClient(client, child);
     const source = Object.assign(new TypeError("private"), { code: "ENOSPC" });
-    source.stack = "TypeError: private\n    at /private/backendHost.cjs:123:4";
+    source.stack = "TypeError: private\n    at /private/sidecarEntry.cjs:123:4";
     child.emit("message", {
       version: BACKEND_HOST_PROTOCOL_VERSION,
       kind: "error",
@@ -500,7 +500,7 @@ describe("BackendHostClient", () => {
     });
     expect(reportError).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        stack: "Error: Backend operation failed.\n    at backendHost.cjs:123:4",
+        stack: "Error: Backend operation failed.\n    at sidecarEntry.cjs:123:4",
         diagnosticCause: expect.objectContaining({
           "poracode.cause_code": "ENOSPC",
           "poracode.cause_type": "type-error",

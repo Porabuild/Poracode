@@ -16,19 +16,10 @@ import type { SupervisorEvent } from "@/shared/ipc";
 import type { HostBuildIdentity } from "@/shared/hostControlProtocol";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
+import { HeadlessCompositionShutdownError } from "./headlessCompositionShutdownError";
 import { resolveLocalProxyBase } from "./headlessProxyBase";
 
-export { resolveLocalProxyBase };
-
-/** Partial construction failed and its runtime could not confirm shutdown. */
-export class HeadlessCompositionShutdownError extends AggregateError {
-  constructor(errors: unknown[]) {
-    super(
-      errors,
-      "Headless startup failed and runtime shutdown is unconfirmed; ownership is retained.",
-    );
-  }
-}
+export { HeadlessCompositionShutdownError, resolveLocalProxyBase };
 
 export interface HeadlessServerInfo {
   readonly host: string;
@@ -101,7 +92,20 @@ export interface HeadlessRemoteHost {
 
 let activeHeadlessHost = false;
 
+function parseRemotePortEnv(raw: string | undefined): number | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed || !/^\d+$/u.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535 ? parsed : undefined;
+}
+
 function buildHostdServeArgs(paths: HostRootPaths, options: HeadlessRemoteHostOptions): string[] {
+  const host = options.localAdministrationOnly
+    ? "127.0.0.1"
+    : (options.host ?? (process.env.PORACODE_REMOTE_ACCESS_HOST?.trim() || "127.0.0.1"));
+  const port = options.localAdministrationOnly
+    ? 0
+    : (options.port ?? parseRemotePortEnv(process.env.PORACODE_REMOTE_ACCESS_PORT) ?? 0);
   const args = [
     "--serve",
     "--root",
@@ -111,9 +115,9 @@ function buildHostdServeArgs(paths: HostRootPaths, options: HeadlessRemoteHostOp
     "--database",
     join(paths.dataRoot, "state.sqlite"),
     "--host",
-    options.localAdministrationOnly ? "127.0.0.1" : (options.host ?? "127.0.0.1"),
+    host,
     "--port",
-    String(options.localAdministrationOnly ? 0 : (options.port ?? 0)),
+    String(port),
     "--host-control",
     "--exit-on-stdin-eof",
     "--supervisor-executable",
@@ -151,8 +155,11 @@ function buildInfo(
   const loopbackHost =
     host === "0.0.0.0" || host === "::" || host === "::0" ? "127.0.0.1" : hostPart;
   const localHttpBaseUrl = `http://${loopbackHost}:${port}`;
-  const advertised = options.advertisedHost
-    ? `http://${options.advertisedHost.includes(":") ? `[${options.advertisedHost}]` : options.advertisedHost}:${port}`
+  const advertisedHost =
+    options.advertisedHost ??
+    (process.env.PORACODE_REMOTE_ACCESS_ADVERTISED_HOST?.trim() || undefined);
+  const advertised = advertisedHost
+    ? `http://${advertisedHost.includes(":") ? `[${advertisedHost}]` : advertisedHost}:${port}`
     : `http://${hostPart}:${port}`;
   const wsBaseUrl = advertised.replace(/^http/u, "ws");
   return {

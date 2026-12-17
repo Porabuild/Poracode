@@ -10,6 +10,7 @@ interface ActiveMediaGrant {
   coordinate: string;
   scope: string;
   reload: number;
+  coveredVersion: number;
   source: EditorMediaSource;
   controller: AbortController;
   expiry: number;
@@ -25,7 +26,7 @@ function retireGrant(grant: ActiveMediaGrant) {
   void grant.source.release().catch(() => undefined);
 }
 
-/** One coordinate owns one live grant/URL; same-file reloads swap in place after resolving. */
+/** One coordinate owns one live grant/URL; same-file reloads retire eagerly while redundant watcher catch-ups stay mounted. */
 export function useFileMediaSource(
   location: ProjectLocation | null,
   path: string,
@@ -34,9 +35,12 @@ export function useFileMediaSource(
 ) {
   const coordinate = JSON.stringify([location, path]);
   const scope = JSON.stringify([location, path, version, reload]);
-  const [loaded, setLoaded] = useState<{ coordinate: string; source: EditorMediaSource } | null>(
-    null,
-  );
+  const [loaded, setLoaded] = useState<{
+    coordinate: string;
+    reload: number;
+    coveredVersion: number;
+    source: EditorMediaSource;
+  } | null>(null);
   const [failedScope, setFailedScope] = useState<string | null>(null);
   const activeRef = useRef<ActiveMediaGrant | null>(null);
 
@@ -57,26 +61,22 @@ export function useFileMediaSource(
       }
     };
 
-    if (activeRef.current && activeRef.current.coordinate !== coordinate) {
-      retireActive();
-    }
-
     if (
       activeRef.current &&
       activeRef.current.coordinate === coordinate &&
       activeRef.current.reload === reload &&
-      version <= activeRef.current.source.modifiedAtMs
+      version <= activeRef.current.coveredVersion
     ) {
       activeRef.current.scope = scope;
       return;
     }
 
+    retireActive();
+    setLoaded(null);
     const loadController = new AbortController();
 
     async function load() {
       if (!location) {
-        retireActive();
-        setLoaded(null);
         setFailedScope(scope);
         return;
       }
@@ -88,7 +88,6 @@ export function useFileMediaSource(
         }
         const initialExpiry = Date.parse(source.expiresAt);
         if (!Number.isFinite(initialExpiry) || initialExpiry <= Date.now()) {
-          retireActive();
           closeImageLightboxForSource(source.url);
           void source.release().catch(() => undefined);
           setLoaded(null);
@@ -96,11 +95,12 @@ export function useFileMediaSource(
           return;
         }
 
-        retireActive();
+        const coveredVersion = Math.max(version, source.modifiedAtMs);
         const grant: ActiveMediaGrant = {
           coordinate,
           scope,
           reload,
+          coveredVersion,
           source,
           controller: new AbortController(),
           expiry: initialExpiry,
@@ -135,7 +135,12 @@ export function useFileMediaSource(
               grant.expiry = nextExpiry;
               if (result.expiresAt !== currentSource.expiresAt) {
                 grant.source = { ...currentSource, expiresAt: result.expiresAt };
-                setLoaded({ coordinate, source: grant.source });
+                setLoaded({
+                  coordinate,
+                  reload: grant.reload,
+                  coveredVersion: grant.coveredVersion,
+                  source: grant.source,
+                });
               }
               clearTimeout(grant.expiryTimer);
               grant.expiryTimer = setTimeout(expire, Math.max(0, grant.expiry - Date.now()));
@@ -143,7 +148,12 @@ export function useFileMediaSource(
             }
             grant.expiry = nextExpiry;
             grant.source = { ...currentSource, expiresAt: result.expiresAt };
-            setLoaded({ coordinate, source: grant.source });
+            setLoaded({
+              coordinate,
+              reload: grant.reload,
+              coveredVersion: grant.coveredVersion,
+              source: grant.source,
+            });
             schedule();
           } catch {
             if (activeRef.current !== grant || grant.controller.signal.aborted) return;
@@ -167,7 +177,7 @@ export function useFileMediaSource(
         };
 
         setFailedScope(null);
-        setLoaded({ coordinate, source });
+        setLoaded({ coordinate, reload, coveredVersion, source });
         schedule();
       } catch {
         if (!loadController.signal.aborted) {
@@ -185,7 +195,14 @@ export function useFileMediaSource(
   }, [coordinate, location, path, reload, scope, version]);
 
   return {
-    source: loaded?.coordinate === coordinate && failedScope !== scope ? loaded.source : null,
+    source:
+      loaded !== null &&
+      failedScope !== scope &&
+      loaded.coordinate === coordinate &&
+      loaded.reload === reload &&
+      version <= loaded.coveredVersion
+        ? loaded.source
+        : null,
     failed: failedScope === scope,
   };
 }

@@ -1,4 +1,5 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -241,6 +242,38 @@ describe("createHeadlessRemoteHost", () => {
     const info = await host.start();
     const health = await fetch(`${info.localHttpBaseUrl}/healthz`);
     expect(health.status).toBe(200);
+  }, 30_000);
+
+  it("binds PORACODE_REMOTE_ACCESS_PORT when options.port is omitted", async () => {
+    const reservedPort = await new Promise<number>((resolve, reject) => {
+      const probe = createServer();
+      probe.once("error", reject);
+      probe.listen(0, "127.0.0.1", () => {
+        const addr = probe.address();
+        if (!addr || typeof addr === "string") {
+          probe.close();
+          reject(new Error("failed to allocate probe port"));
+          return;
+        }
+        const { port } = addr;
+        probe.close((err) => (err ? reject(err) : resolve(port)));
+      });
+    });
+    const baseDir = scratchProfile("poracode-headless-env-port-");
+    const { port: _omitted, ...optionsWithoutPort } = baseOptions(baseDir);
+    const prevPort = process.env.PORACODE_REMOTE_ACCESS_PORT;
+    process.env.PORACODE_REMOTE_ACCESS_PORT = String(reservedPort);
+    try {
+      const host = await createHeadlessRemoteHost(optionsWithoutPort);
+      hosts.push(host);
+      const info = await host.start();
+      expect(info.port).toBe(reservedPort);
+      const health = await fetch(`${info.localHttpBaseUrl}/healthz`);
+      expect(health.status).toBe(200);
+    } finally {
+      if (prevPort === undefined) delete process.env.PORACODE_REMOTE_ACCESS_PORT;
+      else process.env.PORACODE_REMOTE_ACCESS_PORT = prevPort;
+    }
   }, 30_000);
 });
 

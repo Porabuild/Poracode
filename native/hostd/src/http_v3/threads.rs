@@ -922,61 +922,105 @@ fn handle_thread_history(
         return V3Response::json(200, Value::Object(out));
     }
 
-    match db.thread_history(thread_id) {
-        Ok(Some(raw)) => {
-            let mut runtime_items = raw
-                .get("items")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            for item in &mut runtime_items {
-                strip_null_keys(item);
-            }
-            let completed_turns = raw
-                .get("completedTurns")
-                .and_then(Value::as_array)
-                .map(|rows| {
-                    rows.iter()
-                        .map(|turn| {
-                            let mut obj = Map::new();
-                            if let Some(started_at) = turn.get("startedAt") {
-                                obj.insert("startedAt".to_owned(), started_at.clone());
-                            }
-                            if let Some(ended_at) = turn.get("endedAt") {
-                                obj.insert("endedAt".to_owned(), ended_at.clone());
-                            }
-                            obj.insert(
-                                "anchorItemId".to_owned(),
-                                turn.get("anchorItemId").cloned().unwrap_or(Value::Null),
-                            );
-                            Value::Object(obj)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let context_usage = db
-                .execute_op("read_context_usage", &json!({ "threadId": thread_id }))
-                .ok()
-                .unwrap_or(Value::Null);
-            let mut out = Map::new();
-            out.insert("snapshotSeq".to_owned(), json!(snapshot_seq));
-            out.insert("thread".to_owned(), thread);
-            out.insert("runtimeItems".to_owned(), Value::Array(runtime_items));
-            out.insert("completedTurns".to_owned(), Value::Array(completed_turns));
-            out.insert("contextUsage".to_owned(), context_usage);
-            out.insert("backgroundTasks".to_owned(), json!([]));
-            if !is_terminal {
-                out.insert("followUpQueue".to_owned(), Value::Null);
-            }
-            if let Some(notice) = runtime_notice {
-                out.insert("runtimeNotice".to_owned(), notice);
-            }
-            out.insert("updatedAt".to_owned(), json!(now_iso()));
-            V3Response::json(200, Value::Object(out))
-        }
-        Ok(None) => V3Response::error(404, "thread_not_found", "Thread not found."),
-        Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
+    let runtime_page = req
+        .query_param("runtimePage")
+        .is_some_and(|v| v == "1" || v == "true");
+    let target = req.query_i64("targetTimelineEntryCount");
+    let mut snapshot_options = Map::new();
+    snapshot_options.insert("runtimePage".to_owned(), json!(runtime_page));
+    snapshot_options.insert(
+        "terminalScrollback".to_owned(),
+        json!(is_terminal && !omit_scrollback),
+    );
+    snapshot_options.insert("omitScrollback".to_owned(), json!(omit_scrollback));
+    if let Some(target_count) = target {
+        snapshot_options.insert("targetTimelineEntryCount".to_owned(), json!(target_count));
     }
+    let val = match db.execute_op(
+        "read_committed_runtime_snapshot",
+        &json!({
+            "threadId": thread_id,
+            "options": Value::Object(snapshot_options),
+        }),
+    ) {
+        Ok(v) => v,
+        Err(err) => return V3Response::error(500, "database_error", &err.message),
+    };
+    if val.get("$poracodeReadFailure").is_some() {
+        return map_catalog_read_result(val, false, None);
+    }
+    let mut runtime_items = val
+        .get("runtimeItems")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if runtime_page && let Some(goal) = val.get("latestGoal").filter(|g| !g.is_null()) {
+        let goal_id = goal.get("id").and_then(Value::as_str);
+        let already = goal_id.is_some_and(|gid| {
+            runtime_items
+                .iter()
+                .any(|item| item.get("id").and_then(Value::as_str) == Some(gid))
+        });
+        if !already {
+            runtime_items.insert(0, goal.clone());
+        }
+    }
+    for item in &mut runtime_items {
+        strip_null_keys(item);
+    }
+    let completed_turns = val
+        .get("completedTurns")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .map(|turn| {
+                    let mut obj = Map::new();
+                    if let Some(started_at) = turn.get("startedAt") {
+                        obj.insert("startedAt".to_owned(), started_at.clone());
+                    }
+                    if let Some(ended_at) = turn.get("endedAt") {
+                        obj.insert("endedAt".to_owned(), ended_at.clone());
+                    }
+                    obj.insert(
+                        "anchorItemId".to_owned(),
+                        turn.get("anchorItemId").cloned().unwrap_or(Value::Null),
+                    );
+                    Value::Object(obj)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let context_usage = val.get("contextUsage").cloned().unwrap_or(Value::Null);
+    let mut out = Map::new();
+    out.insert("snapshotSeq".to_owned(), json!(snapshot_seq));
+    out.insert("thread".to_owned(), thread);
+    out.insert("runtimeItems".to_owned(), Value::Array(runtime_items));
+    if runtime_page {
+        let next_cursor = val
+            .get("runtimePage")
+            .and_then(|page| page.get("nextCursor"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        out.insert("runtimeNextCursor".to_owned(), next_cursor);
+    }
+    out.insert("completedTurns".to_owned(), Value::Array(completed_turns));
+    out.insert("contextUsage".to_owned(), context_usage);
+    out.insert("backgroundTasks".to_owned(), json!([]));
+    if !is_terminal {
+        out.insert("followUpQueue".to_owned(), Value::Null);
+    }
+    if let Some(scrollback) = val
+        .get("terminalScrollback")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        out.insert("terminalScrollback".to_owned(), json!(scrollback));
+    }
+    if let Some(notice) = runtime_notice {
+        out.insert("runtimeNotice".to_owned(), notice);
+    }
+    out.insert("updatedAt".to_owned(), json!(now_iso()));
+    V3Response::json(200, Value::Object(out))
 }
 
 fn handle_thread_turns(
@@ -1133,11 +1177,49 @@ fn handle_runtime_truncate(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let Some(item_id) = body
+        .get("itemId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    else {
+        return V3Response::error(400, "invalid_request", "itemId is required.");
+    };
     if let Some(obj) = body.as_object_mut() {
         obj.insert("threadId".to_owned(), json!(thread_id));
     }
     match db.execute_op("truncate_thread_runtime_after", &body) {
-        Ok(_) => {
+        Ok(receipt) => {
+            if receipt.get("activeStatus").is_some() {
+                return V3Response::error(
+                    409,
+                    "thread_turn_active",
+                    &format!("Thread \"{thread_id}\" cannot be truncated while a turn is active."),
+                );
+            }
+            if receipt.get("inherited").and_then(Value::as_bool) == Some(true) {
+                return V3Response::error(
+                    409,
+                    "inherited_fork_history",
+                    "Cannot truncate inherited fork history before this thread's fork point.",
+                );
+            }
+            let removed_anchors = receipt
+                .get("removedCompletedTurnAnchors")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            ctx.events.publish(json!({
+                "type": "thread-runtime-event",
+                "kind": "thread-runtime-event",
+                "threadId": thread_id,
+                "event": {
+                    "type": "runtime.truncated",
+                    "threadId": thread_id,
+                    "itemId": item_id,
+                    "removedCompletedTurnAnchors": removed_anchors,
+                },
+            }));
             ctx.events.publish(json!({
                 "type": "remote-threads-changed",
                 "kind": "remote-threads-changed",
@@ -1153,8 +1235,13 @@ fn handle_checkpoint_revert(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
-    session: Option<&AuthenticatedSession>,
+    _session: Option<&AuthenticatedSession>,
 ) -> V3Response {
+    use crate::desktop_ipc::protocol::RevertCheckpointHostCall;
+    use crate::desktop_ipc::supervisor_launcher::{
+        SupervisorLauncherError, execute_checkpoint_revert_http,
+    };
+
     let db = match ctx.require_db() {
         Ok(d) => d,
         Err(resp) => return resp,
@@ -1163,34 +1250,79 @@ fn handle_checkpoint_revert(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    let cmd_id = match req.require_command_id("checkpoint-revert") {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    let mut body = match req.json_body() {
+    let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if let Some(obj) = body.as_object_mut() {
-        obj.insert("threadId".to_owned(), json!(thread_id));
-    }
-    let resp = run_receipted_supervisor_call(
+    let Some(checkpoint_item_id) = body
+        .get("checkpointItemId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    else {
+        return V3Response::error(400, "invalid_request", "checkpointItemId is required.");
+    };
+    let operation_key = match body
+        .get("operationKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    {
+        Some(key) => key,
+        None => match req.command_id() {
+            Ok(Some(key)) => key,
+            Ok(None) => {
+                return V3Response::error(400, "invalid_request", "operationKey is required.");
+            }
+            Err(resp) => return resp,
+        },
+    };
+
+    let input = RevertCheckpointHostCall {
+        thread_id: thread_id.to_owned(),
+        checkpoint_item_id,
+        operation_key,
+    };
+    match execute_checkpoint_revert_http(
         db,
-        ctx,
-        Some(&cmd_id),
-        req.path,
-        session,
-        "revertCheckpoint",
-        body,
-    );
-    if resp.status == 200 {
-        ctx.events.publish(json!({
-            "type": "remote-threads-changed",
-            "kind": "remote-threads-changed",
-            "threadIds": [thread_id],
-        }));
+        ctx.events,
+        ctx.native_supervisor,
+        ctx.supervisor_bridge,
+        &input,
+    ) {
+        Ok(result) => {
+            if result.get("truncatePhase").and_then(Value::as_str) == Some("completed") {
+                ctx.events.publish(json!({
+                    "type": "remote-threads-changed",
+                    "kind": "remote-threads-changed",
+                    "threadIds": [thread_id],
+                }));
+            }
+            V3Response::json(200, result)
+        }
+        Err(SupervisorLauncherError::CheckpointRefused { reason, message }) => {
+            V3Response::error(409, &reason.to_lowercase(), &message)
+        }
+        Err(SupervisorLauncherError::Database(msg)) => {
+            V3Response::error(500, "database_error", &msg)
+        }
+        Err(SupervisorLauncherError::Bridge(err)) => {
+            V3Response::error(502, "supervisor_bridge_error", &err.to_string())
+        }
+        Err(
+            SupervisorLauncherError::NotConfigured(msg) | SupervisorLauncherError::NotRunning(msg),
+        ) => V3Response::error(503, "supervisor_bridge_not_configured", &msg),
+        Err(SupervisorLauncherError::Disposed) => V3Response::error(
+            503,
+            "supervisor_unavailable",
+            "Supervisor is shutting down.",
+        ),
+        Err(SupervisorLauncherError::Launch(msg)) => {
+            V3Response::error(503, "supervisor_unavailable", &msg)
+        }
     }
-    resp
 }
 
 fn build_worktree_location(project_location: &Value, worktree_path: &str) -> Value {

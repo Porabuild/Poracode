@@ -402,7 +402,7 @@ impl<'a> V3DispatchContext<'a> {
         if let Some(native) = self.native_supervisor
             && let Some(outcome) = native.try_dispatch(method, &payload)
         {
-            return outcome.map_err(|msg| V3Response::error(502, "supervisor_bridge_error", &msg));
+            return outcome.map_err(|msg| map_supervisor_reply_error(&msg));
         }
         let bridge = self.require_supervisor()?;
         bridge
@@ -420,9 +420,7 @@ impl<'a> V3DispatchContext<'a> {
         if let Some(native) = self.native_supervisor
             && let Some(outcome) = native.try_dispatch(method, &payload)
         {
-            return Some(
-                outcome.map_err(|msg| V3Response::error(502, "supervisor_bridge_error", &msg)),
-            );
+            return Some(outcome.map_err(|msg| map_supervisor_reply_error(&msg)));
         }
         self.supervisor_bridge.map(|bridge| {
             bridge
@@ -444,11 +442,18 @@ impl<'a> V3DispatchContext<'a> {
     }
 }
 
+const FILE_SAVE_CONFLICT_MESSAGE: &str = "The file changed on disk. Reload it before saving.";
+
+fn map_supervisor_reply_error(msg: &str) -> V3Response {
+    if msg == FILE_SAVE_CONFLICT_MESSAGE {
+        return V3Response::error(409, "file_save_conflict", msg);
+    }
+    V3Response::error(502, "supervisor_bridge_error", msg)
+}
+
 fn map_supervisor_error(err: SupervisorBridgeError) -> V3Response {
     match err {
-        SupervisorBridgeError::Reply(msg) => {
-            V3Response::error(502, "supervisor_bridge_error", &msg)
-        }
+        SupervisorBridgeError::Reply(msg) => map_supervisor_reply_error(&msg),
         other => V3Response::error(
             502,
             "supervisor_bridge_error",

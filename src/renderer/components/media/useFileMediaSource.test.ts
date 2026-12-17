@@ -155,7 +155,7 @@ describe("editor media source ownership", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("keeps the active source mounted during same-file reload and skips redundant watcher catch-up", async () => {
+  it("retires the active source during explicit reload while skipping redundant watcher catch-up", async () => {
     vi.useFakeTimers();
     const first = { ...source("first"), modifiedAtMs: 100 };
     const second = { ...source("second"), modifiedAtMs: 200 };
@@ -184,12 +184,11 @@ describe("editor media source ownership", () => {
     expect(screen.result.current.source).toBe(first);
 
     screen.rerender({ version: 1, reload: 1 });
-    expect(screen.result.current.source).toBe(first);
-    expect(first.release).not.toHaveBeenCalled();
+    expect(screen.result.current.source).toBeNull();
+    expect(first.release).toHaveBeenCalledOnce();
 
     await act(async () => resolveSecond(second));
     expect(screen.result.current.source).toBe(second);
-    expect(first.release).toHaveBeenCalledOnce();
 
     screen.rerender({ version: 200, reload: 1 });
     expect(screen.result.current.source).toBe(second);
@@ -197,12 +196,11 @@ describe("editor media source ownership", () => {
     expect(second.release).not.toHaveBeenCalled();
 
     screen.rerender({ version: 300, reload: 1 });
-    expect(screen.result.current.source).toBe(second);
-    expect(second.release).not.toHaveBeenCalled();
+    expect(screen.result.current.source).toBeNull();
+    expect(second.release).toHaveBeenCalledOnce();
 
     await act(async () => resolveThird(third));
     expect(screen.result.current.source).toBe(third);
-    expect(second.release).toHaveBeenCalledOnce();
 
     screen.unmount();
     expect(third.release).toHaveBeenCalledOnce();

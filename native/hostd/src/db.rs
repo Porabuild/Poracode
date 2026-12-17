@@ -121,6 +121,30 @@ impl EmbeddedDb {
         schema_version_locked(&conn)
     }
 
+    /// Arm the singleton `runtime_persistence_epoch` row on startup, advancing
+    /// the epoch counter so live hosts and E2E gates observe `armed = 1`.
+    pub fn arm_runtime_persistence_epoch(&self) -> Result<i64, String> {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let conn = self.lock();
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let epoch: i64 = tx
+            .query_row(
+                "INSERT INTO runtime_persistence_epoch(id, epoch, armed, armed_at) \
+                 VALUES (1, 1, 1, ?1) \
+                 ON CONFLICT(id) DO UPDATE SET \
+                 epoch = epoch + 1, armed = 1, armed_at = excluded.armed_at \
+                 RETURNING epoch",
+                [now_ms],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(epoch)
+    }
+
     /// Dispatch one writer op (the same surface the standalone
     /// `poracode-hostdb-writer` process exposes) against the embedded
     /// connection.
@@ -782,9 +806,17 @@ impl EmbeddedDb {
             }
             settings.insert(key, value);
         }
+        let app_state = settings.clone();
+        if let Some(shared) = app_state.get(SETTINGS_KEY).and_then(Value::as_object) {
+            for (k, v) in shared {
+                if k != SETTINGS_KEY && k != SETTINGS_VERSION_KEY {
+                    settings.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
         Ok(json!({
-            "settings": Value::Object(settings.clone()),
-            "appState": Value::Object(settings),
+            "settings": Value::Object(settings),
+            "appState": Value::Object(app_state),
             "version": version,
             "settingsVersion": version,
             "schemaVersion": poracode_hostdb_writer::migrations::read_stored_schema_version(&conn),

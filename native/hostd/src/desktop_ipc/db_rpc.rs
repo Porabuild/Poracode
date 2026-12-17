@@ -443,18 +443,18 @@ pub fn dispatch_db_rpc(
                 )));
             }
             events.publish(json!({
-                "type": "thread-runtime-events",
-                "kind": "thread-runtime-events",
+                "type": "thread-runtime-event",
+                "kind": "thread-runtime-event",
                 "threadId": thread_id,
-                "events": [{
+                "event": {
                     "type": "runtime.truncated",
                     "threadId": thread_id,
-                    "afterItemId": item_id,
+                    "itemId": item_id,
                     "removedCompletedTurnAnchors": receipt
                         .get("removedCompletedTurnAnchors")
                         .cloned()
                         .unwrap_or_else(|| json!([])),
-                }],
+                },
             }));
             Ok(ok(Value::Null))
         }

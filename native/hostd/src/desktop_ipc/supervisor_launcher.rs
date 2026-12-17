@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -758,133 +758,17 @@ impl SupervisorLauncher {
         };
         let _thread_guard = lock_unpoisoned(&thread_lock);
         let native = lock_unpoisoned(&self.native).clone();
-
-        let context = db
-            .execute_op(
-                "read_checkpoint_context",
-                &json!({
-                    "id": input.thread_id,
-                    "threadId": input.thread_id,
-                    "itemId": input.checkpoint_item_id,
-                }),
-            )
-            .map_err(|e| SupervisorLauncherError::Database(e.message))?;
-
-        let project_location = context
-            .get("project")
-            .and_then(|p| p.get("location"))
-            .filter(|v| !v.is_null())
-            .cloned();
-        let thread_config = context
-            .get("thread")
-            .and_then(|t| t.get("config"))
-            .filter(|v| !v.is_null())
-            .cloned();
-
-        let claim = db
-            .execute_op(
-                "begin_checkpoint_revert",
-                &json!({
-                    "operationKey": input.operation_key,
-                    "threadId": input.thread_id,
-                    "checkpointItemId": input.checkpoint_item_id,
-                    "projectLocationJson": project_location.as_ref().map(|v| v.to_string()),
-                    "configJson": thread_config.as_ref().map(|v| v.to_string()),
-                }),
-            )
-            .map_err(|e| SupervisorLauncherError::Database(e.message))?;
-
-        if claim.get("kind").and_then(Value::as_str) == Some("missing") {
-            return Ok(json!({
-                "outcome": "noop",
-                "replayed": false,
-                "numTurns": 0,
-                "providerPhase": "skipped_missing_checkpoint",
-                "filesPhase": "skipped_missing_checkpoint",
-                "truncatePhase": "noop",
-                "removedCompletedTurnAnchors": [],
-            }));
-        }
-
-        let mut step = claim
-            .get("step")
-            .and_then(Value::as_str)
-            .unwrap_or("finish")
-            .to_owned();
-        let mut row = claim.get("row").cloned().unwrap_or(Value::Null);
-
-        while step != "finish" {
-            if step == "replay" || step == "failed" {
-                return Ok(revert_result_from_row(&row, step == "replay"));
-            }
-            let event =
-                run_checkpoint_effect(native.as_deref(), || self.ensure_client(), &step, &row)?;
-            let advanced = db
-                .execute_op(
-                    "advance_checkpoint_revert",
-                    &json!({
-                        "operationKey": input.operation_key,
-                        "threadId": input.thread_id,
-                        "checkpointItemId": input.checkpoint_item_id,
-                        "event": event,
-                    }),
-                )
-                .map_err(|e| SupervisorLauncherError::Database(e.message))?;
-            step = advanced
-                .get("step")
-                .and_then(Value::as_str)
-                .unwrap_or("finish")
-                .to_owned();
-            row = advanced.get("row").cloned().unwrap_or(Value::Null);
-        }
-
-        let receipt = db
-            .execute_op(
-                "finish_checkpoint_revert",
-                &json!({
-                    "operationKey": input.operation_key,
-                    "threadId": input.thread_id,
-                    "itemId": input.checkpoint_item_id,
-                }),
-            )
-            .map_err(|e| SupervisorLauncherError::Database(e.message))?;
-
-        if receipt.get("inherited").and_then(Value::as_bool) == Some(true) {
-            return Err(SupervisorLauncherError::CheckpointRefused {
-                reason: "INHERITED_FORK_HISTORY".to_owned(),
-                message: "Cannot revert inherited fork history before this thread's fork point."
-                    .to_owned(),
-            });
-        }
-        if receipt.get("activeStatus").is_some() {
-            return Err(SupervisorLauncherError::CheckpointRefused {
-                reason: "THREAD_TURN_ACTIVE".to_owned(),
-                message: format!(
-                    "Thread \"{}\" cannot be reverted while a turn is active.",
-                    input.thread_id
-                ),
-            });
-        }
-
-        let finished_row = receipt.get("row").cloned().unwrap_or(row);
-        if receipt.get("truncated").and_then(Value::as_bool) == Some(true) {
-            self.events.publish(json!({
-                "type": "thread-runtime-events",
-                "kind": "thread-runtime-events",
-                "threadId": input.thread_id,
-                "events": [{
-                    "type": "runtime.truncated",
-                    "threadId": input.thread_id,
-                    "afterItemId": input.checkpoint_item_id,
-                    "removedCompletedTurnAnchors": finished_row
-                        .get("removedAnchors")
-                        .cloned()
-                        .unwrap_or_else(|| json!([])),
-                }],
-            }));
-        }
-
-        Ok(revert_result_from_row(&finished_row, false))
+        execute_checkpoint_revert_with_bridge(
+            db,
+            &self.events,
+            native.as_deref(),
+            |method, payload| {
+                self.ensure_client()
+                    .map_err(|e| SupervisorBridgeError::Closed(e.to_string()))?
+                    .request(method, payload)
+            },
+            input,
+        )
     }
 
     /// Cleanly stop the supervisor child, close the bridge, and dispose the
@@ -901,6 +785,179 @@ impl SupervisorLauncher {
         }
         self.activity.dispose();
     }
+}
+
+static HTTP_CHECKPOINT_THREAD_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    OnceLock::new();
+
+/// Execute a backend-owned compound checkpoint revert from Remote-v3 HTTP
+/// using the native supervisor first and `supervisor_bridge` if present.
+pub(crate) fn execute_checkpoint_revert_http(
+    db: &EmbeddedDb,
+    events: &EventBus,
+    native: Option<&NativeSupervisor>,
+    bridge: Option<&SupervisorBridgeClient>,
+    input: &RevertCheckpointHostCall,
+) -> Result<Value, SupervisorLauncherError> {
+    let lock_map = HTTP_CHECKPOINT_THREAD_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let thread_lock = {
+        let mut locks = lock_unpoisoned(lock_map);
+        Arc::clone(
+            locks
+                .entry(input.thread_id.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    };
+    let _thread_guard = lock_unpoisoned(&thread_lock);
+    execute_checkpoint_revert_with_bridge(
+        db,
+        events,
+        native,
+        |method, payload| {
+            let client = bridge.ok_or_else(|| {
+                SupervisorBridgeError::Closed("The supervisor bridge is not configured.".to_owned())
+            })?;
+            client.request(method, payload)
+        },
+        input,
+    )
+}
+
+fn execute_checkpoint_revert_with_bridge<F>(
+    db: &EmbeddedDb,
+    events: &EventBus,
+    native: Option<&NativeSupervisor>,
+    call_bridge: F,
+    input: &RevertCheckpointHostCall,
+) -> Result<Value, SupervisorLauncherError>
+where
+    F: Fn(&str, Value) -> Result<Value, SupervisorBridgeError>,
+{
+    let context = db
+        .execute_op(
+            "read_checkpoint_context",
+            &json!({
+                "id": input.thread_id,
+                "threadId": input.thread_id,
+                "itemId": input.checkpoint_item_id,
+            }),
+        )
+        .map_err(|e| SupervisorLauncherError::Database(e.message))?;
+
+    let project_location = context
+        .get("project")
+        .and_then(|p| p.get("location"))
+        .filter(|v| !v.is_null())
+        .cloned();
+    let thread_config = context
+        .get("thread")
+        .and_then(|t| t.get("config"))
+        .filter(|v| !v.is_null())
+        .cloned();
+
+    let claim = db
+        .execute_op(
+            "begin_checkpoint_revert",
+            &json!({
+                "operationKey": input.operation_key,
+                "threadId": input.thread_id,
+                "checkpointItemId": input.checkpoint_item_id,
+                "projectLocationJson": project_location.as_ref().map(|v| v.to_string()),
+                "configJson": thread_config.as_ref().map(|v| v.to_string()),
+            }),
+        )
+        .map_err(|e| SupervisorLauncherError::Database(e.message))?;
+
+    if claim.get("kind").and_then(Value::as_str) == Some("missing") {
+        return Ok(json!({
+            "outcome": "noop",
+            "replayed": false,
+            "numTurns": 0,
+            "providerPhase": "skipped_missing_checkpoint",
+            "filesPhase": "skipped_missing_checkpoint",
+            "truncatePhase": "noop",
+            "removedCompletedTurnAnchors": [],
+        }));
+    }
+
+    let mut step = claim
+        .get("step")
+        .and_then(Value::as_str)
+        .unwrap_or("finish")
+        .to_owned();
+    let mut row = claim.get("row").cloned().unwrap_or(Value::Null);
+
+    while step != "finish" {
+        if step == "replay" || step == "failed" {
+            return Ok(revert_result_from_row(&row, step == "replay"));
+        }
+        let event = run_checkpoint_effect(native, &call_bridge, &step, &row)?;
+        let advanced = db
+            .execute_op(
+                "advance_checkpoint_revert",
+                &json!({
+                    "operationKey": input.operation_key,
+                    "threadId": input.thread_id,
+                    "checkpointItemId": input.checkpoint_item_id,
+                    "event": event,
+                }),
+            )
+            .map_err(|e| SupervisorLauncherError::Database(e.message))?;
+        step = advanced
+            .get("step")
+            .and_then(Value::as_str)
+            .unwrap_or("finish")
+            .to_owned();
+        row = advanced.get("row").cloned().unwrap_or(Value::Null);
+    }
+
+    let receipt = db
+        .execute_op(
+            "finish_checkpoint_revert",
+            &json!({
+                "operationKey": input.operation_key,
+                "threadId": input.thread_id,
+                "itemId": input.checkpoint_item_id,
+            }),
+        )
+        .map_err(|e| SupervisorLauncherError::Database(e.message))?;
+
+    if receipt.get("inherited").and_then(Value::as_bool) == Some(true) {
+        return Err(SupervisorLauncherError::CheckpointRefused {
+            reason: "INHERITED_FORK_HISTORY".to_owned(),
+            message: "Cannot revert inherited fork history before this thread's fork point."
+                .to_owned(),
+        });
+    }
+    if receipt.get("activeStatus").is_some() {
+        return Err(SupervisorLauncherError::CheckpointRefused {
+            reason: "THREAD_TURN_ACTIVE".to_owned(),
+            message: format!(
+                "Thread \"{}\" cannot be reverted while a turn is active.",
+                input.thread_id
+            ),
+        });
+    }
+
+    let finished_row = receipt.get("row").cloned().unwrap_or(row);
+    if receipt.get("truncated").and_then(Value::as_bool) == Some(true) {
+        events.publish(json!({
+            "type": "thread-runtime-event",
+            "kind": "thread-runtime-event",
+            "threadId": input.thread_id,
+            "event": {
+                "type": "runtime.truncated",
+                "threadId": input.thread_id,
+                "itemId": input.checkpoint_item_id,
+                "removedCompletedTurnAnchors": finished_row
+                    .get("removedAnchors")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            },
+        }));
+    }
+
+    Ok(revert_result_from_row(&finished_row, false))
 }
 
 impl Drop for SupervisorLauncher {
@@ -936,12 +993,12 @@ fn provider_failure_event(error: &SupervisorBridgeError) -> Value {
 
 fn run_checkpoint_effect<F>(
     native: Option<&NativeSupervisor>,
-    get_client: F,
+    call_bridge: &F,
     step: &str,
     row: &Value,
 ) -> Result<Value, SupervisorLauncherError>
 where
-    F: Fn() -> Result<Arc<SupervisorBridgeClient>, SupervisorLauncherError>,
+    F: Fn(&str, Value) -> Result<Value, SupervisorBridgeError>,
 {
     let thread_id = row.get("threadId").and_then(Value::as_str).unwrap_or("");
     let checkpoint_item_id = row
@@ -973,8 +1030,7 @@ where
                 Err(_) => Ok(json!({ "kind": "filesFailed" })),
             };
         }
-        let client = get_client()?;
-        return match client.request("restoreFileCheckpoint", restore_payload) {
+        return match call_bridge("restoreFileCheckpoint", restore_payload) {
             Ok(_) => Ok(json!({ "kind": "filesCompleted" })),
             Err(_) => Ok(json!({ "kind": "filesFailed" })),
         };
@@ -987,9 +1043,7 @@ where
             {
                 return res.map_err(SupervisorBridgeError::Reply);
             }
-            get_client()
-                .map_err(|e| SupervisorBridgeError::Closed(e.to_string()))?
-                .request(method, payload)
+            call_bridge(method, payload)
         };
     let mut target = serde_json::Map::new();
     target.insert("threadId".to_owned(), json!(thread_id));

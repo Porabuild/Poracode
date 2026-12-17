@@ -1475,6 +1475,12 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             return Err(format!("embedded database refused: {error}"));
         }
     };
+    if let Err(error) = db.arm_runtime_persistence_epoch() {
+        db.clean_shutdown();
+        fence.release();
+        lease.release();
+        return Err(format!("runtime persistence epoch refused: {error}"));
+    }
     let auth = Arc::new(AuthStore::open(&root.join("remote-access-auth.json")));
     let settings = match SettingsAuthority::open(&root) {
         Ok(settings) => Arc::new(settings),
@@ -2481,6 +2487,11 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             return Err(format!("embedded database refused: {error}"));
         }
     };
+    if let Err(error) = db.arm_runtime_persistence_epoch() {
+        db.clean_shutdown();
+        custody_holder.release();
+        return Err(format!("runtime persistence epoch refused: {error}"));
+    }
     let auth = Arc::new(AuthStore::open(&root.join("remote-access-auth.json")));
     let settings = match SettingsAuthority::open(&root) {
         Ok(settings) => Arc::new(settings),

@@ -24,6 +24,7 @@ import {
   ptyJobOwnerResource,
   runtimeResourceIdentity,
 } from "@/shared/runtimeResourceInventory";
+import { SSH_RUNTIME_MANIFEST_VERSION } from "@/shared/sshRuntimeManifest";
 import {
   assembleServerTarball,
   assertTargetCoverage,
@@ -56,7 +57,7 @@ function writeServerManifest(mainBundleDir: string, dependencies: string[] = [])
   writeFileSync(
     join(mainBundleDir, "server.ssh-runtime-manifest.json"),
     JSON.stringify({
-      version: 4,
+      version: SSH_RUNTIME_MANIFEST_VERSION,
       entry: "server",
       sourceHash: "a".repeat(64),
       captureProtocolVersion: 1,

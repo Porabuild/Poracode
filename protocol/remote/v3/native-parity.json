@@ -12282,21 +12282,21 @@
         "ios": {
           "wire": {
             "disposition": "desktop-only",
-            "evidence": ["src/host/remote/server/desktopInternalStream.ts"]
+            "evidence": ["native/hostd/src/ws_scoping.rs"]
           },
           "ui": {
             "disposition": "desktop-only",
-            "evidence": ["src/host/remote/server/desktopInternalStream.ts"]
+            "evidence": ["native/hostd/src/ws_scoping.rs"]
           }
         },
         "android": {
           "wire": {
             "disposition": "desktop-only",
-            "evidence": ["src/host/remote/server/wsConnections.ts"]
+            "evidence": ["native/hostd/src/ws.rs"]
           },
           "ui": {
             "disposition": "desktop-only",
-            "evidence": ["src/host/remote/server/wsConnections.ts"]
+            "evidence": ["native/hostd/src/ws.rs"]
           }
         },
         "note": "V5 plan 2.5: desktop-internal loopback sessions only. The server gates the frame on a loopback-origin upgrade opt-in and never delivers it to external or native clients; the desktop-only supervisor families it carries are not part of the native runtime-event union."
