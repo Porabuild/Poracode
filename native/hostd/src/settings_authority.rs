@@ -1860,10 +1860,23 @@ pub fn read_compat_settings_doc(
     {
         let snap = auth.read_full().map_err(|e| e.to_string())?;
         let ver = i64::try_from(snap.sequence).unwrap_or(i64::MAX);
+        let mut app_state = db
+            .and_then(|database| database.settings().ok())
+            .and_then(|doc| doc.get("appState").and_then(Value::as_object).cloned())
+            .unwrap_or_default();
+        app_state.insert(
+            crate::db::SETTINGS_KEY.to_owned(),
+            Value::Object(snap.settings.clone()),
+        );
+        let mut settings_obj = app_state.clone();
+        for (k, v) in &snap.settings {
+            if k != crate::db::SETTINGS_KEY && k != crate::db::SETTINGS_VERSION_KEY {
+                settings_obj.insert(k.clone(), v.clone());
+            }
+        }
         return Ok(json!({
-            "settings": {
-                crate::db::SETTINGS_KEY: Value::Object(snap.settings),
-            },
+            "settings": Value::Object(settings_obj),
+            "appState": Value::Object(app_state),
             "version": ver,
             "settingsVersion": ver,
         }));
@@ -1872,6 +1885,7 @@ pub fn read_compat_settings_doc(
         Some(database) => database.settings(),
         None => Ok(json!({
             "settings": { crate::db::SETTINGS_KEY: {} },
+            "appState": {},
             "version": 0,
             "settingsVersion": 0,
         })),
@@ -2405,6 +2419,12 @@ mod tests {
         assert_eq!(after_doc["version"], json!(1));
         assert_eq!(
             after_doc["settings"]["shared-settings"]["themeMode"],
+            json!("dark")
+        );
+        assert_eq!(after_doc["settings"]["themeMode"], json!("dark"));
+        assert_eq!(after_doc["settings"]["locale"], json!("fr"));
+        assert_eq!(
+            after_doc["appState"]["shared-settings"]["themeMode"],
             json!("dark")
         );
 
