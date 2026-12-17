@@ -54,6 +54,13 @@ import {
 import { captureMainException } from "./diagnostics/sentry";
 import { safeStorageHealth } from "./safeStorageHealth";
 import { hostServiceCapabilities } from "@/shared/hostControlProtocol";
+import {
+  INSTALL_REMOTE_RUNTIME_SCRIPT,
+  LAUNCH_REMOTE_SERVER_SCRIPT,
+  PAIR_REMOTE_SERVER_SCRIPT,
+  PREPARE_REMOTE_UPLOAD_SCRIPT,
+  PROBE_REMOTE_RUNTIME_SCRIPT,
+} from "@/shared/sshRemoteScripts";
 
 export async function startDesktopApp(): Promise<void> {
   // Seam 1: authority admission (attach mode returns after its own startup).
@@ -116,12 +123,20 @@ export async function startDesktopApp(): Promise<void> {
       environmentAssets: {
         agentPluginsDir: dirs.agentPluginsDir,
         ...(preassembledArchiveDir ? { preassembledArchiveDir } : {}),
+        mainBundleDir: dirs.mainBundleDir,
+        scripts: {
+          probeScript: PROBE_REMOTE_RUNTIME_SCRIPT,
+          prepareScript: PREPARE_REMOTE_UPLOAD_SCRIPT,
+          installScript: INSTALL_REMOTE_RUNTIME_SCRIPT,
+          launchScript: LAUNCH_REMOTE_SERVER_SCRIPT,
+          pairScript: PAIR_REMOTE_SERVER_SCRIPT,
+        },
       },
       hostCapabilities: hostServiceCapabilities({
         // ADR-ENV-5: the host-service `ssh` flag means "this host serves
-        // server-owned SSH environment routes". Device-local SSH is a device
-        // capability owned by the utility process. The backend replaces this
-        // false value only after composing its own environment authority.
+        // server-owned SSH environment routes". Device-local SSH runs natively in
+        // `poracode-hostd`'s `DesktopHostRouter` for local desktop IPC and is
+        // never advertised as a remote-host capability.
         ssh: false,
         browserPanel: true,
         chromeBridge: true,
@@ -206,7 +221,6 @@ export async function startDesktopApp(): Promise<void> {
     backendHost,
   });
   browserControl = hostShell.browser;
-  const ssh = hostShell.ssh;
 
   desktopApp.quickComposerShortcutManager = new QuickComposerShortcutManager(
     globalShortcut,
@@ -245,7 +259,6 @@ export async function startDesktopApp(): Promise<void> {
 
   registerDesktopIpc({
     backendHost,
-    ssh,
     autoUpdater,
     quickComposerShortcutManager: desktopApp.quickComposerShortcutManager,
     quickComposerLifecycle: desktopApp.quickComposerLifecycle,
@@ -288,7 +301,6 @@ export async function startDesktopApp(): Promise<void> {
   registerDesktopAppLifecycle({
     backendHost,
     shellState: backend.shellState,
-    ssh,
     disposeBrowserGateway: hostShell.disposeBrowserGateway,
     autoUpdater,
     supervisorPath: dirs.supervisorPath,

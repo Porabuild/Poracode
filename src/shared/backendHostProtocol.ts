@@ -44,6 +44,12 @@ import type {
 } from "./remote";
 import type { SharedSettings } from "./settings";
 import type {
+  SshConnectPayload,
+  SshConnectResult,
+  SshDisconnectPayload,
+  SshDiscoveredHost,
+} from "./ssh";
+import type {
   IpcProcedurePayload,
   IpcProcedureResult,
   PrWatchStatusEvent,
@@ -237,11 +243,20 @@ export interface BackendHostInitializePayload {
      * main and the backend child ship in one bundle, so no protocol bump.
      */
     dataFencePath?: string;
-    /** Additive asset declaration. Older senders omit it and do not compose
-     * host-owned SSH environments; device-local SSH remains separate. */
+    /** Additive asset declaration. Older senders omit it and do not configure
+     * desktop host-owned SSH environments. */
     environmentAssets?: {
       agentPluginsDir: string;
       preassembledArchiveDir?: string;
+      mainBundleDir?: string;
+      sshConfigFile?: string;
+      scripts?: {
+        probeScript: string;
+        prepareScript: string;
+        installScript: string;
+        launchScript: string;
+        pairScript: string;
+      };
     };
     /**
      * V6 C.2: host-declared service capabilities snapshot for GET
@@ -325,6 +340,9 @@ export interface BackendServiceProcedureMap extends BackendSettingsProcedureMap 
   setProfileIdentity: { payload: ProfileIdentity; result: ProfileIdentityResponse };
   updateStatusChanged: { payload: { status: RemoteHostUpdateStatus | null }; result: void };
   setRendererWindowPresent: { payload: { present: boolean }; result: void };
+  sshDiscoverHosts: { payload: Record<string, never>; result: SshDiscoveredHost[] };
+  sshConnect: { payload: SshConnectPayload; result: SshConnectResult };
+  sshDisconnect: { payload: SshDisconnectPayload; result: void };
 }
 
 export const BACKEND_SERVICE_PROCEDURE_NAMES = [
@@ -362,6 +380,9 @@ export const BACKEND_SERVICE_PROCEDURE_NAMES = [
   "setProfileIdentity",
   "updateStatusChanged",
   "setRendererWindowPresent",
+  "sshDiscoverHosts",
+  "sshConnect",
+  "sshDisconnect",
 ] as const satisfies readonly (keyof BackendServiceProcedureMap)[];
 
 export type BackendServiceProcedureName = keyof BackendServiceProcedureMap;

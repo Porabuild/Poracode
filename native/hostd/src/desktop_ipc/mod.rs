@@ -2,8 +2,9 @@
 //!
 //! Provides the versioned `BackendHostProtocol` framed transport over both a
 //! loopback TCP listener and duplex FD/pipe streams, all 28 database RPC
-//! dispatches, all 43 service/settings RPC dispatches via
-//! [`DesktopHostContext`], bidirectional `native-request` correlation,
+//! dispatches, all 46 service/settings RPC dispatches via
+//! [`DesktopHostContext`], managed desktop SSH tunnel/host provisioning via
+//! [`ManagedSshService`], bidirectional `native-request` correlation,
 //! `DesktopHostControlGrant` handshake verification, optional Class 3 sidecar
 //! supervision via [`SupervisorLauncher`], and 50 ms coalesced
 //! `native-thread-activity` projections.
@@ -27,9 +28,10 @@ use crate::desktop_ipc::protocol::{
     DesktopIpcClient, DesktopIpcError, DesktopIpcListener, DesktopIpcRequestHandler,
     DesktopIpcSender, NativeRequestManager, verify_desktop_host_control_grant,
 };
-use crate::desktop_ipc::service_rpc::{DesktopHostContext, dispatch_service_rpc};
+use crate::desktop_ipc::service_rpc::{DesktopHostContext, dispatch_service_rpc_with_ssh};
 use crate::desktop_ipc::supervisor_launcher::{SupervisorLaunchConfig, SupervisorLauncher};
 use crate::events::EventBus;
+use crate::managed_ssh::ManagedSshService;
 
 pub use db_rpc::{
     BACKEND_DATABASE_HOST_ONLY_PROCEDURE_NAMES, BACKEND_DATABASE_PROCEDURE_NAMES,
@@ -74,6 +76,7 @@ pub struct DesktopHostRouter {
     db: Arc<EmbeddedDb>,
     events: Arc<EventBus>,
     service_ctx: Arc<dyn DesktopHostContext>,
+    managed_ssh: Arc<ManagedSshService>,
     supervisor: Arc<SupervisorLauncher>,
     native_requests: Arc<NativeRequestManager>,
     options: DesktopRouterOptions,
@@ -98,6 +101,7 @@ impl DesktopHostRouter {
             db,
             events,
             service_ctx,
+            managed_ssh: Arc::new(ManagedSshService::new()),
             supervisor,
             native_requests,
             options,
@@ -177,6 +181,26 @@ impl DesktopHostRouter {
         };
 
         self.supervisor.set_outbound_sender(Some(sender.clone()));
+        if let Some(desktop) = &payload.desktop
+            && let Some(assets) = &desktop.environment_assets
+        {
+            self.managed_ssh.configure_from_assets(
+                Path::new(&payload.base_dir),
+                Path::new(&payload.supervisor.supervisor_path),
+                Path::new(&payload.supervisor.wsl_helpers_dir),
+                payload
+                    .supervisor
+                    .bundled_skills_dir
+                    .as_deref()
+                    .map(Path::new),
+                payload
+                    .supervisor
+                    .bundled_plugins_dir
+                    .as_deref()
+                    .map(Path::new),
+                assets,
+            )?;
+        }
         if let Some(executable) = &self.options.supervisor_executable {
             self.supervisor.configure(SupervisorLaunchConfig::from_init(
                 executable.clone(),
@@ -246,10 +270,13 @@ impl DesktopIpcRequestHandler for DesktopHostRouter {
                 .supervisor
                 .revert_checkpoint(&self.db, &payload)
                 .map_err(|e| e.to_string()),
-            BackendHostRequest::CallService { call, .. } => {
-                dispatch_service_rpc(self.service_ctx.as_ref(), &call.name, &call.payload)
-                    .map_err(|e| e.to_string())
-            }
+            BackendHostRequest::CallService { call, .. } => dispatch_service_rpc_with_ssh(
+                self.service_ctx.as_ref(),
+                Some(self.managed_ssh.as_ref()),
+                &call.name,
+                &call.payload,
+            )
+            .map_err(|e| e.to_string()),
             BackendHostRequest::BrowserEvent { event, .. } => {
                 self.handle_browser_event(event)?;
                 Ok(Value::Null)
@@ -266,13 +293,19 @@ impl DesktopIpcRequestHandler for DesktopHostRouter {
         Ok(())
     }
 
+    fn begin_dispose(&self) {
+        self.managed_ssh.begin_shutdown();
+    }
+
     fn handle_dispose(&self) -> Result<(), String> {
         if self.disposed.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
+        self.managed_ssh.begin_shutdown();
         self.native_requests
             .cancel_all("Backend host is disposing.");
         self.supervisor.clean_shutdown();
+        self.managed_ssh.clean_shutdown();
         self.db.clean_shutdown();
         if let Some(callback) = &self.on_dispose {
             callback();
@@ -575,7 +608,10 @@ mod tests {
                         }),
                         dev_server_url: None,
                         data_fence_path: Some(paths.data_fence_path.to_string_lossy().into_owned()),
-                        environment_assets: None,
+                        environment_assets: Some(json!({
+                            "agentPluginsDir": dir.path().join("agent-plugins"),
+                            "sshConfigFile": dir.path().join("ssh_config"),
+                        })),
                         host_capabilities: None,
                     }),
                 },
@@ -643,6 +679,102 @@ mod tests {
                 assert_eq!(outcome.expect("svc ok")["themeMode"], "light");
             }
             other => panic!("expected svc reply, got {other:?}"),
+        }
+
+        // 3b. call-service SSH RPCs
+        std::fs::write(
+            dir.path().join("ssh_config"),
+            "Host devbox\n  HostName 127.0.0.1\n",
+        )
+        .expect("write ssh_config");
+        client
+            .send_request(&BackendHostRequest::CallService {
+                id: "svc-ssh-1".into(),
+                call: BackendServiceCall {
+                    name: "sshDiscoverHosts".into(),
+                    payload: json!({}),
+                },
+            })
+            .expect("send sshDiscoverHosts");
+        match client
+            .recv_timeout(Duration::from_secs(3))
+            .expect("sshDiscoverHosts reply")
+        {
+            BackendHostOutboundMessage::Reply { reply_to, outcome } => {
+                assert_eq!(reply_to, "svc-ssh-1");
+                assert_eq!(
+                    outcome.expect("sshDiscoverHosts ok"),
+                    json!([{"alias": "devbox"}])
+                );
+            }
+            other => panic!("expected sshDiscoverHosts reply, got {other:?}"),
+        }
+        client
+            .send_request(&BackendHostRequest::CallService {
+                id: "svc-ssh-2".into(),
+                call: BackendServiceCall {
+                    name: "sshDisconnect".into(),
+                    payload: json!({ "connectionId": "1a2f655a-e274-4213-9a2b-029f29062fd7" }),
+                },
+            })
+            .expect("send sshDisconnect");
+        match client
+            .recv_timeout(Duration::from_secs(3))
+            .expect("sshDisconnect reply")
+        {
+            BackendHostOutboundMessage::Reply { reply_to, outcome } => {
+                assert_eq!(reply_to, "svc-ssh-2");
+                assert_eq!(outcome.expect("sshDisconnect ok"), Value::Null);
+            }
+            other => panic!("expected sshDisconnect reply, got {other:?}"),
+        }
+
+        client
+            .send_request(&BackendHostRequest::CallService {
+                id: "svc-ssh-connect-err".into(),
+                call: BackendServiceCall {
+                    name: "sshConnect".into(),
+                    payload: json!({
+                        "connection": {
+                            "id": "1a2f655a-e274-4213-9a2b-029f29062fd7",
+                            "label": "devbox",
+                            "target": "dev@example.com",
+                            "identityFile": dir.path().join("missing-key"),
+                        }
+                    }),
+                },
+            })
+            .expect("send sshConnect missing identity");
+        match client
+            .recv_timeout(Duration::from_secs(3))
+            .expect("sshConnect error reply")
+        {
+            BackendHostOutboundMessage::Reply { reply_to, outcome } => {
+                assert_eq!(reply_to, "svc-ssh-connect-err");
+                let err = outcome.expect_err("missing identityFile should fail");
+                assert!(err.contains("identity file"), "unexpected err: {err}");
+            }
+            other => panic!("expected sshConnect error reply, got {other:?}"),
+        }
+        client
+            .send_request(&BackendHostRequest::CallService {
+                id: "svc-ssh-disconnect-bad".into(),
+                call: BackendServiceCall {
+                    name: "sshDisconnect".into(),
+                    payload: json!({ "connectionId": "" }),
+                },
+            })
+            .expect("send invalid sshDisconnect");
+        match client
+            .recv_timeout(Duration::from_secs(3))
+            .expect("sshDisconnect invalid reply")
+        {
+            BackendHostOutboundMessage::Reply { reply_to, outcome } => {
+                assert_eq!(reply_to, "svc-ssh-disconnect-bad");
+                let err = outcome.expect_err("empty connectionId should fail validation");
+                assert!(err.contains("connectionId"), "unexpected err: {err}");
+            }
+            other => panic!("expected invalid sshDisconnect reply, got {other:?}"),
         }
 
         // 4. dispose

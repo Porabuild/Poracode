@@ -381,7 +381,7 @@ void test("an external non-test import into src/supervisor fails the closure aud
   );
 });
 
-void test("retired src/supervisor/agents/acp subtree and @agentclientprotocol/sdk dependency cannot be reintroduced", () => {
+void test("retired subtrees and @agentclientprotocol/sdk dependency cannot be reintroduced", () => {
   const root = cleanFixture();
   writeFixtureFile(
     root,
@@ -394,6 +394,13 @@ void test("retired src/supervisor/agents/acp subtree and @agentclientprotocol/sd
     `import "@agentclientprotocol/sdk";\nexport const ok = true;\n`,
   );
   writeFixtureFile(root, "src/supervisor/agents/acp/session.ts", `export const acp = true;\n`);
+  writeFixtureFile(root, "src/main/ssh-host/SshConnectionManager.ts", `export const ssh = true;\n`);
+  writeFixtureFile(root, "src/main/ssh/sshEnvironmentSupervisor.ts", `export const sup = true;\n`);
+  writeFixtureFile(
+    root,
+    "src/main/leak.ts",
+    `import { ssh } from "@/main/ssh-host/SshConnectionManager";\nexport const x = ssh;\n`,
+  );
   writeFixtureFile(
     root,
     "package.json",
@@ -407,6 +414,9 @@ void test("retired src/supervisor/agents/acp subtree and @agentclientprotocol/sd
     [
       "retired-dependency:@agentclientprotocol/sdk:package.json",
       "retired-dependency:@agentclientprotocol/sdk:src/supervisor/sidecar/main.ts",
+      "retired-import:src/main/leak.ts",
+      "retired-subtree:src/main/ssh",
+      "retired-subtree:src/main/ssh-host",
       "retired-subtree:src/supervisor/agents/acp",
       "supervisor-orphan:src/supervisor/agents/acp/session.ts",
     ],

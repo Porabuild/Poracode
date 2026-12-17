@@ -765,22 +765,7 @@ await test("unknown workers, process fixtures, and unowned fixtures fall back to
   }
 });
 
-await test("worker dependency closures propagate to the consumers that bundle them", () => {
-  const workerService = planReal("src/main/ssh-host/sshEnvironmentWorkerService.ts");
-  assert.equal(workerService.mode, "related");
-  for (const path of [
-    "src/main/ssh-host/sshEnvironmentWorkerService.ts",
-    "src/main/ssh-host/runtimeBundleColdWork.process.test.ts",
-    "src/main/ssh/sshEnvironmentSupervisor.test.ts",
-    "src/main/ssh-host/sshEnvironmentWorkerService.test.ts",
-  ]) {
-    assert.ok(workerService.paths.includes(path), path);
-  }
-
-  const protocol = planReal("src/main/ssh-host/sshEnvironmentProtocol.ts");
-  assert.equal(protocol.mode, "related");
-  assert.ok(protocol.paths.includes("src/main/ssh-host/runtimeBundleColdWork.process.test.ts"));
-
+await test("shared processTree helper classifies related impact", () => {
   const shared = planReal("src/shared/processTree.ts");
   assert.equal(shared.mode, "related");
 });

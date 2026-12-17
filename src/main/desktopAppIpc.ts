@@ -16,7 +16,6 @@ import { registerWindowDragIpc } from "./window/windowDrag";
 import { QuickComposerShortcutManager } from "./quickComposerShortcut";
 import type { AutoUpdaterController } from "./updates/autoUpdater";
 import type { BackendHostClient } from "./backend/BackendHostClient";
-import type { SshEnvironmentController } from "@/main/ssh-host/sshEnvironmentController";
 import type { QuickComposerLifecycle } from "./window/quickComposerLifecycle";
 import { updatePowerSaveBlocker } from "./desktopAppShell";
 import { desktopApp, isDev, requirePoracodePaths, WINDOW_CHROME_HEIGHT } from "./desktopAppState";
@@ -36,7 +35,6 @@ import {
 
 export interface DesktopIpcDeps {
   readonly backendHost: BackendHostClient;
-  readonly ssh: SshEnvironmentController;
   readonly autoUpdater: AutoUpdaterController;
   /** Created by the caller before this registration runs. */
   readonly quickComposerShortcutManager: QuickComposerShortcutManager;
@@ -49,7 +47,6 @@ export function registerDesktopIpc(deps: DesktopIpcDeps): void {
     localHandlers: createLocalIpcHandlers({
       getMainWindow: () => desktopApp.mainWindow,
       getBrowserPanelManager: () => desktopApp.browserPanelManager,
-      sshConnectionManager: deps.ssh,
       requirePoracodePaths,
       updatePowerSaveBlocker,
       autoUpdater: deps.autoUpdater,

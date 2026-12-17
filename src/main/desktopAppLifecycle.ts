@@ -17,7 +17,6 @@ import { safeStorageHealth } from "./safeStorageHealth";
 import type { BackendHostClient } from "./backend/BackendHostClient";
 import type { BackendStateStore } from "./backend/BackendStateStore";
 import { closeDesktopBackend } from "./backend/desktopBackendShutdown";
-import type { SshEnvironmentController } from "@/main/ssh-host/sshEnvironmentController";
 import type { AutoUpdaterController } from "./updates/autoUpdater";
 import type { DesktopTrayFeed } from "./desktopAppBackendHost";
 import {
@@ -80,8 +79,6 @@ export function publishDesktopOwnerServices(): void {
 export interface DesktopLifecycleDeps {
   readonly backendHost: BackendHostClient;
   readonly shellState: BackendStateStore;
-  /** Device-local SSH controller (the utility supervisor on the desktop). */
-  readonly ssh: SshEnvironmentController;
   /** Joins the browser watch stop and the remote gateway dispose (quit). */
   disposeBrowserGateway(): Promise<void>;
   readonly autoUpdater: AutoUpdaterController;
@@ -194,10 +191,6 @@ function registerBeforeQuitJoin(deps: DesktopLifecycleDeps): void {
       [
         () => ingressDispose ?? Promise.resolve(),
         () => adoptionToDispose?.dispose(),
-        () =>
-          deps.ssh.dispose().catch((error) => {
-            captureMainException(error, { "poracode.feature_area": "ssh" });
-          }),
         () => closeDesktopBackend(deps.shellState, deps.backendHost, APP_QUIT_CLEANUP_TIMEOUT_MS),
       ],
       "Main shutdown did not complete cleanly.",
