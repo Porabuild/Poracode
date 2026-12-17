@@ -11,10 +11,7 @@ use crate::app_controls::{
     restore_redacted_mcp_transport,
 };
 use crate::auth::{AuthenticatedSession, OPERATOR_SCOPES};
-use crate::db::{
-    EmbeddedDb, ProjectMcpEditError, ProjectNotesSave, SettingsUpdateError,
-    find_forbidden_setting_key,
-};
+use crate::db::{EmbeddedDb, ProjectMcpEditError, ProjectNotesSave};
 use crate::http::launch_plan_json;
 use crate::remote_profile;
 use poracode_hostdb_writer::writer::now_iso;
@@ -216,11 +213,11 @@ fn handle_forward_enter(
             "<html><body>Missing forward token.</body></html>".to_owned(),
         );
     };
-    if let Some(bridge) = ctx.supervisor_bridge {
-        match bridge.request(
-            "beginForwardEnter",
-            json!({ "forwardId": forward_id, "token": token }),
-        ) {
+    if let Some(result) = ctx.call_supervisor_opt(
+        "beginForwardEnter",
+        json!({ "forwardId": forward_id, "token": token }),
+    ) {
+        match result {
             Ok(res) => {
                 if let Some(url) = res.get("exchangeUrl").and_then(Value::as_str) {
                     return V3Response::redirect(url);
@@ -776,14 +773,11 @@ fn handle_agent_slash_commands(
         Ok(k) => k,
         Err(resp) => return resp,
     };
-    if let Some(bridge) = ctx.supervisor_bridge {
-        return match bridge.request("getAgentSlashCommands", json!({ "kind": kind })) {
+    if let Some(result) = ctx.call_supervisor_opt("getAgentSlashCommands", json!({ "kind": kind }))
+    {
+        return match result {
             Ok(val) => V3Response::json(200, val),
-            Err(err) => V3Response::error(
-                502,
-                "supervisor_bridge_error",
-                &format!("Supervisor request failed: {err}"),
-            ),
+            Err(resp) => resp,
         };
     }
     if let Some(dispatcher) = ctx.provider_dispatcher
@@ -1071,35 +1065,34 @@ fn handle_profile_identity(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> 
 }
 
 fn handle_settings_read(ctx: &V3DispatchContext<'_>) -> V3Response {
-    let db = match ctx.require_db() {
-        Ok(d) => d,
-        Err(resp) => return resp,
-    };
-    match db.settings() {
-        Ok(doc) => {
-            let raw = doc
-                .pointer("/settings/shared-settings")
-                .filter(|v| v.is_object())
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            V3Response::json(
-                200,
-                json!({
-                    "settings": redact_shared_settings(&raw),
-                    "version": doc.get("version").cloned().unwrap_or(json!(0)),
-                    "settingsVersion": doc.get("settingsVersion").cloned().unwrap_or(json!(0)),
-                }),
-            )
-        }
+    if ctx.settings.is_none() && ctx.db.is_none() {
+        return V3Response::error(
+            500,
+            "database_not_configured",
+            "The host database is not configured.",
+        );
+    }
+    match crate::settings_authority::read_compat_shared_object(ctx.settings, ctx.db) {
+        Ok((raw, version)) => V3Response::json(
+            200,
+            json!({
+                "settings": redact_shared_settings(&raw),
+                "version": version,
+                "settingsVersion": version,
+            }),
+        ),
         Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
     }
 }
 
 fn handle_settings_write(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
-    let db = match ctx.require_db() {
-        Ok(d) => d,
-        Err(resp) => return resp,
-    };
+    if ctx.settings.is_none() && ctx.db.is_none() {
+        return V3Response::error(
+            500,
+            "database_not_configured",
+            "The host database is not configured.",
+        );
+    }
     let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
@@ -1121,14 +1114,15 @@ fn handle_settings_write(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         map.remove("version");
         Value::Object(map)
     };
-    if let Some(forbidden) = find_forbidden_setting_key(&patch) {
-        return V3Response::error(
-            400,
-            "forbidden_setting_key",
-            &format!("Settings key '{forbidden}' is forbidden."),
-        );
-    }
-    match db.update_shared_settings(&patch, expected, ctx.events) {
+    match crate::settings_authority::write_compat_settings_patch(
+        ctx.settings,
+        ctx.db,
+        ctx.events,
+        &patch,
+        expected,
+        true,
+        true,
+    ) {
         Ok((merged, version)) => V3Response::json(
             200,
             json!({
@@ -1137,12 +1131,29 @@ fn handle_settings_write(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
                 "settingsVersion": version,
             }),
         ),
-        Err(SettingsUpdateError::Conflict { current_version }) => V3Response::error(
-            409,
-            "settings_conflict",
-            &format!("Settings version conflict; current version is {current_version}."),
-        ),
-        Err(SettingsUpdateError::Invalid(msg)) => V3Response::error(400, "invalid_settings", &msg),
+        Err(crate::settings_authority::CompatSettingsWriteError::ForbiddenSettingKey(key)) => {
+            V3Response::error(
+                400,
+                "forbidden_setting_key",
+                &format!("Settings key '{key}' is forbidden."),
+            )
+        }
+        Err(crate::settings_authority::CompatSettingsWriteError::Forbidden {
+            code,
+            message,
+            ..
+        }) => V3Response::error(403, code, &message),
+        Err(crate::settings_authority::CompatSettingsWriteError::Conflict { current_version }) => {
+            V3Response::error(
+                409,
+                "settings_conflict",
+                &format!("Settings version conflict; current version is {current_version}."),
+            )
+        }
+        Err(
+            crate::settings_authority::CompatSettingsWriteError::Invalid(msg)
+            | crate::settings_authority::CompatSettingsWriteError::Database(msg),
+        ) => V3Response::error(400, "invalid_settings", &msg),
     }
 }
 
@@ -1189,13 +1200,14 @@ fn parse_mcp_scope(val: Option<&Value>, require_project: bool) -> Result<McpScop
     }
 }
 
-fn read_global_mcp_servers(db: &EmbeddedDb) -> Result<Vec<Value>, V3Response> {
-    let doc = db
-        .settings()
+fn read_global_mcp_servers(
+    settings: Option<&crate::settings_authority::SettingsAuthority>,
+    db: &EmbeddedDb,
+) -> Result<Vec<Value>, V3Response> {
+    let (obj, _) = crate::settings_authority::read_compat_shared_object(settings, Some(db))
         .map_err(|_| V3Response::error(500, "database_error", "The host database read failed."))?;
-    Ok(doc
-        .pointer("/settings/shared-settings/mcpServers")
-        .or_else(|| doc.pointer("/settings/mcpServers"))
+    Ok(obj
+        .get("mcpServers")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default())
@@ -1218,11 +1230,12 @@ fn read_project_raw(db: &EmbeddedDb, project_id: &str) -> Result<Value, V3Respon
 }
 
 fn read_mcp_scope(
+    settings: Option<&crate::settings_authority::SettingsAuthority>,
     db: &EmbeddedDb,
     scope: &McpScope,
 ) -> Result<(Vec<Value>, Option<Value>), V3Response> {
     match scope {
-        McpScope::Global => Ok((read_global_mcp_servers(db)?, None)),
+        McpScope::Global => Ok((read_global_mcp_servers(settings, db)?, None)),
         McpScope::Project(pid) => {
             let project = read_project_raw(db, pid)?;
             let servers = project
@@ -1414,6 +1427,7 @@ fn apply_conditional_project_mcp_edit(
 }
 
 fn edit_mcp_scope<F>(
+    settings: Option<&crate::settings_authority::SettingsAuthority>,
     db: &EmbeddedDb,
     events: &crate::events::EventBus,
     scope: &McpScope,
@@ -1424,21 +1438,40 @@ where
 {
     match scope {
         McpScope::Global => {
-            let before = read_global_mcp_servers(db)?;
+            let before = read_global_mcp_servers(settings, db)?;
             let next = edit(&before)?;
             if next == before {
                 return Ok(());
             }
-            match db.update_shared_settings(&json!({ "mcpServers": next }), None, events) {
+            match crate::settings_authority::write_compat_settings_patch(
+                settings,
+                Some(db),
+                events,
+                &json!({ "mcpServers": next }),
+                None,
+                true,
+                false,
+            ) {
                 Ok(_) => Ok(()),
-                Err(SettingsUpdateError::Conflict { .. }) => Err(V3Response::error(
-                    409,
-                    "settings_conflict",
-                    "Settings version conflict.",
+                Err(crate::settings_authority::CompatSettingsWriteError::Conflict { .. }) => Err(
+                    V3Response::error(409, "settings_conflict", "Settings version conflict."),
+                ),
+                Err(crate::settings_authority::CompatSettingsWriteError::ForbiddenSettingKey(
+                    key,
+                )) => Err(V3Response::error(
+                    400,
+                    "forbidden_setting_key",
+                    &format!("Settings key '{key}' is forbidden."),
                 )),
-                Err(SettingsUpdateError::Invalid(msg)) => {
-                    Err(V3Response::error(400, "invalid_request", &msg))
-                }
+                Err(crate::settings_authority::CompatSettingsWriteError::Forbidden {
+                    code,
+                    message,
+                    ..
+                }) => Err(V3Response::error(403, code, &message)),
+                Err(
+                    crate::settings_authority::CompatSettingsWriteError::Invalid(msg)
+                    | crate::settings_authority::CompatSettingsWriteError::Database(msg),
+                ) => Err(V3Response::error(400, "invalid_request", &msg)),
             }
         }
         McpScope::Project(pid) => match db.edit_project_mcp_servers(pid, edit) {
@@ -1466,7 +1499,7 @@ fn handle_mcp_settings_read(ctx: &V3DispatchContext<'_>) -> V3Response {
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    match read_global_mcp_servers(db) {
+    match read_global_mcp_servers(ctx.settings, db) {
         Ok(servers) => {
             let redacted: Vec<Value> = servers.iter().map(redact_mcp_server).collect();
             V3Response::json(200, json!({ "servers": redacted }))
@@ -1498,7 +1531,7 @@ fn handle_mcp_settings_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
             let Some(server) = body.get("server").filter(|v| v.is_object()) else {
                 return V3Response::error(400, "invalid_request", "server is required.");
             };
-            edit_mcp_scope(db, ctx.events, &scope, |servers| {
+            edit_mcp_scope(ctx.settings, db, ctx.events, &scope, |servers| {
                 upsert_mcp_server_definition(servers, server)
             })
         }
@@ -1514,7 +1547,7 @@ fn handle_mcp_settings_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
             else {
                 return V3Response::error(400, "invalid_request", "serverId is required.");
             };
-            edit_mcp_scope(db, ctx.events, &scope, |servers| {
+            edit_mcp_scope(ctx.settings, db, ctx.events, &scope, |servers| {
                 remove_mcp_server_definition(servers, server_id)
             })
         }
@@ -1541,7 +1574,7 @@ fn handle_mcp_settings_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
             else {
                 return V3Response::error(400, "invalid_request", "serverId is required.");
             };
-            let (source_servers, _) = match read_mcp_scope(db, &source) {
+            let (source_servers, _) = match read_mcp_scope(ctx.settings, db, &source) {
                 Ok(s) => s,
                 Err(resp) => return resp,
             };
@@ -1560,39 +1593,41 @@ fn handle_mcp_settings_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
                 );
             }
             let server_name = server.get("name").and_then(Value::as_str).unwrap_or("");
-            if let Err(resp) = edit_mcp_scope(db, ctx.events, &destination, |dest_servers| {
-                if let Some(same_id) = dest_servers
-                    .iter()
-                    .find(|c| c.get("id").and_then(Value::as_str) == Some(server_id))
-                {
-                    if same_id != &server {
+            if let Err(resp) =
+                edit_mcp_scope(ctx.settings, db, ctx.events, &destination, |dest_servers| {
+                    if let Some(same_id) = dest_servers
+                        .iter()
+                        .find(|c| c.get("id").and_then(Value::as_str) == Some(server_id))
+                    {
+                        if same_id != &server {
+                            return Err(V3Response::error(
+                                400,
+                                "mcp_duplicate_id",
+                                "The MCP server change is invalid.",
+                            ));
+                        }
+                        return Ok(dest_servers.to_vec());
+                    }
+                    if dest_servers.iter().any(|c| {
+                        c.get("id").and_then(Value::as_str) != Some(server_id)
+                            && c.get("name")
+                                .and_then(Value::as_str)
+                                .is_some_and(|n| same_mcp_server_name(n, server_name))
+                    }) {
                         return Err(V3Response::error(
                             400,
-                            "mcp_duplicate_id",
+                            "mcp_duplicate_name",
                             "The MCP server change is invalid.",
                         ));
                     }
-                    return Ok(dest_servers.to_vec());
-                }
-                if dest_servers.iter().any(|c| {
-                    c.get("id").and_then(Value::as_str) != Some(server_id)
-                        && c.get("name")
-                            .and_then(Value::as_str)
-                            .is_some_and(|n| same_mcp_server_name(n, server_name))
-                }) {
-                    return Err(V3Response::error(
-                        400,
-                        "mcp_duplicate_name",
-                        "The MCP server change is invalid.",
-                    ));
-                }
-                let mut next = dest_servers.to_vec();
-                next.push(server.clone());
-                Ok(next)
-            }) {
+                    let mut next = dest_servers.to_vec();
+                    next.push(server.clone());
+                    Ok(next)
+                })
+            {
                 return resp;
             }
-            edit_mcp_scope(db, ctx.events, &source, |src_servers| {
+            edit_mcp_scope(ctx.settings, db, ctx.events, &source, |src_servers| {
                 let Some(current) = src_servers
                     .iter()
                     .find(|c| c.get("id").and_then(Value::as_str) == Some(server_id))
@@ -1623,7 +1658,7 @@ fn handle_mcp_settings_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
             };
             let expected = body.get("expected").cloned().unwrap_or(Value::Null);
             let desired = body.get("desired").cloned().unwrap_or(Value::Null);
-            edit_mcp_scope(db, ctx.events, &scope, |servers| {
+            edit_mcp_scope(ctx.settings, db, ctx.events, &scope, |servers| {
                 apply_conditional_project_mcp_edit(servers, server_id, &expected, &desired)
             })
         }
@@ -1634,7 +1669,7 @@ fn handle_mcp_settings_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
     if let Err(resp) = op_res {
         return resp;
     }
-    match read_global_mcp_servers(db) {
+    match read_global_mcp_servers(ctx.settings, db) {
         Ok(servers) => {
             let redacted: Vec<Value> = servers.iter().map(redact_mcp_server).collect();
             V3Response::json(200, json!({ "servers": redacted }))
@@ -1666,7 +1701,7 @@ fn handle_mcp_settings_operation(req: &V3Request<'_>, ctx: &V3DispatchContext<'_
             .cloned()
             .ok_or_else(|| V3Response::error(404, "mcp_server_not_found", "MCP server not found."))
     };
-    let (servers, project_location) = match read_mcp_scope(db, &scope) {
+    let (servers, project_location) = match read_mcp_scope(ctx.settings, db, &scope) {
         Ok(res) => res,
         Err(resp) => return resp,
     };
@@ -1827,10 +1862,10 @@ fn handle_agent_profiles_read(ctx: &V3DispatchContext<'_>) -> V3Response {
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    match db.settings() {
-        Ok(doc) => {
-            let profiles = doc
-                .pointer("/settings/agentInstances")
+    match crate::settings_authority::read_compat_shared_object(ctx.settings, Some(db)) {
+        Ok((obj, _)) => {
+            let profiles = obj
+                .get("agentInstances")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             V3Response::json(200, json!({ "profiles": profiles }))
@@ -1962,6 +1997,7 @@ mod tests {
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,
+            settings: None,
             base_dir: None,
             durable: None,
             uploads: None,
@@ -2233,7 +2269,7 @@ mod tests {
         )
         .expect("matched upsert");
         assert_eq!(upsert_resp.status, 200);
-        let stored_global = read_global_mcp_servers(&db).expect("stored global");
+        let stored_global = read_global_mcp_servers(None, &db).expect("stored global");
         assert_eq!(stored_global[0]["name"], json!("smoke_external_renamed"));
         assert_eq!(
             stored_global[0]["transport"]["env"]["API_KEY"],

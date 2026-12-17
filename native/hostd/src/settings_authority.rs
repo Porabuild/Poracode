@@ -1831,6 +1831,179 @@ fn retryable_rename(error: &std::io::Error) -> bool {
     }
 }
 
+/// Error returned by [`write_compat_settings_patch`].
+#[derive(Debug)]
+pub enum CompatSettingsWriteError {
+    Conflict {
+        current_version: i64,
+    },
+    ForbiddenSettingKey(String),
+    Forbidden {
+        code: &'static str,
+        field: String,
+        message: String,
+    },
+    Invalid(String),
+    Database(String),
+}
+
+/// Read the authoritative settings document envelope (`{ settings: { "shared-settings": ... }, version, settingsVersion }`),
+/// preferring `<root>/settings.json` via [`SettingsAuthority`] once populated
+/// on disk or mutated in-process, and falling back to legacy SQLite state when
+/// no `<root>/settings.json` exists yet.
+pub fn read_compat_settings_doc(
+    settings: Option<&SettingsAuthority>,
+    db: Option<&crate::db::EmbeddedDb>,
+) -> Result<Value, String> {
+    if let Some(auth) = settings
+        && (auth.sequence() > 0 || auth.persisted_contents().is_some())
+    {
+        let snap = auth.read_full().map_err(|e| e.to_string())?;
+        let ver = i64::try_from(snap.sequence).unwrap_or(i64::MAX);
+        return Ok(json!({
+            "settings": {
+                crate::db::SETTINGS_KEY: Value::Object(snap.settings),
+            },
+            "version": ver,
+            "settingsVersion": ver,
+        }));
+    }
+    match db {
+        Some(database) => database.settings(),
+        None => Ok(json!({
+            "settings": { crate::db::SETTINGS_KEY: {} },
+            "version": 0,
+            "settingsVersion": 0,
+        })),
+    }
+}
+
+/// Read the merged `shared-settings` JSON object + version via [`read_compat_settings_doc`].
+pub fn read_compat_shared_object(
+    settings: Option<&SettingsAuthority>,
+    db: Option<&crate::db::EmbeddedDb>,
+) -> Result<(Value, i64), String> {
+    let doc = read_compat_settings_doc(settings, db)?;
+    let obj = doc
+        .get("settings")
+        .and_then(|s| s.get(crate::db::SETTINGS_KEY).or(Some(s)))
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let ver = doc
+        .get("version")
+        .or_else(|| doc.get("settingsVersion"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    Ok((obj, ver))
+}
+
+/// Merge a top-level patch into `<root>/settings.json` via [`SettingsAuthority`]
+/// (or legacy SQLite when [`SettingsAuthority`] is unset), enforcing forbidden
+/// secret-key checks, optimistic CAS, and `EventBus` broadcast.
+pub fn write_compat_settings_patch(
+    settings: Option<&SettingsAuthority>,
+    db: Option<&crate::db::EmbeddedDb>,
+    events: &crate::events::EventBus,
+    patch: &Value,
+    expected_version: Option<i64>,
+    allow_privacy_write: bool,
+    check_forbidden_keys: bool,
+) -> Result<(Value, i64), CompatSettingsWriteError> {
+    let Some(patch_map) = patch.as_object() else {
+        return Err(CompatSettingsWriteError::Invalid(
+            "Settings patch must be a JSON object.".to_owned(),
+        ));
+    };
+    if check_forbidden_keys && let Some(forbidden) = crate::db::find_forbidden_setting_key(patch) {
+        return Err(CompatSettingsWriteError::ForbiddenSettingKey(forbidden));
+    }
+    if let Some(auth) = settings {
+        let expected_u64 = match expected_version {
+            None => None,
+            Some(v) if v < 0 => {
+                return Err(CompatSettingsWriteError::Invalid(
+                    "expectedVersion must be a non-negative integer.".to_owned(),
+                ));
+            }
+            Some(v) => Some(u64::try_from(v).unwrap_or(u64::MAX)),
+        };
+        let mut combined = Map::new();
+        if auth.sequence() == 0
+            && auth.persisted_contents().is_none()
+            && let Some(database) = db
+            && let Ok(doc) = database.settings()
+            && let Some(existing) = doc
+                .pointer("/settings/shared-settings")
+                .and_then(Value::as_object)
+        {
+            for (k, v) in existing {
+                combined.insert(k.clone(), v.clone());
+            }
+        }
+        for (k, v) in patch_map {
+            combined.insert(k.clone(), v.clone());
+        }
+        let commit = auth
+            .patch(
+                combined,
+                expected_u64,
+                SettingsWriteOptions {
+                    allow_privacy_write,
+                    allow_owner_managed_write: true,
+                },
+            )
+            .map_err(|err| match err {
+                SettingsAuthorityError::Conflict { sequence, .. } => {
+                    CompatSettingsWriteError::Conflict {
+                        current_version: i64::try_from(sequence).unwrap_or(i64::MAX),
+                    }
+                }
+                SettingsAuthorityError::Forbidden {
+                    code,
+                    field,
+                    message,
+                } => CompatSettingsWriteError::Forbidden {
+                    code,
+                    field,
+                    message,
+                },
+                SettingsAuthorityError::Invalid { message }
+                | SettingsAuthorityError::Corrupt { message }
+                | SettingsAuthorityError::Io { message }
+                | SettingsAuthorityError::Overloaded { message, .. } => {
+                    CompatSettingsWriteError::Invalid(message)
+                }
+                SettingsAuthorityError::UnsupportedVersion { version } => {
+                    CompatSettingsWriteError::Invalid(format!(
+                        "Unsupported settings document version {version}."
+                    ))
+                }
+            })?;
+        let new_version = i64::try_from(commit.sequence).unwrap_or(i64::MAX);
+        let merged_value = commit.settings;
+        events.publish(json!({
+            "type": "settings-updated",
+            "kind": "settings-updated",
+            "version": new_version,
+            "settings": merged_value.clone(),
+        }));
+        return Ok((merged_value, new_version));
+    }
+
+    let database = db.ok_or_else(|| {
+        CompatSettingsWriteError::Database("The host database is not configured.".to_owned())
+    })?;
+    database
+        .update_shared_settings(patch, expected_version, events)
+        .map_err(|err| match err {
+            crate::db::SettingsUpdateError::Conflict { current_version } => {
+                CompatSettingsWriteError::Conflict { current_version }
+            }
+            crate::db::SettingsUpdateError::Invalid(msg) => CompatSettingsWriteError::Invalid(msg),
+        })
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
@@ -2188,5 +2361,75 @@ mod tests {
             settings_subject_revision(&a, &subj),
             settings_subject_revision(&b, &subj)
         );
+    }
+
+    #[test]
+    fn compat_settings_unifies_settings_json_reads_writes_and_cas() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+        let events = crate::events::EventBus::new();
+        let (_, rx) = events.subscribe();
+
+        // Seed legacy SQLite value before any settings.json exists.
+        db.execute_op(
+            "set_state",
+            &json!({ "key": crate::db::SETTINGS_KEY, "value": "{\"locale\":\"fr\"}" }),
+        )
+        .expect("seed db");
+
+        let auth = SettingsAuthority::open(dir.path()).expect("open");
+        let initial_doc = read_compat_settings_doc(Some(&auth), Some(&db)).expect("read fallback");
+        assert_eq!(
+            initial_doc["settings"]["shared-settings"]["locale"],
+            json!("fr")
+        );
+
+        // Write via compat patch persists to settings.json, preserves legacy key,
+        // broadcasts settings-updated, and exposes new version via GET.
+        let (merged, ver) = write_compat_settings_patch(
+            Some(&auth),
+            Some(&db),
+            &events,
+            &json!({ "themeMode": "dark" }),
+            Some(0),
+            true,
+            true,
+        )
+        .expect("write patch");
+        assert_eq!(ver, 1);
+        assert_eq!(merged["locale"], json!("fr"));
+        assert_eq!(merged["themeMode"], json!("dark"));
+        assert!(dir.path().join("settings.json").is_file());
+
+        let after_doc = read_compat_settings_doc(Some(&auth), Some(&db)).expect("read unified");
+        assert_eq!(after_doc["version"], json!(1));
+        assert_eq!(
+            after_doc["settings"]["shared-settings"]["themeMode"],
+            json!("dark")
+        );
+
+        let mut saw_event = false;
+        while let Ok((_, raw)) = rx.try_recv() {
+            if raw.contains("\"settings-updated\"") && raw.contains("\"themeMode\":\"dark\"") {
+                saw_event = true;
+            }
+        }
+        assert!(saw_event);
+
+        // Stale CAS conflicts with 409 semantics.
+        let conflict = write_compat_settings_patch(
+            Some(&auth),
+            Some(&db),
+            &events,
+            &json!({ "themeMode": "light" }),
+            Some(0),
+            true,
+            true,
+        )
+        .expect_err("stale cas must conflict");
+        assert!(matches!(
+            conflict,
+            CompatSettingsWriteError::Conflict { current_version: 1 }
+        ));
     }
 }

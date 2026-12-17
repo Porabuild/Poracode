@@ -183,6 +183,11 @@ async function startFixtureServer(
     readonly hostMode?: "desktop" | "helper";
     readonly shutdownConnectionGraceMs?: number;
     readonly sessionTtlMs?: number;
+    readonly extraProjects?: ReadonlyArray<{
+      readonly id: string;
+      readonly name: string;
+      readonly path: string;
+    }>;
   } = {},
 ): Promise<TestHostdFixture> {
   const dataRoot = await mkdtemp(join(tmpdir(), "poracode-unification-"));
@@ -194,16 +199,19 @@ async function startFixtureServer(
   );
   const dbPath = join(dataRoot, "poracode.sqlite");
   const sqlite = createMigratedTestDb(dbPath);
-  sqlite
-    .prepare(
-      "INSERT INTO projects (id, name, location_kind, location_path, sort_order, created_at) VALUES (?, ?, 'posix', ?, 0, ?)",
-    )
-    .run(
-      fixtureProject.id,
-      fixtureProject.name,
-      fixtureProject.location.path,
-      fixtureProject.createdAt,
-    );
+  const insertProject = sqlite.prepare(
+    "INSERT INTO projects (id, name, location_kind, location_path, sort_order, created_at) VALUES (?, ?, 'posix', ?, ?, ?)",
+  );
+  insertProject.run(
+    fixtureProject.id,
+    fixtureProject.name,
+    fixtureProject.location.path,
+    0,
+    fixtureProject.createdAt,
+  );
+  for (const [index, project] of (options.extraProjects ?? []).entries()) {
+    insertProject.run(project.id, project.name, project.path, index + 1, fixtureProject.createdAt);
+  }
   sqlite.close();
 
   const bridgeToken = randomUUID();
@@ -762,11 +770,6 @@ describe("managed requests on the loopback HTTP leg", () => {
   });
 
   it("carries a 32 MiB readProjectFile reply byte-exactly over loopback HTTP", async () => {
-    const server = await startFixtureServer();
-    await bootUnified(server);
-    expect(isManagedLoopbackRequestRoutingActive()).toBe(true);
-    expect(getManagedLoopbackOwnerRow()?.endpoint.startsWith("http://127.0.0.1:")).toBe(true);
-
     const LARGE = 32 * 1024 * 1024;
     const blob = "x".repeat(1024).repeat(LARGE / 1024);
     expect(blob.length).toBe(LARGE);
@@ -774,6 +777,13 @@ describe("managed requests on the loopback HTTP leg", () => {
     const largePath = join(projectDir, "large.txt");
     writeFileSync(largePath, blob, "utf8");
     try {
+      const server = await startFixtureServer({
+        extraProjects: [{ id: "large-project", name: "Large", path: projectDir }],
+      });
+      await bootUnified(server);
+      expect(isManagedLoopbackRequestRoutingActive()).toBe(true);
+      expect(getManagedLoopbackOwnerRow()?.endpoint.startsWith("http://127.0.0.1:")).toBe(true);
+
       const result = (await readBridge().readProjectFile({
         projectLocation: { kind: "posix", path: projectDir },
         path: largePath,

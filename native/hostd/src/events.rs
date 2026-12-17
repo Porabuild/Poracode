@@ -240,19 +240,21 @@ impl EventBus {
         let seq = inner.seq;
         observe_thread_history(&mut inner, &event, seq);
         let stored = event.clone();
-        let frame = serde_json::json!({
-            "type": "event",
-            "seq": seq,
-            "event": event,
-        })
-        .to_string();
         inner.log.push_back((seq, stored.clone()));
         while inner.log.len() > EVENT_LOG_CAPACITY {
             inner.log.pop_front();
         }
-        inner
-            .subscribers
-            .retain(|_, sender| sender.send((seq, frame.clone())).is_ok());
+        if !inner.subscribers.is_empty() {
+            let frame = serde_json::json!({
+                "type": "event",
+                "seq": seq,
+                "event": event,
+            })
+            .to_string();
+            inner
+                .subscribers
+                .retain(|_, sender| sender.send((seq, frame.clone())).is_ok());
+        }
         let msg = BusMessage::Shared(seq, stored);
         inner
             .v3_subscribers

@@ -861,6 +861,7 @@ pub struct ThreadSessionService {
 struct ThreadSessionInner {
     base_dir: PathBuf,
     db: Arc<EmbeddedDb>,
+    settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
     events: Arc<EventBus>,
     scrollback: Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
     sessions_registry: Arc<SupervisorSessionRegistry>,
@@ -883,9 +884,10 @@ impl ThreadSessionService {
         executor: Arc<ProviderExecutor>,
     ) -> Self {
         let backend: Arc<dyn ProviderBackend> = executor;
-        Self::with_backend(
+        Self::with_backend_and_settings(
             base_dir,
             db,
+            None,
             events,
             scrollback,
             sessions,
@@ -894,9 +896,58 @@ impl ThreadSessionService {
         )
     }
 
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     fn with_backend(
         base_dir: PathBuf,
         db: Arc<EmbeddedDb>,
+        events: Arc<EventBus>,
+        scrollback: Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
+        sessions: Arc<SupervisorSessionRegistry>,
+        hook_coordinator: Arc<HookCoordinator>,
+        backend: Arc<dyn ProviderBackend>,
+    ) -> Self {
+        Self::with_backend_and_settings(
+            base_dir,
+            db,
+            None,
+            events,
+            scrollback,
+            sessions,
+            hook_coordinator,
+            backend,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_settings(
+        base_dir: PathBuf,
+        db: Arc<EmbeddedDb>,
+        settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
+        events: Arc<EventBus>,
+        scrollback: Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
+        sessions: Arc<SupervisorSessionRegistry>,
+        hook_coordinator: Arc<HookCoordinator>,
+        executor: Arc<ProviderExecutor>,
+    ) -> Self {
+        let backend: Arc<dyn ProviderBackend> = executor;
+        Self::with_backend_and_settings(
+            base_dir,
+            db,
+            settings,
+            events,
+            scrollback,
+            sessions,
+            hook_coordinator,
+            backend,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_backend_and_settings(
+        base_dir: PathBuf,
+        db: Arc<EmbeddedDb>,
+        settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
         events: Arc<EventBus>,
         scrollback: Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
         sessions: Arc<SupervisorSessionRegistry>,
@@ -907,6 +958,7 @@ impl ThreadSessionService {
             inner: Arc::new(ThreadSessionInner {
                 base_dir,
                 db,
+                settings,
                 events,
                 scrollback,
                 sessions_registry: sessions,
@@ -3826,7 +3878,12 @@ impl ThreadSessionService {
 
     fn reload_agent_mcp_servers(&self, payload: &Value) -> Result<(), String> {
         let agent_kind = req_str(payload, "agentKind")?;
-        let settings = self.inner.db.settings().unwrap_or(Value::Null);
+        let settings = crate::settings_authority::read_compat_shared_object(
+            self.inner.settings.as_deref(),
+            Some(&self.inner.db),
+        )
+        .map(|(obj, _)| obj)
+        .unwrap_or(Value::Null);
         let global_servers = settings
             .get("mcpServers")
             .and_then(Value::as_array)
@@ -4772,17 +4829,29 @@ impl ThreadSessionService {
                 })
         }
 
-        let settings_path = self.inner.base_dir.join("settings.json");
-        let file_root = std::fs::read_to_string(&settings_path)
+        let auth_doc = self
+            .inner
+            .settings
+            .as_deref()
+            .filter(|auth| auth.sequence() > 0 || auth.persisted_contents().is_some())
+            .and_then(|auth| {
+                crate::settings_authority::read_compat_settings_doc(Some(auth), None).ok()
+            });
+        let file_doc = std::fs::read_to_string(self.inner.base_dir.join("settings.json"))
             .ok()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-        let db_root = self.inner.db.settings().ok();
+        let db_doc = self.inner.db.settings().ok();
 
-        let Some(instance) = file_root
+        let Some(instance) = auth_doc
             .as_ref()
             .and_then(|root| find_instance(root, instance_id))
             .or_else(|| {
-                db_root
+                file_doc
+                    .as_ref()
+                    .and_then(|root| find_instance(root, instance_id))
+            })
+            .or_else(|| {
+                db_doc
                     .as_ref()
                     .and_then(|root| find_instance(root, instance_id))
             })

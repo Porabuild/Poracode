@@ -189,6 +189,9 @@ export class BackendHostClient {
       args.push("--host-control");
     }
     args.push("--supervisor-executable", process.execPath);
+    if (init.supervisor.supervisorPath) {
+      args.push("--supervisor-entry", init.supervisor.supervisorPath);
+    }
     if (process.versions.electron) {
       args.push("--electron-run-as-node");
     }

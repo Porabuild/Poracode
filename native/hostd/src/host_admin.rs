@@ -752,27 +752,14 @@ impl HostAdminService {
             .ok_or_else(|| "Remote access auth store is unavailable.".to_owned())?;
         let pairing_id = req_nonempty_str(command, "pairingId", 200)?;
 
-        // Check in-memory minted pairings first so AuthStore's internal state is
-        // updated synchronously without modifying `auth.rs`.
-        let cached_cred = lock_mutex(&self.minted_pairings).remove(pairing_id);
-        if let Some(cred) = cached_cred {
-            match auth.exchange_pairing(&cred, None, Some(json!({ "device": "admin-revoke" }))) {
-                Ok(exchanged) => {
-                    if let Some(sid) = exchanged.get("sessionId").and_then(Value::as_str) {
-                        let _ = auth.revoke_session(sid);
-                    }
-                    return Ok(json!({ "revoked": pairing_id }));
-                }
-                Err(_) => {
-                    // Fall through to disk removal if already consumed/expired.
-                }
+        lock_mutex(&self.minted_pairings).remove(pairing_id);
+        match auth.revoke_pairing_by_id(pairing_id) {
+            Ok(true) => Ok(json!({ "revoked": pairing_id })),
+            Ok(false) => {
+                Err("Pairing link not found or already expired. Run pairings list.".to_owned())
             }
+            Err(err) => Err(format!("Failed to revoke pairing: {err}")),
         }
-
-        if remove_pairing_from_auth_file(auth.path(), pairing_id)? {
-            return Ok(json!({ "revoked": pairing_id }));
-        }
-        Err("Pairing link not found or already expired. Run pairings list.".to_owned())
     }
 
     // -------------------------------------------------------------------------
@@ -3629,6 +3616,8 @@ impl HostAdminService {
         }
 
         let runs_map_ref = Arc::clone(&run_arc);
+        let run_done = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let watcher_done = Arc::clone(&run_done);
         let events_bus = Arc::clone(&self.events);
         let target_thread = thread_id.clone();
         let watcher = thread::spawn(move || {
@@ -3659,6 +3648,12 @@ impl HostAdminService {
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 }
+            }
+            {
+                let (done_lock, done_cv) = &*watcher_done;
+                let mut done = lock_mutex(done_lock);
+                *done = true;
+                done_cv.notify_all();
             }
             drop(events_bus);
         });
@@ -3695,7 +3690,11 @@ impl HostAdminService {
                     "result": finished_obj,
                 }));
             }
-            thread::sleep(Duration::from_millis(25));
+            let (done_lock, done_cv) = &*run_done;
+            let guard = lock_mutex(done_lock);
+            if !*guard {
+                let _ = done_cv.wait_timeout(guard, Duration::from_millis(200));
+            }
         }
     }
 
@@ -4504,44 +4503,6 @@ fn read_pairings_from_auth_file(path: &Path) -> Result<Vec<Value>, String> {
         }
     }
     Ok(out)
-}
-
-fn remove_pairing_from_auth_file(path: &Path, pairing_id: &str) -> Result<bool, String> {
-    let raw = match fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(format!("Failed to read remote auth state: {err}")),
-    };
-    let mut parsed: Value = serde_json::from_str(&raw)
-        .map_err(|err| format!("Failed to parse remote auth state: {err}"))?;
-    let now_ms = current_unix_ms() as u64;
-    let Some(entries) = parsed
-        .get_mut("pairingCredentials")
-        .and_then(Value::as_array_mut)
-    else {
-        return Ok(false);
-    };
-    let mut found_active = false;
-    entries.retain(|entry| {
-        let id = entry.get("id").and_then(Value::as_str);
-        let exp = entry
-            .get("expiresAtMs")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        if id == Some(pairing_id) {
-            if exp > now_ms {
-                found_active = true;
-            }
-            return false;
-        }
-        exp > now_ms
-    });
-    if !found_active {
-        return Ok(false);
-    }
-    let next = serde_json::to_string_pretty(&parsed).map_err(|e| e.to_string())?;
-    fs::write(path, next).map_err(|e| format!("Failed to write remote auth state: {e}"))?;
-    Ok(true)
 }
 
 // =============================================================================

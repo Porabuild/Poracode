@@ -210,20 +210,23 @@ fn handle_cross_host_relay_register(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let Some(bridge) = ctx.supervisor_bridge else {
-        return V3Response::error(
-            503,
-            "relay_unavailable",
-            "Cross-host read relay is unavailable.",
-        );
-    };
     let session_id = session.map(|s| s.session_id.as_str()).unwrap_or("");
-    match bridge.request(
+    match ctx.call_supervisor_opt(
         "registerCrossHostReadRelay",
         json!({ "sessionId": session_id, "registration": body }),
     ) {
-        Ok(val) => V3Response::json(200, val),
-        Err(err) => V3Response::error(409, "relay_registration_refused", &err.to_string()),
+        Some(Ok(val)) => V3Response::json(200, val),
+        Some(Err(resp)) => {
+            let msg = resp
+                .error_message()
+                .unwrap_or_else(|| "Cross-host read relay registration failed.".to_owned());
+            V3Response::error(409, "relay_registration_refused", &msg)
+        }
+        None => V3Response::error(
+            503,
+            "relay_unavailable",
+            "Cross-host read relay is unavailable.",
+        ),
     }
 }
 
@@ -273,12 +276,10 @@ fn handle_agent_vision(
         return V3Response::error(404, "not_found", "Thread not found.");
     }
     let preview = req.query_param("preview") != Some("0");
-    if let Some(bridge) = ctx.supervisor_bridge
-        && let Ok(val) = bridge.request(
-            "readAgentVision",
-            json!({ "threadId": thread_id, "preview": preview }),
-        )
-    {
+    if let Some(Ok(val)) = ctx.call_supervisor_opt(
+        "readAgentVision",
+        json!({ "threadId": thread_id, "preview": preview }),
+    ) {
         return V3Response::json(200, val);
     }
     V3Response::json(200, Value::Null)
@@ -1746,10 +1747,8 @@ fn handle_thread_command(
                     V3Response::error(404, "thread_not_found", "Thread not found.")
                 }
                 Ok(_) => {
-                    if kind == "rename"
-                        && let Some(bridge) = ctx.supervisor_bridge
-                    {
-                        let _ = bridge.request("threadCommand", body.clone());
+                    if kind == "rename" {
+                        let _ = ctx.call_supervisor_opt("threadCommand", body.clone());
                     }
                     ctx.events.publish(json!({
                         "type": "remote-threads-changed",
@@ -1929,13 +1928,10 @@ fn handle_thread_command(
                             siblings.iter().map(|(sid, _)| sid.clone()).collect();
                         let branch = siblings.iter().find_map(|(_, b)| b.clone());
                         for sid in &sibling_ids {
-                            if let Some(bridge) = ctx.supervisor_bridge {
-                                let _ = bridge.request("closeThread", json!({ "threadId": sid }));
-                            }
+                            let _ =
+                                ctx.call_supervisor_opt("closeThread", json!({ "threadId": sid }));
                         }
-                        let removal_res: Result<(), String> = if let Some(bridge) =
-                            ctx.supervisor_bridge
-                        {
+                        let removal_res: Result<(), String> = if ctx.has_supervisor() {
                             let project = db
                                 .execute_op("read_project", &json!({ "id": proj_id }))
                                 .ok()
@@ -1952,15 +1948,12 @@ fn handle_thread_command(
                                 {
                                     obj.insert("expectedBranch".to_owned(), json!(b));
                                 }
-                                bridge
-                                    .request("gitRemoveWorktree", payload)
-                                    .map(|_| ())
-                                    .map_err(|err| match err {
-                                        crate::supervisor_bridge::SupervisorBridgeError::Reply(
-                                            m,
-                                        ) => m,
-                                        other => other.to_string(),
-                                    })
+                                match ctx.call_supervisor_opt("gitRemoveWorktree", payload) {
+                                    Some(Ok(_)) | None => Ok(()),
+                                    Some(Err(resp)) => Err(resp
+                                        .error_message()
+                                        .unwrap_or_else(|| "Worktree removal failed.".to_owned())),
+                                }
                             } else {
                                 Ok(())
                             }
@@ -1993,9 +1986,7 @@ fn handle_thread_command(
                     if skipped_ids.contains(id) || deleted_set.contains(id) {
                         continue;
                     }
-                    if let Some(bridge) = ctx.supervisor_bridge {
-                        let _ = bridge.request("closeThread", json!({ "threadId": id }));
-                    }
+                    let _ = ctx.call_supervisor_opt("closeThread", json!({ "threadId": id }));
                     if let Err(msg) = db.delete_thread(id, ctx.events) {
                         return V3Response::error(400, "invalid_thread", &msg);
                     }
@@ -2092,11 +2083,9 @@ fn handle_thread_command(
                 }
             }
             for id in &ids {
-                if let Some(bridge) = ctx.supervisor_bridge {
-                    let _ = bridge.request("closeThread", json!({ "threadId": id }));
-                }
+                let _ = ctx.call_supervisor_opt("closeThread", json!({ "threadId": id }));
             }
-            if let Some(bridge) = ctx.supervisor_bridge {
+            if ctx.has_supervisor() {
                 let project = db
                     .execute_op("read_project", &json!({ "id": project_id }))
                     .ok()
@@ -2113,11 +2102,10 @@ fn handle_thread_command(
                     {
                         obj.insert("expectedBranch".to_owned(), json!(branch));
                     }
-                    if let Err(err) = bridge.request("gitRemoveWorktree", payload) {
-                        let msg = match err {
-                            crate::supervisor_bridge::SupervisorBridgeError::Reply(m) => m,
-                            other => other.to_string(),
-                        };
+                    if let Some(Err(resp)) = ctx.call_supervisor_opt("gitRemoveWorktree", payload) {
+                        let msg = resp
+                            .error_message()
+                            .unwrap_or_else(|| "Worktree removal failed.".to_owned());
                         return V3Response::error(500, "worktree_remove_failed", &msg);
                     }
                 }
@@ -2239,25 +2227,32 @@ fn handle_thread_command(
                     return V3Response::error(404, "thread_not_found", "Source thread not found.");
                 }
             }
-            if let Some(bridge) = ctx.supervisor_bridge {
-                let mut bridge_res = bridge.request("threadCommand", body.clone());
+            if let Some(mut dispatch_res) = ctx.call_supervisor_opt("threadCommand", body.clone()) {
                 if kind == "create" {
                     for attempt in 0..5u64 {
-                        match &bridge_res {
-                            Err(crate::supervisor_bridge::SupervisorBridgeError::Reply(msg))
-                                if msg.contains("database is locked")
-                                    || msg.contains("SQLITE_BUSY") =>
+                        match &dispatch_res {
+                            Err(resp)
+                                if String::from_utf8_lossy(&resp.body)
+                                    .contains("database is locked")
+                                    || String::from_utf8_lossy(&resp.body)
+                                        .contains("SQLITE_BUSY") =>
                             {
                                 std::thread::sleep(std::time::Duration::from_millis(
                                     15 * (attempt + 1),
                                 ));
-                                bridge_res = bridge.request("threadCommand", body.clone());
+                                if let Some(next_res) =
+                                    ctx.call_supervisor_opt("threadCommand", body.clone())
+                                {
+                                    dispatch_res = next_res;
+                                } else {
+                                    break;
+                                }
                             }
                             _ => break,
                         }
                     }
                 }
-                match bridge_res {
+                match dispatch_res {
                     Ok(val) => {
                         if kind == "create" {
                             let _ = db.sync_created_thread_fields(thread_id, &body);
@@ -2274,7 +2269,7 @@ fn handle_thread_command(
                         }));
                         return V3Response::json(200, val);
                     }
-                    Err(err) => {
+                    Err(err_resp) => {
                         if kind == "create" && cmd_id.is_some() {
                             if db.thread_exists(thread_id) {
                                 let _ = db.sync_created_thread_fields(thread_id, &body);
@@ -2294,14 +2289,10 @@ fn handle_thread_command(
                         if let Some(ref cid) = cmd_id {
                             let _ = db.execute_op(
                                 "fail_remote_command",
-                                &json!({ "commandId": cid, "response": json!({ "status": 502 }) }),
+                                &json!({ "commandId": cid, "response": json!({ "status": err_resp.status }) }),
                             );
                         }
-                        return V3Response::error(
-                            502,
-                            "supervisor_bridge_error",
-                            &format!("Supervisor request failed: {err}"),
-                        );
+                        return err_resp;
                     }
                 }
             }
@@ -3154,6 +3145,7 @@ mod tests {
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,
+            settings: None,
             base_dir: None,
             durable: None,
             uploads: None,
@@ -3401,6 +3393,7 @@ mod tests {
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,
+            settings: None,
             base_dir: None,
             durable: None,
             uploads: None,

@@ -797,6 +797,30 @@ struct EventReceiver {
 }
 
 impl EventReceiver {
+    fn recv(&self) -> Result<MainEvent, mpsc::RecvError> {
+        let mut guard = self
+            .shared
+            .lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if let Some(event) = guard.control.pop_front() {
+                return Ok(event);
+            }
+            if let Some(event) = guard.output.pop_front() {
+                return Ok(event);
+            }
+            if guard.senders == 0 {
+                return Err(mpsc::RecvError);
+            }
+            guard = self
+                .shared
+                .cv
+                .wait(guard)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
     fn recv_timeout(&self, timeout: Duration) -> Result<MainEvent, mpsc::RecvTimeoutError> {
         let mut guard = self
             .shared
@@ -2123,18 +2147,37 @@ impl Daemon {
         let mut last_tick = Instant::now();
         self.refresh_evidence();
         loop {
-            let is_control_or_exit = match self.events.recv_timeout(POLL) {
-                Ok(event) => {
+            let needs_poll = self.ending
+                || !self.replays.is_empty()
+                || !self.controllers.is_empty()
+                || (self.current.is_some() && !self.barrier_sent);
+            let received = if needs_poll {
+                match self.events.recv_timeout(POLL) {
+                    Ok(event) => Some(event),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        self.fatal = true;
+                        self.refresh_evidence();
+                        break;
+                    }
+                }
+            } else {
+                match self.events.recv() {
+                    Ok(event) => Some(event),
+                    Err(_) => {
+                        self.fatal = true;
+                        self.refresh_evidence();
+                        break;
+                    }
+                }
+            };
+            let is_control_or_exit = match received {
+                Some(event) => {
                     let ctrl = !matches!(event, MainEvent::Output { .. });
                     self.handle_event(event, session);
                     ctrl
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => true,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    self.fatal = true;
-                    self.refresh_evidence();
-                    break;
-                }
+                None => true,
             };
             if self.fatal && !self.ending {
                 self.ending = true;
@@ -2599,11 +2642,13 @@ fn listener_thread(
     stopping: Arc<AtomicBool>,
     events: EventSender,
 ) {
-    let _ = listener.set_nonblocking(true);
     let mut next_id: u64 = 1;
     while !stopping.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
+                if stopping.load(Ordering::Acquire) {
+                    break;
+                }
                 let _ = stream.set_nonblocking(false);
                 let id = next_id;
                 next_id = next_id.wrapping_add(1).max(1);
@@ -2624,10 +2669,19 @@ fn listener_thread(
                     );
                 });
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(POLL);
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                thread::sleep(Duration::from_millis(5));
+                continue;
             }
-            Err(_) => thread::sleep(POLL),
+            Err(_) => break,
         }
     }
 }
@@ -2756,6 +2810,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
     };
     let ok = daemon.run(&session);
     stopping.store(true, Ordering::Release);
+    let _ = std::os::unix::net::UnixStream::connect(&endpoint);
     let _ = std::fs::remove_file(&endpoint);
     ok
 }

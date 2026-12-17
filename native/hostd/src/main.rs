@@ -46,6 +46,7 @@ use poracode_hostd::local_image::LocalImages;
 use poracode_hostd::managed_upload::Uploads;
 use poracode_hostd::native_supervisor::NativeSupervisor;
 use poracode_hostd::native_supervisor::execd_client::{ExecdClient, ExecdClientConfig};
+use poracode_hostd::native_supervisor::sidecar_host::{SidecarHostConfig, SidecarManager};
 use poracode_hostd::ownership::{
     CustodyGuard, DataFence, DelegatedCustody, OwnerLease, ensure_host_root_manifest,
 };
@@ -56,6 +57,7 @@ use poracode_hostd::scrollback::{
     ScrollbackEvent, StreamCommitRef, TerminalScrollbackOptions, TerminalScrollbackPersistence,
 };
 use poracode_hostd::settings_authority::SettingsAuthority;
+use poracode_hostd::shutdown::ShutdownSignal;
 use poracode_hostd::static_web::StaticWeb;
 use poracode_hostd::supervisor_bridge::{SupervisorBridgeAddress, SupervisorBridgeClient};
 use poracode_hostd::supervisor_core::{ProviderRuntimeDispatcher, SupervisorSessionRegistry};
@@ -75,19 +77,67 @@ const RELAY_SERVER_ID_ENV: &str = "PORACODE_HOSTD_RELAY_SERVER_ID";
 const RELAY_SECRET_ENV: &str = "PORACODE_HOSTD_RELAY_SECRET";
 const RELAY_ORIGIN_SECRET_ENV: &str = "PORACODE_HOSTD_RELAY_ORIGIN_SECRET";
 
-static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+static SHUTDOWN_SIGNAL: ShutdownSignal = ShutdownSignal::new();
+
+#[cfg(unix)]
+static SIGNAL_WAKE_WRITE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+fn request_shutdown() {
+    SHUTDOWN_SIGNAL.trigger();
+}
 
 #[cfg(unix)]
 extern "C" fn handle_shutdown_signal(_signal: libc::c_int) {
-    SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+    SHUTDOWN_SIGNAL.flag().store(true, Ordering::SeqCst);
+    let fd = SIGNAL_WAKE_WRITE_FD.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let byte: [u8; 1] = [1];
+        // SAFETY: `libc::write` on a valid non-blocking pipe fd is async-signal-safe.
+        #[allow(unsafe_code)]
+        unsafe {
+            let _ = libc::write(fd, byte.as_ptr().cast(), 1);
+        }
+    }
 }
 
 #[cfg(unix)]
 fn install_signal_handlers() -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    static SIGNAL_INIT: std::sync::Once = std::sync::Once::new();
+    let mut pipe_err: Option<String> = None;
+    SIGNAL_INIT.call_once(|| {
+        let (read_fd, write_fd) = match poracode_hostd::shutdown::cloexec_pipe(false, true) {
+            Ok(pair) => pair,
+            Err(err) => {
+                pipe_err = Some(err.to_string());
+                return;
+            }
+        };
+        SIGNAL_WAKE_WRITE_FD.store(write_fd.as_raw_fd(), Ordering::Release);
+        std::mem::forget(write_fd);
+        let _ = std::thread::Builder::new()
+            .name("hostd-signal-wait".to_owned())
+            .spawn(move || {
+                let mut byte = [0u8; 1];
+                loop {
+                    // SAFETY: `read_fd` is owned exclusively by this thread.
+                    #[allow(unsafe_code)]
+                    let n = unsafe { libc::read(read_fd.as_raw_fd(), byte.as_mut_ptr().cast(), 1) };
+                    if n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+                    {
+                        continue;
+                    }
+                    break;
+                }
+                request_shutdown();
+            });
+    });
+    if let Some(err) = pipe_err {
+        return Err(err);
+    }
     for signal in [libc::SIGINT, libc::SIGTERM] {
-        // SAFETY: the handler only stores to a static AtomicBool, which is
-        // async-signal-safe; registration itself runs on the main thread
-        // before serving starts.
+        // SAFETY: the handler only stores to an AtomicBool and writes one byte to
+        // a non-blocking pipe, both of which are async-signal-safe.
         let previous = unsafe {
             libc::signal(
                 signal,
@@ -101,7 +151,44 @@ fn install_signal_handlers() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn install_signal_handlers() -> Result<(), String> {
+    const CTRL_C_EVENT: u32 = 0;
+    const CTRL_BREAK_EVENT: u32 = 1;
+    const CTRL_CLOSE_EVENT: u32 = 2;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(
+            handler: Option<unsafe extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
+    }
+
+    unsafe extern "system" fn console_control(event: u32) -> i32 {
+        if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT) {
+            request_shutdown();
+            return 1;
+        }
+        0
+    }
+
+    static CONSOLE_INIT: std::sync::Once = std::sync::Once::new();
+    let mut init_err: Option<String> = None;
+    CONSOLE_INIT.call_once(|| {
+        // SAFETY: `console_control` is a 'static handler matching the Win32 ABI.
+        let installed = unsafe { SetConsoleCtrlHandler(Some(console_control), 1) };
+        if installed == 0 {
+            init_err = Some(std::io::Error::last_os_error().to_string());
+        }
+    });
+    match init_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn install_signal_handlers() -> Result<(), String> {
     Ok(())
 }
@@ -224,6 +311,7 @@ struct ServeOptions {
     data_fence: Option<PathBuf>,
     owner_generation: Option<String>,
     supervisor_executable: Option<PathBuf>,
+    supervisor_entry: Option<PathBuf>,
     electron_run_as_node: bool,
     host_control: bool,
     server_banner: bool,
@@ -288,6 +376,7 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         data_fence: None,
         owner_generation: None,
         supervisor_executable: None,
+        supervisor_entry: None,
         electron_run_as_node: false,
         host_control: false,
         server_banner: false,
@@ -349,6 +438,14 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                     &mut index,
                     inline,
                     "--supervisor-executable",
+                )?));
+            }
+            "--supervisor-entry" => {
+                options.supervisor_entry = Some(PathBuf::from(flag_value(
+                    args,
+                    &mut index,
+                    inline,
+                    "--supervisor-entry",
                 )?));
             }
             "--electron-run-as-node" => {
@@ -1409,16 +1506,31 @@ fn build_scrollback_with_execd_acks(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_native_supervisor(
     root: &std::path::Path,
     execd: Arc<ExecdClient>,
     db: &Arc<EmbeddedDb>,
+    settings: &Arc<SettingsAuthority>,
     events: &Arc<EventBus>,
     scrollback: &Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
     sessions: &Arc<SupervisorSessionRegistry>,
     dispatcher: Option<&Arc<ProviderRuntimeDispatcher>>,
+    options: &ServeOptions,
 ) -> Arc<NativeSupervisor> {
-    Arc::new(NativeSupervisor::with_components(
+    let mut sidecar_cfg =
+        SidecarHostConfig::new().with_electron_run_as_node(options.electron_run_as_node);
+    if let Some(exec) = &options.supervisor_executable {
+        sidecar_cfg = sidecar_cfg.with_node_executable(exec);
+    }
+    if let Some(script) =
+        SidecarManager::resolve_sidecar_script(options.supervisor_entry.as_deref())
+    {
+        sidecar_cfg = sidecar_cfg.with_script_path(script);
+    } else if let Some(entry) = &options.supervisor_entry {
+        sidecar_cfg = sidecar_cfg.with_script_path(entry);
+    }
+    Arc::new(NativeSupervisor::with_components_full(
         root.to_path_buf(),
         Arc::clone(db),
         Arc::clone(events),
@@ -1426,6 +1538,8 @@ fn build_native_supervisor(
         Arc::clone(sessions),
         execd,
         dispatcher.map(Arc::clone),
+        Some(sidecar_cfg),
+        Some(Arc::clone(settings)),
     ))
 }
 
@@ -1562,7 +1676,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
                     Ok(_) => {}
                 }
             }
-            SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+            request_shutdown();
         });
     }
 
@@ -1609,10 +1723,12 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             &root,
             execd,
             &db,
+            &settings,
             &events,
             &scrollback,
             &supervisor_sessions,
             explicit_dispatcher,
+            &options,
         ))
     } else {
         None
@@ -1680,7 +1796,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     };
     if options.host_control {
         let shutdown_cb = Arc::new(|| {
-            SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+            request_shutdown();
         });
         let admit_cb = staging_barrier.as_ref().map(|barrier| {
             let b = Arc::clone(barrier);
@@ -1706,7 +1822,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         let _ = std::io::stdout().flush();
         let (lock, cv) = &**barrier;
         loop {
-            if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+            if SHUTDOWN_SIGNAL.is_triggered() {
                 durable.shutdown();
                 db.clean_shutdown();
                 fence.release();
@@ -1912,7 +2028,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     let _ = std::io::stdout().flush();
 
-    server.serve(&SHUTDOWN_REQUESTED);
+    server.serve_with_signal(SHUTDOWN_SIGNAL.flag(), &SHUTDOWN_SIGNAL);
 
     // Upgraded WS handlers poll the shared shutdown flag (1001 Close); wait
     // briefly for them to drain so the WAL checkpoint below cannot race a
@@ -2555,10 +2671,12 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         &root,
         execd,
         &db,
+        &settings,
         &events,
         &scrollback,
         &supervisor_sessions,
         explicit_dispatcher,
+        &options,
     );
     let owner_generation = custody_holder.generation().to_owned();
     let mut desktop_build = HostBuildIdentity::default_for(poracode_hostd::HELPER_VERSION, &root);
@@ -2622,6 +2740,10 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         Some(web_root) => StaticWeb::new(web_root).ok().map(Arc::new),
         None => None,
     };
+    let uploads = Arc::new(Mutex::new(Uploads::default()));
+    let local_images = Arc::new(Mutex::new(LocalImages::default()));
+    let image_store = Arc::new(Mutex::new(ImageStore::default()));
+    let child_media = Arc::new(Mutex::new(ChildMedia::default()));
     let mut state = ServerState::new(owner_generation.clone(), json!([]))
         .with_host_mode("desktop")
         .with_db(Arc::clone(&db))
@@ -2629,6 +2751,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         .with_base_dir(root.clone())
         .with_events(Arc::clone(&events))
         .with_settings(Arc::clone(&settings))
+        .with_media_stores(uploads, local_images, image_store, child_media)
         .with_durable(Arc::clone(&durable))
         .with_native_supervisor(Arc::clone(&native_supervisor))
         .with_supervisor_sessions(supervisor_sessions)
@@ -2659,7 +2782,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         let server_ref = Arc::clone(&server_arc);
         std::thread::Builder::new()
             .name("hostd-desktop-http".to_owned())
-            .spawn(move || server_ref.serve(&SHUTDOWN_REQUESTED))
+            .spawn(move || server_ref.serve_with_signal(SHUTDOWN_SIGNAL.flag(), &SHUTDOWN_SIGNAL))
             .map_err(|e| format!("desktop http thread failed: {e}"))?
     };
 
@@ -2668,19 +2791,22 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             .with_native(Arc::clone(&native_supervisor)),
     );
     let native_requests = Arc::new(NativeRequestManager::default());
-    let router = Arc::new(DesktopHostRouter::new(
-        Arc::clone(&db),
-        Arc::clone(&events),
-        service_ctx,
-        Arc::clone(&supervisor_launcher),
-        Arc::clone(&native_requests),
-        DesktopRouterOptions {
-            supervisor_executable: options.supervisor_executable.clone(),
-            electron_run_as_node: options.electron_run_as_node,
-            expected_owner_pid: None,
-            db_options: Default::default(),
-        },
-    ));
+    let router = Arc::new(
+        DesktopHostRouter::new(
+            Arc::clone(&db),
+            Arc::clone(&events),
+            service_ctx,
+            Arc::clone(&supervisor_launcher),
+            Arc::clone(&native_requests),
+            DesktopRouterOptions {
+                supervisor_executable: options.supervisor_executable.clone(),
+                electron_run_as_node: options.electron_run_as_node,
+                expected_owner_pid: None,
+                db_options: Default::default(),
+            },
+        )
+        .with_on_dispose(Arc::new(request_shutdown)),
+    );
 
     if options.exit_on_stdin_eof {
         std::thread::spawn(|| {
@@ -2688,7 +2814,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             let mut input = stdin.lock();
             let mut buffer = [0u8; 256];
             while matches!(input.read(&mut buffer), Ok(n) if n > 0) {}
-            SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+            request_shutdown();
         });
     }
 
@@ -2696,9 +2822,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     let shutdown_arc = Arc::new(AtomicBool::new(false));
     let shutdown_bridge = Arc::clone(&shutdown_arc);
     std::thread::spawn(move || {
-        while !SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        SHUTDOWN_SIGNAL.wait();
         shutdown_bridge.store(true, Ordering::SeqCst);
     });
     let result = if options.desktop_fd3 {
@@ -2747,14 +2871,14 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             })
         );
         let _ = std::io::stdout().flush();
-        while !SHUTDOWN_REQUESTED.load(Ordering::SeqCst) && !router.is_disposed() {
-            std::thread::sleep(Duration::from_millis(20));
+        while !SHUTDOWN_SIGNAL.is_triggered() && !router.is_disposed() {
+            SHUTDOWN_SIGNAL.wait();
         }
         listener.shutdown();
         Ok(())
     };
 
-    SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+    request_shutdown();
     let _ = server_thread.join();
     supervisor_launcher.clean_shutdown();
     native_supervisor.clean_shutdown();

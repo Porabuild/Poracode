@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::{constant_time::verify_slices_are_equal, hmac};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -32,6 +32,7 @@ use crate::events::EventBus;
 use crate::host_admin::{HostAdminConfig, HostAdminService};
 use crate::ownership::CustodyGuard;
 use crate::settings_authority::SettingsAuthority;
+use crate::shutdown::ShutdownSignal;
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
 /// B4 bound: maximum runtime item rows inspected in a single memory capture pass.
@@ -303,7 +304,7 @@ pub struct DurableServices {
     git_cache: Mutex<GitStateCache>,
     memory_state: Mutex<MemoryLoopState>,
     schedule_state: Mutex<ScheduleLoopState>,
-    shutdown: Arc<AtomicBool>,
+    shutdown: Arc<ShutdownSignal>,
     workers: Mutex<Vec<JoinHandle<()>>>,
     control: Mutex<Option<HostControlServer>>,
     control_runtime: Arc<Mutex<ControlRuntimeState>>,
@@ -345,7 +346,7 @@ impl DurableServices {
             )),
             memory_state: Mutex::new(MemoryLoopState::default()),
             schedule_state: Mutex::new(ScheduleLoopState::default()),
-            shutdown: Arc::new(AtomicBool::new(false)),
+            shutdown: Arc::new(ShutdownSignal::new()),
             workers: Mutex::new(Vec::new()),
             control: Mutex::new(None),
             control_runtime: Arc::new(Mutex::new(ControlRuntimeState {
@@ -468,7 +469,7 @@ impl DurableServices {
 
     /// Start background loops (schedule timer, PR watch reconcile, bounded memory capture).
     pub fn start_background_loops(self: &Arc<Self>) -> Result<(), String> {
-        if self.shutdown.load(Ordering::SeqCst) {
+        if self.shutdown.is_triggered() {
             return Err("durable services are shutting down".to_owned());
         }
         let mut workers = lock_unpoisoned(&self.workers);
@@ -504,7 +505,7 @@ impl DurableServices {
 
     /// Stop background loops and shut down `HostControlServer`, removing `host-control.json`.
     pub fn shutdown(&self) {
-        self.shutdown.store(true, Ordering::SeqCst);
+        self.shutdown.trigger();
         {
             let mut rt = lock_unpoisoned(&self.control_runtime);
             rt.state = "stopping".to_owned();
@@ -517,7 +518,6 @@ impl DurableServices {
             std::mem::take(&mut *workers)
         };
         for handle in handles {
-            handle.thread().unpark();
             let _ = handle.join();
         }
         if let Some(mut control) = lock_unpoisoned(&self.control).take() {
@@ -547,7 +547,7 @@ impl DurableServices {
     /// attempt BEFORE dispatching to `SupervisorBridgeClient`, then records run
     /// outcome and publishes updates onto `EventBus`.
     pub fn tick_schedules_once(&self, now_ms_val: u64) -> Result<ScheduleTickStats, String> {
-        if self.shutdown.load(Ordering::SeqCst) {
+        if self.shutdown.is_triggered() {
             return Ok(ScheduleTickStats::default());
         }
         let entries = self
@@ -560,7 +560,7 @@ impl DurableServices {
         let mut stats = ScheduleTickStats::default();
         let now_iso_str = format_iso_ms(now_ms_val);
         for entry in entries {
-            if self.shutdown.load(Ordering::SeqCst) {
+            if self.shutdown.is_triggered() {
                 break;
             }
             let task = entry.get("task").unwrap_or(entry);
@@ -718,7 +718,7 @@ impl DurableServices {
     /// Poll and reconcile enabled PR watches once, evaluating PR signals through
     /// `crate::managed_pr_watch::evaluate` and persisting status updates.
     pub fn tick_pr_watches_once(&self, _now_ms_val: u64) -> Result<PrWatchTickStats, String> {
-        if self.shutdown.load(Ordering::SeqCst) {
+        if self.shutdown.is_triggered() {
             return Ok(PrWatchTickStats::default());
         }
         let doc = self.db.pr_watches()?;
@@ -727,7 +727,7 @@ impl DurableServices {
         };
         let mut stats = PrWatchTickStats::default();
         for watch in watches {
-            if self.shutdown.load(Ordering::SeqCst) {
+            if self.shutdown.is_triggered() {
                 break;
             }
             stats.evaluated += 1;
@@ -800,13 +800,15 @@ impl DurableServices {
     /// - max `MEMORY_CAPTURE_MAX_BYTES_PER_PASS` (2 MiB) bytes per pass
     /// - skips pre-opt-in threads and suppressed assistant text
     pub fn run_memory_capture_pass(&self, now_ms_val: u64) -> Result<MemoryCaptureStats, String> {
-        if self.shutdown.load(Ordering::SeqCst) {
+        if self.shutdown.is_triggered() {
             return Ok(MemoryCaptureStats::default());
         }
-        let settings_doc = self.db.settings()?;
-        let memory_cfg = settings_doc
-            .pointer("/settings/shared-settings/memory")
-            .or_else(|| settings_doc.pointer("/settings/memory"))
+        let (shared_settings, _) = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(&self.db),
+        )?;
+        let memory_cfg = shared_settings
+            .get("memory")
             .cloned()
             .unwrap_or(Value::Null);
         let enabled = memory_cfg
@@ -906,7 +908,7 @@ impl DurableServices {
         let max_batch = 25usize;
 
         while stats.captured < max_batch && remaining_rows > 0 && remaining_bytes > 0 {
-            if self.shutdown.load(Ordering::SeqCst) {
+            if self.shutdown.is_triggered() {
                 break;
             }
             let slice = self
@@ -1961,15 +1963,10 @@ fn spawn_loop(
     thread::Builder::new()
         .name(name.to_owned())
         .spawn(move || {
-            while !svc.shutdown.load(Ordering::SeqCst) {
+            while !svc.shutdown.is_triggered() {
                 tick(&svc);
-                let deadline = Instant::now() + interval;
-                while !svc.shutdown.load(Ordering::SeqCst) {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        break;
-                    }
-                    thread::park_timeout((deadline - now).min(Duration::from_millis(250)));
+                if svc.shutdown.wait_timeout(interval) {
+                    break;
                 }
             }
         })

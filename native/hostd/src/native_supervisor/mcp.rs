@@ -160,6 +160,7 @@ const NATIVE_MCP_SETUP_SPECS: &[NativeMcpSetupSpec] = &[
 pub struct McpService {
     base_dir: PathBuf,
     db: Arc<EmbeddedDb>,
+    settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
     events: Arc<EventBus>,
     http_agent: ureq::Agent,
     oauth_flows: Mutex<HashMap<String, Arc<ActiveOAuthFlow>>>,
@@ -191,6 +192,7 @@ impl McpService {
         Self {
             base_dir,
             db,
+            settings: None,
             events,
             http_agent,
             oauth_flows: Mutex::new(HashMap::new()),
@@ -1481,14 +1483,21 @@ impl McpService {
         self.get_native_mcp_setup(params)
     }
 
+    pub fn with_settings(
+        mut self,
+        settings: Arc<crate::settings_authority::SettingsAuthority>,
+    ) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
     fn read_saved_mcp_servers(&self) -> Vec<Value> {
-        if let Ok(snapshot) = self.db.settings() {
-            if let Some(arr) = snapshot["settings"]["shared-settings"]["mcpServers"].as_array() {
-                return arr.clone();
-            }
-            if let Some(arr) = snapshot["settings"]["mcpServers"].as_array() {
-                return arr.clone();
-            }
+        if let Ok((obj, _)) = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(&self.db),
+        ) && let Some(arr) = obj.get("mcpServers").and_then(Value::as_array)
+        {
+            return arr.clone();
         }
         Vec::new()
     }

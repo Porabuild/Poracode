@@ -294,6 +294,18 @@ impl V3Response {
             Self::error(err.status, err.code, &err.message)
         }
     }
+
+    /// Extract a human-readable error message from a JSON error envelope (`error.message`) or top-level `message`.
+    pub fn error_message(&self) -> Option<String> {
+        serde_json::from_slice::<Value>(&self.body)
+            .ok()
+            .and_then(|v| {
+                v.pointer("/error/message")
+                    .or_else(|| v.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+    }
 }
 
 /// Borrowed host state passed into [`dispatch_v3_api`].
@@ -311,6 +323,7 @@ pub struct V3DispatchContext<'a> {
     pub direct_loopback_peer: bool,
     pub db: Option<&'a EmbeddedDb>,
     pub auth: Option<&'a AuthStore>,
+    pub settings: Option<&'a crate::settings_authority::SettingsAuthority>,
     pub events: &'a EventBus,
     pub native_supervisor: Option<&'a crate::native_supervisor::NativeSupervisor>,
     pub supervisor_bridge: Option<&'a SupervisorBridgeClient>,
@@ -1925,6 +1938,7 @@ mod tests {
             direct_loopback_peer: true,
             db: Some(db),
             auth: Some(auth),
+            settings: None,
             events,
             native_supervisor: None,
             supervisor_bridge: None,
@@ -2075,5 +2089,23 @@ mod tests {
             let body_val: Value = serde_json::from_slice(&r.body).expect("json");
             assert_eq!(body_val["error"]["code"], "protocol_version_mismatch");
         }
+    }
+
+    #[test]
+    fn error_message_extracts_nested_and_top_level_messages() {
+        let nested = V3Response::error(500, "worktree_remove_failed", "Expected branch X, got Y");
+        assert_eq!(
+            nested.error_message().as_deref(),
+            Some("Expected branch X, got Y")
+        );
+
+        let top_level = V3Response::json(400, json!({ "message": "Top-level detail" }));
+        assert_eq!(
+            top_level.error_message().as_deref(),
+            Some("Top-level detail")
+        );
+
+        let missing = V3Response::json(500, json!({ "ok": false }));
+        assert_eq!(missing.error_message(), None);
     }
 }

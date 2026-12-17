@@ -153,14 +153,25 @@ impl SettingsAuthority {
             ));
         };
 
-        // Check protected top-level keys first.
+        // Check protected keys (normalize case/separators so `Privacy` cannot bypass).
         for key in patch_map.keys() {
-            if key == "privacy" && !self.allow_privacy_write {
-                return Err(SettingsAuthorityError::ProtectedKey("privacy".to_owned()));
+            let normalized = normalize_setting_key(key);
+            if normalized == "privacy" {
+                if !self.allow_privacy_write {
+                    return Err(SettingsAuthorityError::ProtectedKey("privacy".to_owned()));
+                }
+                continue;
             }
-            if key != "privacy" && PROTECTED_SETTINGS_KEYS.contains(&key.as_str()) {
+            if PROTECTED_SETTINGS_KEYS.contains(&key.as_str())
+                || PROTECTED_SETTINGS_KEYS
+                    .iter()
+                    .any(|protected| normalize_setting_key(protected) == normalized)
+            {
                 return Err(SettingsAuthorityError::ProtectedKey(key.clone()));
             }
+        }
+        if !self.allow_privacy_write && contains_privacy_key(patch) {
+            return Err(SettingsAuthorityError::ProtectedKey("privacy".to_owned()));
         }
 
         // Check secret-bearing keys (unless privacy write is allowed, still block secrets).
@@ -203,23 +214,34 @@ impl SettingsAuthority {
     }
 }
 
+fn normalize_setting_key(key: &str) -> String {
+    key.chars()
+        .filter(|ch| *ch != '-' && *ch != '_')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn contains_privacy_key(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.iter().any(|(key, nested)| {
+            normalize_setting_key(key) == "privacy" || contains_privacy_key(nested)
+        }),
+        Value::Array(items) => items.iter().any(contains_privacy_key),
+        _ => false,
+    }
+}
+
 /// Find any forbidden secret key, skipping `privacy` (which is checked via
 /// `allow_privacy_write`).
 fn find_forbidden_non_privacy_key(value: &Value) -> Option<String> {
     match value {
         Value::Object(map) => {
             for (key, nested) in map {
-                if key == "privacy" {
+                let normalized = normalize_setting_key(key);
+                if normalized == "privacy" {
                     continue;
                 }
-                let normalized: String = key
-                    .chars()
-                    .filter(|ch| *ch != '-' && *ch != '_')
-                    .flat_map(char::to_lowercase)
-                    .collect();
-                if normalized != "privacy"
-                    && find_forbidden_setting_key(&json!({ key: Value::Null })).is_some()
-                {
+                if find_forbidden_setting_key(&json!({ key: Value::Null })).is_some() {
                     return Some(key.clone());
                 }
                 if let Some(found) = find_forbidden_non_privacy_key(nested) {
@@ -2014,5 +2036,28 @@ mod tests {
             restored_http["url"],
             json!("https://mcp.example.com/mcp?token=abc123&mode=read")
         );
+    }
+
+    #[test]
+    fn settings_authority_blocks_case_variant_and_nested_privacy_keys() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let bus = Arc::new(EventBus::new());
+        let authority = SettingsAuthority::new(Arc::clone(&db), Arc::clone(&bus));
+
+        for payload in [
+            json!({ "Privacy": { "telemetryEnabled": true } }),
+            json!({ "_privacy_": { "telemetryEnabled": true } }),
+            json!({ "custom": { "privacy": { "telemetryEnabled": true } } }),
+            json!({ "items": [{ "PRIVACY": true }] }),
+        ] {
+            let err = authority
+                .update_settings(&payload, None)
+                .expect_err("privacy write must be blocked");
+            assert!(
+                matches!(err, SettingsAuthorityError::ProtectedKey(ref key) if key == "privacy"),
+                "unexpected error for {payload}: {err:?}"
+            );
+        }
     }
 }

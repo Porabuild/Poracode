@@ -129,7 +129,7 @@ pub fn handle(
 ) -> V3Response {
     match route_id {
         "file-media-renew" => handle_file_media_renew(req, ctx, session),
-        "file-media-ticket" => handle_file_media_ticket(req, session),
+        "file-media-ticket" => handle_file_media_ticket(req, ctx, session),
         "file-media-release" => handle_file_media_release(req, session),
         "file-media" => handle_file_media(req, ctx, session),
         "environment-media-renew" => {
@@ -271,7 +271,248 @@ fn validate_regular_media_file(path: &Path) -> Result<(u64, u64), V3Response> {
     Ok((size_bytes, modified_at_ms))
 }
 
+fn open_regular_file_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::File::open(path)
+    }
+}
+
+fn can_manage_host_files(session: Option<&AuthenticatedSession>) -> bool {
+    session.is_some_and(|s| s.scopes.iter().any(|sc| sc == "projects:manage"))
+}
+
+fn normalize_posix_path(raw: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let absolute = raw.starts_with('/');
+    for seg in raw.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if !absolute && parts.last().is_none_or(|p| *p == "..") {
+                parts.push("..");
+            } else {
+                parts.pop();
+            }
+        } else {
+            parts.push(seg);
+        }
+    }
+    if absolute {
+        if parts.is_empty() {
+            "/".to_owned()
+        } else {
+            format!("/{}", parts.join("/"))
+        }
+    } else if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        parts.join("/")
+    }
+}
+
+fn normalize_windows_path(raw: &str) -> String {
+    raw.trim_end_matches(['/', '\\'])
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
+fn same_registered_location(left: &Value, right: &Value) -> bool {
+    let Some(l) = left.as_object() else {
+        return false;
+    };
+    let Some(r) = right.as_object() else {
+        return false;
+    };
+    let kind = l.get("kind").and_then(Value::as_str);
+    if kind.is_none() || kind != r.get("kind").and_then(Value::as_str) {
+        return false;
+    }
+    let l_remote = l
+        .get("remoteServerId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let r_remote = r
+        .get("remoteServerId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    if l_remote != r_remote {
+        return false;
+    }
+    match kind {
+        Some("wsl") => {
+            let l_distro = l.get("distro").and_then(Value::as_str).unwrap_or("");
+            let r_distro = r.get("distro").and_then(Value::as_str).unwrap_or("");
+            let l_linux = l.get("linuxPath").and_then(Value::as_str).unwrap_or("");
+            let r_linux = r.get("linuxPath").and_then(Value::as_str).unwrap_or("");
+            !l_distro.is_empty()
+                && l_distro.eq_ignore_ascii_case(r_distro)
+                && !l_linux.is_empty()
+                && normalize_posix_path(l_linux) == normalize_posix_path(r_linux)
+        }
+        Some("windows") => {
+            let l_path = l.get("path").and_then(Value::as_str).unwrap_or("");
+            let r_path = r.get("path").and_then(Value::as_str).unwrap_or("");
+            !l_path.is_empty() && normalize_windows_path(l_path) == normalize_windows_path(r_path)
+        }
+        Some("posix") => {
+            let l_path = l.get("path").and_then(Value::as_str).unwrap_or("");
+            let r_path = r.get("path").and_then(Value::as_str).unwrap_or("");
+            if l_path.is_empty() || r_path.is_empty() {
+                return false;
+            }
+            if normalize_posix_path(l_path) == normalize_posix_path(r_path) {
+                return true;
+            }
+            match (std::fs::canonicalize(l_path), std::fs::canonicalize(r_path)) {
+                (Ok(cl), Ok(cr)) => cl == cr,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn build_worktree_location(project_loc: &Value, worktree_path: &str) -> Option<Value> {
+    let obj = project_loc.as_object()?;
+    let remote = obj.get("remoteServerId").cloned();
+    match obj.get("kind").and_then(Value::as_str) {
+        Some("posix") => {
+            let mut out = Map::new();
+            out.insert("kind".to_owned(), json!("posix"));
+            out.insert("path".to_owned(), json!(worktree_path));
+            if let Some(r) = remote.filter(|v| !v.is_null()) {
+                out.insert("remoteServerId".to_owned(), r);
+            }
+            Some(Value::Object(out))
+        }
+        Some("windows") => {
+            let mut out = Map::new();
+            out.insert("kind".to_owned(), json!("windows"));
+            out.insert("path".to_owned(), json!(worktree_path));
+            if let Some(r) = remote.filter(|v| !v.is_null()) {
+                out.insert("remoteServerId".to_owned(), r);
+            }
+            Some(Value::Object(out))
+        }
+        Some("wsl") => {
+            let distro = obj.get("distro").and_then(Value::as_str)?;
+            let linux_trimmed = worktree_path.trim_start_matches('/');
+            let unc_prefix = obj
+                .get("uncPath")
+                .and_then(Value::as_str)
+                .and_then(|unc| {
+                    let marker = format!("\\{distro}\\");
+                    unc.to_ascii_lowercase()
+                        .find(&marker.to_ascii_lowercase())
+                        .map(|idx| &unc[..idx + marker.len()])
+                })
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("\\\\wsl.localhost\\{distro}\\"));
+            let unc_path = format!("{unc_prefix}{}", linux_trimmed.replace('/', "\\"));
+            let mut out = Map::new();
+            out.insert("kind".to_owned(), json!("wsl"));
+            out.insert("distro".to_owned(), json!(distro));
+            out.insert("linuxPath".to_owned(), json!(worktree_path));
+            out.insert("uncPath".to_owned(), json!(unc_path));
+            if let Some(r) = remote.filter(|v| !v.is_null()) {
+                out.insert("remoteServerId".to_owned(), r);
+            }
+            Some(Value::Object(out))
+        }
+        _ => None,
+    }
+}
+
+fn collect_registered_locations(
+    ctx: &V3DispatchContext<'_>,
+    include_home: bool,
+) -> Result<Vec<(String, Value)>, V3Response> {
+    let db = ctx.db.ok_or_else(|| {
+        V3Response::error(
+            503,
+            "project_registry_unavailable",
+            "Project ownership could not be verified.",
+        )
+    })?;
+    let snapshot = db.snapshot().map_err(|_| {
+        V3Response::error(
+            503,
+            "project_registry_unavailable",
+            "Project ownership could not be verified.",
+        )
+    })?;
+    let mut locations: Vec<(String, Value)> = Vec::new();
+    let mut project_locs: HashMap<String, Value> = HashMap::new();
+    if let Some(projects) = snapshot.get("projects").and_then(Value::as_array) {
+        for project in projects {
+            let Some(id) = project.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if !include_home && id == crate::db::HOME_PROJECT_ID {
+                continue;
+            }
+            let Some(loc) = project.get("location").filter(|v| v.is_object()) else {
+                continue;
+            };
+            project_locs.insert(id.to_owned(), loc.clone());
+            locations.push((id.to_owned(), loc.clone()));
+        }
+    }
+    if let Some(threads) = snapshot.get("threads").and_then(Value::as_array) {
+        for thread in threads {
+            let Some(project_id) = thread.get("projectId").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(wt_path) = thread
+                .get("worktreePath")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if let Some(project_loc) = project_locs.get(project_id)
+                && let Some(wt_loc) = build_worktree_location(project_loc, wt_path)
+            {
+                locations.push((project_id.to_owned(), wt_loc));
+            }
+        }
+    }
+    Ok(locations)
+}
+
+fn authorize_registered_location(
+    ctx: &V3DispatchContext<'_>,
+    requested: &Value,
+    include_home: bool,
+) -> Result<Value, V3Response> {
+    let _ = extract_project_location_path(requested)?;
+    let locations = collect_registered_locations(ctx, include_home)?;
+    locations
+        .into_iter()
+        .find(|(_, loc)| same_registered_location(loc, requested))
+        .map(|(_, loc)| loc)
+        .ok_or_else(|| {
+            V3Response::error(
+                403,
+                "project_location_not_registered",
+                "Project location is not registered on this desktop.",
+            )
+        })
+}
+
 fn resolve_media_file_target(
+    ctx: &V3DispatchContext<'_>,
+    session: Option<&AuthenticatedSession>,
     body: &Value,
 ) -> Result<(PathBuf, String, bool, u64, u64), V3Response> {
     let access = match body.get("access") {
@@ -324,6 +565,13 @@ fn resolve_media_file_target(
     }
 
     let canonical_target = if access == "external" {
+        if !can_manage_host_files(session) {
+            return Err(V3Response::error(
+                403,
+                "insufficient_scope",
+                "External media access requires projects:manage scope.",
+            ));
+        }
         if let Some(loc) = body.get("projectLocation") {
             let _ = extract_project_location_path(loc)?;
         }
@@ -354,7 +602,8 @@ fn resolve_media_file_target(
                 "projectLocation is required.",
             )
         })?;
-        let root_raw = extract_project_location_path(loc)?;
+        let stored_loc = authorize_registered_location(ctx, loc, can_manage_host_files(session))?;
+        let root_raw = extract_project_location_path(&stored_loc)?;
         let canonical_root = std::fs::canonicalize(root_raw).map_err(|_| {
             V3Response::error(404, "project_not_found", "Project directory not found.")
         })?;
@@ -450,6 +699,7 @@ fn resolve_media_file_target(
 
 fn handle_file_media_ticket(
     req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
     session: Option<&AuthenticatedSession>,
 ) -> V3Response {
     let body = match req.json_body() {
@@ -457,7 +707,7 @@ fn handle_file_media_ticket(
         Err(resp) => return resp,
     };
     let (canonical_path, content_type, attachment, size_bytes, modified_at_ms) =
-        match resolve_media_file_target(&body) {
+        match resolve_media_file_target(ctx, session, &body) {
             Ok(resolved) => resolved,
             Err(resp) => return resp,
         };
@@ -773,7 +1023,7 @@ fn handle_file_media(
         return V3Response::error(403, "invalid_path", "Symlinks are not allowed.");
     }
 
-    let mut file = match std::fs::File::open(&entry.canonical_path) {
+    let mut file = match open_regular_file_nofollow(&entry.canonical_path) {
         Ok(f) => f,
         Err(_) => return V3Response::error(404, "file_not_found", "File not found."),
     };
@@ -953,12 +1203,32 @@ fn handle_local_image(
                 return hardened_image_response(mime, bytes);
             }
         }
+        return V3Response::error(404, "image_not_found", "Image not found.");
     }
     read_local_image_fallback(Path::new(image_path))
 }
 
 fn read_local_image_fallback(path: &Path) -> V3Response {
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+    if !path.is_absolute()
+        || path.to_str().is_none_or(|s| s.contains('\0'))
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return V3Response::error(
+            403,
+            "invalid_path",
+            "Image path must be canonical absolute.",
+        );
+    }
+    let Ok(sym_meta) = std::fs::symlink_metadata(path) else {
+        return V3Response::error(404, "image_not_found", "Image not found.");
+    };
+    if sym_meta.file_type().is_symlink() {
+        return V3Response::error(403, "invalid_path", "Symlinks are not allowed.");
+    }
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return V3Response::error(404, "image_not_found", "Image not found.");
+    };
+    let Some(ext) = canonical.extension().and_then(|e| e.to_str()) else {
         return V3Response::error(400, "invalid_path", "Unsupported image extension.");
     };
     let mime = match ext.to_ascii_lowercase().as_str() {
@@ -972,15 +1242,21 @@ fn read_local_image_fallback(path: &Path) -> V3Response {
         "ico" => "image/x-icon",
         _ => return V3Response::error(400, "invalid_path", "Unsupported image extension."),
     };
-    let Ok(meta) = std::fs::metadata(path) else {
+    let Ok(file) = open_regular_file_nofollow(&canonical) else {
+        return V3Response::error(404, "image_not_found", "Image not found.");
+    };
+    let Ok(meta) = file.metadata() else {
         return V3Response::error(404, "image_not_found", "Image not found.");
     };
     if !meta.is_file() || meta.len() > MAX_LOCAL_IMAGE_BYTES {
         return V3Response::error(404, "image_not_found", "Image not found.");
     }
-    match std::fs::read(path) {
-        Ok(bytes) => hardened_image_response(mime, bytes),
-        Err(_) => V3Response::error(404, "image_not_found", "Image not found."),
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    match file.take(MAX_LOCAL_IMAGE_BYTES + 1).read_to_end(&mut bytes) {
+        Ok(_) if bytes.len() as u64 <= MAX_LOCAL_IMAGE_BYTES => {
+            hardened_image_response(mime, bytes)
+        }
+        _ => V3Response::error(404, "image_not_found", "Image not found."),
     }
 }
 
@@ -1673,9 +1949,7 @@ fn handle_pr_watch_delete(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
 }
 
 fn handle_browser_state(ctx: &V3DispatchContext<'_>) -> V3Response {
-    if let Some(bridge) = ctx.supervisor_bridge
-        && let Ok(val) = bridge.request("getBrowserState", json!({}))
-    {
+    if let Some(Ok(val)) = ctx.call_supervisor_opt("getBrowserState", json!({})) {
         return V3Response::json(200, json!({ "state": val }));
     }
     V3Response::json(200, json!({ "state": { "tabs": [], "activeTabId": null } }))
@@ -1693,9 +1967,7 @@ fn handle_browser_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
 }
 
 fn handle_ports_read(ctx: &V3DispatchContext<'_>) -> V3Response {
-    if let Some(bridge) = ctx.supervisor_bridge
-        && let Ok(val) = bridge.request("listPorts", json!({}))
-    {
+    if let Some(Ok(val)) = ctx.call_supervisor_opt("listPorts", json!({})) {
         return V3Response::json(200, val);
     }
     V3Response::json(200, json!({ "detected": [], "forwards": [] }))
@@ -1753,11 +2025,18 @@ fn try_read_local_project_file(payload: &Value) -> Option<Value> {
     if !resolved.starts_with(&root) {
         return None;
     }
-    let meta = std::fs::metadata(&resolved).ok()?;
+    let file = open_regular_file_nofollow(&resolved).ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_LOCAL_PROJECT_FILE_BYTES {
         return None;
     }
-    let bytes = std::fs::read(&resolved).ok()?;
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take(MAX_LOCAL_PROJECT_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_LOCAL_PROJECT_FILE_BYTES {
+        return None;
+    }
     let content = String::from_utf8(bytes).ok()?;
     let modified_ms = meta
         .modified()
@@ -1771,6 +2050,200 @@ fn try_read_local_project_file(payload: &Value) -> Option<Value> {
         "modifiedAtMs": modified_ms,
         "content": content,
     }))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProcedureLocationOwner {
+    NoneOrNonLocation,
+    ProjectLocation,
+    OptionalProjectLocation,
+    WorktreeLocation,
+    Location,
+    PluginCatalog,
+}
+
+fn remote_procedure_owner(procedure: &str, scope: &str) -> ProcedureLocationOwner {
+    if scope == "projects:manage" {
+        return ProcedureLocationOwner::NoneOrNonLocation;
+    }
+    match procedure {
+        "pluginCatalog" => ProcedureLocationOwner::PluginCatalog,
+        "scanSkills"
+        | "setSkillEnabled"
+        | "deleteSkill"
+        | "installMarketplaceSkill"
+        | "listPlugins"
+        | "refreshPlugins"
+        | "discoverExternalMcpServers"
+        | "probeMcpServer"
+        | "getMcpOauthStatus"
+        | "beginMcpServerOauth"
+        | "waitMcpServerOauth"
+        | "clearMcpServerOauth" => ProcedureLocationOwner::OptionalProjectLocation,
+        "gitPullFromSource" | "gitAbortMerge" | "gitFinishMerge" => {
+            ProcedureLocationOwner::WorktreeLocation
+        }
+        "workflowGetRun" | "workflowAgentChat" => ProcedureLocationOwner::Location,
+        "hexVoice"
+        | "getProviderUsage"
+        | "getAvailableWindowsShells"
+        | "refreshProviderUsage"
+        | "resolveLinkMetadata"
+        | "getLatestAgentVersion"
+        | "resolveAgentAccount"
+        | "getAgentConfigDefaults"
+        | "getNativeMcpSetup"
+        | "applyNativeMcpSetup"
+        | "reloadAgentMcpServers"
+        | "getAgentHookPluginStatuses"
+        | "installAgentHookPlugin"
+        | "uninstallAgentHookPlugin"
+        | "manageAgentPlugins"
+        | "manageAgentCredentials"
+        | "manageModelProviders"
+        | "refreshAgentStatuses"
+        | "listAcpRegistry"
+        | "installAcpRegistryAgent"
+        | "removeAcpRegistryAgent"
+        | "updateAgentBinary"
+        | "updateAcpRegistryAgent"
+        | "setAcpRegistryAgentAuth"
+        | "authenticateAcpAgent"
+        | "logoutAcpAgent"
+        | "listSkillMarketplace"
+        | "pluginAccounts"
+        | "importSkills"
+        | "ghListAccounts"
+        | "ghListRepos"
+        | "gitWatchWorktrees"
+        | "gitUnwatchProject"
+        | "listThreadSessionActions"
+        | "invokeThreadSessionAction"
+        | "rollbackThreadConversation"
+        | "queueThreadFollowUp"
+        | "removeQueuedThreadFollowUp"
+        | "reorderQueuedThreadFollowUp"
+        | "editQueuedThreadFollowUp"
+        | "steerQueuedThreadFollowUp"
+        | "pauseThreadFollowUps"
+        | "resumeThreadFollowUps"
+        | "getThreadFollowUpQueue"
+        | "createFileCheckpoint"
+        | "finalizeFileCheckpoint"
+        | "listFileCheckpoints"
+        | "restoreFileCheckpoint"
+        | "subagentSubscribe"
+        | "subagentUnsubscribe"
+        | "stageThreadInput"
+        | "controlMcpApp"
+        | "createRevertAnchor"
+        | "restoreToRevertAnchor"
+        | "extractContext"
+        | "cancelExtractContext"
+        | "connectThreadVoice"
+        | "disconnectThreadVoice"
+        | "readTerminalScrollback"
+        | "readTerminalSize"
+        | "readTerminalSnapshot"
+        | "readThreadBackgroundTasks" => ProcedureLocationOwner::NoneOrNonLocation,
+        _ => ProcedureLocationOwner::ProjectLocation,
+    }
+}
+
+fn authorize_project_procedure_payload(
+    ctx: &V3DispatchContext<'_>,
+    procedure: &str,
+    scope: &str,
+    payload: &mut Value,
+    can_manage: bool,
+) -> Result<(), V3Response> {
+    let owner = remote_procedure_owner(procedure, scope);
+    match owner {
+        ProcedureLocationOwner::NoneOrNonLocation => Ok(()),
+        ProcedureLocationOwner::PluginCatalog => {
+            let Some(map) = payload.as_object_mut() else {
+                return Ok(());
+            };
+            let action = map.get("action").and_then(Value::as_str);
+            if action == Some("add")
+                && map
+                    .get("source")
+                    .and_then(|s| s.get("type"))
+                    .and_then(Value::as_str)
+                    == Some("local")
+                && !can_manage
+            {
+                return Err(V3Response::error(
+                    403,
+                    "plugin_catalog_local_source_forbidden",
+                    "Adding a local plugin marketplace requires projects:manage scope.",
+                ));
+            }
+            if action == Some("artwork") && !can_manage {
+                let requested = map
+                    .get("target")
+                    .filter(|t| t.get("type").and_then(Value::as_str) == Some("plugin"))
+                    .and_then(|t| t.get("projectFsPath"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if let Some(req_fs) = requested {
+                    let locations = collect_registered_locations(ctx, false)?;
+                    let matched = locations.into_iter().find_map(|(_, loc)| {
+                        let stored_fs = extract_project_location_path(&loc).ok()?;
+                        let same = if loc.get("kind").and_then(Value::as_str) == Some("posix") {
+                            normalize_posix_path(stored_fs) == normalize_posix_path(&req_fs)
+                                || matches!(
+                                    (std::fs::canonicalize(stored_fs), std::fs::canonicalize(&req_fs)),
+                                    (Ok(cl), Ok(cr)) if cl == cr
+                                )
+                        } else {
+                            normalize_windows_path(stored_fs) == normalize_windows_path(&req_fs)
+                        };
+                        same.then(|| stored_fs.to_owned())
+                    });
+                    let Some(stored_fs) = matched else {
+                        return Err(V3Response::error(
+                            403,
+                            "project_location_not_registered",
+                            "Project location is not registered on this desktop.",
+                        ));
+                    };
+                    if let Some(target_obj) = map.get_mut("target").and_then(Value::as_object_mut) {
+                        target_obj.insert("projectFsPath".to_owned(), json!(stored_fs));
+                    }
+                }
+            }
+            Ok(())
+        }
+        ProcedureLocationOwner::ProjectLocation
+        | ProcedureLocationOwner::OptionalProjectLocation
+        | ProcedureLocationOwner::WorktreeLocation
+        | ProcedureLocationOwner::Location => {
+            let field = match owner {
+                ProcedureLocationOwner::WorktreeLocation => "worktreeLocation",
+                ProcedureLocationOwner::Location => "location",
+                _ => "projectLocation",
+            };
+            let Some(requested) = payload.get(field).filter(|v| !v.is_null()).cloned() else {
+                if owner == ProcedureLocationOwner::OptionalProjectLocation {
+                    return Ok(());
+                }
+                return Err(V3Response::error(
+                    403,
+                    "project_location_not_registered",
+                    "Project location is not registered on this desktop.",
+                ));
+            };
+            let include_home = scope != "session:read"
+                || owner != ProcedureLocationOwner::ProjectLocation
+                || can_manage;
+            let stored = authorize_registered_location(ctx, &requested, include_home)?;
+            if let Some(map) = payload.as_object_mut() {
+                map.insert(field.to_owned(), stored);
+            }
+            Ok(())
+        }
+    }
 }
 
 fn handle_procedure_call(
@@ -1804,11 +2277,20 @@ fn handle_procedure_call(
     {
         return resp;
     }
+    let mut payload = body.get("payload").cloned().unwrap_or_else(|| json!({}));
+    if let Err(resp) = authorize_project_procedure_payload(
+        ctx,
+        procedure,
+        scope,
+        &mut payload,
+        can_manage_host_files(session),
+    ) {
+        return resp;
+    }
     let cmd_id = match req.command_id() {
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    let payload = body.get("payload").cloned().unwrap_or_else(|| json!({}));
     if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {
         let digest: String = Sha256::digest(payload.to_string().as_bytes())
             .iter()
@@ -2520,13 +3002,16 @@ fn execute_project_command(
                 return Err((404, "project_not_found", "Project not found.".to_owned()));
             }
             let new_loc = derive_project_location(path);
-            if let Some(bridge) = ctx.supervisor_bridge {
-                bridge
-                    .request(
-                        "relocateProjectRuntime",
-                        json!({ "projectId": project_id, "location": new_loc }),
-                    )
-                    .map_err(|e| (400, "invalid_project", e.to_string()))?;
+            if let Some(res) = ctx.call_supervisor_opt(
+                "relocateProjectRuntime",
+                json!({ "projectId": project_id, "location": new_loc }),
+            ) {
+                res.map_err(|resp| {
+                    let message = resp
+                        .error_message()
+                        .unwrap_or_else(|| "Failed to relocate project runtime.".to_owned());
+                    (400, "invalid_project", message)
+                })?;
             }
             let mut updated = existing.clone();
             if let Some(obj) = updated.as_object_mut() {
@@ -3009,6 +3494,7 @@ mod tests {
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,
+            settings: None,
             base_dir: None,
             durable: None,
             uploads: None,
@@ -3136,6 +3622,7 @@ mod tests {
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,
+            settings: None,
             base_dir: None,
             durable: None,
             uploads: None,
@@ -3288,6 +3775,17 @@ mod tests {
         std::fs::create_dir_all(&media_dir).expect("mkdir media-proj");
         let wav_bytes: Vec<u8> = (0u8..64).collect();
         std::fs::write(media_dir.join("tone.wav"), &wav_bytes).expect("write wav");
+        db.upsert_project(
+            &json!({
+                "id": "p-media",
+                "name": "Media",
+                "location": { "kind": "posix", "path": media_dir.to_string_lossy() },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("register media project");
 
         let ctx = V3DispatchContext {
             owner_generation: "gen-1",
@@ -3305,6 +3803,7 @@ mod tests {
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,
+            settings: None,
             base_dir: None,
             durable: None,
             uploads: None,
@@ -3577,6 +4076,7 @@ mod tests {
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,
+            settings: None,
             base_dir: None,
             durable: None,
             uploads: None,
@@ -3646,5 +4146,175 @@ mod tests {
         let toggle_json: Value = serde_json::from_slice(&toggle_resp.body).expect("toggle json");
         assert_eq!(toggle_json, json!({}));
         assert!(!toggle_json.as_object().expect("obj").contains_key("result"));
+    }
+
+    #[test]
+    fn session_read_only_caller_is_blocked_from_external_media_unregistered_projects_and_symlinks()
+    {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&tmp.path().join("auth.json"));
+        let events = EventBus::new();
+
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: vec!["session:read".to_owned()],
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .expect("mint");
+        let read_token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        let secret_dir = tmp.path().join("unregistered-dir");
+        std::fs::create_dir_all(&secret_dir).expect("mkdir secret");
+        std::fs::write(secret_dir.join("note.txt"), b"secret").expect("write txt");
+        std::fs::write(secret_dir.join("tone.wav"), b"RIFF").expect("write wav");
+
+        let home_dir = tmp.path().join("home-dir");
+        std::fs::create_dir_all(&home_dir).expect("mkdir home");
+        std::fs::write(home_dir.join("home.txt"), b"home").expect("write home txt");
+        db.upsert_project(
+            &json!({
+                "id": crate::db::HOME_PROJECT_ID,
+                "name": "Home",
+                "location": { "kind": "posix", "path": home_dir.to_string_lossy() },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("register home project");
+
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Host",
+            host_mode: "desktop",
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            db: Some(&db),
+            auth: Some(&auth),
+            events: &events,
+            native_supervisor: None,
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            settings: None,
+            base_dir: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+        };
+        let headers = vec![("authorization".to_owned(), format!("Bearer {read_token}"))];
+
+        let ext_body = serde_json::to_vec(&json!({
+            "access": "external",
+            "path": secret_dir.join("tone.wav").to_string_lossy(),
+        }))
+        .expect("ext body");
+        let ext_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/files/media-ticket",
+                query: &[],
+                headers: &headers,
+                body: &ext_body,
+            },
+            &ctx,
+        )
+        .expect("matched ext");
+        assert_eq!(ext_resp.status, 403);
+
+        let unreg_media_body = serde_json::to_vec(&json!({
+            "access": "project",
+            "projectLocation": { "kind": "posix", "path": secret_dir.to_string_lossy() },
+            "path": "tone.wav",
+        }))
+        .expect("unreg media");
+        let unreg_media_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/files/media-ticket",
+                query: &[],
+                headers: &headers,
+                body: &unreg_media_body,
+            },
+            &ctx,
+        )
+        .expect("matched unreg media");
+        assert_eq!(unreg_media_resp.status, 403);
+
+        let unreg_proc_body = serde_json::to_vec(&json!({
+            "procedure": "readProjectFile",
+            "payload": {
+                "projectLocation": { "kind": "posix", "path": secret_dir.to_string_lossy() },
+                "path": "note.txt",
+            }
+        }))
+        .expect("unreg proc");
+        let unreg_proc_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/git/call",
+                query: &[],
+                headers: &headers,
+                body: &unreg_proc_body,
+            },
+            &ctx,
+        )
+        .expect("matched unreg proc");
+        assert_eq!(unreg_proc_resp.status, 403);
+
+        let home_proc_body = serde_json::to_vec(&json!({
+            "procedure": "readProjectFile",
+            "payload": {
+                "projectLocation": { "kind": "posix", "path": home_dir.to_string_lossy() },
+                "path": "home.txt",
+            }
+        }))
+        .expect("home proc");
+        let home_proc_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/git/call",
+                query: &[],
+                headers: &headers,
+                body: &home_proc_body,
+            },
+            &ctx,
+        )
+        .expect("matched home proc");
+        assert_eq!(home_proc_resp.status, 403);
+
+        let rel_img = read_local_image_fallback(Path::new("relative.png"));
+        assert_eq!(rel_img.status, 403);
+
+        #[cfg(unix)]
+        {
+            let target_png = secret_dir.join("real.png");
+            std::fs::write(&target_png, b"pngdata").expect("write png");
+            let link_png = secret_dir.join("link.png");
+            std::os::unix::fs::symlink(&target_png, &link_png).expect("symlink png");
+            let link_resp = read_local_image_fallback(&link_png);
+            assert_eq!(link_resp.status, 403);
+        }
     }
 }

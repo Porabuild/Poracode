@@ -826,6 +826,7 @@ struct UsageCacheFile {
 pub struct DetectionUsageService {
     base_dir: PathBuf,
     db: Arc<EmbeddedDb>,
+    settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
     events: Arc<EventBus>,
     http_agent: ureq::Agent,
     acp_registry_url: String,
@@ -860,6 +861,7 @@ impl DetectionUsageService {
         let mut svc = Self {
             base_dir,
             db,
+            settings: None,
             events,
             http_agent,
             acp_registry_url: ACP_REGISTRY_URL.to_owned(),
@@ -892,6 +894,14 @@ impl DetectionUsageService {
 
     pub fn handles_method(&self, method: &str) -> bool {
         HANDLED_METHODS.contains(&method)
+    }
+
+    pub fn with_settings(
+        mut self,
+        settings: Arc<crate::settings_authority::SettingsAuthority>,
+    ) -> Self {
+        self.settings = Some(settings);
+        self
     }
 
     pub fn clean_shutdown(&self) {
@@ -991,6 +1001,7 @@ impl DetectionUsageService {
             let epoch = self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             let base_dir = self.base_dir.clone();
             let db = Arc::clone(&self.db);
+            let settings = self.settings.clone();
             let events = Arc::clone(&self.events);
             let discovery_cancelled = Arc::clone(&self.discovery_cancelled);
             let discovery_epoch = Arc::clone(&self.discovery_epoch);
@@ -1001,6 +1012,7 @@ impl DetectionUsageService {
                     let _ = run_native_discovery_sweep(
                         &base_dir,
                         &db,
+                        settings.as_deref(),
                         &events,
                         &discovery_cancelled,
                         &discovery_epoch,
@@ -1062,6 +1074,7 @@ impl DetectionUsageService {
         let (windows_out, wsl_out) = run_native_discovery_sweep(
             &self.base_dir,
             &self.db,
+            self.settings.as_deref(),
             &self.events,
             &self.discovery_cancelled,
             &self.discovery_epoch,
@@ -2411,6 +2424,7 @@ fn write_status_cache_to_disk_at(base_dir: &Path, windows: &[Value], wsl: &[Valu
 fn run_native_discovery_sweep(
     base_dir: &Path,
     db: &EmbeddedDb,
+    settings: Option<&crate::settings_authority::SettingsAuthority>,
     events: &EventBus,
     discovery_cancelled: &AtomicBool,
     discovery_epoch: &AtomicU64,
@@ -2419,20 +2433,16 @@ fn run_native_discovery_sweep(
     epoch: u64,
     incremental_event_type: &str,
 ) -> (Vec<Value>, Vec<Value>) {
-    let disabled_agents: BTreeSet<String> = db
-        .settings()
-        .ok()
-        .and_then(|s| {
-            s["settings"]["shared-settings"]["disabledAgents"]
-                .as_array()
-                .cloned()
-        })
-        .map(|arr| {
-            arr.into_iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
+    let disabled_agents: BTreeSet<String> =
+        crate::settings_authority::read_compat_shared_object(settings, Some(db))
+            .ok()
+            .and_then(|(s, _)| s.get("disabledAgents").and_then(Value::as_array).cloned())
+            .map(|arr| {
+                arr.into_iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
 
     let mut windows_out: Vec<Value> = Vec::new();
     for spec in AGENT_DETECTION_SPECS {

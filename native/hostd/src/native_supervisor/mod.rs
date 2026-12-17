@@ -104,7 +104,7 @@ impl NativeSupervisor {
             }
         };
         Self::build(
-            base_dir, db, events, scrollback, sessions, execd, None, None,
+            base_dir, db, events, scrollback, sessions, execd, None, None, None,
         )
     }
 
@@ -122,7 +122,7 @@ impl NativeSupervisor {
         #[allow(clippy::expect_used)]
         let execd = Arc::new(ExecdClient::new(config).expect("direct fallback cannot fail"));
         Self::build(
-            base_dir, db, events, scrollback, sessions, execd, None, None,
+            base_dir, db, events, scrollback, sessions, execd, None, None, None,
         )
     }
 
@@ -137,7 +137,7 @@ impl NativeSupervisor {
         dispatcher: Option<Arc<ProviderRuntimeDispatcher>>,
     ) -> Self {
         Self::build(
-            base_dir, db, events, scrollback, sessions, execd, dispatcher, None,
+            base_dir, db, events, scrollback, sessions, execd, dispatcher, None, None,
         )
     }
 
@@ -163,6 +163,34 @@ impl NativeSupervisor {
             execd,
             dispatcher,
             sidecar_config,
+            None,
+        )
+    }
+
+    /// Construct with explicit [`ExecdClient`], optional [`ProviderRuntimeDispatcher`],
+    /// optional [`SidecarHostConfig`], and shared [`crate::settings_authority::SettingsAuthority`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_components_full(
+        base_dir: PathBuf,
+        db: Arc<EmbeddedDb>,
+        events: Arc<EventBus>,
+        scrollback: Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
+        sessions: Arc<SupervisorSessionRegistry>,
+        execd: Arc<ExecdClient>,
+        dispatcher: Option<Arc<ProviderRuntimeDispatcher>>,
+        sidecar_config: Option<SidecarHostConfig>,
+        settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
+    ) -> Self {
+        Self::build(
+            base_dir,
+            db,
+            events,
+            scrollback,
+            sessions,
+            execd,
+            dispatcher,
+            sidecar_config,
+            settings,
         )
     }
 
@@ -176,10 +204,11 @@ impl NativeSupervisor {
         execd: Arc<ExecdClient>,
         dispatcher: Option<Arc<ProviderRuntimeDispatcher>>,
         sidecar_config: Option<SidecarHostConfig>,
+        settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
     ) -> Self {
         let hook_coordinator = Arc::new(HookCoordinator::new());
         let subagent_registry = Arc::new(poracode_supervisor::SubagentRegistry::default());
-        let terminal = TerminalAndCoreService::with_shared_registries(
+        let mut terminal = TerminalAndCoreService::with_shared_registries(
             Arc::clone(&execd),
             Arc::clone(&events),
             Some(Arc::clone(&db)),
@@ -187,12 +216,21 @@ impl NativeSupervisor {
             subagent_registry,
             Arc::clone(&hook_coordinator),
         );
+        if let Some(auth) = &settings {
+            terminal = terminal.with_settings(Arc::clone(auth));
+        }
         let git_workspace = GitWorkspaceService::new(base_dir.clone(), Arc::clone(&events));
         let forges = ForgeService::new(base_dir.clone(), Arc::clone(&events));
-        let mcp = McpService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
+        let mut mcp = McpService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
+        if let Some(auth) = &settings {
+            mcp = mcp.with_settings(Arc::clone(auth));
+        }
         let skills_plugins = SkillsPluginsService::new(base_dir.clone(), Arc::clone(&events));
-        let detection_usage =
+        let mut detection_usage =
             DetectionUsageService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
+        if let Some(auth) = &settings {
+            detection_usage = detection_usage.with_settings(Arc::clone(auth));
+        }
 
         let claude_spike = matches!(
             std::env::var("PORACODE_CLAUDE_RUST_SPIKE").as_deref(),
@@ -217,9 +255,10 @@ impl NativeSupervisor {
             Arc::clone(&sidecar),
             Arc::clone(&dispatcher),
         ));
-        let sessions_service = ThreadSessionService::new(
+        let sessions_service = ThreadSessionService::with_settings(
             base_dir,
             db,
+            settings,
             events,
             Arc::clone(&scrollback),
             Arc::clone(&sessions),

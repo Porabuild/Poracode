@@ -1198,13 +1198,8 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn set_profile_identity(&self, identity: &Value) -> Result<Value, ServiceRpcError> {
-        let mut current = self.support.get_profile_identity()?;
-        if let (Some(dst), Some(src)) = (current.as_object_mut(), identity.as_object()) {
-            for (k, v) in src {
-                dst.insert(k.clone(), v.clone());
-            }
-        }
-        Ok(current)
+        crate::remote_profile::update_identity(&self.support.base_dir, identity, "Poracode Desktop")
+            .map_err(ServiceRpcError::Failed)
     }
 
     fn update_status_changed(&self, status: Option<&Value>) -> Result<(), ServiceRpcError> {

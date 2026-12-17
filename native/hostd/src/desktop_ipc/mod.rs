@@ -80,6 +80,7 @@ pub struct DesktopHostRouter {
     initialized: Mutex<Option<BackendHostInitializePayload>>,
     memory_hook: Option<Arc<dyn MemoryCommandHook>>,
     browser_sink: Option<Arc<dyn BrowserEventSink>>,
+    on_dispose: Option<Arc<dyn Fn() + Send + Sync>>,
     disposed: AtomicBool,
 }
 
@@ -103,8 +104,15 @@ impl DesktopHostRouter {
             initialized: Mutex::new(None),
             memory_hook: None,
             browser_sink: None,
+            on_dispose: None,
             disposed: AtomicBool::new(false),
         }
+    }
+
+    /// Register a callback invoked when `dispose` completes.
+    pub fn with_on_dispose(mut self, callback: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_dispose = Some(callback);
+        self
     }
 
     /// Attach an optional [`MemoryCommandHook`] for model-backed `memoryCommand` actions.
@@ -266,6 +274,9 @@ impl DesktopIpcRequestHandler for DesktopHostRouter {
             .cancel_all("Backend host is disposing.");
         self.supervisor.clean_shutdown();
         self.db.clean_shutdown();
+        if let Some(callback) = &self.on_dispose {
+            callback();
+        }
         Ok(())
     }
 }

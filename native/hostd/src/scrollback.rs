@@ -597,14 +597,10 @@ impl<S: ScrollbackStore + 'static> TerminalScrollbackPersistence<S> {
                     && guard.pending_boundaries.is_empty()
                     && guard.pending_clears.is_empty()
                 {
-                    let (next_guard, _) = match this.wake.wait_timeout(guard, interval) {
-                        Ok(res) => res,
+                    guard = match this.wake.wait(guard) {
+                        Ok(next_guard) => next_guard,
                         Err(poisoned) => poisoned.into_inner(),
                     };
-                    guard = next_guard;
-                    if shutdown_worker.load(Ordering::SeqCst) {
-                        break;
-                    }
                 }
                 if shutdown_worker.load(Ordering::SeqCst) {
                     drop(guard);

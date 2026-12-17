@@ -314,16 +314,14 @@ fn forward_env(
             obj.insert("environmentId".to_owned(), json!(env_id));
         }
     }
-    let Some(bridge) = ctx.supervisor_bridge else {
-        return V3Response::error(
+    match ctx.call_supervisor_opt(method, payload) {
+        Some(Ok(val)) => V3Response::json(200, val),
+        Some(Err(resp)) => resp,
+        None => V3Response::error(
             503,
             "environment_management_unavailable",
             "Server-owned environments are not available on this host.",
-        );
-    };
-    match bridge.request(method, payload) {
-        Ok(val) => V3Response::json(200, val),
-        Err(err) => V3Response::error(502, "supervisor_bridge_error", &err.to_string()),
+        ),
     }
 }
 
@@ -552,13 +550,9 @@ fn handle_experiment_command(
                 .collect()
         })
         .unwrap_or_default();
-    if !retiring.is_empty()
-        && let Some(bridge) = ctx.supervisor_bridge
-    {
+    if !retiring.is_empty() && ctx.has_supervisor() {
         for tid in &retiring {
-            if bridge
-                .request("closeThread", json!({ "threadId": tid }))
-                .is_err()
+            if let Some(Err(_)) = ctx.call_supervisor_opt("closeThread", json!({ "threadId": tid }))
             {
                 let _ = db.execute_op(
                     "mark_remote_command_uncertain",
@@ -708,6 +702,7 @@ mod tests {
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,
+            settings: None,
             base_dir: None,
             durable: None,
             uploads: None,
@@ -783,6 +778,7 @@ mod tests {
             supervisor_bridge: None,
             supervisor_sessions: None,
             provider_dispatcher: None,
+            settings: None,
             base_dir: None,
             durable: None,
             uploads: None,

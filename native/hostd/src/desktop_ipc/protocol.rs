@@ -66,7 +66,6 @@ pub const DEFAULT_NATIVE_REQUEST_TIMEOUT_MS: u64 = 60_000;
 
 const FRAME_LIMIT: FrameLimit = FrameLimit::new(FRAMED_IPC_MAX_FRAME_BYTES);
 const READ_POLL: Duration = Duration::from_millis(50);
-const ACCEPT_POLL: Duration = Duration::from_millis(10);
 const MAX_PROFILE_NAMESPACE_BYTES: usize = 4096;
 const HOST_V1_SUFFIX: &str = ".host-v1";
 const DATA_FENCE_SUFFIX: &str = ".host-data.sqlite";
@@ -1738,7 +1737,6 @@ impl DesktopIpcListener {
         }
         let listener = TcpListener::bind(addr)?;
         let local_addr = listener.local_addr()?;
-        listener.set_nonblocking(true)?;
         let shutdown = Arc::new(AtomicBool::new(false));
         let accept_shutdown = Arc::clone(&shutdown);
         let accept_thread = thread::Builder::new()
@@ -1764,6 +1762,7 @@ impl DesktopIpcListener {
             return;
         };
         self.shutdown.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(crate::shutdown::wake_addr_for(self.addr));
         let _ = handle.join();
     }
 }
@@ -1789,6 +1788,9 @@ fn accept_loop(
         connections.retain(|h| !h.is_finished());
         match listener.accept() {
             Ok((stream, _peer)) => {
+                if shutdown.load(Ordering::SeqCst) {
+                    break;
+                }
                 let Ok(channel) = DesktopIpcChannel::from_tcp_stream(stream) else {
                     continue;
                 };
@@ -1811,8 +1813,17 @@ fn accept_loop(
                     connections.push(handle);
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(ACCEPT_POLL);
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                thread::sleep(Duration::from_millis(5));
+                continue;
             }
             Err(_) => break,
         }

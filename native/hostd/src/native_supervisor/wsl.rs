@@ -691,6 +691,28 @@ pub fn build_wslfs_command(
 
 /// Construct a `std::process::Command` from a validated [`WslCommandSpec`].
 pub fn command_from_wsl_spec(spec: &WslCommandSpec) -> Command {
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let program = if spec.program.eq_ignore_ascii_case("wsl.exe") {
+            let system_root = std::env::var_os("SystemRoot")
+                .or_else(|| std::env::var_os("windir"))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+            let candidate = system_root.join(r"System32\wsl.exe");
+            if candidate.is_file() {
+                candidate
+            } else {
+                PathBuf::from(&spec.program)
+            }
+        } else {
+            PathBuf::from(&spec.program)
+        };
+        let mut command = Command::new(program);
+        command.creation_flags(0x0800_0000);
+        command
+    };
+    #[cfg(not(windows))]
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args);
     cmd

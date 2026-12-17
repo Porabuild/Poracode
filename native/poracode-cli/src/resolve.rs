@@ -39,6 +39,17 @@ pub fn binary_file_name(name: &str) -> String {
 pub fn executable_directory() -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;
     let canonical = std::fs::canonicalize(&exe).unwrap_or(exe);
+    #[cfg(windows)]
+    let canonical = {
+        let s = canonical.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{stripped}"))
+        } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            PathBuf::from(stripped)
+        } else {
+            canonical
+        }
+    };
     canonical.parent().map(Path::to_path_buf)
 }
 

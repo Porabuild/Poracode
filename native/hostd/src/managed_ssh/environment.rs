@@ -1384,7 +1384,7 @@ fn parse_connect_payload(raw: &Value) -> Result<ConnectPayload, EnvError> {
         .ok_or_else(|| EnvError::zod("Enter an SSH host, alias, or user@host."))?
         .to_owned();
     let port = match conn.get("port") {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(val) => {
             let p = val
                 .as_u64()
@@ -1395,7 +1395,7 @@ fn parse_connect_payload(raw: &Value) -> Result<ConnectPayload, EnvError> {
         }
     };
     let identity_file = match conn.get("identityFile") {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(val) => {
             let s = val
                 .as_str()
@@ -1407,7 +1407,7 @@ fn parse_connect_payload(raw: &Value) -> Result<ConnectPayload, EnvError> {
         }
     };
     let authentication = match conn.get("authentication") {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(val) => {
             let s = val
                 .as_str()
@@ -1418,7 +1418,7 @@ fn parse_connect_payload(raw: &Value) -> Result<ConnectPayload, EnvError> {
         }
     };
     let host_key_fingerprint = match conn.get("hostKeyFingerprint") {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(val) => {
             let s = val
                 .as_str()
@@ -1429,7 +1429,7 @@ fn parse_connect_payload(raw: &Value) -> Result<ConnectPayload, EnvError> {
         }
     };
     let issue_pairing_credential = match obj.get("issuePairingCredential") {
-        None => false,
+        None | Some(Value::Null) => false,
         Some(val) => val
             .as_bool()
             .ok_or_else(|| EnvError::zod("Invalid issuePairingCredential flag."))?,

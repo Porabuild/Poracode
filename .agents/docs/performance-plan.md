@@ -937,6 +937,21 @@ Notes:
 - **S6 resolved:** `src/perf/s6EventSerializationCount.perf.test.ts` runs against single-pass cached sizing (`0.2` estimates/event <= 1 budget) while supervisor buffering runs in Rust `poracode-hostd`.
 - **B7 resolved:** `src/perf/b7ScrollbackFlush.perf.test.ts` passes both synchronous coalescing and async Rust writer (`append_thread_terminal_output_v2`) budgets on full scale (`PORACODE_PERF_SCALE=full PORACODE_PERF_REPS=5`).
 
+### Post-Phase 8 Rust Audit & Optimization (2026-12-17, Apple M5 Pro, macOS)
+
+Replacing idle polling timers (`5 ms`/`10 ms`/`25 ms`/`250 ms` loops) with blocking `accept()` + loopback/pipe wakeups (`ShutdownSignal`), Unix `poll` + `pipe` WebSocket event waiting, `Condvar` waits, and post-burst heap reclamation (`Vec::new()` + macOS `malloc_zone_pressure_relief` / glibc `malloc_trim` while retaining system malloc rather than `mimalloc` to avoid `+1.19–2.52 MiB` idle RAM overhead per `hostd` process):
+
+| Metric                                                      | Pre-Audit Phase 8 (`hostd`/`execd`) | Post-Audit Optimized               | Delta                      |
+| ----------------------------------------------------------- | ----------------------------------- | ---------------------------------- | -------------------------- |
+| `poracode-hostd` idle CPU (0 / 1 / 4 WS clients, 10 s)      | `30.0` / `40.0` / `70.0 ms`         | **`0.0` / `0.0` / `0.0 ms`**       | **-100%**                  |
+| `poracode-hostd` idle context switches (0 / 1 / 4 WS, 10 s) | `2,632` / `3,550` / `6,036`         | **`6` / `7` / `9`**                | **-99.8% to -99.85%**      |
+| `poracode-hostd` post-4 MiB WS burst `phys_footprint`       | `14.000 MiB` (`20.266 MiB` RSS)     | **`9.204 MiB`** (`18.016 MiB` RSS) | **-34.3% footprint**       |
+| `poracode-hostd` 512 KiB WS burst + ping median             | `30.120 ms`                         | **`24.304 ms`**                    | **-19.3% latency**         |
+| `poracode-hostd` graceful shutdown latency                  | `46.12 ms`                          | **`24.78 ms`**                     | **-46.3%**                 |
+| `poracode-execd` idle CPU / csw (10 s)                      | `30.0 ms` / `3,220`                 | **`0.0 ms` / `0`**                 | **-100%**                  |
+| `poracode-execd` idle `phys_footprint` / binary size        | `2.625 MiB` / `2,814,736 B`         | **`2.469 MiB`** / `2,814,864 B`    | **-5.9% footprint**        |
+| `poracode-hostd` binary size / idle footprint (0 WS)        | `20,050,288 B` / `5.345 MiB`        | `20,099,984 B` / `5.595 MiB`       | `+0.25%` bin (`+49.7 KiB`) |
+
 ### Closure audit
 
 `bun run closure:audit` and `node scripts/rust-closure-audit.mjs --strict` report:

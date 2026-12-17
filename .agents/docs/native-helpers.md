@@ -66,7 +66,7 @@ workload and again after an idle minute, because V8 heaps shrink late.
 - `native/wslexec` (`poracode-wslexec`, `resources/wsl-helpers/wslexec/linux-<arch>/`): WSL command execution custody and bridge (`--serve-v1`, `--serve-v2`); without a binary, the distro is pinned unsupported and controlled WSL terminal execution refuses cleanly.
 - `native/crates/poracode-forge-http` (`poracode-forge-http`, `resources/wsl-helpers/forge-http/linux-<arch>/`): bounded no-redirect HTTPS transport for WSL forge calls (`--forge-http-stdio`) and shared TLS/HTTP crate linked by `poracode-hostd`; without a binary, WSL forge HTTP requests fail closed.
 - `native/hostdb-writer` (`poracode-hostdb-writer`, `resources/hostdb-writer/<target>/`): SQLite migration engine, live runtime-event writer, Chromium import (`--chromium-import-stdio`), session export, and transfer import; embedded in `poracode-hostd` for managed host DB, while Chromium import, native transfer, and export require the helper.
-- `native/hostd` (`poracode-hostd`, `resources/hostd/<target>/`): sole host/supervisor daemon (`--own-desktop-v2`, `--own-headless-v1`, `--managed-stdio-v2`, `--tls-probe-stdio`, `--shell-listeners-v1`, `--remote-http-bridge-v1`, `--serve`) embedding `poracode-supervisor` and `poracode-hostdb-writer`; without a binary, desktop and server startup fail.
+- `native/hostd` (`poracode-hostd`, `resources/hostd/<target>/`): sole host/supervisor daemon (`--own-desktop-v2`, `--own-headless-v1`, `--desktop-ipc`, `--managed-stdio-v2`, `--tls-probe-stdio`, `--shell-listeners-v1`, `--remote-http-bridge-v1`, `--wsl-staging-v1`, `--ssh-environment-v1`, `--serve`) embedding `poracode-supervisor` and `poracode-hostdb-writer`; without a binary, desktop and server startup fail.
 - `native/relay-server` (`poracode-relay`, `resources/relay/<target>/`): self-hostable relay for host control socket plus visitor HTTP/WebSocket tunneling (`relay.cjs` retired); without a binary, relay startup fails.
 - `native/poracode-cli` (`poracode-cli`, `resources/cli/<target>/`): standalone `poracode` CLI entrypoint covering command parsing, server lifecycle, and service/doctor delegation; Node fallback removed in standalone format v2.
 
@@ -139,7 +139,7 @@ the TypeScript parity tests that need its freshly built binary.
 6. **Runtime.** Require native helpers at build time. A missing or incompatible
    host daemon must stop startup before database work begins. For independent
    features, report unavailability and avoid retrying through an older driver.
-   `ExecdExecutorService` enables binary PTY framing via
+   `poracode-hostd`'s `ExecdClient` enables binary PTY framing via
    `PORACODE_EXECD_BINARY_FRAMING=1` (`native/execd/src/protocol.rs` keeps
    NDJSON fallback only for older peers); retired rollout flags
    (`PORACODE_RUST_MIGRATE`, `PORACODE_CONTROLLED_*`, etc.) are prohibited and

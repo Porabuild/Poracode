@@ -716,7 +716,7 @@ export function buildElectronBuilderConfig(
     '\n  - from: resources/hostdb-writer\n    to: hostdb-writer\n    filter:\n      - "**/*"';
   const hostdResources = '\n  - from: resources/hostd\n    to: hostd\n    filter:\n      - "**/*"';
   const desktopCliUnpack = includeDesktopCli
-    ? ["claudeSdkProbeWorker.mjs", "cursorSdkWorker.mjs"]
+    ? ["claudeSdkProbeWorker.mjs", "cursorSdkWorker.mjs", "sidecarEntry.cjs"]
         .map((file) => `\n  - dist/cli-runtime/lib/${file}`)
         .join("")
     : "";
@@ -828,6 +828,7 @@ asarUnpack:
   - dist/renderer/**/*
   - dist/main/claudeSdkProbeWorker.mjs
   - dist/main/cursorSdkWorker.mjs
+  - dist/main/sidecarEntry.cjs
   - node_modules/@anthropic-ai/claude-agent-sdk/**/*${desktopCliUnpack}
 
 afterPack: build/after-pack.cjs

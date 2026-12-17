@@ -51,7 +51,7 @@
 //! handlers) so one slow or upgraded connection cannot starve the rest.
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -70,10 +70,7 @@ use poracode_supervisor::{
 
 use crate::attachments::{AttachmentError, AttachmentStore};
 use crate::auth::{AuthStore, parse_bearer};
-use crate::db::{
-    EmbeddedDb, ProjectNotesSave, SettingsUpdateError, SingleHistoryItem,
-    find_forbidden_setting_key,
-};
+use crate::db::{EmbeddedDb, ProjectNotesSave, SingleHistoryItem};
 use crate::events::EventBus;
 use crate::static_web::{StaticOutcome, StaticWeb, is_reserved, normalized_path};
 use crate::supervisor_bridge::SupervisorBridgeClient;
@@ -142,6 +139,7 @@ pub struct ServerState {
     hook_secret: Option<String>,
     ws_active: Arc<AtomicU64>,
     ws_revocations: crate::ws::WsRevocationRegistry,
+    ws_wakers: crate::ws::WsShutdownWakers,
     events: Arc<EventBus>,
     listen: Option<SocketAddr>,
     base_dir: Option<PathBuf>,
@@ -177,6 +175,7 @@ impl ServerState {
             hook_secret: None,
             ws_active: Arc::new(AtomicU64::new(0)),
             ws_revocations: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            ws_wakers: Arc::new(std::sync::Mutex::new(Vec::new())),
             events: Arc::new(EventBus::new()),
             listen: None,
             base_dir: None,
@@ -238,6 +237,7 @@ impl ServerState {
             direct_loopback_peer,
             db: self.db.as_deref(),
             auth: self.auth.as_deref(),
+            settings: self.settings.as_deref(),
             events: &self.events,
             native_supervisor: self.native_supervisor.as_deref(),
             supervisor_bridge: self.supervisor_bridge.as_deref(),
@@ -420,18 +420,6 @@ impl ServerState {
     }
 }
 
-fn wake_addr_for(addr: SocketAddr) -> SocketAddr {
-    if addr.ip().is_unspecified() {
-        let loopback = match addr {
-            SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
-        };
-        SocketAddr::new(loopback, addr.port())
-    } else {
-        addr
-    }
-}
-
 struct HandlerSlots {
     active: Mutex<usize>,
     freed: Condvar,
@@ -515,31 +503,35 @@ impl HttpServer {
         &self.shutdown
     }
 
-    /// Accept and answer connections until `shutdown` is set. Mirrors the
-    /// caller's flag into the server-local flag handed to WS handlers so
-    /// upgraded connections observe shutdown without an `'static` handle.
-    pub fn serve(&self, shutdown: &AtomicBool) {
+    /// Zero-wakeup evented HTTP server loop driven by
+    /// [`crate::shutdown::ShutdownSignal`].
+    pub fn serve_with_signal(
+        &self,
+        shutdown: &AtomicBool,
+        signal: &crate::shutdown::ShutdownSignal,
+    ) {
         let slots = Arc::new(HandlerSlots::new());
         self.shutdown.store(false, Ordering::SeqCst);
-        // Scoped watcher: poll the CALLER's shutdown flag (the one the
-        // signal handler sets); on shutdown mirror it locally (for WS
-        // handlers) and wake the blocking accept() with a loopback connect
-        // so serve() returns promptly (semantics unchanged). On Windows,
-        // connecting to an unspecified bind address (`0.0.0.0` / `::`) fails
-        // with WSAEADDRNOTAVAIL, so translate it to the matching loopback IP.
-        let wake_addr = self.listener.local_addr().ok().map(wake_addr_for);
+        let wake_addr = self
+            .listener
+            .local_addr()
+            .ok()
+            .map(crate::shutdown::wake_addr_for);
         let wake_local = Arc::clone(self.shutdown_flag());
+        let ws_wakers = Arc::clone(&self.state.ws_wakers);
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                while !shutdown.load(Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                signal.wait();
                 wake_local.store(true, Ordering::SeqCst);
+                crate::ws::wake_all_ws(&ws_wakers);
                 if let Some(addr) = wake_addr {
                     let _ = TcpStream::connect(addr);
                 }
             });
             self.accept_loop(shutdown, &slots);
+            // If `accept_loop` returns early on a fatal socket error, ensure the
+            // scoped watcher unblocks instead of hanging `thread::scope`.
+            signal.trigger();
         });
     }
 
@@ -1607,13 +1599,12 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
         .map(str::to_owned)
         .filter(|epoch| !epoch.is_empty());
     let strict_epoch = request.query_param("eventEpoch") == Some("v1");
-    let inferred_epoch = state
-        .events
-        .claim_ws_session_epoch(&session_id, raw_declared_epoch.clone());
     let declared_epoch = if strict_epoch {
         raw_declared_epoch
     } else {
-        inferred_epoch
+        state
+            .events
+            .claim_ws_session_epoch(&session_id, raw_declared_epoch)
     };
     let revocation = crate::ws::WsRevocation::register(&state.ws_revocations, session_id.clone());
     // A revocation racing the handshake may have flipped latches before this
@@ -1653,6 +1644,7 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
             supervisor_bridge: state.supervisor_bridge.clone(),
             max_outbound_bytes: None,
             permessage_deflate_header,
+            shutdown_wakers: Some(Arc::clone(&state.ws_wakers)),
         },
     }
 }
@@ -2222,7 +2214,9 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
             };
             return crate::http_v3::session::handle_shell_snapshot_response(&req, &ctx).into();
         }
-        ("GET", ["api", "settings"]) => db.settings(),
+        ("GET", ["api", "settings"]) => {
+            crate::settings_authority::read_compat_settings_doc(state.settings.as_deref(), Some(db))
+        }
         ("GET", ["api", "schedules"]) => db.schedules(),
         ("GET", ["api", "pr-watches"]) => db.pr_watches(),
         ("GET", ["api", "v1", "memory", "entries"]) => db.memory_entries(),
@@ -2664,16 +2658,15 @@ fn put_settings(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Resp
         map.remove("version");
         Value::Object(map)
     };
-    if let Some(key) = find_forbidden_setting_key(&patch) {
-        return Response::error_with_message(
-            400,
-            "forbidden_setting_key",
-            &format!("Settings key '{key}' is forbidden."),
-        );
-    }
-    // The bus publish happens inside the DB lock (commit order = event
-    // order); see `EmbeddedDb::update_shared_settings`.
-    match db.update_shared_settings(&patch, expected, &state.events) {
+    match crate::settings_authority::write_compat_settings_patch(
+        state.settings.as_deref(),
+        Some(db),
+        &state.events,
+        &patch,
+        expected,
+        true,
+        true,
+    ) {
         Ok((merged, version)) => Response::json(
             200,
             json!({
@@ -2683,14 +2676,29 @@ fn put_settings(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Resp
                 "settingsVersion": version,
             }),
         ),
-        Err(SettingsUpdateError::Conflict { current_version }) => Response::error_with_message(
-            409,
-            "settings_conflict",
-            &format!("Settings version conflict; current version is {current_version}."),
-        ),
-        Err(SettingsUpdateError::Invalid(message)) => {
-            Response::error_with_message(400, "invalid_settings", &message)
+        Err(crate::settings_authority::CompatSettingsWriteError::Conflict { current_version }) => {
+            Response::error_with_message(
+                409,
+                "settings_conflict",
+                &format!("Settings version conflict; current version is {current_version}."),
+            )
         }
+        Err(crate::settings_authority::CompatSettingsWriteError::ForbiddenSettingKey(key)) => {
+            Response::error_with_message(
+                400,
+                "forbidden_setting_key",
+                &format!("Settings key '{key}' is forbidden."),
+            )
+        }
+        Err(crate::settings_authority::CompatSettingsWriteError::Forbidden {
+            code,
+            message,
+            ..
+        }) => Response::error_with_message(403, code, &message),
+        Err(
+            crate::settings_authority::CompatSettingsWriteError::Invalid(message)
+            | crate::settings_authority::CompatSettingsWriteError::Database(message),
+        ) => Response::error_with_message(400, "invalid_settings", &message),
     }
 }
 
@@ -4661,16 +4669,16 @@ mod tests {
     fn wake_addr_translates_unspecified_bind_addresses_to_loopback() {
         let v4_any: SocketAddr = "0.0.0.0:4321".parse().expect("v4 any");
         assert_eq!(
-            wake_addr_for(v4_any),
+            crate::shutdown::wake_addr_for(v4_any),
             "127.0.0.1:4321".parse().expect("v4 loopback")
         );
         let v6_any: SocketAddr = "[::]:4321".parse().expect("v6 any");
         assert_eq!(
-            wake_addr_for(v6_any),
+            crate::shutdown::wake_addr_for(v6_any),
             "[::1]:4321".parse().expect("v6 loopback")
         );
         let explicit: SocketAddr = "127.0.0.1:4321".parse().expect("v4 explicit");
-        assert_eq!(wake_addr_for(explicit), explicit);
+        assert_eq!(crate::shutdown::wake_addr_for(explicit), explicit);
     }
 
     #[test]

@@ -1233,7 +1233,10 @@ async fn cancels_aborts_window_and_times_out_stalled_requests() -> TestResult {
         }
     }
 
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    let close_deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while closed_count.load(Ordering::SeqCst) < 2 && tokio::time::Instant::now() < close_deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     assert_eq!(closed_count.load(Ordering::SeqCst), 2);
     let stats = harness.query_stats(1, 3).await?;
     assert_eq!(stats.active_requests, 0);

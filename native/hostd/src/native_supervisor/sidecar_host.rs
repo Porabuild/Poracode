@@ -50,6 +50,8 @@ pub struct SidecarHostConfig {
     pub script_path: Option<PathBuf>,
     /// Explicit Node (or script interpreter) executable override.
     pub node_executable: Option<PathBuf>,
+    /// Set `ELECTRON_RUN_AS_NODE=1` when `node_executable` is an Electron binary.
+    pub electron_run_as_node: bool,
     /// Host application version sent in the `hello` handshake.
     pub client_version: String,
     /// Residency and concurrency limits enforced by [`SidecarLifecycle`].
@@ -61,6 +63,7 @@ impl Default for SidecarHostConfig {
         Self {
             script_path: None,
             node_executable: None,
+            electron_run_as_node: false,
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             policy: SidecarPolicy::default(),
         }
@@ -85,6 +88,13 @@ impl SidecarHostConfig {
     #[must_use]
     pub fn with_node_executable(mut self, path: impl Into<PathBuf>) -> Self {
         self.node_executable = Some(path.into());
+        self
+    }
+
+    /// Inject `ELECTRON_RUN_AS_NODE=1` when launching `node_executable`.
+    #[must_use]
+    pub fn with_electron_run_as_node(mut self, enabled: bool) -> Self {
+        self.electron_run_as_node = enabled;
         self
     }
 
@@ -210,12 +220,16 @@ impl SidecarManager {
     /// 5. `out/main/sidecarEntry.cjs`.
     pub fn resolve_sidecar_script(explicit: Option<&Path>) -> Option<PathBuf> {
         if let Some(path) = explicit {
+            let unpacked = resolve_unpacked_asar_path(path);
+            if unpacked.is_file() {
+                return Some(unpacked);
+            }
             return path.is_file().then(|| path.to_path_buf());
         }
         if let Some(val) = std::env::var_os("PORACODE_SIDECAR_PATH")
             && !val.is_empty()
         {
-            let candidate = PathBuf::from(val);
+            let candidate = resolve_unpacked_asar_path(&PathBuf::from(val));
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -224,7 +238,7 @@ impl SidecarManager {
             && let Some(parent) = exe.parent()
         {
             for rel in ["sidecarEntry.cjs", "main/sidecarEntry.cjs"] {
-                let candidate = parent.join(rel);
+                let candidate = resolve_unpacked_asar_path(&parent.join(rel));
                 if candidate.is_file() {
                     return Some(candidate);
                 }
@@ -236,7 +250,7 @@ impl SidecarManager {
             Path::new("out").join("main").join("sidecarEntry.cjs"),
         ] {
             for root in &roots {
-                let candidate = root.join(&relative);
+                let candidate = resolve_unpacked_asar_path(&root.join(&relative));
                 if candidate.is_file() {
                     return Some(candidate);
                 }
@@ -598,6 +612,23 @@ fn resolve_node_executable(explicit: Option<&Path>) -> PathBuf {
     PathBuf::from("node")
 }
 
+fn resolve_unpacked_asar_path(path: &Path) -> PathBuf {
+    let mut rebuilt = PathBuf::new();
+    let mut replaced = false;
+    for comp in path.components() {
+        if !replaced && comp.as_os_str() == "app.asar" {
+            rebuilt.push("app.asar.unpacked");
+            replaced = true;
+        } else {
+            rebuilt.push(comp.as_os_str());
+        }
+    }
+    if replaced && rebuilt.is_file() {
+        return rebuilt;
+    }
+    path.to_path_buf()
+}
+
 fn build_sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> {
     if let Some(cmd) = std::env::var_os("PORACODE_SIDECAR_CMD")
         && !cmd.is_empty()
@@ -605,6 +636,9 @@ fn build_sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> 
         let mut command = Command::new(cmd);
         if let Some(script) = &config.script_path {
             command.arg(script);
+        }
+        if config.electron_run_as_node {
+            command.env("ELECTRON_RUN_AS_NODE", "1");
         }
         return Ok(command);
     }
@@ -618,6 +652,9 @@ fn build_sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> 
     if let Some(node) = &config.node_executable {
         let mut command = Command::new(node);
         command.arg(script);
+        if config.electron_run_as_node {
+            command.env("ELECTRON_RUN_AS_NODE", "1");
+        }
         return Ok(command);
     }
 
@@ -1110,6 +1147,34 @@ done
             SidecarManager::resolve_sidecar_script(Some(&present)),
             Some(present)
         );
+    }
+
+    #[test]
+    fn resolve_sidecar_script_rewrites_app_asar_and_injects_electron_run_as_node() {
+        let dir = TempDir::new().expect("tempdir");
+        let asar_entry = dir.path().join("app.asar/dist/main/sidecarEntry.cjs");
+        let unpacked_entry = dir
+            .path()
+            .join("app.asar.unpacked/dist/main/sidecarEntry.cjs");
+        fs::create_dir_all(unpacked_entry.parent().expect("parent")).expect("mkdir unpacked");
+        fs::write(&unpacked_entry, "// unpacked sidecar").expect("write unpacked");
+        assert_eq!(
+            SidecarManager::resolve_sidecar_script(Some(&asar_entry)),
+            Some(unpacked_entry.clone())
+        );
+
+        let cfg = SidecarHostConfig::new()
+            .with_script_path(&asar_entry)
+            .with_node_executable("/Applications/Poracode.app/Contents/MacOS/Poracode")
+            .with_electron_run_as_node(true);
+        let cmd = build_sidecar_command(&cfg).expect("build cmd");
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(
+            envs.iter()
+                .any(|(k, v)| *k == "ELECTRON_RUN_AS_NODE" && *v == Some(std::ffi::OsStr::new("1")))
+        );
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, vec![unpacked_entry.as_os_str()]);
     }
 
     #[cfg(unix)]

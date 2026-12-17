@@ -40,6 +40,31 @@ pub fn identity(root: &Path, default_label: &str) -> Result<Value, String> {
     Ok(json!({"desktopId":record["desktopId"],"label":record["label"]}))
 }
 
+/// Merge updated profile identity fields into `remote-access-identity.json`
+/// and persist atomically.
+pub fn update_identity(root: &Path, patch: &Value, default_label: &str) -> Result<Value, String> {
+    let path = root.join("remote-access-identity.json");
+    let _ = identity(root, default_label)?;
+    let mut record = read(&path)?
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if let (Some(dst), Some(src)) = (record.as_object_mut(), patch.as_object()) {
+        for (k, v) in src {
+            if matches!(k.as_str(), "desktopId" | "label")
+                && v.as_str().is_none_or(|s| s.trim().is_empty())
+            {
+                continue;
+            }
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    save(&path, &record)?;
+    Ok(json!({
+        "desktopId": record["desktopId"],
+        "label": record["label"],
+    }))
+}
+
 const PORT_FILE: &str = "remote-access-port.json";
 type Ports = BTreeMap<String, u16>;
 fn load_ports(root: &Path) -> Result<Ports, String> {

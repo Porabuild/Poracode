@@ -469,6 +469,7 @@ pub struct TerminalAndCoreService {
     execd: Arc<ExecdClient>,
     events: Arc<EventBus>,
     db: Option<Arc<EmbeddedDb>>,
+    settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
     scrollback_persistence: Option<Arc<TerminalScrollbackPersistence<EmbeddedDb>>>,
     subagent_registry: Arc<SubagentRegistry>,
     hook_coordinator: Arc<HookCoordinator>,
@@ -487,6 +488,7 @@ impl TerminalAndCoreService {
             execd,
             events,
             db,
+            settings: None,
             scrollback_persistence,
             subagent_registry: Arc::new(SubagentRegistry::default()),
             hook_coordinator: Arc::new(HookCoordinator::new()),
@@ -507,6 +509,7 @@ impl TerminalAndCoreService {
             execd,
             events,
             db,
+            settings: None,
             scrollback_persistence,
             subagent_registry,
             hook_coordinator,
@@ -525,6 +528,14 @@ impl TerminalAndCoreService {
 
     pub fn hook_coordinator(&self) -> &Arc<HookCoordinator> {
         &self.hook_coordinator
+    }
+
+    pub fn with_settings(
+        mut self,
+        settings: Arc<crate::settings_authority::SettingsAuthority>,
+    ) -> Self {
+        self.settings = Some(settings);
+        self
     }
 
     /// Consume and inspect a confirmed crossagent routing override decision.
@@ -1510,7 +1521,10 @@ impl TerminalAndCoreService {
                 None,
             );
         };
-        let Ok(envelope) = db.settings() else {
+        let Ok((doc_val, _)) = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(db),
+        ) else {
             return (
                 json!({ "kind": "unavailable", "problem": "settings-document-unreadable" }),
                 json!({
@@ -1523,10 +1537,7 @@ impl TerminalAndCoreService {
                 None,
             );
         };
-        let doc = envelope
-            .get("settings")
-            .and_then(|s| s.get(crate::db::SETTINGS_KEY))
-            .unwrap_or(&Value::Null);
+        let doc = &doc_val;
         let Some(obj) = doc.as_object() else {
             return (
                 json!({ "kind": "absent" }),
@@ -1802,16 +1813,12 @@ impl TerminalAndCoreService {
     // -----------------------------------------------------------------------
 
     fn get_crossagent_routing(&self) -> Value {
-        let settings = self
-            .db
-            .as_ref()
-            .and_then(|db| db.settings().ok())
-            .and_then(|env| {
-                env.get("settings")
-                    .and_then(|s| s.get(crate::db::SETTINGS_KEY))
-                    .cloned()
-            })
-            .unwrap_or_else(|| json!({}));
+        let settings = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            self.db.as_deref(),
+        )
+        .map(|(obj, _)| obj)
+        .unwrap_or_else(|_| json!({}));
 
         let crossagent_usage = settings
             .get("crossagentSelectionUsage")
