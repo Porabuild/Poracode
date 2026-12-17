@@ -6,7 +6,7 @@
 //!   `readTerminalScrollback`, `readTerminalSize`, `readTerminalSnapshot`,
 //!   `getTerminalShellSnapshots`, `controlWorkspaceTerminal`, `listTerminals`,
 //!   `readThreadBackgroundTasks`) backed by [`ExecdClient`] /
-//!   [`DirectProcessExecution`] with 200,000-UTF-16-char bounded in-memory
+//!   `DirectProcessExecution` with 200,000-UTF-16-char bounded in-memory
 //!   scrollback, [`TerminalScrollbackPersistence<EmbeddedDb>`] write-back, and
 //!   [`EventBus`] live publication (`terminal-data`, `terminal-status`,
 //!   `terminal-osc`, `terminal-exited`, plus `thread-output` / `thread-exited`

@@ -224,7 +224,7 @@ void test("pins runtime, required peers and packaging tools to installed version
     );
   }
   const stage = buildStagePackageJson(pkg, root);
-  assert.ok(Object.keys(stage.dependencies).length >= 18);
+  assert.equal(Object.keys(stage.dependencies).length, 6);
   assert.equal(stage.dependencies.sharp, undefined);
   for (const [name, version] of Object.entries({ ...stage.dependencies, ...stage.devDependencies }))
     assert.equal(version, installed[name]);

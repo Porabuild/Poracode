@@ -506,7 +506,7 @@ impl Write for ExecdPipeWriter {
 pub struct ProviderSessionConfig {
     /// Provider identifier (`qwen`, `codex`, `claude`, `cursor`, `claude:work`, ...).
     pub provider_id: String,
-    /// Host thread identifier carried on emitted canonical [`RuntimeEvent`] values.
+    /// Host thread identifier carried on emitted canonical `RuntimeEvent` values.
     pub thread_id: String,
     /// Host-allocated logical session identifier.
     pub session_id: String,

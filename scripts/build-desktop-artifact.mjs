@@ -54,22 +54,10 @@ const { supportEmail } = requireFromHere("../branding/contact.json");
 // Regenerate with `node scripts/scan-runtime-externals.mjs`.
 const RUNTIME_DEPS = [
   "@anthropic-ai/claude-agent-sdk",
-  "@modelcontextprotocol/client",
-  "@modelcontextprotocol/server",
-  "@opencode/client",
   "@sentry/electron",
   "@sentry/node",
-  "cron-parser",
-  "json5",
-  "jsonc-parser",
-  "minimatch",
   "qrcode",
-  "smol-toml",
-  "undici",
-  "vscode-jsonrpc",
   "ws",
-  "yaml",
-  "zod",
 ];
 
 // devDependencies the stage needs to run electron-builder.

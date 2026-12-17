@@ -4,8 +4,8 @@
 //! loopback TCP listener and duplex FD/pipe streams, all 28 database RPC
 //! dispatches, all 43 service/settings RPC dispatches via
 //! [`DesktopHostContext`], bidirectional `native-request` correlation,
-//! `DesktopHostControlGrant` handshake verification, Phase 5 `supervisor.cjs`
-//! child supervision via [`SupervisorBridgeClient`], and 50 ms coalesced
+//! `DesktopHostControlGrant` handshake verification, optional Class 3 sidecar
+//! supervision via [`SupervisorLauncher`], and 50 ms coalesced
 //! `native-thread-activity` projections.
 
 pub mod db_rpc;
