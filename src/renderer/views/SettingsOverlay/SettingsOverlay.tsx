@@ -36,8 +36,7 @@ import { WorktreeSettings } from "./parts/WorktreeSettings";
 import { NotificationSettings } from "./parts/NotificationSettings";
 import { PrivacySettings } from "./parts/PrivacySettings";
 import { AISettings } from "./parts/AISettings";
-import { AcpRegistrySettings } from "./parts/AcpRegistrySettings";
-import { AgentsGeneralSettings } from "./parts/AgentsGeneralSettings";
+import { AgentsOverviewSettings } from "./parts/AgentsOverviewSettings";
 import { RemoteAccessSettings } from "./parts/RemoteAccessSettings";
 import { RemoteServersSettings } from "./parts/RemoteServersSettings";
 import { SearchSettings } from "./parts/SearchSettings";
@@ -164,18 +163,12 @@ function renderSection(
     mcpMachine?.desktopId || (!isRemoteSession() && hasMultipleHosts)
       ? mcpMachine?.label
       : undefined;
-  if (activeSection === "acpRegistry") {
+  if (isAgentsOverviewSection(activeSection)) {
     section = (
-      <AcpRegistrySettings
+      <AgentsOverviewSettings
+        activeTab={activeSection === "acpRegistry" ? "registry" : "installed"}
+        onSelectTab={(tab) => onSectionChange(tab === "registry" ? "acpRegistry" : "agentsGeneral")}
         onOpenAgentSettings={(kind) => onSectionChange(`agents:${kind}`)}
-        onOpenInstalled={() => onSectionChange("agentsGeneral")}
-      />
-    );
-  } else if (activeSection === "agentsGeneral" || activeSection === "agents") {
-    section = (
-      <AgentsGeneralSettings
-        onOpenAgentSettings={(kind) => onSectionChange(`agents:${kind}`)}
-        onOpenRegistry={() => onSectionChange("acpRegistry")}
       />
     );
   } else if (activeSection.startsWith("agents:")) {
@@ -277,6 +270,10 @@ function renderSection(
   ) : (
     section
   );
+}
+
+function isAgentsOverviewSection(section: SettingsSection): boolean {
+  return section === "agentsGeneral" || section === "agents" || section === "acpRegistry";
 }
 
 function primarySettingsSection(section: SettingsSection): SettingsSection {
@@ -408,8 +405,6 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
   const agentsListScrollTopRef = useRef(0);
   const prevSectionForScrollRef = useRef<SettingsSection>(activeSection);
   const prevScopeForScrollRef = useRef(agentsScopeKey);
-  const [tabFocusToken, setTabFocusToken] = useState(0);
-  const handledTabFocusTokenRef = useRef(0);
 
   useEffect(() => {
     setActiveSettingsSection(activeSection);
@@ -432,6 +427,19 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
       if (detailScrollAreaRef.current && prevScope !== agentsScopeKey) {
         detailScrollAreaRef.current.scrollTop = 0;
       }
+    } else if (
+      isAgentsOverviewSection(prev) &&
+      isAgentsOverviewSection(activeSection) &&
+      prev !== activeSection
+    ) {
+      agentsListScrollTopRef.current = 0;
+      if (
+        !scrollTarget &&
+        detailScrollAreaRef.current &&
+        detailScrollAreaRef.current.scrollTop > 48
+      ) {
+        detailScrollAreaRef.current.scrollTop = 0;
+      }
     } else if (activeSection === "agentsGeneral" || activeSection === "agents") {
       if (prev.startsWith("agents:") && !scrollTarget && detailScrollAreaRef.current) {
         detailScrollAreaRef.current.scrollTop = agentsListScrollTopRef.current;
@@ -439,24 +447,11 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     } else if (!activeSection.startsWith("agents:")) {
       agentsListScrollTopRef.current = 0;
     }
-    if (tabFocusToken !== handledTabFocusTokenRef.current) {
-      handledTabFocusTokenRef.current = tabFocusToken;
-      detailScrollAreaRef.current
-        ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-        ?.focus();
-    }
-  }, [activeSection, agentsScopeKey, mobileScreen, scrollTarget, tabFocusToken]);
+  }, [activeSection, agentsScopeKey, mobileScreen, scrollTarget]);
 
   const navigateToSection = useCallback(
     (section: SettingsSection, anchor?: string, parent: MobileSettingsParent = "root") => {
       const next = primarySettingsSection(section);
-      if (
-        (next === "agentsGeneral" || next === "acpRegistry") &&
-        document.activeElement?.closest('[role="tab"]') !== null
-      ) {
-        // State increment stays ref-free so this callback can be passed down during render.
-        setTabFocusToken((token) => token + 1);
-      }
       setActiveSection(next);
       setMobileDetailParent(parent);
       setMobileScreen("detail");
@@ -632,11 +627,7 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     internalMobileBackDepth,
   );
   const detailTitle = (() => {
-    if (
-      activeSection === "agentsGeneral" ||
-      activeSection === "agents" ||
-      activeSection === "acpRegistry"
-    ) {
+    if (isAgentsOverviewSection(activeSection)) {
       return t`Agents`;
     }
     if (activeSection === "remoteServers") return t`Connections`;
@@ -675,14 +666,18 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
         }
       : undefined;
 
+  const scrollSectionKey = isAgentsOverviewSection(activeSection)
+    ? "agentsOverview"
+    : activeSection;
+
   const detailContent = compactLayout ? (
     <div className="relative flex h-full min-h-0 flex-col">
       <div
         ref={detailScrollAreaRef}
         key={
           remoteSession && selectedDesktop && remountsOnRemoteHostChange
-            ? `${activeSection}:${remoteConnectionKey(selectedDesktop)}`
-            : activeSection
+            ? `${scrollSectionKey}:${remoteConnectionKey(selectedDesktop)}`
+            : scrollSectionKey
         }
         data-settings-scroll-area="true"
         onScroll={saveAgentsListScroll}
@@ -718,8 +713,8 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
         // mounted so client controls do not reset when switching hosts.
         key={
           remoteSession && selectedDesktop && remountsOnRemoteHostChange
-            ? `${activeSection}:${remoteConnectionKey(selectedDesktop)}`
-            : activeSection
+            ? `${scrollSectionKey}:${remoteConnectionKey(selectedDesktop)}`
+            : scrollSectionKey
         }
         data-settings-scroll-area="true"
         onScroll={saveAgentsListScroll}

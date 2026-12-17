@@ -28,6 +28,9 @@ import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useAgentSlashCommandCatalog } from "@/renderer/hooks/useAgentSlashCommandCatalog";
 import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
 import { dispatchProjectDraftConfig } from "@/renderer/state/managedRootCatalog/rootCatalogIntents";
+import { isManagedRootDesktopRuntime } from "@/renderer/state/managedRootCatalog/rootCatalogCommands";
+import { getManagedRootCatalogStatus } from "@/renderer/state/managedRootCatalog/rootCatalogStore";
+import { readManagedLoopbackActivation } from "@/renderer/hostTransport/loopbackHttpWsTransport";
 import {
   capabilitiesForPresentation,
   filterHiddenModels,
@@ -482,9 +485,14 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       composerDraftStorage()?.saveSelection("project", project.id, selection);
       pendingClientSelectionRef.current = undefined;
     }
-    // A remote catalog can start out stale or incomplete. A model picked
-    // automatically for display must never replace the host's remembered draft.
-    if (remoteDraft && !persistClientSelection) return;
+    const managedRootDraftStarting =
+      !remoteDraft &&
+      isManagedRootDesktopRuntime() &&
+      (getManagedRootCatalogStatus().status !== "ready" || !readManagedLoopbackActivation());
+    // A remote or starting managed catalog can start out stale or incomplete. A
+    // model picked automatically for display must never replace the host's
+    // remembered draft or fail before the desktop's own server connects.
+    if ((remoteDraft || managedRootDraftStarting) && !persistClientSelection) return;
     updateProjectDraftConfig(project.id, selection);
   }
 
