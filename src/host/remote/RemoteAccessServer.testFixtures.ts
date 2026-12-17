@@ -246,7 +246,9 @@ function fixtureSecurity(policy: FixtureSecurityPolicy, method: unknown) {
     );
   let corsOrigin: string | null = null;
   let originAllowed = policy.origin === "";
-  if (policy.origin !== "" && policy.chromeExtensionOrigin && directLoopback) {
+  if (method === "UPGRADE" && policy.origin.trim().toLowerCase() === "file://") {
+    originAllowed = true;
+  } else if (policy.origin !== "" && policy.chromeExtensionOrigin && directLoopback) {
     originAllowed = true;
     corsOrigin = policy.origin;
   } else if (policy.origin !== "" && policy.canonicalOrigin) {
