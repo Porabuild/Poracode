@@ -1493,11 +1493,22 @@ pub trait DesktopIpcRequestHandler: Send + Sync + 'static {
 
 /// Serve one connected desktop IPC channel until EOF, `dispose`, shutdown, or protocol violation.
 pub fn serve_connection(
+    channel: DesktopIpcChannel,
+    config: &DesktopHandshakeConfig,
+    handler: Arc<dyn DesktopIpcRequestHandler>,
+    native_requests: Arc<NativeRequestManager>,
+    shutdown: Arc<AtomicBool>,
+) -> Result<(), DesktopIpcError> {
+    serve_connection_inner(channel, config, handler, native_requests, shutdown, None)
+}
+
+fn serve_connection_inner(
     mut channel: DesktopIpcChannel,
     config: &DesktopHandshakeConfig,
     handler: Arc<dyn DesktopIpcRequestHandler>,
     native_requests: Arc<NativeRequestManager>,
     shutdown: Arc<AtomicBool>,
+    disposing: Option<&AtomicBool>,
 ) -> Result<(), DesktopIpcError> {
     let sender = channel.sender();
     let local_hello = DesktopIpcHello::new(config.local_role.clone(), None);
@@ -1596,6 +1607,9 @@ pub fn serve_connection(
                             }
                         }
                         BackendHostRequest::Dispose { id } => {
+                            if let Some(flag) = disposing {
+                                flag.store(true, Ordering::SeqCst);
+                            }
                             for worker in workers.drain(..) {
                                 let _ = worker.join();
                             }
@@ -1792,14 +1806,19 @@ fn accept_loop(
     config: DesktopHandshakeConfig,
     shutdown: Arc<AtomicBool>,
 ) {
-    type ConnectionSlot = Arc<Mutex<Option<DesktopIpcSender>>>;
+    struct TrackedConnection {
+        handle: JoinHandle<()>,
+        slot: Arc<Mutex<Option<DesktopIpcSender>>>,
+        disposing: Arc<AtomicBool>,
+    }
+
     let _ = listener.set_nonblocking(false);
-    let mut connections: Vec<(JoinHandle<()>, ConnectionSlot)> = Vec::new();
+    let mut connections: Vec<TrackedConnection> = Vec::new();
     loop {
         if shutdown.load(Ordering::SeqCst) {
             break;
         }
-        connections.retain(|(h, _)| !h.is_finished());
+        connections.retain(|c| !c.handle.is_finished());
         match listener.accept() {
             Ok((stream, _peer)) => {
                 if shutdown.load(Ordering::SeqCst) {
@@ -1810,6 +1829,8 @@ fn accept_loop(
                 };
                 let conn_slot = Arc::new(Mutex::new(Some(channel.sender())));
                 let thread_slot = Arc::clone(&conn_slot);
+                let disposing = Arc::new(AtomicBool::new(false));
+                let thread_disposing = Arc::clone(&disposing);
                 let handler = Arc::clone(&handler);
                 let native_requests = Arc::clone(&native_requests);
                 let config = config.clone();
@@ -1817,19 +1838,24 @@ fn accept_loop(
                 if let Ok(handle) = thread::Builder::new()
                     .name("hostd-desktop-ipc-conn".to_owned())
                     .spawn(move || {
-                        let _ = serve_connection(
+                        let _ = serve_connection_inner(
                             channel,
                             &config,
                             handler,
                             native_requests,
                             conn_shutdown,
+                            Some(thread_disposing.as_ref()),
                         );
                         if let Some(sender) = lock_unpoisoned(&thread_slot).take() {
                             sender.close();
                         }
                     })
                 {
-                    connections.push((handle, conn_slot));
+                    connections.push(TrackedConnection {
+                        handle,
+                        slot: conn_slot,
+                        disposing,
+                    });
                 }
             }
             Err(error)
@@ -1849,13 +1875,15 @@ fn accept_loop(
             Err(_) => break,
         }
     }
-    for (_, slot) in &connections {
-        if let Some(sender) = lock_unpoisoned(slot).take() {
+    for conn in &connections {
+        if !conn.disposing.load(Ordering::SeqCst)
+            && let Some(sender) = lock_unpoisoned(&conn.slot).take()
+        {
             sender.close();
         }
     }
-    for (conn, _) in connections {
-        let _ = conn.join();
+    for conn in connections {
+        let _ = conn.handle.join();
     }
 }
 
@@ -2639,5 +2667,79 @@ mod tests {
         let close_started = Instant::now();
         client.close();
         assert!(close_started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn dispose_delivers_reply_when_handle_dispose_triggers_listener_shutdown() {
+        struct ShutdownTriggerHandler {
+            trigger: mpsc::Sender<()>,
+        }
+
+        impl DesktopIpcRequestHandler for ShutdownTriggerHandler {
+            fn handle_request(
+                &self,
+                _request: BackendHostRequest,
+                _sender: &DesktopIpcSender,
+            ) -> Result<Value, String> {
+                Ok(Value::Null)
+            }
+
+            fn handle_browser_event(&self, _event: BackendBrowserEvent) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn handle_dispose(&self) -> Result<(), String> {
+                let _ = self.trigger.send(());
+                // Hold briefly so the listener shutdown thread reaches its connection-close
+                // loop before `serve_connection_inner` sends the `Dispose` reply.
+                thread::sleep(Duration::from_millis(50));
+                Ok(())
+            }
+        }
+
+        let native_requests = Arc::new(NativeRequestManager::new());
+        let (trigger_tx, trigger_rx) = mpsc::channel();
+        let handler = Arc::new(ShutdownTriggerHandler {
+            trigger: trigger_tx,
+        });
+        let listener = Arc::new(Mutex::new(Some(
+            DesktopIpcListener::bind(
+                handler,
+                native_requests,
+                DesktopHandshakeConfig::tcp_server("secret-token-dispose-race"),
+            )
+            .expect("bind listener"),
+        )));
+        let addr = listener
+            .lock()
+            .expect("listener lock")
+            .as_ref()
+            .expect("listener present")
+            .local_addr();
+        let listener_bg = Arc::clone(&listener);
+        let shutdown_thread = thread::spawn(move || {
+            trigger_rx.recv().expect("dispose trigger");
+            if let Some(mut l) = listener_bg.lock().expect("listener lock").take() {
+                l.shutdown();
+            }
+        });
+
+        let mut client =
+            DesktopIpcClient::connect_tcp(addr, "main", "host", Some("secret-token-dispose-race"))
+                .expect("connect client");
+        client
+            .send_request(&BackendHostRequest::Dispose {
+                id: "dispose-race".into(),
+            })
+            .expect("send dispose");
+        assert!(matches!(
+            client.recv_timeout(Duration::from_secs(3)),
+            Ok(BackendHostOutboundMessage::Reply { reply_to, outcome: Ok(_) }) if reply_to == "dispose-race"
+        ));
+
+        let wait_started = Instant::now();
+        shutdown_thread.join().expect("shutdown thread joins");
+        assert!(wait_started.elapsed() < Duration::from_secs(2));
+        client.close();
     }
 }
