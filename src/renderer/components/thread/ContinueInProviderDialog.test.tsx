@@ -485,26 +485,40 @@ describe("ContinueInProviderDialog handoff flow", () => {
     expect(editor.compareDocumentPosition(caption) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("fills the compact body with the composer and shares the footer row equally", async () => {
+  it("uses natural scrollable composer sizing, hides single-mode toggle, and highlights Switch on compact", async () => {
     layout.compact = true;
     renderDialog({});
 
     const editor = await screen.findByRole("textbox");
     const composer = document.querySelector("[data-poracode-composer]");
-    expect(composer?.hasAttribute("data-fill-height")).toBe(true);
-    expect(composer).toHaveClass("flex-1", "min-h-0");
-    expect(document.querySelector(".modal__body")).toHaveClass("flex", "min-h-0", "flex-1");
-    expect(composer?.parentElement).toHaveClass("min-h-0", "flex-1");
+    expect(composer?.hasAttribute("data-fill-height")).toBe(false);
+    expect(composer?.parentElement).toHaveClass("m-continue-provider-composer");
+    expect(document.querySelector(".modal__body")).toHaveClass("flex-1");
+    expect(document.activeElement).not.toBe(editor);
     for (const name of ["Cancel", "Fork", "Switch"]) {
       expect(screen.getByRole("button", { name })).toHaveClass("flex-1");
     }
-    // The toggle stays above the composer and the caption below it.
-    // (Phone layouts show the Chat | CLI tabs as one current-mode toggle.)
-    const toggle = document.querySelector(".poracode-presentation-toggle");
-    expect(toggle).not.toBeNull();
-    expect(toggle!.compareDocumentPosition(editor) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Switch" })).toHaveClass(
+      "m-continue-provider-switch",
+      "button--primary",
+    );
+    // Single-mode target providers omit the dead solo [Chat]/[CLI] chip on mobile.
+    expect(document.querySelector(".poracode-presentation-toggle")).toBeNull();
     const caption = screen.getByText(/Switching starts a new thread with the same title/);
     expect(editor.compareDocumentPosition(caption) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows the compact presentation toggle when the target provider supports both Chat and CLI", async () => {
+    layout.compact = true;
+    renderDialog({
+      installedAgents: [
+        agent("claude", "Claude", "gui"),
+        agent("codex", "Codex", "gui", { presentationModes: ["gui", "terminal"] }),
+      ],
+    });
+
+    await screen.findByRole("textbox");
+    expect(document.querySelector(".poracode-presentation-toggle")).not.toBeNull();
   });
 
   it("keeps the desktop dialog at its natural height with content-sized footer buttons", async () => {

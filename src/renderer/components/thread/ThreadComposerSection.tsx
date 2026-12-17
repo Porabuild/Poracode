@@ -1243,10 +1243,12 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
             keyboardKey={thread.id}
             scrimLabel={t`Collapse composer`}
             collapsedTapLabel={resumeUnavailableMessage ?? t`Send a message...`}
-            // The collapsed pill pins its send slot for typed prompts and
+            // The collapsed pill pins its send slot for typed/dictated prompts and
             // attachments picked from its leading +, and the resume button
             // needs the same pinned slot on an empty composer.
-            inputHasContent={hasContent || canResume || attachments.attachments.length > 0}
+            inputHasContent={
+              hasContent || dictation.dictating || canResume || attachments.attachments.length > 0
+            }
             working={canInterruptStructuredTurn}
             expansionLocked={activeRuntimeRequest !== undefined}
             onDockHeightChange={(height, dock) => {

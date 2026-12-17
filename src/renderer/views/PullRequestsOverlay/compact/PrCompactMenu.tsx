@@ -131,7 +131,7 @@ export function PrCompactMenu(props: { onOpenAutomation?: (() => void) | undefin
       label={t`More actions`}
       sections={sections}
       trigger={
-        <MobileCircleButton aria-label={t`More actions`}>
+        <MobileCircleButton surface="header" aria-label={t`More actions`}>
           <MoreHorizontal className={ICON} />
         </MobileCircleButton>
       }

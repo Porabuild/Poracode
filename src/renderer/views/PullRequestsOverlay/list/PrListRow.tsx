@@ -64,14 +64,16 @@ export function PrListRow(props: {
     "items-center",
     "items-start",
   );
-  const rowClass = props.selected
-    ? `${sharedClass
-        .replace(" text-muted", "")
-        .replace(
-          " hover:bg-[var(--row-hover)] hover:text-foreground",
-          "",
-        )} bg-[var(--row-active)] text-foreground`
-    : sharedClass;
+  const rowClass = `${
+    props.selected
+      ? `${sharedClass
+          .replace(" text-muted", "")
+          .replace(
+            " hover:bg-[var(--row-hover)] hover:text-foreground",
+            "",
+          )} bg-[var(--row-active)] text-foreground`
+      : sharedClass
+  } poracode-pr-list-row`;
   return (
     <Tooltip delay={500}>
       <Tooltip.Trigger className="flex w-full min-h-0 flex-col" tabIndex={-1} role="none">

@@ -118,10 +118,11 @@ describe("MobileWorkspacePage", () => {
     render(<MobileWorkspacePage />);
 
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Files", "Git"]);
-    expect(screen.getByRole("tablist", { name: "Workspace view" })).toHaveClass(
-      "m-floating-selector",
-      "rounded-full",
-    );
+    const tablist = screen.getByRole("tablist", { name: "Workspace view" });
+    expect(tablist).toHaveClass("m-floating-selector", "rounded-full");
+    // Compact icon toolbar omits vertical divider and renders SVG icons + sr-only labels.
+    expect(tablist.querySelectorAll("svg")).toHaveLength(2);
+    expect(tablist.querySelector(".w-px")).toBeNull();
     expect(screen.getByRole("tab", { name: "Git" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("git-workspace-pane")).toBeInTheDocument();
     expect(screen.getByTestId("git-workspace-pane")).toHaveAttribute("data-hide-toolbar", "true");
@@ -157,6 +158,38 @@ describe("MobileWorkspacePage", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Git" }));
     expect(usePanelStore.getState().rightPanelTab).toBe("git");
+  });
+
+  it("renders Files and switches to Git when opened directly from filesPanelContext", () => {
+    usePanelStore.setState({
+      gitReviewContext: null,
+      filesPanelContext: {
+        projectId: project.id,
+        projectName: project.name,
+        worktreePath: "/repo/.poracode/worktrees/mobile-git",
+        rootLabel: "mobile-git",
+      },
+      rightPanelTab: "files",
+      mobileUtilityPage: "workspace",
+    });
+
+    render(<MobileWorkspacePage />);
+
+    expect(screen.getByRole("tab", { name: "Files" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("files-workspace-pane")).toHaveTextContent("mobile-git");
+    expect(screen.getByTestId("files-workspace-pane")).toHaveAttribute(
+      "data-compact-actions-visible",
+      "true",
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "Git" }));
+    expect(usePanelStore.getState()).toMatchObject({
+      rightPanelTab: "git",
+      gitReviewContext: {
+        projectId: project.id,
+        worktreePath: "/repo/.poracode/worktrees/mobile-git",
+      },
+    });
   });
 
   it("closes the compact page without leaving the desktop panel visible", () => {
@@ -206,5 +239,38 @@ describe("MobileWorkspacePage", () => {
     keyboard.offset = 0;
     rerender(<MobileWorkspacePage />);
     await waitFor(() => expect(section.style.paddingBottom).toBe(""));
+  });
+
+  it("derives effectiveGitContext from activeContext when filesPanelContext moves to another worktree", () => {
+    const secondProject: Project = {
+      id: "project-2",
+      name: "Second Repo",
+      location: { kind: "posix", path: "/second-repo" },
+      createdAt: "2026-08-16T00:00:00.000Z",
+    };
+    useAppStore.setState({ projects: [project, secondProject] });
+    usePanelStore.setState({
+      gitReviewContext: {
+        projectId: project.id,
+        worktreePath: "/repo/.poracode/worktrees/mobile-git",
+      },
+      filesPanelContext: {
+        projectId: secondProject.id,
+        projectName: secondProject.name,
+        worktreePath: "/second-repo/.poracode/worktrees/next-worktree",
+        rootLabel: "next-worktree",
+      },
+      rightPanelTab: "files",
+      mobileUtilityPage: "workspace",
+    });
+
+    render(<MobileWorkspacePage />);
+
+    expect(screen.getByTestId("files-workspace-pane")).toHaveTextContent("next-worktree");
+    fireEvent.click(screen.getByRole("tab", { name: "Git" }));
+    expect(usePanelStore.getState().gitReviewContext).toEqual({
+      projectId: secondProject.id,
+      worktreePath: "/second-repo/.poracode/worktrees/next-worktree",
+    });
   });
 });

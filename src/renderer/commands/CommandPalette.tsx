@@ -44,6 +44,7 @@ import {
 } from "@/renderer/views/SettingsOverlay/parts/settingsSearchIndex";
 import { isSettingsSectionVisible } from "@/renderer/views/SettingsOverlay/parts/settingsNavigation";
 import type { SettingsSection } from "@/renderer/views/SettingsOverlay/parts/types";
+import { useMobileBackHandler } from "@/renderer/components/common/mobileSheetStack";
 import { useCommandPaletteStore } from "./commandPaletteStore";
 import { useKeybindingStore } from "./keybindingStore";
 import { buildCommandRegistry, buildWhenContext, isCommandAvailable } from "./registry";
@@ -84,10 +85,13 @@ const COMPACT_HIDDEN_COMMAND_IDS = new Set([
 
 export function CommandPalette() {
   const { t } = useLingui();
+  const compact = useCompactLayout();
   const isOpen = useCommandPaletteStore((state) => state.isOpen);
   const close = useCommandPaletteStore((state) => state.close);
   const draggingThread = useDragSource()?.type === "thread";
   const wasDraggingRef = useRef(false);
+
+  useMobileBackHandler(compact && isOpen, close);
 
   useEffect(() => {
     if (draggingThread) wasDraggingRef.current = true;

@@ -381,7 +381,7 @@ export function GitReviewSidebar(props: {
         >
           <div
             ref={setScrollContainer}
-            className={gitReviewSidebarListScrollClass()}
+            className={`${gitReviewSidebarListScrollClass()} m-git-review-scroll`}
             style={scrollFadeStyle}
           >
             <div ref={setScrollContent} className="relative min-h-full space-y-2">

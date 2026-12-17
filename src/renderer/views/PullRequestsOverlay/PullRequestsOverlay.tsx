@@ -1,11 +1,15 @@
 import { GitPullRequest } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
+import {
+  consumeTopMobileBackHandler,
+  useMobileBackHandler,
+} from "@/renderer/components/common/mobileSheetStack";
 import { PageLayout } from "@/renderer/components/layout/PageLayout";
 import { resolvePrKey } from "@/renderer/state/gitSelectors";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useGitStore } from "@/renderer/state/gitStore";
-import { usePanelStore } from "@/renderer/state/panelStore";
+import { selectPullRequestsOverlayVisible, usePanelStore } from "@/renderer/state/panelStore";
 import { PrAskChatPanel } from "./chat/PrAskChatPanel";
 import { PrAskFloatingButton } from "./chat/PrAskFloatingButton";
 import { PrAskPageHeaderActions } from "./chat/PrAskPageHeaderActions";
@@ -36,6 +40,8 @@ export function PullRequestsOverlay(props: { onClose: () => void }) {
   const compact = useCompactLayout();
   const listController = usePrListController();
   const context = usePanelStore((state) => state.prReviewContext);
+  const pullRequestsOverlayOpen = usePanelStore((state) => state.pullRequestsOverlayOpen);
+  const overlayVisible = usePanelStore(selectPullRequestsOverlayVisible);
   const project = useAppStore((state) =>
     context ? state.projects.find((candidate) => candidate.id === context.projectId) : undefined,
   );
@@ -74,6 +80,17 @@ export function PullRequestsOverlay(props: { onClose: () => void }) {
   // detail stays mounted underneath (hidden and inert) so its guide, scroll
   // positions and ask draft are still there when the chat is closed.
   const chatCoversDetail = compact && chatOpen;
+  const handleCompactBack = () => {
+    if (chatCoversDetail) {
+      chat.setOpen(false);
+    } else if (scope) {
+      usePanelStore.getState().setPrReviewContext(null);
+    } else {
+      onClose();
+    }
+  };
+  const compactBackDepth = (pullRequestsOverlayOpen && scope ? 2 : 1) + (chatCoversDetail ? 1 : 0);
+  useMobileBackHandler(compact && overlayVisible, handleCompactBack, compactBackDepth);
   const content = scope ? (
     <>
       <div
@@ -126,14 +143,9 @@ export function PullRequestsOverlay(props: { onClose: () => void }) {
                     : `#${prNumber}`
               }
               compactBackLabel={scope ? t`Back` : t`Return to app`}
-              onCompactBack={
-                // From the chat page, back is the review; from a review, the list; from the list, out.
-                chatCoversDetail
-                  ? () => chat.setOpen(false)
-                  : scope
-                    ? () => usePanelStore.getState().setPrReviewContext(null)
-                    : onClose
-              }
+              onCompactBack={() => {
+                if (!consumeTopMobileBackHandler()) handleCompactBack();
+              }}
               mobileNavigation
               sidebarHeaderChildren={
                 compact ? null : <PrListHeaderControls controller={listController} />

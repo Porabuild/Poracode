@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { toast } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
+import { Keyboard } from "lucide-react";
+import { useKeyboardVisibilityOffset } from "@/renderer/components/mobileComposer/useKeyboardOffset";
 import { sendTerminalInput } from "@/renderer/components/terminal/terminalInputQueue";
 
 const CTRL_TAB_SEQUENCE = "\x1b[9;5u";
@@ -92,6 +94,7 @@ function encodeKey(key: string, modifiers: Record<Modifier, boolean>): string {
 export function MobileTerminalAccessory(props: { readonly terminalId: string }) {
   const { t } = useLingui();
   const [modifiers, setModifiers] = useState<Record<Modifier, boolean>>(NO_MODIFIERS);
+  const keyboardOpen = useKeyboardVisibilityOffset() > 0;
 
   function send(data: string): void {
     if (!data) return;
@@ -105,6 +108,34 @@ export function MobileTerminalAccessory(props: { readonly terminalId: string }) 
   function sendKey(key: string): void {
     send(encodeKey(key, modifiers));
     if (hasModifier(modifiers)) setModifiers(NO_MODIFIERS);
+  }
+
+  function toggleKeyboard(): void {
+    const escapedId =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(props.terminalId)
+        : props.terminalId;
+    const textarea =
+      document.querySelector<HTMLTextAreaElement>(
+        `.m-terminal-page__surface [data-terminal-id="${escapedId}"] .xterm-helper-textarea`,
+      ) ??
+      document.querySelector<HTMLTextAreaElement>(
+        ".m-terminal-page__surface .xterm-helper-textarea",
+      );
+    if (keyboardOpen) {
+      textarea?.blur();
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active.closest(".m-terminal-page__surface")) {
+        active.blur();
+      }
+      return;
+    }
+    if (!textarea) return;
+    if (document.activeElement === textarea) {
+      textarea.blur();
+      return;
+    }
+    textarea.focus();
   }
 
   return (
@@ -142,6 +173,17 @@ export function MobileTerminalAccessory(props: { readonly terminalId: string }) 
           </button>
         ))}
       </div>
+      <button
+        type="button"
+        className="m-terminal-accessory__key m-terminal-accessory__key--kbd"
+        aria-label={keyboardOpen ? t`Hide keyboard` : t`Show keyboard`}
+        aria-pressed={keyboardOpen}
+        data-active={keyboardOpen || undefined}
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={toggleKeyboard}
+      >
+        <Keyboard className="size-4" aria-hidden />
+      </button>
     </div>
   );
 }

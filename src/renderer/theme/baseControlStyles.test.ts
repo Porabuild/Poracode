@@ -76,9 +76,7 @@ describe("base control styles", () => {
       /@media \(prefers-reduced-transparency: reduce\)[\s\S]*?html:is\(\[data-platform="darwin"\], \[data-platform="win32"\]\) \.poracode-floating-chrome,[\s\S]*?backdrop-filter:\s*none;[\s\S]*?html \.poracode-floating-chrome\.poracode-floating-chrome--bubble,[\s\S]*?html \.poracode-floating-chrome\.poracode-floating-chrome--bubble-elevated\s*\{[^}]*background-color:\s*var\(--composer-surface\);/,
     );
     // LightningCSS drops the unprefixed backdrop-filter when -webkit-backdrop-filter follows it.
-    expect(styles).not.toMatch(
-      /\bbackdrop-filter:\s*(?:var\(--(?:floating-chrome-backdrop|m-glass-blur)\)|blur\(24px\) saturate\(145%\)|blur\(16px\)|none);\s*-webkit-backdrop-filter:/,
-    );
+    expect(styles).not.toMatch(/(?<!-webkit-)\bbackdrop-filter:[^;]+;\s*-webkit-backdrop-filter:/);
   });
 
   it("reads composer bubbles as a quiet translucent layer without an open-panel highlight", () => {
@@ -133,9 +131,9 @@ describe("base control styles", () => {
     expect(styles).not.toContain("[contenteditable]:not(:empty)");
   });
 
-  it("keeps direct and tooltip-wrapped send controls in the collapsed composer", () => {
+  it("keeps direct, tooltip-wrapped send, and voice controls in the collapsed composer", () => {
     const selector = styles.match(
-      /(html\[data-compact-layout\]\s+\.m-thread-compose-dock[^{}]+?\.poracode-composer-toolbar\s+> \.poracode-composer-actions\s+> [^{}]+)\s*\{\s*display:\s*none;/,
+      /(html\[data-compact-layout\]\s+:is\(\.m-compose-dock,\s*\.m-thread-compose-dock\)[^{}]+?\.poracode-composer-toolbar\s+>\s*\.poracode-composer-actions\s+>\s*[^{]+)\s*\{\s*display:\s*none;/,
     )?.[1];
     if (!selector) throw new Error("Missing collapsed composer control rule");
     const fixture = document.createElement("div");
@@ -148,6 +146,7 @@ describe("base control styles", () => {
             <div id="wrapped" class="tooltip__trigger" data-composer-send>
               <button class="poracode-composer-send">Resume</button>
             </div>
+            <div id="voice" data-composer-voice><button>Mic</button></div>
           </div>
         </div></div>
       </div>`;
@@ -174,16 +173,15 @@ describe("base control styles", () => {
     expect(summary).not.toMatch(/\btop:/);
     // (42px - 32px) / 2 = 5px on both axes keeps the circle concentric with
     // the pill's rounded end.
-    for (const state of ["[data-input-has-content]", "[data-thread-working]"]) {
-      const pinned = styles.match(
-        new RegExp(
-          `\\.m-thread-compose-dock[^{}\\n]*${state.replace("[", "\\[")}[^{}]*?\\.poracode-composer-toolbar\\s*\\{([^}]+)\\}`,
-        ),
-      )?.[1];
-      if (!pinned) throw new Error(`Missing pinned toolbar rule for ${state}`);
-      expect(pinned).toContain("right: 0.3125rem;");
-      expect(pinned).toContain("bottom: 0.3125rem;");
-    }
+    const pinned = styles.match(
+      /html\[data-compact-layout\]\s+:is\(\.m-compose-dock,\s*\.m-thread-compose-dock\):is\(:not\(\[data-expanded\]\),\s*\[data-compact-content\]\)\s+\.poracode-composer-shell\s+\.poracode-composer-toolbar\s*\{([^}]+)\}/,
+    )?.[1];
+    if (!pinned) throw new Error("Missing pinned compact toolbar rule");
+    expect(pinned).toContain("right: 0.3125rem;");
+    expect(pinned).toContain("bottom: 0.3125rem;");
+    expect(styles).not.toMatch(
+      /\.poracode-composer-send:is\(\[disabled\],\s*\[data-disabled\],\s*\[aria-disabled="true"\]\)\s*\{\s*display:\s*none;/,
+    );
     // 0.6rem expanded row padding - 0.3125rem pinned inset.
     expect(styles).toMatch(
       /@keyframes m-thread-send-settle\s*\{\s*from\s*\{\s*transform:\s*translate\(-0\.2875rem, -0\.2875rem\);/,
@@ -214,20 +212,20 @@ describe("base control styles", () => {
     );
     expect(scrollSurface).toContain("scroll-padding-top: var(--m-page-header-safe-zone)");
     expect(styles).toMatch(
-      /\[data-poracode-shell-content\]:has\(\.m-page-scroll-surface\)\s*> \.poracode-overlay-header\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0 0 auto;/s,
+      /html\[data-compact-layout\]\s*\.poracode-shell\[data-mobile-navigation\]:not\(\[data-mobile-home\]\)\s*:where\([\s\S]*?\.m-settings__body:not\(\.m-settings__body--actions\)/s,
     );
   });
 
-  it("vertically centers compact headers and keeps dark page chrome translucent", () => {
+  it("vertically centers compact headers and keeps compact page chrome translucent", () => {
     const mobileHeader = ruleFor("html[data-compact-layout] .poracode-mobile-header");
     expect(mobileHeader).toContain("align-items: center");
     expect(mobileHeader).not.toContain("transform:");
     expect(mobileHeader).not.toContain("padding-bottom:");
     expect(styles).toMatch(
-      /\.poracode-shell\[data-mobile-navigation\]:not\(\[data-mobile-home\]\)[^{]*\.poracode-overlay-header\s*\{[^}]*margin-bottom:\s*var\(--m-header-content-gap\);/s,
+      /\.poracode-shell\[data-mobile-navigation\]:not\(\[data-mobile-home\]\)\s*\.poracode-overlay-header\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0 0 auto;[^}]*background:\s*transparent !important;/s,
     );
     expect(styles).toMatch(
-      /html\[data-compact-layout\]\[data-theme="dark"\][^{]*\.poracode-shell\[data-mobile-navigation\]:not\(\[data-mobile-home\]\)[^{]*\.poracode-overlay-header\s*\{[^}]*background:\s*color-mix\(in oklab, var\(--background\) 78%, transparent\) !important;/s,
+      /\.poracode-shell\[data-mobile-navigation\]\s*\.poracode-overlay-header::before\s*\{[^}]*-webkit-backdrop-filter:\s*blur\(16px\) saturate\(140%\);[^}]*backdrop-filter:\s*blur\(16px\) saturate\(140%\);/s,
     );
   });
 
@@ -248,11 +246,11 @@ describe("base control styles", () => {
       /\.poracode-shell\[data-mobile-navigation\]\[data-mobile-home\]\s*\.poracode-overlay-header\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0 0 auto;[^}]*background:\s*transparent !important;/s,
     );
     expect(styles).toMatch(
-      /\[data-mobile-home\]\s*\.poracode-overlay-header::before\s*\{[^}]*backdrop-filter:\s*blur\(8px\);[^}]*mask-image:/s,
+      /\.poracode-shell\[data-mobile-navigation\]\s*\.poracode-overlay-header::before[^{]*\{[^}]*-webkit-backdrop-filter:\s*blur\(16px\) saturate\(140%\);[^}]*backdrop-filter:\s*blur\(16px\) saturate\(140%\);[^}]*-webkit-mask-image:/s,
     );
     // The dock side gets the matching bottom-edge fade, below the dock itself.
     expect(styles).toMatch(
-      /\[data-mobile-home\] \.poracode-main-sidebar::after\s*\{[^}]*z-index:\s*4;[^}]*pointer-events:\s*none;/s,
+      /\[data-mobile-home\] \.poracode-main-sidebar::after[^{]*\{[^}]*z-index:\s*4;[^}]*pointer-events:\s*none;/s,
     );
     // The header box keeps receiving touches: rows hidden under its fade must
     // not be tappable through it.
@@ -263,6 +261,7 @@ describe("base control styles", () => {
     expect(homeHeader).not.toContain("pointer-events");
     // The filter trigger's state colours must not recolour other circle buttons.
     expect(styles).not.toMatch(/\.m-home-compose-action\.text-(muted|accent)\s*\{/);
+    expect(styles).toMatch(/\.m-home-compose-action\[data-surface="header"\]\s*\{/);
     // The retired inner-panel layout must not return for compact.
     expect(styles).not.toContain("poracode-flat-thread-scroll");
     expect(styles).not.toContain("poracode-flat-done-section");
@@ -369,7 +368,9 @@ describe("base control styles", () => {
     expect(ruleFor(".lc-toast .toast__close-button")).toContain("opacity: 1");
     expect(
       ruleFor("html[data-compact-layout] .lc-toast-region.toast-region--bottom-end"),
-    ).toContain("bottom: calc(0.75rem + env(safe-area-inset-bottom))");
+    ).toContain(
+      "bottom: calc(var(--m-floating-dock-clearance) + var(--m-keyboard-visibility-offset, 0px))",
+    );
   });
 
   it("uses shared translucent chrome for bottom-sheet headers", () => {
@@ -496,21 +497,21 @@ describe("base control styles", () => {
 
   it("unifies popover, dropdown, tooltip, and custom popover surfaces on borderless frosted overlay", () => {
     expect(styles).toContain(
-      "--popover-surface: color-mix(in oklab, var(--overlay) 90%, transparent);",
+      "--popover-surface: color-mix(in oklab, var(--overlay) 96%, transparent);",
     );
     expect(styles).toContain(
-      "--popover-surface: color-mix(in oklab, var(--overlay) 84%, transparent);",
+      "--popover-surface: color-mix(in oklab, var(--overlay) 94%, transparent);",
     );
     expect(styles).toContain("--popover-radius: var(--radius-4xl);");
     // Keep `-webkit-backdrop-filter` before `backdrop-filter` so LightningCSS preserves the standard property.
     expect(styles).toMatch(
-      /\.poracode-popover-surface,\s*\.poracode-mention-popover,\s*\.popover,\s*\.dropdown__popover,[\s\S]*?\.tooltip\s*\{\s*background-color:\s*var\(--popover-surface\);\s*border:\s*none;\s*border-radius:\s*var\(--popover-radius\);\s*box-shadow:\s*var\(--overlay-shadow\);\s*-webkit-backdrop-filter:\s*blur\(16px\) saturate\(135%\);\s*backdrop-filter:\s*blur\(16px\) saturate\(135%\);/s,
+      /\.poracode-popover-surface,\s*\.poracode-mention-popover,\s*\.popover,\s*\.dropdown__popover,\s*\.select__popover,\s*\.autocomplete__popover,\s*\.combo-box__popover,\s*\.color-picker__popover,\s*\.tooltip\s*\{\s*background-color:\s*var\(--popover-surface\);\s*border:\s*none;\s*border-radius:\s*var\(--popover-radius\);\s*box-shadow:\s*var\(--overlay-shadow\);\s*-webkit-backdrop-filter:\s*blur\(24px\) saturate\(110%\);\s*backdrop-filter:\s*blur\(24px\) saturate\(110%\);/s,
     );
     expect(ruleFor(".poracode-mention-popover")).not.toContain("border:");
     expect(ruleFor(".poracode-mention-popover")).not.toContain("border-radius:");
     expect(ruleFor(".poracode-mention-popover")).not.toContain("box-shadow:");
     expect(styles).toMatch(
-      /@media \(prefers-reduced-transparency: reduce\)[\s\S]*?\.poracode-popover-surface,[\s\S]*?\.poracode-mention-popover\s*\{[^}]*--popover-surface:\s*var\(--overlay\);[^}]*-webkit-backdrop-filter:\s*none;\s*backdrop-filter:\s*none;\s*background-color:\s*var\(--overlay\);/s,
+      /@media \(prefers-reduced-transparency: reduce\)[\s\S]*?\.poracode-popover-surface,\s*\.popover,\s*\.dropdown__popover,\s*\.select__popover,\s*\.autocomplete__popover,\s*\.combo-box__popover,\s*\.color-picker__popover,\s*\.tooltip,\s*\.poracode-mention-popover\s*\{[^}]*--popover-surface:\s*var\(--overlay\);[^}]*-webkit-backdrop-filter:\s*none;\s*backdrop-filter:\s*none;\s*background-color:\s*var\(--overlay\);/s,
     );
   });
 });

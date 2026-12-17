@@ -9,6 +9,7 @@ import type { RemoteDesktopClient } from "@/shared/remote/client";
 import {
   readManagedLoopbackActivation,
   subscribeManagedLoopbackActivation,
+  waitForManagedLoopbackActivation,
 } from "@/renderer/hostTransport/loopbackHttpWsTransport";
 import {
   MANAGED_ROOT_CATALOG_KEY,
@@ -337,8 +338,11 @@ function managedHost(hostId: string): EntityHost {
         if (readManagedLoopbackActivation() !== activation) listener();
       }),
     withClient: (run) => {
-      if (!activation) return Promise.reject(managedRootOfflineError());
-      return run(activation.client);
+      if (activation) return run(activation.client);
+      return waitForManagedLoopbackActivation().then((live) => {
+        if (!live) throw managedRootOfflineError();
+        return run(live.client);
+      });
     },
     sendThreadCommand: async (command, ...options) => {
       try {

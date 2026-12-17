@@ -5,7 +5,7 @@ import { useAppStore } from "@/renderer/state/appStore";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import type { ChatScrollToPromptRequest } from "@/renderer/state/slices/viewSlice";
 import type { ChatTimelineEntry } from "../chatPaneSelectors";
-import { writeChatEndSpaceSize } from "../chatScrollGeometry";
+import { readCompactOverlayHeaderOffsetPx, writeChatEndSpaceSize } from "../chatScrollGeometry";
 
 const PROMPT_SCROLL_DURATION_MS = 180;
 const PROMPT_TOP_OFFSET_PX = 0;
@@ -186,6 +186,12 @@ export function useNewPromptScroll({
             if (!element) return;
             onNewPrompt?.();
             const from = element.scrollTop;
+            const topOffset = readCompactOverlayHeaderOffsetPx(element);
+            const listHeaderHeight = Math.round(
+              element
+                .querySelector<HTMLElement>("[data-chat-compact-header]")
+                ?.getBoundingClientRect().height ?? 0,
+            );
             const reducedMotion =
               restoringAnchor.current ||
               window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -202,7 +208,7 @@ export function useNewPromptScroll({
               const progress = reducedMotion
                 ? 1
                 : Math.min(1, (now - startedAt) / PROMPT_SCROLL_DURATION_MS);
-              const target = Math.max(0, position - PROMPT_TOP_OFFSET_PX);
+              const target = Math.max(0, position + listHeaderHeight - topOffset);
               const top = from + (target - from) * (1 - (1 - progress) ** 3);
               element.scrollTop = top;
               onScrollWrite?.(element.scrollTop);

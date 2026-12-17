@@ -17,6 +17,7 @@ import { assistantDisplayText } from "@/shared/assistantMessageText";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { DeferredItemMarkdownInner } from "@/renderer/deferredFeatures";
 import { useAppStore } from "@/renderer/state/appStore";
+import { initializeAdaptiveLayout, resetAdaptiveLayoutForTest } from "@/renderer/adaptiveLayout";
 import { useComposerBubbleSlotStore } from "@/renderer/state/composerBubbleSlotStore";
 import { useThreadForkStore } from "@/renderer/state/threadForkStore";
 import { installRuntimeHistoryRecovery } from "@/renderer/state/runtimeInterestHydration";
@@ -88,6 +89,7 @@ vi.mock("@legendapp/list/react", async () => {
         data: readonly { id: string }[];
         renderItem: (input: { item: { id: string }; index: number }) => React.ReactNode;
         keyExtractor: (item: { id: string }, index: number) => string;
+        ListHeaderComponent?: React.ReactNode;
         ListEmptyComponent?: React.ReactNode;
         ListFooterComponent?: React.ReactNode;
         className?: string;
@@ -180,6 +182,7 @@ vi.mock("@legendapp/list/react", async () => {
             style={props.contentContainerStyle}
             data-end-inset={props.contentInsetEndAdjustment}
           >
+            {props.ListHeaderComponent}
             {props.data.length === 0 ? props.ListEmptyComponent : null}
             {props.data.map((item, index) => (
               <div
@@ -3528,6 +3531,41 @@ describe("ChatPane", () => {
       expect(content?.querySelector(":scope > .pb-2")).toBeNull();
     });
 
+    it("renders compact icon and elapsed time in the slot on compact layout", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-05-01T12:01:10.000Z"));
+      vi.stubGlobal(
+        "matchMedia",
+        vi.fn((query: string) => ({
+          media: query,
+          matches: query === "(max-width: 767px)",
+          onchange: null,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+          addListener: () => undefined,
+          removeListener: () => undefined,
+          dispatchEvent: () => true,
+        })),
+      );
+      initializeAdaptiveLayout();
+      onTestFinished(() => {
+        resetAdaptiveLayoutForTest();
+        vi.unstubAllGlobals();
+      });
+
+      const { container } = renderChatPane({
+        ...makeThread(),
+        activeTurnStartedAt: "2026-05-01T12:00:00.000Z",
+      });
+
+      const status = within(slot).getByRole("status", { name: "Working for 1m 10s" });
+      expect(status).toHaveTextContent("1m 10s");
+      expect(slot.querySelector(".poracode-turn-active-icon")).not.toBeNull();
+      expect(within(slot).queryByText(/Working for/)).toBeNull();
+      expect(within(container).queryByText(/Working for/)).toBeNull();
+      expect(status.closest("[data-chat-status-bubble]")).not.toBeNull();
+    });
+
     it("reserves the bubble row's floating band below the transcript tail", () => {
       useComposerBubbleSlotStore.getState().setEndInset("thread-gui", 34);
 
@@ -3656,6 +3694,44 @@ describe("ChatPane", () => {
 
       expect(slot).toBeEmptyDOMElement();
       expect(within(container).getAllByText("Worked for 1m 15s")).toHaveLength(1);
+    });
+
+    it("renders ImportedThreadNotice inside data-chat-compact-header on compact layout", () => {
+      vi.stubGlobal(
+        "matchMedia",
+        vi.fn((query: string) => ({
+          media: query,
+          matches: query === "(max-width: 767px)",
+          onchange: null,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+          addListener: () => undefined,
+          removeListener: () => undefined,
+          dispatchEvent: () => true,
+        })),
+      );
+      initializeAdaptiveLayout();
+      onTestFinished(() => {
+        resetAdaptiveLayoutForTest();
+        vi.unstubAllGlobals();
+      });
+
+      const thread: Thread = {
+        ...makeThread(),
+        config: {
+          model: "gpt-5.4",
+          importedFrom: {
+            path: "/tmp/imported-session.jsonl",
+            importedAt: "2026-05-01T00:00:00.000Z",
+          },
+        },
+      };
+      useAppStore.setState({ threads: [thread] });
+
+      const { container } = renderChatPane(thread);
+      const compactHeader = container.querySelector<HTMLElement>("[data-chat-compact-header]");
+      expect(compactHeader).not.toBeNull();
+      expect(within(compactHeader!).getByText(/imported-session\.jsonl/)).toBeInTheDocument();
     });
   });
 });

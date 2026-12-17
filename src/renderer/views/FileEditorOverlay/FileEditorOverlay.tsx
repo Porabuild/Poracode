@@ -11,7 +11,11 @@ import {
   sidebarFooterNavClass,
 } from "@/renderer/components/layout/sidebarChrome";
 import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
-import { hasDirtyEditorBuffers } from "@/renderer/state/fileEditorSelectors";
+import {
+  hasDirtyEditorBuffers,
+  useIsActiveBufferDirty,
+} from "@/renderer/state/fileEditorSelectors";
+import { useMobileBackHandler } from "@/renderer/components/common/mobileSheetStack";
 import { ProjectTreeView } from "@/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView";
 import { getBasename } from "@/shared/pathUtils";
 import { FileEditorPane } from "./parts/FileEditorPane/FileEditorPane";
@@ -21,29 +25,38 @@ export function FileEditorOverlay(props: { onClose: () => void }) {
   const { t } = useLingui();
   const compactLayout = useCompactLayout();
   const rootContext = useFileEditorStore((state) => state.rootContext);
+  const overlayMode = useFileEditorStore((state) => state.overlayMode);
   const activePath = useFileEditorStore((state) => state.activePath);
+  const isActiveDirty = useIsActiveBufferDirty();
   const openFile = useFileEditorStore((state) => state.openFile);
   const pinTab = useFileEditorStore((state) => state.pinTab);
   const [compactPage, setCompactPage] = useState<"tree" | "editor">(activePath ? "editor" : "tree");
+  const showTree = rootContext ? !isHomeProjectId(rootContext.projectId) : false;
+  const [startedInTree] = useState(() => activePath === null && showTree);
 
-  if (!rootContext) return null;
-
-  const showTree = !isHomeProjectId(rootContext.projectId);
-
-  function requestClose() {
+  function requestClose(): boolean {
     if (hasDirtyEditorBuffers() && !window.confirm(t`Discard unsaved editor changes?`)) {
-      return;
+      return false;
     }
     props.onClose();
+    return true;
   }
 
-  function compactBack() {
-    if (compactPage === "editor" && showTree) {
+  function compactBack(): boolean {
+    if (compactPage === "editor" && showTree && startedInTree) {
       setCompactPage("tree");
-      return;
+      return true;
     }
-    requestClose();
+    return requestClose();
   }
+
+  useMobileBackHandler(
+    compactLayout && rootContext !== null && overlayMode === "fullscreen",
+    compactBack,
+    compactPage === "editor" && showTree && startedInTree ? 2 : 1,
+  );
+
+  if (!rootContext) return null;
 
   function selectFile(path: string) {
     void openFile(path, "fullscreen", true).catch((error) =>
@@ -86,9 +99,17 @@ export function FileEditorOverlay(props: { onClose: () => void }) {
   return (
     <PageLayout
       title={t`Editor`}
-      compactTitle={compactPage === "editor" && activePath ? getBasename(activePath) : t`Editor`}
-      compactBackLabel={compactPage === "tree" || !showTree ? t`Return to app` : t`Back`}
-      onCompactBack={compactBack}
+      compactTitle={
+        compactPage === "editor" && activePath
+          ? `${getBasename(activePath)}${isActiveDirty ? " *" : ""}`
+          : t`Editor`
+      }
+      compactBackLabel={
+        compactPage === "editor" && showTree && startedInTree ? t`Back` : t`Return to app`
+      }
+      onCompactBack={() => {
+        void compactBack();
+      }}
       mobileNavigation
       forceSidebarExpanded
       contentHeaderChildren={

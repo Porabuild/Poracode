@@ -15,6 +15,7 @@ import {
   getLang,
 } from "../../diffBuildClient";
 import { useGitReviewRowPadX } from "../gitReviewPadXContext";
+import { useGitTouch } from "../gitTouchContext";
 import { reconcileStagingStatus } from "./reconcileStagingStatus";
 import { DiffAnnotationView } from "../../DiffAnnotationView";
 import { useExpandableDiffLoad } from "../../useExpandableDiffLoad";
@@ -49,6 +50,7 @@ export function ConflictFileCard(props: {
     onExpandedChange,
   } = props;
   const { t } = useLingui();
+  const touch = useGitTouch();
   const rowPadX = useGitReviewRowPadX();
   const exceedsAutoThreshold = file.insertions + file.deletions > LARGE_DIFF_THRESHOLD;
   const fetchKey = `${file.path}|${file.insertions}|${file.deletions}`;
@@ -123,11 +125,13 @@ export function ConflictFileCard(props: {
         }}
         onKeyDown={(e) => handleKeyActivate(e, () => onExpandedChange(!isExpanded))}
       >
-        {isExpanded ? (
-          <ChevronDown className="size-3 shrink-0 text-muted" />
-        ) : (
-          <ChevronRight className="size-3 shrink-0 text-muted" />
-        )}
+        {!touch ? (
+          isExpanded ? (
+            <ChevronDown className="size-3 shrink-0 text-muted" />
+          ) : (
+            <ChevronRight className="size-3 shrink-0 text-muted" />
+          )
+        ) : null}
         <FileIcon path={file.path} />
         <PathDisplay
           path={file.path}

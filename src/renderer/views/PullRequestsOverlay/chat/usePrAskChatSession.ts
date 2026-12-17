@@ -11,6 +11,7 @@ import { useDraftEnvironment } from "@/renderer/hooks/uiSelectors";
 import { useAppStore } from "@/renderer/state/appStore";
 import { retainAuxiliaryThreadId } from "@/renderer/state/auxiliaryThreadWindows";
 import { useGitStore } from "@/renderer/state/gitStore";
+import { usePanelStore } from "@/renderer/state/panelStore";
 import { isRemoteProjectStatusUnreachable } from "@/renderer/state/remoteServers/reachability";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -310,6 +311,7 @@ export function usePrAskChatSession(scope: PrDetailScope | null): PrAskChatSessi
     openAsThread: () => {
       if (!threadId || !scope) return;
       openThread(threadId, { focusComposer: true });
+      usePanelStore.getState().closeMobileUtilityPage();
       scope.onClose();
     },
   };

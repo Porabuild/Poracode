@@ -14,6 +14,7 @@ import type { SessionConfigOptions } from "@/shared/contracts/sessionConfigOptio
 import { MAX_KEEP_ALIVE_PANES } from "./slices/paneCacheSlice";
 import { selectHiddenHostedAgentTerminalIds } from "@/renderer/components/terminal/hostedAgentTerminalIds";
 import { usePanelStore } from "./panelStore";
+import { initializeAdaptiveLayout, resetAdaptiveLayoutForTest } from "@/renderer/adaptiveLayout";
 import { installBrowserClientRuntime, resetClientRuntimeForTest } from "@/renderer/clientRuntime";
 import type { PoracodeBridge } from "@/shared/ipc";
 import { useThreadFollowUpQueueStore } from "./threadFollowUpQueueStore";
@@ -816,6 +817,66 @@ describe("appStore runtime config sync", () => {
       { ...useAppStore.getState(), view: { kind: "home" }, lastDraftProjectId: null },
     ) as AppStoreState;
     expect(fromPersistedLastDraft.lastDraftProjectId).toBe(canonical.id);
+  });
+
+  it("resets persisted v5 open-thread view on compact browser startup while keeping deep links and rows", () => {
+    installBrowserClientRuntime({} as PoracodeBridge);
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        media: query,
+        matches: query === "(max-width: 767px)",
+        onchange: null,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        dispatchEvent: () => true,
+      })),
+    );
+    try {
+      initializeAdaptiveLayout();
+      const canonical = useAppStore.getState().addProject({ kind: "posix", path: "/repo-v5" });
+      const thread = useAppStore.getState().createThread({
+        projectId: canonical.id,
+        agentKind: "claude",
+        config: { model: "claude-sonnet-4-6" },
+        prompt: "Legacy task",
+      });
+      const legacyV5 = {
+        projects: [canonical],
+        threads: [thread],
+        view: { kind: "thread", panes: [thread.id] },
+        groupLayouts: {},
+      };
+      const merge = useAppStore.persist.getOptions().merge!;
+
+      const refreshedToHome = merge(legacyV5, {
+        ...useAppStore.getState(),
+        projects: [],
+        threads: [],
+        view: { kind: "home" },
+        lastDraftProjectId: null,
+        groupLayouts: {},
+      }) as AppStoreState;
+      expect(refreshedToHome.view).toEqual({ kind: "home" });
+      expect(refreshedToHome.projects.map((project) => project.id)).toContain(canonical.id);
+      expect(refreshedToHome.threads.map((item) => item.id)).toContain(thread.id);
+
+      const deepLinked = merge(legacyV5, {
+        ...useAppStore.getState(),
+        projects: [],
+        threads: [],
+        view: { kind: "thread", panes: [thread.id] },
+        lastDraftProjectId: null,
+        groupLayouts: {},
+      }) as AppStoreState;
+      expect(deepLinked.view).toEqual({ kind: "thread", panes: [thread.id] });
+    } finally {
+      resetAdaptiveLayoutForTest();
+      vi.unstubAllGlobals();
+      resetClientRuntimeForTest();
+    }
   });
 
   it.each([

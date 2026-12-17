@@ -467,29 +467,88 @@ it("keeps the collapsed thread launcher + clickable above the glass stacking con
     );
 
     const shell = view.getByTestId("thread-shell");
+    const bubble = shell.closest<HTMLElement>(".m-compose-bubble")!;
     const shellStyle = getComputedStyle(shell);
+    const bubbleStyle = getComputedStyle(bubble);
     const add = view.getByTestId("thread-add");
     const tap = view.getByTestId("thread-tap");
 
-    // The collapsed thread shell carries the glass backdrop blur, which makes
-    // it a stacking context. Its launcher + can only outrank the tap overlay
-    // when the shell itself is raised, not just the + wrapper inside it.
-    expect(shellStyle.backdropFilter, "collapsed thread shell keeps its glass blur").toContain(
-      "blur",
-    );
+    // The outer .m-compose-bubble owns the frosted glass blur so the inner
+    // shell stays transparent and never blurs .m-compose-summary underneath,
+    // while raising the shell's z-index keeps the launcher + and trailing controls
+    // clickable above the tap overlay.
+    expect(bubbleStyle.backdropFilter, "collapsed bubble owns its glass blur").toContain("blur");
+    expect(shellStyle.backdropFilter, "collapsed thread shell does not double-blur").toBe("none");
     expect(Number(shellStyle.zIndex), "collapsed thread shell outranks the tap").toBeGreaterThan(
       Number(getComputedStyle(tap).zIndex),
     );
 
     const addRect = add.getBoundingClientRect();
     const hit = document.elementFromPoint(
-      addRect.left + addRect.width / 2,
-      addRect.top + addRect.height / 2,
+      addRect.left + rectMid(addRect.width),
+      addRect.top + rectMid(addRect.height),
     );
     expect(hit?.closest(".poracode-composer-add-menu"), "the + owns its own tap").toBe(add);
   } finally {
     html.classList.toggle("light", hadLight);
     html.classList.toggle("dark", hadDark);
+    if (!hadCompact) html.removeAttribute("data-compact-layout");
+    if (previousTheme === null) html.removeAttribute("data-theme");
+    else html.setAttribute("data-theme", previousTheme);
+  }
+});
+
+function rectMid(size: number) {
+  return size / 2;
+}
+
+it("keeps stopPending disabled stop button visible and keeps toolbar visible while collapsing to compact content", () => {
+  const html = document.documentElement;
+  const previousTheme = html.getAttribute("data-theme");
+  const hadCompact = html.hasAttribute("data-compact-layout");
+
+  html.setAttribute("data-compact-layout", "");
+  html.setAttribute("data-theme", "dark");
+
+  try {
+    const view = render(
+      <div
+        className="m-thread-compose-dock"
+        data-thread-working=""
+        data-collapsing=""
+        data-compact-content=""
+        style={{ width: 344 }}
+      >
+        <div className="m-compose-bubble">
+          <div className="poracode-composer-shell">
+            <div data-composer-input-anchor="" />
+            <div className="poracode-composer-toolbar" data-testid="toolbar">
+              <div className="poracode-composer-actions">
+                <div data-composer-voice="">
+                  <button type="button" data-slot="button" aria-label="Voice">
+                    <span style={{ display: "inline-block", width: 16, height: 16 }} />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled
+                  data-slot="button"
+                  data-testid="stop-pending"
+                  className="poracode-composer-send"
+                  aria-label="Stopping"
+                >
+                  <span style={{ display: "inline-block", width: 16, height: 16 }} />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>,
+    );
+
+    expect(getComputedStyle(view.getByTestId("stop-pending")).display).not.toBe("none");
+    expect(getComputedStyle(view.getByTestId("toolbar")).opacity).toBe("1");
+  } finally {
     if (!hadCompact) html.removeAttribute("data-compact-layout");
     if (previousTheme === null) html.removeAttribute("data-theme");
     else html.setAttribute("data-theme", previousTheme);

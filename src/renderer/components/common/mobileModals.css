@@ -1,5 +1,17 @@
-/* Compact web dialogs use the available visual viewport, including when the
-   keyboard is open. The adaptive-layout marker keeps Electron dialogs intact. */
+/* Compact web dialogs use the full layout backdrop (preventing the iOS
+   standalone 34px bottom home-indicator strip from exposing underlying chrome)
+   while keeping the dialog container fitted to the active visual viewport. */
+html[data-compact-layout] :is(.modal__backdrop, .alert-dialog__backdrop):not(.m-sheet-backdrop) {
+  background: var(--overlay);
+}
+
+html[data-compact-layout][data-mobile-platform="ios"][data-mobile-standalone]
+  :is(.modal__backdrop, .alert-dialog__backdrop):not(.m-sheet-backdrop) {
+  bottom: auto;
+  height: 100lvh;
+  min-height: 100lvh;
+}
+
 html[data-compact-layout] :is(.modal__container, .alert-dialog__container) {
   width: 100%;
   height: 100%;
@@ -9,6 +21,26 @@ html[data-compact-layout] :is(.modal__container, .alert-dialog__container) {
   padding: var(--m-top-safe-inset, env(safe-area-inset-top)) env(safe-area-inset-right)
     env(safe-area-inset-bottom) env(safe-area-inset-left);
   background: var(--overlay);
+}
+
+/* Stay stationary on enter/exit (pure opacity fade from HeroUI backdrop) so an
+   opaque full-screen dialog never translates upward and exposes the bottom strip. */
+html[data-compact-layout]
+  :is(.modal__container, .alert-dialog__container):is(
+    [data-entering="true"],
+    [data-exiting="true"]
+  ) {
+  transform: none;
+}
+
+/* Adapt container height & offset when the mobile virtual keyboard is open, and
+   drop redundant safe-area bottom inset that sits underneath the keyboard. */
+html[data-compact-layout][data-visual-keyboard-open]
+  :is(.modal__container, .alert-dialog__container) {
+  height: var(--m-visual-viewport-height, var(--visual-viewport-height, 100%));
+  max-height: var(--m-visual-viewport-height, var(--visual-viewport-height, 100%));
+  padding-bottom: 0.5rem;
+  margin-top: var(--m-visual-viewport-top, 0px);
 }
 
 /* Include the container in the selector to override the shared dialog radius
@@ -25,11 +57,45 @@ html[data-compact-layout]
   border-radius: 0;
   box-shadow: none;
   overflow: hidden;
+  padding-block: 0.75rem;
   padding-inline: var(--m-page-inline);
+}
+
+html[data-compact-layout]
+  :is(.modal__container, .alert-dialog__container)
+  > :is(.modal__dialog, .alert-dialog__dialog).p-0 {
+  padding: 0;
 }
 
 html[data-compact-layout] :is(.modal__header, .alert-dialog__header) {
   flex-shrink: 0;
+}
+
+html[data-compact-layout]
+  :is(.modal__dialog, .alert-dialog__dialog):has(
+    > :is(.modal__close-trigger, .alert-dialog__close-trigger):not(.sr-only)
+  )
+  > :is(.modal__header, .alert-dialog__header) {
+  padding-inline-end: 2.75rem;
+}
+
+html[data-compact-layout] :is(.modal__close-trigger, .alert-dialog__close-trigger):not(.sr-only) {
+  top: 0.625rem;
+  inset-inline-end: var(--m-page-inline);
+  width: 2.25rem;
+  min-width: 2.25rem;
+  height: 2.25rem;
+  min-height: 2.25rem;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--muted);
+}
+
+html[data-compact-layout]
+  :is(.modal__close-trigger, .alert-dialog__close-trigger):not(.sr-only)::before {
+  content: "";
+  position: absolute;
+  inset: -0.25rem;
 }
 
 html[data-compact-layout] :is(.modal__body, .alert-dialog__body) {

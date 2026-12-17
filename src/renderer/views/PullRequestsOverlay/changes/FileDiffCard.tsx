@@ -245,7 +245,13 @@ export function FileDiffCard(props: {
       aria-label={path}
       className="content-surface"
     >
-      <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-[var(--hairline-soft)] bg-[var(--content-background)] px-3 py-1.5 text-xs">
+      <div
+        className={`sticky top-0 z-10 flex items-center gap-2 rounded-t-[var(--content-surface-radius)] bg-[var(--content-background)] px-3 py-1.5 text-xs ${
+          collapsed
+            ? "rounded-b-[var(--content-surface-radius)]"
+            : "border-b border-[var(--hairline-soft)]"
+        }`}
+      >
         <button
           type="button"
           aria-expanded={!collapsed}

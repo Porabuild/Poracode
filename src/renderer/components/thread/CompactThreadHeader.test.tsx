@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentStatusSchema, type Project, type Thread } from "@/shared/contracts";
+import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { useContinueInProviderStore } from "@/renderer/state/continueInProviderStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -340,6 +341,8 @@ describe("CompactThreadHeader", () => {
         <CompactThreadHeader thread={launchingThread} project={project} />,
       );
       fireEvent.click(getByRole("button", { name: "Thread actions" }));
+      expect(getByRole("button", { name: "Files" })).toHaveAttribute("aria-disabled", "true");
+      expect(getByRole("button", { name: "Git" })).toHaveAttribute("aria-disabled", "true");
       expect(getByRole("button", { name: "Open terminal" })).toHaveAttribute(
         "aria-disabled",
         "true",
@@ -355,5 +358,25 @@ describe("CompactThreadHeader", () => {
     } finally {
       useAppStore.setState({ threads: [], provisioningWorktreeThreadIds: {} });
     }
+  });
+
+  it("exposes Files and Git destinations in compact thread actions", () => {
+    const { getByRole } = render(<CompactThreadHeader thread={thread} project={project} />);
+
+    fireEvent.click(getByRole("button", { name: "Thread actions" }));
+    expect(getByRole("button", { name: "Files" })).toBeInTheDocument();
+    expect(getByRole("button", { name: "Git" })).toBeInTheDocument();
+  });
+
+  it("hides Files and Git destinations for Home project threads", () => {
+    const homeThread: Thread = { ...thread, projectId: HOME_PROJECT_ID };
+    const homeProject: Project = { ...project, id: HOME_PROJECT_ID, name: "Home" };
+    const { getByRole, queryByRole } = render(
+      <CompactThreadHeader thread={homeThread} project={homeProject} />,
+    );
+
+    fireEvent.click(getByRole("button", { name: "Thread actions" }));
+    expect(queryByRole("button", { name: "Files" })).toBeNull();
+    expect(queryByRole("button", { name: "Git" })).toBeNull();
   });
 });

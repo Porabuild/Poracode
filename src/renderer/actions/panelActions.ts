@@ -310,17 +310,23 @@ export function showSubAgentPanel(
   projectLocation?: ProjectLocation,
 ): void {
   const panelStore = usePanelStore.getState();
-  panelStore.setSubAgentPanelContext({
+  const nextContext = {
     threadId,
     parentItemId,
     ...(projectLocation ? { projectLocation } : {}),
-  });
+  };
   // Compact has no right panel: the same context opens a full page whose
   // Back/Forward history is owned by mobilePageHistory.
   if (isCompactLayoutViewport()) {
-    panelStore.openMobileUtilityPage("subagent");
+    if (panelStore.mobileUtilityPage === "subagent" && panelStore.subAgentPanelContext) {
+      panelStore.pushSubAgentPanelContext(nextContext);
+    } else {
+      panelStore.setSubAgentPanelContext(nextContext);
+      panelStore.openMobileUtilityPage("subagent");
+    }
     return;
   }
+  panelStore.setSubAgentPanelContext(nextContext);
   panelStore.setRightPanelTab("subagent");
 }
 
@@ -348,6 +354,15 @@ function applyFilesPanel(
   if (!activateFileEditorContext(context)) return;
 
   const panelStore = usePanelStore.getState();
+
+  if (isCompactLayoutViewport()) {
+    panelStore.setFilesPanelContext(context);
+    panelStore.setRightPanelTab("files");
+    if (panelStore.mobileUtilityPage !== "workspace") {
+      panelStore.openMobileUtilityPage("workspace");
+    }
+    return;
+  }
 
   if (options.toggleCloseIfActive) {
     const filesPanelContext = panelStore.filesPanelContext;
@@ -448,6 +463,11 @@ export function showGitReviewPanel(
 export function showGitReviewPage(projectId: string, worktreePath?: string): void {
   if (openInMainWindowFromThread({ kind: "review" })) return;
   const panelStore = usePanelStore.getState();
+  if (isCompactLayoutViewport()) {
+    showGitReviewPanel(projectId, worktreePath);
+    panelStore.openMobileUtilityPage("workspace");
+    return;
+  }
   panelStore.setGitReviewContext({ projectId, ...(worktreePath ? { worktreePath } : {}) });
   panelStore.setGitReviewAsPanel(false);
   panelStore.setGitOverlayOpen(true);

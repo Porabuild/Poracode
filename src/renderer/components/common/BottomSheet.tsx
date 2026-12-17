@@ -11,7 +11,7 @@ import { Modal } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import { SheetGrabber, useSheetGrabber } from "./useSheetGrabber";
 import { lockMobileSheetViewport } from "./mobileSheetViewportLock";
-import { useMobileSheetLayer } from "./mobileSheetStack";
+import { useMobileBackHandler, useMobileSheetLayer } from "./mobileSheetStack";
 
 /** Must match the shared sheet/backdrop exit keyframes in styles.css. */
 export const BOTTOM_SHEET_EXIT_MS = 200;
@@ -87,6 +87,9 @@ export function BottomSheet(props: {
     resetOnOpen: props.resetOnOpen ?? requestedOpen,
   });
   const isExpanded = Boolean(props.fullScreen || expanded);
+  useMobileBackHandler(rendered && !closing, requestClose, 1, {
+    respectPaneVisibility: false,
+  });
   const body =
     typeof props.children === "function"
       ? props.children({ expanded: isExpanded })

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Globe, Monitor, Users } from "lucide-react";
 import type { PromptSegment } from "@/shared/contracts";
 import { renderWithI18n } from "@/renderer/testUtils/i18n";
-import { resetAdaptiveLayoutForTest } from "@/renderer/adaptiveLayout";
+import { initializeAdaptiveLayout, resetAdaptiveLayoutForTest } from "@/renderer/adaptiveLayout";
 import {
   buildMentionResults,
   MentionInput,
@@ -1572,5 +1572,81 @@ describe("paste token conversion", () => {
     fireEvent.keyDown(editor, { key: "v", metaKey: true });
     pasteText(editor, "/goal converted");
     expect(editor.querySelector('[data-slash-command="goal"]')).not.toBeNull();
+  });
+});
+
+describe("voice transcript focus behavior on compact mobile vs desktop", () => {
+  it("inserts preview and commit transcripts without stealing focus or calling Selection.addRange when unfocused on compact layout", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        media: query,
+        matches: query === "(max-width: 767px)",
+        onchange: null,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        dispatchEvent: () => true,
+      })),
+    );
+    initializeAdaptiveLayout();
+    const ref = createRef<MentionInputHandle>();
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    outside.focus();
+    const addRangeSpy = vi.spyOn(Selection.prototype, "addRange");
+
+    try {
+      render(
+        createElement(MentionInput, {
+          ref,
+          placeholder: "Send a message...",
+          projectLocation: undefined,
+          onTextChange: vi.fn<(hasText: boolean) => void>(),
+          onSubmit: vi.fn<(segments: PromptSegment[]) => void>(),
+        }),
+      );
+
+      act(() => ref.current?.previewVoiceTranscript("hello"));
+      expect(addRangeSpy).not.toHaveBeenCalled();
+      expect(outside).toHaveFocus();
+
+      act(() => ref.current?.commitVoiceTranscript("hello world"));
+      expect(addRangeSpy).not.toHaveBeenCalled();
+      expect(outside).toHaveFocus();
+      expect(ref.current?.serialize()).toBe("hello world");
+    } finally {
+      addRangeSpy.mockRestore();
+      outside.remove();
+      resetAdaptiveLayoutForTest();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("restores editor focus on desktop commitVoiceTranscript", () => {
+    const ref = createRef<MentionInputHandle>();
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    outside.focus();
+
+    try {
+      render(
+        createElement(MentionInput, {
+          ref,
+          placeholder: "Send a message...",
+          projectLocation: undefined,
+          onTextChange: vi.fn<(hasText: boolean) => void>(),
+          onSubmit: vi.fn<(segments: PromptSegment[]) => void>(),
+        }),
+      );
+      const editor = screen.getByRole("textbox");
+
+      act(() => ref.current?.commitVoiceTranscript("dictated on desktop"));
+      expect(editor).toHaveFocus();
+      expect(ref.current?.serialize()).toBe("dictated on desktop");
+    } finally {
+      outside.remove();
+    }
   });
 });

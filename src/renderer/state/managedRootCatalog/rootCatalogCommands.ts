@@ -7,7 +7,11 @@ import {
 } from "@/renderer/state/remoteServers/catalog/clientCatalogCommands";
 import { friendlyError } from "@/shared/messages";
 import { i18n } from "@/renderer/i18n/i18n";
-import { readManagedLoopbackActivation } from "@/renderer/hostTransport/loopbackHttpWsTransport";
+import {
+  readManagedLoopbackActivation,
+  waitForManagedLoopbackActivation,
+  type ManagedLoopbackActivationSnapshot,
+} from "@/renderer/hostTransport/loopbackHttpWsTransport";
 import { hasAnyClientBridge, readClientRuntime } from "@/renderer/clientRuntime";
 import { isManagedRootRow } from "./rootCatalogRows";
 import { managedRootSupportsProjectCommandResults } from "./rootLaunchMetadataCapability";
@@ -86,13 +90,6 @@ export function managedRootOfflineError(): Error {
   );
 }
 
-/** The live loopback client, or a truthful localized failure. */
-function requireManagedRootClient() {
-  const activation = readManagedLoopbackActivation();
-  if (!activation) throw managedRootOfflineError();
-  return activation.client;
-}
-
 /**
  * Send one explicit thread intent to the host. A failed command rejects with
  * the transport's error; callers surface it truthfully and never apply the
@@ -103,11 +100,18 @@ function requireManagedRootClient() {
  * crash-safe receipt, so they carry an explicit per-operation command id. Mint
  * one per user action and reuse it only to retry that same action.
  */
-export async function sendManagedRootThreadCommand(
+export function sendManagedRootThreadCommand(
   command: RemoteThreadCommand,
   options: { readonly commandId?: string } = {},
 ): Promise<void> {
-  await sendClientThreadCommand(requireManagedRootClient(), command, options);
+  const activation = readManagedLoopbackActivation();
+  if (activation) {
+    return sendClientThreadCommand(activation.client, command, options);
+  }
+  return waitForManagedLoopbackActivation().then((live) => {
+    if (!live) throw managedRootOfflineError();
+    return sendClientThreadCommand(live.client, command, options);
+  });
 }
 
 /** Project commands (create/clone/remove/rename/relocate/update/…). */
@@ -115,13 +119,20 @@ export async function sendManagedRootProjectCommand(
   command: RemoteProjectCommand,
   options: { readonly commandId?: string } = {},
 ): Promise<RemoteProjectCommandResponse> {
+  let activation: ManagedLoopbackActivationSnapshot | null = readManagedLoopbackActivation();
+  if (!activation) {
+    activation = await waitForManagedLoopbackActivation();
+    if (!activation) throw managedRootOfflineError();
+  }
   // The bounded result mode is declared only when the LIVE activation's
   // descriptor advertised `projectCommandResults` v1. The verdict is read
   // before the client handle and fenced to that activation; the call below is
   // synchronous from the verdict, so no activation swap can slip in between
   // and the declaration can never reach a host that did not advertise it.
   const boundedResults = await managedRootSupportsProjectCommandResults();
-  return sendClientProjectCommand(requireManagedRootClient(), command, {
+  const live = readManagedLoopbackActivation();
+  if (!live || live !== activation) throw managedRootOfflineError();
+  return sendClientProjectCommand(live.client, command, {
     ...options,
     ...(boundedResults ? { result: "bounded" as const } : {}),
   });

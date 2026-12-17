@@ -27,6 +27,7 @@ import { useThreadLifecycle } from "@/renderer/hooks/useThreadLifecycle";
 import { useDndHandlers } from "@/renderer/hooks/useDndHandlers";
 import { useBrowserSync } from "@/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useBrowserSync";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
+import { PaneVisibility } from "@/renderer/paneVisibility";
 import { usePanelStore } from "@/renderer/state/panelStore";
 
 import { AppOverlays } from "@/renderer/views/MainView/parts/AppOverlays";
@@ -141,16 +142,25 @@ export function MainView(props: { storeHydrated: boolean; runtimeSnapshotsReady:
       .catch(() => undefined);
   }, [storeHydrated, wslProjectDistrosKey, backgroundWorkReleased]);
 
-  const page = mobileTopLevelPage ? (
-    <MobileTopLevelPage />
-  ) : (
-    <BrowserRemoteConnectionGate
-      allowOffline
-      checkingConnection={!browserConnectionChecked}
-      fallback={<BrowserConnectionPage />}
-    >
-      <MainPageLayout onTitleClick={() => startTransition(() => openHome())} />
-    </BrowserRemoteConnectionGate>
+  const page = (
+    <>
+      <div
+        className={mobileTopLevelPage ? "hidden" : "contents"}
+        aria-hidden={mobileTopLevelPage || undefined}
+        inert={mobileTopLevelPage || undefined}
+      >
+        <PaneVisibility value={!mobileTopLevelPage}>
+          <BrowserRemoteConnectionGate
+            allowOffline
+            checkingConnection={!browserConnectionChecked}
+            fallback={<BrowserConnectionPage />}
+          >
+            <MainPageLayout onTitleClick={() => startTransition(() => openHome())} />
+          </BrowserRemoteConnectionGate>
+        </PaneVisibility>
+      </div>
+      {mobileTopLevelPage ? <MobileTopLevelPage /> : null}
+    </>
   );
 
   return (

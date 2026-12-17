@@ -98,7 +98,11 @@ export function PrAskChatPanel(props: {
           />
         </CompactDndProvider>
       ) : (
-        <>
+        <div
+          className={`flex min-h-0 flex-1 flex-col ${
+            variant === "page" ? "pt-[var(--m-page-header-safe-zone)]" : ""
+          }`}
+        >
           {error ? (
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
               <p role="alert" className="text-sm text-danger">
@@ -126,7 +130,7 @@ export function PrAskChatPanel(props: {
             </div>
           )}
           <PrAskChatComposer session={session} focusOnMount={variant === "panel"} />
-        </>
+        </div>
       )}
     </div>
   );

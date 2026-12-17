@@ -2,6 +2,7 @@ import { toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ChevronRight, Copy, FilePlus, FolderOpen, FolderPlus, Pencil, Trash2 } from "lucide-react";
 import type { ProjectTreeEntry } from "@/shared/contracts";
+import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { ContextMenu, PixelLoader } from "@/renderer/components/common";
 import { getEntryIconUrl } from "@/renderer/components/common/fileIcons";
 import { useIsTabActive, useIsPathOpenInTab } from "@/renderer/state/fileEditorSelectors";
@@ -32,8 +33,10 @@ export function TreeEntryRow(props: {
   onHandleRename: (path: string, nextName: string) => Promise<void>;
   onHandleCreate: (parentPath: string, type: "file" | "directory", value: string) => Promise<void>;
   renderChildren?: boolean;
+  compact?: boolean;
 }) {
   const { t } = useLingui();
+  const compactLayout = useCompactLayout() || Boolean(props.compact);
   const { entry, depth, draft, setDraft } = props;
   const isDirectory = entry.type === "directory";
   const isSelected = useIsTabActive(entry.path);
@@ -99,7 +102,7 @@ export function TreeEntryRow(props: {
         <div
           role="button"
           tabIndex={0}
-          draggable
+          draggable={!compactLayout}
           data-selected={isSelected ? "true" : undefined}
           data-open={isOpenInTab ? "true" : undefined}
           className={`poracode-project-tree-row group flex items-center gap-1.5 rounded-3xl px-2 py-0.5 text-sm text-muted transition-colors ${
@@ -109,7 +112,7 @@ export function TreeEntryRow(props: {
                 ? "bg-[var(--row-hover)] text-foreground hover:bg-[var(--row-hover)]"
                 : "hover:bg-[var(--row-hover)] hover:text-foreground"
           } ${isDropTarget ? "ring-1 ring-accent/40" : ""}`}
-          style={{ paddingLeft: `${depth * 14 + 8}px` }}
+          style={{ paddingLeft: `${depth * 14 + (compactLayout ? 10 : 8)}px` }}
           onClick={() => {
             if (isDirectory) {
               void props.onToggleDirectory(entry.path);
@@ -132,6 +135,7 @@ export function TreeEntryRow(props: {
             }
           }}
           onDragStart={(event) => {
+            if (compactLayout) return;
             event.dataTransfer.setData(
               "application/poracode-project-tree",
               JSON.stringify({ path: entry.path, type: entry.type }),
@@ -173,17 +177,19 @@ export function TreeEntryRow(props: {
             }
           }}
         >
-          <div className="flex size-4 shrink-0 items-center justify-center">
-            {isDirectory ? (
-              entry.hasChildren ? (
-                <ChevronRight
-                  className={`size-3.5 text-muted/70 transition-transform ${
-                    isExpanded ? "rotate-90" : ""
-                  }`}
-                />
-              ) : null
-            ) : null}
-          </div>
+          {!compactLayout ? (
+            <div className="flex size-4 shrink-0 items-center justify-center">
+              {isDirectory ? (
+                entry.hasChildren ? (
+                  <ChevronRight
+                    className={`size-3.5 text-muted/70 transition-transform ${
+                      isExpanded ? "rotate-90" : ""
+                    }`}
+                  />
+                ) : null
+              ) : null}
+            </div>
+          ) : null}
           <img alt="" aria-hidden className="size-4 shrink-0" src={iconUrl} />
           {isRenameDraft ? (
             <InlineNameInput
@@ -219,6 +225,7 @@ export function TreeEntryRow(props: {
           onMovePath={props.onMovePath}
           onHandleRename={props.onHandleRename}
           onHandleCreate={props.onHandleCreate}
+          {...(props.compact ? { compact: true } : {})}
         />
       ) : null}
     </div>
@@ -239,6 +246,7 @@ function TreeChildren(props: {
   onMovePath: (sourcePath: string, nextParentPath: string) => Promise<void>;
   onHandleRename: (path: string, nextName: string) => Promise<void>;
   onHandleCreate: (parentPath: string, type: "file" | "directory", value: string) => Promise<void>;
+  compact?: boolean;
 }) {
   const { parentPath, depth, isLoading, draft, setDraft } = props;
   const entries = useDirectoryEntries(parentPath);
@@ -286,6 +294,7 @@ function TreeChildren(props: {
             onMovePath={props.onMovePath}
             onHandleRename={props.onHandleRename}
             onHandleCreate={props.onHandleCreate}
+            {...(props.compact ? { compact: true } : {})}
           />
         ))
       )}

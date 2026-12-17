@@ -724,7 +724,8 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   }
 }
 
-.poracode-goal-active-icon {
+.poracode-goal-active-icon,
+.poracode-turn-active-icon {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -740,7 +741,8 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   transform: translateZ(0);
 }
 
-.poracode-goal-active-icon__ring {
+.poracode-goal-active-icon__ring,
+.poracode-turn-active-icon__ring {
   position: absolute;
   inset: -3px;
   border-radius: 50%;
@@ -754,7 +756,8 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   overflow: hidden;
 }
 
-.poracode-goal-active-icon__ring::before {
+.poracode-goal-active-icon__ring::before,
+.poracode-turn-active-icon__ring::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -775,7 +778,8 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
 /* Outer halo pulse. Replaces the parent's animated `filter: drop-shadow()`
    with an opacity-animated radial-gradient sphere — same soft glow, but
    only `opacity` changes (compositor-friendly, no per-frame paint). */
-.poracode-goal-active-icon::after {
+.poracode-goal-active-icon::after,
+.poracode-turn-active-icon::after {
   content: "";
   position: absolute;
   inset: -6px;
@@ -886,7 +890,7 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
 
 html[data-compact-layout] .lc-toast-region.toast-region--bottom-end {
   inset-inline-end: 0.75rem;
-  bottom: calc(0.75rem + env(safe-area-inset-bottom));
+  bottom: calc(var(--m-floating-dock-clearance) + var(--m-keyboard-visibility-offset, 0px));
 }
 
 .lc-toast {
@@ -1359,8 +1363,8 @@ html[data-coarse-input] .lc-toast__title--reserve-2 {
     border: none;
     border-radius: var(--popover-radius);
     box-shadow: var(--overlay-shadow);
-    -webkit-backdrop-filter: blur(16px) saturate(135%);
-    backdrop-filter: blur(16px) saturate(135%);
+    -webkit-backdrop-filter: blur(24px) saturate(110%);
+    backdrop-filter: blur(24px) saturate(110%);
   }
 
   .tooltip [data-slot="overlay-arrow"],
@@ -1856,6 +1860,7 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
    without softening the rest of the interface. */
 .switch__control,
 .switch__thumb,
+.close-button,
 .slider .slider__track,
 .slider .slider__thumb,
 .slider .slider__thumb::after {
@@ -1899,7 +1904,7 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
        a set, tinted like the sidebar (side chrome) rather than the pane beneath
        it. Derived, so it follows --sidebar-background in every theme. */
     --floating-chrome-surface: color-mix(in oklab, var(--sidebar-background) 90%, transparent);
-    --popover-surface: color-mix(in oklab, var(--overlay) 90%, transparent);
+    --popover-surface: color-mix(in oklab, var(--overlay) 96%, transparent);
     --popover-radius: var(--radius-4xl);
     --window-header-background: var(--sidebar-background);
     --window-overlay-background: rgba(0, 0, 0, 0);
@@ -2008,7 +2013,7 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
        panel surfaces. Fields/controls are lighter than this, so they read as
        raised cards on overlays instead of blending into them. */
     --overlay: #121216;
-    --popover-surface: color-mix(in oklab, var(--overlay) 84%, transparent);
+    --popover-surface: color-mix(in oklab, var(--overlay) 94%, transparent);
     /* Neutral cool-grey for secondary text — deliberately low chroma so it
        reads as grey (not the old blue/violet cast). Kept a step below the
        bright foreground so idle/secondary rows recede clearly from active
@@ -2452,10 +2457,18 @@ html[data-compact-layout] {
     var(--m-glass-surface) 75%,
     var(--composer-surface, var(--surface, var(--content-background)))
   );
-  --m-glass-border: var(--hairline, var(--border));
+  --m-glass-border: color-mix(in oklab, var(--foreground) 8%, transparent);
   --m-glass-blur: blur(20px);
-  --m-floating-control-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+  --m-floating-control-shadow: 0 1px 3px rgb(0 0 0 / 0.2), 0 6px 18px rgb(0 0 0 / 0.28);
+  touch-action: manipulation;
   overscroll-behavior-y: none;
+}
+
+/* Hide Vercel preview feedback toolbar on PWA preview aliases where it collides
+   with compact floating thread meters and ignores the active app theme. */
+vercel-live-feedback {
+  display: none !important;
+  pointer-events: none !important;
 }
 
 /* Dropdowns stay anchored on compact PWA layouts, but their dense desktop
@@ -2483,8 +2496,8 @@ html[data-compact-layout] pre:has(> code) {
 html[data-compact-layout][data-theme="dark"][data-theme-preset="default"] {
   --background: #000;
   --content-background: #000;
-  --m-glass-surface: #1c1c1e;
-  --m-glass-card-surface: #1c1c1e;
+  --m-glass-surface: color-mix(in oklab, #1c1c1e var(--m-glass-alpha), transparent);
+  --m-glass-card-surface: color-mix(in oklab, #1c1c1e 93%, transparent);
 }
 
 /* Full-page compact terminal, adapted from the original standalone PWA
@@ -2511,11 +2524,18 @@ html[data-compact-layout] .m-terminal-page__dock {
   min-width: 0;
   flex: none;
   flex-direction: column;
-  gap: 0.375rem;
-  border-top: 1px solid var(--hairline, var(--border));
-  background: var(--background);
-  padding: 0.375rem 0.375rem
-    calc(0.375rem + env(safe-area-inset-bottom) + var(--m-terminal-keyboard-offset, 0px));
+  gap: 0.4375rem;
+  border-top: 1px solid var(--m-glass-border);
+  background: var(--m-glass-surface);
+  padding: 0.5rem var(--m-page-inline)
+    calc(0.5rem + env(safe-area-inset-bottom) + var(--m-terminal-keyboard-offset, 0px));
+  -webkit-backdrop-filter: var(--m-glass-blur);
+  backdrop-filter: var(--m-glass-blur);
+}
+
+html[data-compact-layout] .m-terminal-page[data-keyboard-open] .m-terminal-page__dock,
+html[data-compact-layout][data-visual-keyboard-open] .m-terminal-page__dock {
+  padding-bottom: calc(0.375rem + var(--m-terminal-keyboard-offset, 0px));
 }
 
 html[data-compact-layout] .m-terminal-accessory {
@@ -2551,61 +2571,101 @@ html[data-compact-layout] .m-terminal-tabs::-webkit-scrollbar {
 
 html[data-compact-layout] .m-terminal-accessory__key {
   display: flex;
-  min-width: 2.75rem;
-  height: var(--m-tap-min);
+  min-width: 2.5rem;
+  height: 2.5rem;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  border: none;
-  border-radius: 0.5rem;
-  background: var(--field-background, var(--surface, var(--background)));
+  border: 1px solid color-mix(in oklab, var(--foreground) 7%, transparent);
+  border-radius: 0.625rem;
+  background: var(--m-list-row-surface, var(--field-background, var(--surface)));
   padding: 0 0.625rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.8125rem;
   color: var(--foreground);
+  touch-action: manipulation;
+  transition:
+    background-color 120ms ease,
+    transform 120ms ease;
 }
 
-html[data-compact-layout] .m-terminal-accessory__key--mod {
-  padding: 0;
+html[data-compact-layout] .m-terminal-accessory__key:active {
+  background: var(--row-active, var(--row-hover));
+  transform: scale(0.96);
+}
+
+html[data-compact-layout] .m-terminal-accessory__key--mod,
+html[data-compact-layout] .m-terminal-accessory__key--kbd {
+  min-width: 2.5rem;
+  padding: 0 0.5rem;
+}
+
+html[data-compact-layout] .m-terminal-accessory__key--kbd {
+  flex: none;
+  color: var(--muted);
 }
 
 html[data-compact-layout] .m-terminal-accessory__key[data-active="true"] {
+  border-color: transparent;
   background: var(--accent);
   color: var(--accent-foreground, var(--background));
+}
+
+html[data-compact-layout] .m-terminal-tabbar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
 }
 
 html[data-compact-layout] .m-terminal-tabs {
   display: flex;
   min-width: 0;
-  width: max-content;
-  gap: 0.25rem;
-  overflow: visible;
-  border: 0;
-  padding: 0;
-}
-
-html[data-compact-layout] .m-terminal-page .tabs__list-container {
-  border-bottom: 0;
+  flex: 1;
+  align-items: center;
+  gap: 0.375rem;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
 }
 
 html[data-compact-layout] .m-terminal-tab {
   display: flex;
-  min-width: 7rem;
-  max-width: 12rem;
+  min-width: 6.75rem;
+  max-width: 12.5rem;
   height: var(--m-tap-min);
   flex: 0 0 auto;
-  gap: 0;
+  align-items: center;
   border: 1px solid transparent;
-  border-radius: 0.5rem;
-  background: var(--field-background, var(--surface, var(--background)));
-  padding: 0 0 0 0.625rem;
+  border-radius: 0.75rem;
+  background: color-mix(in oklab, var(--foreground) 4.5%, transparent);
   color: var(--muted);
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
-html[data-compact-layout] .m-terminal-tab[aria-selected="true"] {
-  border-color: var(--border);
-  background: var(--row-active, var(--row-hover));
+html[data-compact-layout] .m-terminal-tab[data-selected="true"] {
+  border-color: var(--m-glass-border);
+  background: var(--m-list-row-surface, var(--surface));
   color: var(--foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
+}
+
+html[data-compact-layout] .m-terminal-tab__trigger {
+  display: flex;
+  min-width: 0;
+  height: 100%;
+  flex: 1;
+  align-items: center;
+  border: none;
+  border-radius: 0.75rem 0 0 0.75rem;
+  background: transparent;
+  padding: 0 0.25rem 0 0.6875rem;
+  color: inherit;
+  text-align: left;
+  touch-action: manipulation;
 }
 
 html[data-compact-layout] .m-terminal-tab__body {
@@ -2627,39 +2687,73 @@ html[data-compact-layout] .m-terminal-tab__title {
 
 html[data-compact-layout] .m-terminal-tab__close {
   display: flex;
-  width: 2.75rem;
+  width: 2.25rem;
   height: 100%;
   flex: none;
   align-items: center;
   justify-content: center;
   border: none;
-  border-left: 1px solid var(--hairline, var(--border));
-  border-radius: 0 0.5rem 0.5rem 0;
+  border-radius: 0 0.75rem 0.75rem 0;
   background: transparent;
-  color: inherit;
+  color: var(--muted);
+  touch-action: manipulation;
 }
 
-html[data-compact-layout] .m-terminal-tab--add {
-  min-width: var(--m-tap-min);
-  max-width: var(--m-tap-min);
+html[data-compact-layout] .m-terminal-tab__close:active {
+  color: var(--foreground);
+}
+
+html[data-compact-layout] .m-terminal-tab-add {
+  display: flex;
+  width: var(--m-tap-min);
+  height: var(--m-tap-min);
+  flex: none;
+  align-items: center;
   justify-content: center;
-  border-color: var(--hairline, var(--border));
-  padding: 0;
+  border: 1px solid var(--m-glass-border);
+  border-radius: 0.75rem;
+  background: var(--m-list-row-surface, var(--surface));
+  color: var(--foreground);
+  touch-action: manipulation;
+  transition:
+    background-color 120ms ease,
+    transform 120ms ease;
 }
 
-html[data-compact-layout][data-theme="light"] {
-  --m-floating-control-shadow: 0 2px 8px rgb(15 23 42 / 0.06);
+html[data-compact-layout] .m-terminal-tab-add:active {
+  background: var(--row-active, var(--row-hover));
+  transform: scale(0.96);
+}
+
+html[data-compact-layout] [data-overlay-surface="login-terminal"] {
+  inset: 0 !important;
+  width: 100% !important;
+  max-width: none !important;
+  height: 100% !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding-top: var(--m-top-safe-inset, env(safe-area-inset-top));
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+html[data-compact-layout][data-visual-keyboard-open] [data-overlay-surface="login-terminal"] {
+  height: var(--m-visual-viewport-height, var(--visual-viewport-height, 100%)) !important;
+  padding-bottom: 0;
+  transform: translateY(var(--m-visual-viewport-top, 0px)) !important;
+}
+
+html[data-compact-layout]:is(.light, [data-theme="light"]) {
+  --m-glass-surface: color-mix(in oklab, var(--surface) 88%, transparent);
+  --m-glass-card-surface: color-mix(in oklab, var(--surface) 94%, transparent);
+  --m-glass-border: color-mix(in oklab, var(--foreground) 7.5%, transparent);
+  --m-floating-control-shadow: 0 1px 3px rgb(15 23 42 / 0.07), 0 6px 18px rgb(15 23 42 / 0.11);
 }
 
 html[data-compact-layout][data-theme="light"]
   :is(.poracode-sidebar-thread-row, .poracode-sidebar-worktree-row) {
   --muted: color-mix(in oklab, var(--foreground) 70%, white);
   color: color-mix(in oklab, var(--foreground) 90%, white);
-}
-
-html[data-compact-layout][data-theme="light"]
-  :is(.m-compose-bubble, .m-compose-action-docks, .poracode-composer-shell) {
-  box-shadow: 0 2px 10px rgb(15 23 42 / 0.055);
 }
 
 html[data-compact-layout]:not([data-mobile-platform="ios"]) {
@@ -2841,24 +2935,22 @@ html[data-compact-layout]
   background: transparent !important;
 }
 
-html[data-compact-layout]
-  .poracode-shell[data-mobile-navigation][data-mobile-home]
-  .poracode-overlay-header::before {
+html[data-compact-layout] .poracode-shell[data-mobile-navigation] .poracode-overlay-header::before {
   content: "";
   position: absolute;
-  inset: 0 0 -1.5rem;
+  inset: 0 0 -1.25rem;
   z-index: -1;
   background: linear-gradient(
     to bottom,
-    var(--background) 0%,
-    color-mix(in oklab, var(--background) 92%, transparent) 55%,
-    color-mix(in oklab, var(--background) 55%, transparent) 80%,
+    color-mix(in oklab, var(--background) 88%, transparent) 0%,
+    color-mix(in oklab, var(--background) 74%, transparent) 58%,
+    color-mix(in oklab, var(--background) 38%, transparent) 82%,
     transparent 100%
   );
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  mask-image: linear-gradient(to bottom, #000 70%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent 100%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
   pointer-events: none;
 }
 
@@ -2926,13 +3018,15 @@ html[data-compact-layout] .m-home-scroll > .m-empty {
   padding-block: 0;
 }
 
-/* Bottom edge: content fades out behind the floating dock without a bar. */
-html[data-compact-layout] .poracode-shell[data-mobile-home] .poracode-main-sidebar::after {
+/* Bottom edge: content fades out behind floating dock/bars without a hard edge. */
+html[data-compact-layout] .poracode-shell[data-mobile-home] .poracode-main-sidebar::after,
+html[data-compact-layout] .m-mobile-workspace::after,
+html[data-compact-layout] .m-pr-list-page::after {
   content: "";
   position: absolute;
   inset: auto 0 0;
   z-index: 4;
-  height: calc(var(--m-floating-dock-clearance) + 1rem);
+  height: calc(var(--m-floating-dock-clearance) + var(--m-bottom-fade-extra, 1rem));
   background: linear-gradient(
     to top,
     var(--background) 0%,
@@ -2940,10 +3034,10 @@ html[data-compact-layout] .poracode-shell[data-mobile-home] .poracode-main-sideb
     color-mix(in oklab, var(--background) 45%, transparent) 80%,
     transparent 100%
   );
-  backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  mask-image: linear-gradient(to top, #000 60%, transparent 100%);
+  backdrop-filter: blur(8px);
   -webkit-mask-image: linear-gradient(to top, #000 60%, transparent 100%);
+  mask-image: linear-gradient(to top, #000 60%, transparent 100%);
   pointer-events: none;
 }
 
@@ -3039,10 +3133,9 @@ html[data-compact-layout] .m-home-compose-action {
   min-width: var(--m-floating-control-height);
   height: var(--m-floating-control-height);
   min-height: var(--m-floating-control-height);
-  border: 1px solid color-mix(in oklab, var(--m-glass-border) 55%, transparent);
+  border: 1px solid var(--m-glass-border);
   border-radius: var(--m-floating-control-radius);
   background: var(--m-glass-surface);
-  color: var(--foreground);
   pointer-events: auto;
   box-shadow: var(--m-floating-control-shadow);
   -webkit-backdrop-filter: var(--m-glass-blur);
@@ -3050,6 +3143,42 @@ html[data-compact-layout] .m-home-compose-action {
   transition:
     background-color 0.15s ease,
     transform 0.15s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html[data-compact-layout]
+  .m-home-compose-action:not(
+    .text-muted,
+    .text-accent,
+    .text-danger,
+    .text-warning,
+    .text-success
+  ) {
+  color: var(--foreground);
+}
+
+html[data-compact-layout] .m-home-compose-action[data-surface="header"] {
+  position: relative;
+  width: 2.5rem;
+  min-width: 2.5rem;
+  height: 2.5rem;
+  min-height: 2.5rem;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html[data-compact-layout] .m-home-compose-action[data-surface="header"]::before {
+  content: "";
+  position: absolute;
+  inset: -0.125rem;
+}
+
+html[data-compact-layout] .m-home-compose-action[data-surface="header"]:active,
+html[data-compact-layout] .m-home-compose-action[data-surface="header"][data-pressed="true"] {
+  background: var(--row-active, var(--row-hover));
+  transform: scale(0.94);
 }
 
 /* Shared compact-page selector bubble. Usage and GitHub Actions keep their
@@ -3073,17 +3202,6 @@ html[data-compact-layout] .m-floating-selector[data-pressed="true"] {
   transform: scale(0.97);
 }
 
-/* The shared circle sets its own foreground; the home filter trigger carries a
-   state colour (filter active / idle) that must still win over it. Scoped to
-   that trigger so other circle buttons keep the foreground colour. */
-html[data-compact-layout] .m-home-compose-action.poracode-mobile-project-filter.text-muted {
-  color: var(--muted);
-}
-
-html[data-compact-layout] .m-home-compose-action.poracode-mobile-project-filter.text-accent {
-  color: var(--accent);
-}
-
 html[data-compact-layout] .m-home-compose-action:active,
 html[data-compact-layout] .m-home-compose-action[data-pressed="true"] {
   background: color-mix(in oklab, var(--foreground) 10%, var(--m-glass-surface));
@@ -3092,35 +3210,58 @@ html[data-compact-layout] .m-home-compose-action[data-pressed="true"] {
 
 html[data-compact-layout]
   .poracode-shell[data-mobile-navigation]:not([data-mobile-home])
-  .poracode-overlay-header {
-  margin-bottom: var(--m-header-content-gap);
-  border-bottom: 0;
-  background: var(--m-glass-surface) !important;
-  -webkit-backdrop-filter: var(--m-glass-blur);
-  backdrop-filter: var(--m-glass-blur);
-}
-
-html[data-compact-layout][data-theme="dark"]
-  .poracode-shell[data-mobile-navigation]:not([data-mobile-home])
-  .poracode-overlay-header {
-  background: color-mix(in oklab, var(--background) 78%, transparent) !important;
-}
-
-/* A compact page opts into under-header scrolling with one shared surface
-   class. The shell lifts its existing header out of layout, while the scroll
-   surface reserves the same safe-zone token for its initial content. */
-html[data-compact-layout]
-  .poracode-shell[data-mobile-navigation]:not([data-mobile-home])
-  [data-poracode-shell-content]:has(.m-page-scroll-surface) {
+  [data-poracode-shell-content] {
   position: relative;
 }
 
 html[data-compact-layout]
   .poracode-shell[data-mobile-navigation]:not([data-mobile-home])
-  [data-poracode-shell-content]:has(.m-page-scroll-surface)
-  > .poracode-overlay-header {
+  .poracode-overlay-header {
   position: absolute;
   inset: 0 0 auto;
+  z-index: 20;
+  margin-bottom: 0;
+  border-bottom: 0;
+  background: transparent !important;
+}
+
+html[data-compact-layout]
+  .poracode-shell[data-mobile-navigation]:not([data-mobile-home])
+  :where(
+    .m-settings__body:not(.m-settings__body--actions),
+    .m-page,
+    .m-utility-page,
+    .m-project-actions__scroll,
+    .m-pr-scroll,
+    .poracode-subagent-list-content,
+    .m-mobile-workspace .m-git-review-scroll,
+    .m-mobile-workspace
+      .m-project-tree--touch:not([data-has-toolbar])
+      .poracode-project-tree-scroll,
+    [data-poracode-shell-content] main .m-page-content.overflow-y-auto:not(header + section),
+    [data-poracode-shell-content] main > div > section.overflow-y-auto
+  ) {
+  padding-top: calc(var(--m-page-header-safe-zone) + 0.5rem);
+  scroll-padding-top: var(--m-page-header-safe-zone);
+}
+
+html[data-compact-layout] .poracode-chat-find-bar {
+  top: calc(var(--m-page-header-safe-zone) + 0.375rem);
+}
+
+html[data-compact-layout]
+  .poracode-shell[data-mobile-navigation]:not([data-mobile-home])
+  .m-mobile-workspace
+  .m-project-tree--touch
+  .m-project-tree__toolbar {
+  padding-top: calc(var(--m-page-header-safe-zone) + 0.25rem);
+}
+
+html[data-compact-layout] .m-terminal-page,
+html[data-compact-layout] .m-thread--terminal,
+html[data-compact-layout] [data-poracode-shell-content] [data-poracode-browser],
+html[data-compact-layout] [data-poracode-shell-content] main > div > div > [data-draft-body] {
+  padding-top: var(--m-page-header-safe-zone);
 }
 
 /* Compact browser pages do not have native traffic lights. Clear the shared
@@ -3146,7 +3287,7 @@ html[data-compact-layout] .m-back {
   height: var(--m-tap-min);
   min-height: var(--m-tap-min);
   margin-left: -0.5rem;
-  border-radius: 0.5rem;
+  border-radius: 9999px;
 }
 
 html[data-compact-layout] .m-back--with-title {
@@ -3158,6 +3299,15 @@ html[data-compact-layout] .m-back--with-title {
 
 /* Dedicated compact Git/files page. Keep all density and chrome changes inside
    this shell so the desktop docked panels retain their existing layout. */
+html[data-compact-layout] .m-mobile-workspace {
+  position: relative;
+}
+
+html[data-compact-layout] .m-mobile-workspace::after {
+  z-index: 6;
+  --m-bottom-fade-extra: 0.375rem;
+}
+
 html[data-compact-layout] :is(.m-mobile-workspace__tabs, .m-pr-tabs) {
   height: var(--m-tap-min);
 }
@@ -3167,8 +3317,52 @@ html[data-compact-layout] :is(.m-mobile-workspace__tabs, .m-pr-tabs) [role="tab"
   font-size: 0.8125rem;
 }
 
+html[data-compact-layout] .m-mobile-workspace__tabs [role="tab"] {
+  width: 2.75rem;
+  min-width: 2.75rem;
+  padding-inline: 0;
+}
+
+html[data-compact-layout] .m-mobile-workspace__tabs:active,
+html[data-compact-layout] .m-mobile-workspace__tabs[data-pressed="true"] {
+  transform: none;
+}
+
+html[data-compact-layout][data-visual-keyboard-open] .m-mobile-workspace {
+  --m-workspace-safe-bottom: 0px;
+}
+
 html[data-compact-layout] .m-mobile-workspace__tabbar {
-  padding-bottom: calc(0.5rem + env(safe-area-inset-bottom));
+  position: absolute;
+  right: var(--m-page-inline);
+  bottom: calc(
+    0.75rem + var(--m-workspace-lift, 0px) +
+      var(--m-workspace-safe-bottom, env(safe-area-inset-bottom))
+  );
+  left: var(--m-page-inline);
+  z-index: 20;
+  margin: 0;
+  padding: 0;
+  pointer-events: none;
+}
+
+html[data-compact-layout] .m-mobile-workspace__tabbar > div {
+  pointer-events: none;
+}
+
+html[data-compact-layout] .m-mobile-workspace__tabbar > .flex-1 {
+  display: flex;
+  justify-content: center;
+}
+
+html[data-compact-layout] .m-mobile-workspace__tabbar .m-mobile-page-bottom-action-slot > *,
+html[data-compact-layout] .m-mobile-workspace__tabs {
+  pointer-events: auto;
+}
+
+html[data-compact-layout] .m-mobile-workspace .m-git-review-scroll {
+  padding-bottom: var(--m-floating-dock-clearance);
+  scroll-padding-bottom: var(--m-floating-dock-clearance);
 }
 
 /* Pull-request detail: the whole review is one scroll, and the bottom row (Ask,
@@ -3273,8 +3467,8 @@ html[data-compact-layout]
 }
 
 html[data-compact-layout] .m-project-tree--touch .poracode-project-tree-scroll {
-  padding-bottom: 0.75rem;
-  scroll-padding-bottom: 0.75rem;
+  padding-bottom: var(--m-floating-dock-clearance);
+  scroll-padding-bottom: var(--m-floating-dock-clearance);
 }
 
 /* Compact HeroUI icon buttons inherit a 44px minimum target. Center the
@@ -3448,7 +3642,6 @@ html[data-compact-layout] .poracode-thread-composer-section {
   bottom: calc(0.75rem + env(safe-area-inset-bottom));
   left: max(var(--m-page-inline), 0.9rem);
   z-index: 12;
-  filter: drop-shadow(0 12px 28px rgb(0 0 0 / 0.32));
 }
 
 html[data-compact-layout] .poracode-thread-composer-toggle-host {
@@ -3808,11 +4001,26 @@ html[data-compact-layout] .poracode-compact-panel-button::after {
 
 /* Pairing is the forward action in this compact drawer. Restore HeroUI's
    accent-backed primary treatment after the app-wide neutral button override. */
-html[data-compact-layout] .poracode-mobile-pair-connect.button--primary {
+html[data-compact-layout]
+  :is(.poracode-mobile-pair-connect, .m-continue-provider-switch).button--primary {
   --button-bg: var(--accent);
   --button-bg-hover: var(--accent-hover);
   --button-bg-pressed: var(--accent-hover);
   --button-fg: var(--accent-foreground);
+}
+
+html[data-compact-layout] .m-continue-provider-composer .poracode-composer-shell {
+  min-height: 7.5rem;
+  border: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+  border-radius: 1.25rem;
+  background: var(--composer-surface);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.06);
+}
+
+html[data-compact-layout] .m-continue-provider-composer .poracode-composer-custom-input {
+  min-height: 4.5rem !important;
+  max-height: 11rem;
+  overflow-y: auto;
 }
 
 /* Action rows inside bottom sheets. Shared by menus, connection actions, and
@@ -4062,6 +4270,58 @@ html[data-compact-layout] .m-utility-floating-actions--centered {
 
 html[data-compact-layout] .m-utility-floating-actions > * {
   pointer-events: auto;
+  justify-self: center;
+}
+
+html[data-compact-layout] .m-utility-floating-actions > div {
+  pointer-events: none;
+}
+
+html[data-compact-layout] .m-utility-floating-actions > div > * {
+  pointer-events: auto;
+}
+
+html[data-compact-layout] .m-pr-list-search {
+  padding-top: calc(var(--m-page-header-safe-zone) + 0.5rem);
+}
+
+html[data-compact-layout] .m-pr-list-scroll {
+  padding-top: calc(var(--m-page-header-safe-zone) + 0.5rem);
+  scroll-padding-top: var(--m-page-header-safe-zone);
+  scroll-padding-bottom: calc(
+    var(--m-floating-control-height) + 2rem + env(safe-area-inset-bottom)
+  );
+}
+
+html[data-compact-layout] .m-pr-list-scroll--with-search {
+  padding-top: 0.25rem;
+}
+
+html[data-compact-layout] .m-pr-list-page::after {
+  --m-bottom-fade-extra: 0.5rem;
+}
+
+html[data-compact-layout] .poracode-pr-list-row {
+  min-height: 3.25rem;
+  gap: 0.625rem;
+  border: var(--m-list-row-border);
+  border-radius: var(--content-surface-radius);
+  padding: 0.5625rem 0.75rem;
+  touch-action: manipulation;
+}
+
+html[data-compact-layout] .poracode-pr-list-row:not([aria-current="true"]) {
+  background: var(--m-list-row-surface);
+}
+
+html[data-compact-layout] .poracode-pr-list-row:active {
+  background: var(--sidebar-thread-press, var(--row-active, var(--row-hover)));
+}
+
+@media (hover: none), (pointer: coarse) {
+  html[data-compact-layout] .poracode-pr-list-row:not([aria-current="true"]):hover {
+    background: var(--m-list-row-surface);
+  }
 }
 
 html[data-compact-layout]
@@ -4271,6 +4531,34 @@ html[data-compact-layout] .poracode-mobile-browser-chrome .poracode-browser-tab-
   overflow: hidden;
   padding: 0;
   scroll-padding-bottom: 0;
+}
+
+.m-settings__body--with-scope {
+  padding-bottom: calc(var(--m-floating-dock-clearance) + 1rem);
+  scroll-padding-bottom: calc(var(--m-floating-dock-clearance) + 1rem);
+}
+
+.m-settings__body--with-double-bar {
+  padding-bottom: calc(
+    var(--m-floating-dock-clearance) + var(--m-floating-control-height) + 1.5rem
+  );
+  scroll-padding-bottom: calc(
+    var(--m-floating-dock-clearance) + var(--m-floating-control-height) + 1.5rem
+  );
+}
+
+html[data-compact-layout] .m-settings__scope > div {
+  bottom: calc(0.75rem + env(safe-area-inset-bottom));
+}
+
+html[data-compact-layout] .m-settings__scope--lifted > div {
+  bottom: var(--m-floating-dock-clearance);
+}
+
+@media (hover: none), (pointer: coarse) {
+  html[data-compact-layout] .lc-notes-todo-actions button {
+    opacity: 1;
+  }
 }
 
 .m-project-actions {
@@ -4799,6 +5087,29 @@ html[data-native-material="on"][data-glass-overlay-visible]
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     background-color: var(--overlay);
+  }
+  html[data-compact-layout] {
+    --m-glass-alpha: 100%;
+    --m-glass-blur: none;
+    --m-glass-surface: var(--composer-surface, var(--surface, var(--content-background)));
+    --m-glass-card-surface: var(--composer-surface, var(--surface, var(--content-background)));
+  }
+  html[data-compact-layout][data-theme="dark"][data-theme-preset="default"] {
+    --m-glass-surface: #1c1c1e;
+    --m-glass-card-surface: #1c1c1e;
+  }
+  html[data-compact-layout]:is(.light, [data-theme="light"]) {
+    --m-glass-surface: var(--surface);
+    --m-glass-card-surface: var(--surface);
+  }
+  html[data-compact-layout]
+    .poracode-shell[data-mobile-navigation]
+    .poracode-overlay-header::before,
+  html[data-compact-layout] .poracode-shell[data-mobile-home] .poracode-main-sidebar::after,
+  html[data-compact-layout] .m-mobile-workspace::after,
+  html[data-compact-layout] .m-pr-list-page::after {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 
@@ -7034,8 +7345,8 @@ html[data-compact-layout] .poracode-image-lightbox__close {
   top: calc(var(--m-top-safe-inset, env(safe-area-inset-top)) + 0.5rem);
   right: 0.75rem;
   background: rgba(255, 255, 255, 0.16);
-  backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
 
 html[data-compact-layout] .poracode-image-lightbox__nav {
@@ -7043,8 +7354,8 @@ html[data-compact-layout] .poracode-image-lightbox__nav {
   height: 2.25rem;
   background: rgba(0, 0, 0, 0.45);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
 }
 
 html[data-compact-layout] .poracode-image-lightbox__nav--prev {
@@ -8005,6 +8316,8 @@ html[data-poracode-drag-active="true"] [data-poracode-chat-scroller="true"] {
   .poracode-provider-icon--finished,
   .poracode-goal-active-icon__ring::before,
   .poracode-goal-active-icon::after,
+  .poracode-turn-active-icon__ring::before,
+  .poracode-turn-active-icon::after,
   .poracode-agents-working-icon__eyes,
   .poracode-agents-working-icon__antenna,
   .poracode-plan-proposal-icon .poracode-plan-check-1,
@@ -8288,8 +8601,29 @@ html[data-mobile-platform="ios"][data-mobile-standalone]
   display: none;
 }
 
-.m-thread-chips:not([data-has-chips]):not(:has(.m-chip-row__scroll-slot button:not([disabled]))) {
+.m-thread-chips:not([data-has-chips]):not(
+    :has(.m-chip-row__scroll-slot button:not([disabled]))
+  ):not(:has([data-chat-status-bubble])) {
   margin-bottom: 0;
+}
+
+.m-chip-row [data-chat-status-bubble] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 1.75rem;
+  max-width: 100%;
+  padding: 0 0.625rem;
+  border: 1px solid var(--m-glass-border);
+  border-radius: 9999px;
+  background: var(--m-glass-surface);
+  -webkit-backdrop-filter: var(--m-glass-blur);
+  backdrop-filter: var(--m-glass-blur);
+  box-shadow: var(--m-floating-control-shadow);
+  color: color-mix(in oklab, var(--foreground) 80%, var(--muted));
+  font-size: 0.6875rem;
+  line-height: 1;
+  pointer-events: auto;
 }
 
 .m-thread-chips:has(.m-chip-panel) .m-chip-row__scroll-slot {
@@ -8358,12 +8692,12 @@ html[data-compact-layout] .m-chip-row__scroll-slot [data-slot="button"].button--
   height: 1.75rem;
   min-height: 1.75rem;
   padding: 0;
-  border: 1px solid var(--hairline, var(--border));
+  border: 1px solid var(--m-glass-border);
   border-radius: 9999px;
   background: var(--m-glass-surface);
   -webkit-backdrop-filter: var(--m-glass-blur);
   backdrop-filter: var(--m-glass-blur);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 0.25);
+  box-shadow: var(--m-floating-control-shadow);
   color: var(--foreground);
 }
 
@@ -8398,17 +8732,22 @@ html[data-compact-layout] .m-chip-row__scroll-slot [data-slot="button"].button--
   gap: 0.25rem;
   height: 1.75rem;
   padding: 0 0.5625rem;
-  border: 1px solid var(--hairline, var(--border));
+  border: 1px solid var(--m-glass-border);
   border-radius: 9999px;
   background: var(--m-glass-surface);
   -webkit-backdrop-filter: var(--m-glass-blur);
   backdrop-filter: var(--m-glass-blur);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 0.25);
+  box-shadow: var(--m-floating-control-shadow);
   color: var(--muted);
   font-size: 0.6875rem;
   font-variant-numeric: tabular-nums;
   transform-origin: bottom right;
   animation: m-chip-enter 0.18s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+.m-chip[data-chip="goal"] {
+  gap: 0.375rem;
+  padding: 0 0.625rem;
 }
 
 .m-chip[data-exiting] {
@@ -8493,12 +8832,12 @@ html[data-compact-layout] .m-chip-row__scroll-slot [data-slot="button"].button--
   width: 100%;
   max-height: min(45dvh, 22rem);
   overflow-y: auto;
-  border: 1px solid var(--hairline, var(--border));
+  border: 1px solid var(--m-glass-border);
   border-radius: 1rem;
   background: var(--m-glass-card-surface);
   -webkit-backdrop-filter: var(--m-glass-blur);
   backdrop-filter: var(--m-glass-blur);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+  box-shadow: var(--m-floating-control-shadow);
   padding: 0.25rem;
   transform-origin: bottom right;
   animation: m-chip-panel-exit 0.16s ease both;
@@ -8554,14 +8893,14 @@ html[data-compact-layout] .m-chip-row__scroll-slot [data-slot="button"].button--
   overflow-y: auto;
   overscroll-behavior: contain;
   margin-bottom: 0.375rem;
-  border: 1px solid var(--hairline, var(--border));
+  border: 1px solid var(--m-glass-border);
   border-radius: 1rem;
   /* Same glass as the composer bubble it sits on, one step less translucent —
      the shared floating-card material. */
   background: var(--m-glass-card-surface);
   -webkit-backdrop-filter: var(--m-glass-blur);
   backdrop-filter: var(--m-glass-blur);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+  box-shadow: var(--m-floating-control-shadow);
   padding: 0.25rem;
   /* Approvals quote commands and paths worth copying; the surrounding dock
      chrome disables selection. */
@@ -8661,7 +9000,6 @@ html:not([data-touch-device]) .m-compose-scrim {
 }
 
 .m-compose-bubble {
-  --m-glass-surface: color-mix(in oklab, var(--composer-surface) var(--m-glass-alpha), transparent);
   /* Anchors the collapsed tap overlay. */
   position: relative;
   box-sizing: border-box;
@@ -8669,25 +9007,16 @@ html:not([data-touch-device]) .m-compose-scrim {
   /* The collapsed content is exactly one compact control line + the border;
      capping right at it keeps the collapse animation from overshooting. */
   max-height: var(--m-floating-control-height);
-  border: 1px solid var(--hairline-soft);
+  border: 1px solid var(--m-glass-border);
   border-radius: var(--m-floating-control-radius);
   background: var(--m-glass-surface);
   -webkit-backdrop-filter: var(--m-glass-blur);
   backdrop-filter: var(--m-glass-blur);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+  box-shadow: var(--m-floating-control-shadow);
   transition:
     max-height 0.2s cubic-bezier(0.32, 0.72, 0, 1),
     border-radius 0.2s cubic-bezier(0.32, 0.72, 0, 1),
     border-color 0.15s ease;
-}
-
-/* Keep compact composers quieter than the expanded card, then recover their
-   separation from the page with depth instead of outline. */
-:is(.m-compose-dock, .m-thread-compose-dock):not([data-expanded]) .m-compose-bubble {
-  border-color: var(--hairline-soft);
-  box-shadow:
-    0 2px 8px rgb(0 0 0 / 0.28),
-    0 12px 32px rgb(0 0 0 / 0.32);
 }
 
 /* Bottom-anchor the composer inside the thread bubble. The shell's one-line
@@ -8938,9 +9267,6 @@ html[data-compact-layout]
   [data-draft-hero],
 .m-compose-dock:is(:not([data-expanded]), [data-compact-content])
   .m-compose-bubble
-  .poracode-composer-toolbar,
-.m-compose-dock:is(:not([data-expanded]), [data-compact-content])
-  .m-compose-bubble
   .poracode-composer-drop-overlay,
 .m-compose-dock:is(:not([data-expanded]), [data-compact-content])
   .m-compose-bubble
@@ -8952,6 +9278,19 @@ html[data-compact-layout]
     .poracode-composer-collapsed-add
   ) {
   display: none;
+}
+
+/* While the collapse height tween runs (empty prompts), fade out the expanded
+   controls before swapping cleanly to compact trailing controls at the midpoint. */
+html[data-compact-layout]
+  :is(.m-compose-dock, .m-thread-compose-dock)[data-collapsing]:not([data-compact-content]):not(
+    [data-input-has-content]
+  )
+  .poracode-composer-shell
+  .poracode-composer-toolbar {
+  opacity: 0;
+  pointer-events: none;
+  transition-duration: 0.12s;
 }
 
 /* Same one-line metrics as the live-thread pill: one compact control line,
@@ -8990,9 +9329,15 @@ html[data-compact-layout]
     height: var(--m-floating-control-line-height);
     align-items: center;
     overflow: hidden;
-    padding-inline: 1rem;
-    color: var(--muted);
+    padding-inline: 1rem 3rem;
+    color: color-mix(in oklab, var(--foreground) 66%, var(--muted));
     white-space: nowrap;
+  }
+
+  .m-compose-dock:is(:not([data-expanded]), [data-compact-content])
+    .m-compose-bubble
+    .poracode-mention-input:empty::before {
+    color: color-mix(in oklab, var(--foreground) 66%, var(--muted));
   }
 
   .m-compose-dock:is(:not([data-expanded]), [data-compact-content])
@@ -9026,18 +9371,6 @@ html[data-compact-layout]
     width 0.2s cubic-bezier(0.32, 0.72, 0, 1),
     height 0.2s cubic-bezier(0.32, 0.72, 0, 1),
     border-radius 0.2s cubic-bezier(0.32, 0.72, 0, 1);
-}
-
-html[data-compact-layout]
-  .m-thread-compose-dock:is(:not([data-expanded]), [data-compact-content])
-  .poracode-composer-shell
-  .poracode-composer-send {
-  width: calc(var(--m-floating-control-height) - 0.75rem);
-  height: calc(var(--m-floating-control-height) - 0.75rem);
-  min-width: calc(var(--m-floating-control-height) - 0.75rem);
-  min-height: calc(var(--m-floating-control-height) - 0.75rem);
-  /* Match the home bubble's circular action inside the pill's rounded end. */
-  border-radius: var(--m-floating-control-radius);
 }
 
 .m-compose-dock:is(:not([data-expanded]), [data-compact-content])
@@ -9184,8 +9517,7 @@ html[data-compact-layout]
 }
 
 /* Toolbar chips get width/opacity transitions so the desktop wrap system's
-   label reveals animate; the compact pill itself hides the whole toolbar
-   (see the opacity rules below). */
+   label reveals animate; the compact pill trims toolbar chrome dynamically. */
 html[data-compact-layout] .poracode-composer-toolbar > .relative > div > *,
 html[data-compact-layout] .poracode-composer-toolbar > .flex.shrink-0 > * {
   transition:
@@ -9194,20 +9526,10 @@ html[data-compact-layout] .poracode-composer-toolbar > .flex.shrink-0 > * {
   max-width: 16rem;
 }
 
-/* Compact with nothing typed: no send either — the pill is a bare prompt
-   line. (Disabled markers cover HeroUI/React Aria button states.) Scoped to
-   the EMPTY case only: with a typed follow-up the button must stay visible
-   even while disabled (e.g. a running thread's stop), or the row loses its
-   only action affordance. */
-html[data-compact-layout]
-  .m-thread-compose-dock:not([data-expanded]):not([data-input-has-content])
-  .poracode-composer-shell
-  .poracode-composer-send:is([disabled], [data-disabled], [aria-disabled="true"]) {
-  display: none;
-}
-
-/* One composer language across screens: compact matches the home bubble's
-   pill (hairline, radius, translucent surface, shadow)… */
+/* Inside the collapsed Home/Thread glass pill (.m-compose-bubble), the outer
+   bubble owns the frosted blur, border, and shadow so .m-compose-summary is
+   never veiled behind an extra backdrop-filter layer. Raising z-index keeps the
+   leading + and trailing voice/send controls interactive above .m-compose-tap. */
 html[data-compact-layout] .poracode-composer-shell {
   border-color: var(--hairline-soft);
   transition:
@@ -9217,24 +9539,16 @@ html[data-compact-layout] .poracode-composer-shell {
     border-color 0.15s ease;
 }
 
-/* The collapsed thread composer floats over live chat on the same shared glass
-   as every other floating control: --m-glass-surface (with the per-platform
-   --m-glass-alpha) drives both the shell here and the .m-compose-bubble around
-   it, so one transparency knob covers every surface while the backdrop blur
-   still lets messages scroll visibly beneath. Expanded keeps a solid surface.
-   The backdrop blur makes this shell a stacking context, so raise it over the
-   bubble's collapsed tap overlay: the launcher + and pinned send must stay
-   tappable, while every other tap still bubbles to the overlay's expand. */
 html[data-compact-layout]
   .m-thread-compose-dock:is(:not([data-expanded]), [data-compact-content])
   .poracode-composer-shell {
   z-index: 3;
-  border-color: var(--m-glass-border);
+  border-color: transparent;
   border-radius: var(--m-floating-control-radius);
-  background: var(--m-glass-surface);
-  -webkit-backdrop-filter: var(--m-glass-blur);
-  backdrop-filter: var(--m-glass-blur);
-  box-shadow: var(--m-floating-control-shadow);
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
 }
 
 /* …and expanded matches the expanded bubble: flatter radius, opaque surface,
@@ -9273,85 +9587,129 @@ html[data-compact-layout]
   animation-play-state: running;
 }
 
-/* Compact state: empty prompts show just the centered placeholder line;
-   typed prompts reserve the same one-line pill and pin the send action to the
-   right edge so it is not clipped below the collapsed bubble. The typed-prompt
-   rules also match [data-compact-content] while data-expanded is retained, so
-   the send moves to its final compact position while the shell is transparent
-   at the collapse midpoint. */
+/* Compact collapsed pill trailing controls across Home and Thread composers:
+   - Idle & empty: [Mic]
+   - Working & empty: [Mic] [Stop]
+   - Typed/dictating/resumable: [Mic] [Send] (or [Send] when voice is off) */
 html[data-compact-layout]
-  .m-thread-compose-dock:is(:not([data-expanded]), [data-compact-content])[data-input-has-content]
+  :is(.m-compose-dock, .m-thread-compose-dock):is(:not([data-expanded]), [data-compact-content])
   .poracode-composer-shell
   [data-composer-input-anchor] {
   margin-right: var(--m-floating-control-height);
 }
 
 html[data-compact-layout]
-  .m-thread-compose-dock:is(:not([data-expanded]), [data-compact-content])[data-input-has-content]
+  :is(.m-compose-dock, .m-thread-compose-dock):is(:not([data-expanded]), [data-compact-content]):is(
+    [data-input-has-content],
+    [data-thread-working]
+  ):has([data-composer-voice])
+  .poracode-composer-shell
+  [data-composer-input-anchor] {
+  margin-right: calc(var(--m-floating-control-height) + 2.25rem);
+}
+
+html[data-compact-layout]
+  :is(.m-compose-dock, .m-thread-compose-dock):is(:not([data-expanded]), [data-compact-content])
   .poracode-composer-shell
   .poracode-composer-toolbar {
   position: absolute;
   right: 0.3125rem;
   bottom: 0.3125rem;
-  z-index: 3;
+  left: auto;
+  z-index: 4;
   display: flex;
   height: auto !important;
+  width: auto;
   align-items: center;
   justify-content: flex-end;
-  width: var(--m-floating-control-inner-size);
   padding: 0;
+  opacity: 1;
   pointer-events: none;
+  transition: opacity 0.2s ease;
 }
 
-@media (max-width: 767px) {
-  html[data-compact-layout]
-    .m-thread-compose-dock:is(:not([data-expanded]), [data-compact-content])[data-input-has-content]
-    .poracode-composer-shell
-    .poracode-composer-toolbar
-    > * {
-    display: none;
+html[data-compact-layout]
+  :is(.m-compose-dock, .m-thread-compose-dock):is(:not([data-expanded]), [data-compact-content])
+  .poracode-composer-shell
+  .poracode-composer-toolbar
+  > * {
+  display: none;
+}
+
+html[data-compact-layout]
+  :is(.m-compose-dock, .m-thread-compose-dock):is(:not([data-expanded]), [data-compact-content])
+  .poracode-composer-shell
+  .poracode-composer-toolbar
+  > .poracode-composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: 0;
+}
+
+html[data-compact-layout]
+  :is(.m-compose-dock, .m-thread-compose-dock):is(:not([data-expanded]), [data-compact-content])
+  .poracode-composer-shell
+  .poracode-composer-toolbar
+  > .poracode-composer-actions
+  > :not(.poracode-composer-send):not([data-composer-send]):not([data-composer-voice]) {
+  display: none;
+}
+
+html[data-compact-layout]
+  :is(.m-compose-dock, .m-thread-compose-dock):is(
+    :not([data-expanded]),
+    [data-compact-content]
+  ):not([data-input-has-content]):not([data-thread-working])
+  .poracode-composer-shell
+  .poracode-composer-toolbar
+  > .poracode-composer-actions
+  > :is(.poracode-composer-send, [data-composer-send]) {
+  display: none;
+}
+
+html[data-compact-layout]
+  :is(.m-compose-dock, .m-thread-compose-dock):is(:not([data-expanded]), [data-compact-content])
+  .poracode-composer-shell
+  :is(.poracode-composer-send, [data-composer-voice] [data-slot="button"]) {
+  width: calc(var(--m-floating-control-height) - 0.75rem);
+  height: calc(var(--m-floating-control-height) - 0.75rem);
+  min-width: calc(var(--m-floating-control-height) - 0.75rem);
+  min-height: calc(var(--m-floating-control-height) - 0.75rem);
+  padding: 0;
+  border-radius: var(--m-floating-control-radius);
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  html[data-compact-layout] [data-composer-voice] .poracode-voice-level,
+  html[data-compact-layout] [data-composer-voice] .poracode-pixel-loader {
+    opacity: 1 !important;
   }
 
-  html[data-compact-layout]
-    .m-thread-compose-dock:is(:not([data-expanded]), [data-compact-content])[data-input-has-content]
-    .poracode-composer-shell
-    .poracode-composer-toolbar
-    > .poracode-composer-actions:has(.poracode-composer-send) {
-    display: flex;
-    margin-left: 0;
-  }
-
-  html[data-compact-layout]
-    .m-thread-compose-dock:is(:not([data-expanded]), [data-compact-content])[data-input-has-content]
-    .poracode-composer-shell
-    .poracode-composer-toolbar
-    > .poracode-composer-actions
-    > :not(.poracode-composer-send):not([data-composer-send]) {
-    display: none;
+  html[data-compact-layout] [data-composer-voice] .poracode-voice-hover-stop {
+    opacity: 0 !important;
   }
 }
 
 html[data-compact-layout]
-  .m-thread-compose-dock:is(:not([data-expanded]), [data-compact-content])[data-input-has-content]
+  :is(.m-compose-dock, .m-thread-compose-dock):is(:not([data-expanded]), [data-compact-content])
   .poracode-composer-shell
-  .poracode-composer-send {
-  pointer-events: auto;
+  [data-composer-voice]
+  [data-slot="button"] {
+  background: transparent;
+  color: color-mix(in oklab, var(--foreground) 78%, var(--muted));
 }
 
-/* Compact + empty: the toolbar is invisible chrome. It sits absolute so it
-   can't stretch the one-line pill, and fades in on expand / out on collapse.
-   (Typed prompts keep the pinned send — see the :has() rules above.) */
-html[data-compact-layout] .m-thread-compose-dock .poracode-composer-toolbar {
-  transition: opacity 0.2s ease;
+html[data-compact-layout]
+  :is(.m-compose-dock, .m-thread-compose-dock):is(:not([data-expanded]), [data-compact-content])
+  .poracode-composer-shell
+  [data-composer-voice]:is([data-voice-state="recording"], [data-voice-state="transcribing"])
+  [data-slot="button"] {
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  color: var(--accent);
 }
 
-/* The expanded toolbar holds the send 0.6rem (its compact row padding) off
-   the shell's bottom-right corner; the pinned layout uses the pill's 0.3125rem
-   inset. Position flips can't transition, so run the 0.2875rem settle during
-   the second half of collapse — the button glides the last few px into the
-   corner while the compact shell fades back in.
-   Higher specificity than the [data-expanded] toolbar-enter rule so it owns
-   the toolbar's animation for the collapse window. */
 @keyframes m-thread-send-settle {
   from {
     transform: translate(-0.2875rem, -0.2875rem);
@@ -9368,114 +9726,37 @@ html[data-compact-layout]
   animation: m-thread-send-settle 0.1s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
+/* Leave trailing interactive controls outside the tap-to-expand overlay. */
 html[data-compact-layout]
-  .m-thread-compose-dock:not([data-expanded]):not([data-input-has-content])
-  .poracode-composer-shell
-  .poracode-composer-toolbar {
-  position: absolute;
-  inset-inline: 0;
-  bottom: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-
-/* A running turn keeps its stop control on the collapsed empty pill. Without
-   this the bare-prompt rule above hides the only action that can interrupt the
-   agent until the user types something and reopens the dock. Mirror the
-   typed-prompt pin, narrowed to the send slot. */
+  :is(.m-compose-dock, .m-thread-compose-dock):not([data-expanded]):has([data-composer-voice])
+  .m-compose-bubble
+  .m-compose-tap,
 html[data-compact-layout]
-  .m-thread-compose-dock[data-thread-working]:not([data-expanded]):not([data-input-has-content])
-  .poracode-composer-shell
-  .poracode-composer-toolbar {
-  position: absolute;
-  right: 0.3125rem;
-  bottom: 0.3125rem;
-  left: auto;
-  z-index: 3;
-  display: flex;
-  height: auto !important;
-  width: var(--m-floating-control-inner-size);
-  align-items: center;
-  justify-content: flex-end;
-  padding: 0;
-  opacity: 1;
-  pointer-events: none;
-}
-
-html[data-compact-layout]
-  .m-thread-compose-dock[data-thread-working]:not([data-expanded]):not([data-input-has-content])
-  .poracode-composer-shell
-  .poracode-composer-toolbar
-  > * {
-  display: none;
-}
-
-html[data-compact-layout]
-  .m-thread-compose-dock[data-thread-working]:not([data-expanded]):not([data-input-has-content])
-  .poracode-composer-shell
-  .poracode-composer-toolbar
-  > .poracode-composer-actions:has(.poracode-composer-send) {
-  display: flex;
-  margin-left: 0;
-}
-
-html[data-compact-layout]
-  .m-thread-compose-dock[data-thread-working]:not([data-expanded]):not([data-input-has-content])
-  .poracode-composer-shell
-  .poracode-composer-toolbar
-  > .poracode-composer-actions
-  > :not(.poracode-composer-send):not([data-composer-send]) {
-  display: none;
-}
-
-html[data-compact-layout]
-  .m-thread-compose-dock[data-thread-working]:not([data-expanded]):not([data-input-has-content])
-  .poracode-composer-shell
-  .poracode-composer-send {
-  pointer-events: auto;
-}
-
-/* The collapsed tap overlay exists to expand without native focus, but it sits
-   above the pinned trailing control. Leave the control slot outside the overlay
-   whenever the pill shows one (typed send or running stop), or the tap expands
-   instead of acting. */
-html[data-compact-layout]
-  .m-thread-compose-dock:not([data-expanded]):is([data-input-has-content], [data-thread-working])
+  :is(.m-compose-dock, .m-thread-compose-dock):not([data-expanded]):is(
+    [data-input-has-content],
+    [data-thread-working]
+  )
   .m-compose-bubble
   .m-compose-tap {
-  /* The bubble is full-bleed; cover the control plus its inline padding and
-     the pill's own right margin so the whole button, not just its edge, is
-     outside the overlay. */
-  right: calc(var(--m-floating-control-height) + 1rem);
+  right: calc(var(--m-floating-control-height) + 0.5rem);
 }
 
-/* The input metrics switch at the transparent midpoint. The toolbar fades out
-   during the first half so the compact prompt can fade back in cleanly during
-   the second half of the same outer height tween. */
-
-/* While the collapse height tween runs (data-collapsing, data-expanded still
-   set so the row keeps its expanded position), fade the toolbar out in place —
-   by the time the compact absolute positioning kicks in at the midpoint it is
-   already invisible, so it never ghosts over the placeholder. Empty prompts
-   only: typed prompts keep the send and move it while the shell is hidden. */
 html[data-compact-layout]
-  .m-thread-compose-dock[data-collapsing]:not([data-input-has-content])
-  .poracode-composer-shell
-  .poracode-composer-toolbar {
-  opacity: 0;
-  pointer-events: none;
-  /* Faster than the 0.2s height tween: the toolbar must be gone before the
-     summary chips land in the same corner, or the two read as a swap. */
-  transition-duration: 0.12s;
+  :is(.m-compose-dock, .m-thread-compose-dock):not([data-expanded]):is(
+    [data-input-has-content],
+    [data-thread-working]
+  ):has([data-composer-voice])
+  .m-compose-bubble
+  .m-compose-tap {
+  right: calc(var(--m-floating-control-height) + 2.75rem);
 }
 
-/* The thread swap fires at 60ms — inside the shell keyframe's transparent
-   window but before the 0.12s fade above completes. Remove the toolbar
-   outright at the swap: the whole shell is invisible at that moment, so the
-   cut can't be seen, and nothing of the expanded controls can ghost back when
-   the compact shell fades in. (Typed prompts keep the pinned-send flow.) */
+/* Leave trailing interactive controls outside the tap-to-expand overlay. */
+
 html[data-compact-layout]
-  .m-thread-compose-dock[data-collapsing][data-compact-content]:not([data-input-has-content])
+  .m-thread-compose-dock[data-collapsing][data-compact-content]:not([data-input-has-content]):not(
+    :has([data-composer-voice])
+  ):not([data-thread-working])
   .poracode-composer-shell
   .poracode-composer-toolbar {
   display: none;
@@ -9551,14 +9832,14 @@ html[data-compact-layout]
      edge ran 1px past it and centered the chips 1px low. */
   bottom: 0;
   right: 1rem;
-  z-index: 1;
+  z-index: 4;
   display: flex;
   height: var(--m-floating-control-line-height);
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.4375rem;
   overflow: hidden;
   white-space: nowrap;
-  color: var(--muted);
+  color: color-mix(in oklab, var(--foreground) 72%, var(--muted));
   pointer-events: none;
   transition: opacity 0.2s ease;
 }
@@ -9585,7 +9866,8 @@ html[data-compact-layout]
 }
 
 .m-compose-summary__model {
-  max-width: 7rem;
+  max-width: min(14rem, 52vw);
+  min-width: 0;
   overflow: hidden;
   color: var(--foreground);
   font-size: 0.8125rem;
@@ -9594,7 +9876,6 @@ html[data-compact-layout]
 }
 
 .m-compose-summary__effort {
-  color: var(--muted);
   font-size: 0.75rem;
   font-weight: 500;
 }
@@ -9616,17 +9897,26 @@ html[data-compact-layout]
 }
 
 /* Collapsed and empty, the pill speaks for the agent: the model summary takes
-   the leading edge instead of the prompt placeholder, and stops before the
-   pinned send/stop slot so the two never overlap. */
+   the leading edge instead of the prompt placeholder, and clears the pinned
+   trailing mic/stop controls cleanly. */
 html[data-compact-layout]
   .m-thread-compose-dock:is(:not([data-expanded]), [data-compact-content]):not(
     [data-input-has-content]
   )
   .m-compose-bubble:has(.m-compose-summary)
   .m-compose-summary {
-  right: calc(var(--m-floating-control-height) + 0.75rem);
+  right: 2.875rem;
   left: calc(0.3125rem + 2rem + 0.5rem);
   justify-content: flex-start;
+}
+
+html[data-compact-layout]
+  .m-thread-compose-dock[data-thread-working]:is(:not([data-expanded]), [data-compact-content]):not(
+    [data-input-has-content]
+  ):has([data-composer-voice])
+  .m-compose-bubble:has(.m-compose-summary)
+  .m-compose-summary {
+  right: 5.125rem;
 }
 
 /* The summary replaces the placeholder in that state; drop the generated
@@ -9679,8 +9969,8 @@ html[data-compact-layout] .m-compose-dock[data-expanded]:not([data-collapsing]) 
     0 4px 12px rgb(0 0 0 / 0.36);
 }
 
-html[data-compact-layout][data-theme="light"]
-  .m-compose-dock[data-expanded]:not([data-collapsing])
+html[data-compact-layout]:is(.light, [data-theme="light"])
+  :is(.m-compose-dock, .m-thread-compose-dock)[data-expanded]:not([data-collapsing])
   .m-compose-bubble {
   background: var(--surface);
   box-shadow:
@@ -9688,8 +9978,8 @@ html[data-compact-layout][data-theme="light"]
     0 2px 8px rgb(15 23 42 / 0.06);
 }
 
-html[data-compact-layout][data-theme="light"]
-  .m-compose-dock[data-expanded]:not([data-collapsing])
+html[data-compact-layout]:is(.light, [data-theme="light"])
+  :is(.m-compose-dock, .m-thread-compose-dock)[data-expanded]:not([data-collapsing])
   .m-compose-bubble:not([data-height-animating]) {
   border-color: color-mix(in oklab, var(--foreground) 8%, transparent);
 }

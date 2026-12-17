@@ -5,6 +5,8 @@ import {
   ArrowRightLeft,
   CircleCheck,
   Ellipsis,
+  Folder,
+  GitBranch,
   GitFork,
   MonitorUp,
   NotebookPen,
@@ -15,7 +17,8 @@ import {
   Trash2,
 } from "lucide-react";
 import type { Project, Thread } from "@/shared/contracts";
-import { openNotesPanel } from "@/renderer/actions/panelActions";
+import { isHomeProjectId } from "@/shared/homeScope";
+import { openNotesPanel, showFilesPanel, showGitReviewPage } from "@/renderer/actions/panelActions";
 import { moveThreadToWorktree } from "@/renderer/actions/moveThreadToWorktreeActions";
 import {
   archiveThread,
@@ -66,7 +69,11 @@ function CompactThreadActions(props: {
 
   return (
     <>
-      <MobileCircleButton aria-label={t`Thread actions`} onPress={() => setOpen(true)}>
+      <MobileCircleButton
+        surface="header"
+        aria-label={t`Thread actions`}
+        onPress={() => setOpen(true)}
+      >
         <Ellipsis className="size-4" />
       </MobileCircleButton>
       {open ? (
@@ -103,6 +110,24 @@ function CompactThreadActions(props: {
               label={t`Notes & to-dos`}
               onPress={() => run(openNotesPanel)}
             />
+            {!isHomeProjectId(thread.projectId) ? (
+              <>
+                <SidebarButton
+                  icon={<Folder className="size-4" />}
+                  label={t`Files`}
+                  isDisabled={worktreePending}
+                  onPress={() => run(() => showFilesPanel(thread.projectId, thread.worktreePath))}
+                />
+                <SidebarButton
+                  icon={<GitBranch className="size-4" />}
+                  label={t`Git`}
+                  isDisabled={worktreePending}
+                  onPress={() =>
+                    run(() => showGitReviewPage(thread.projectId, thread.worktreePath))
+                  }
+                />
+              </>
+            ) : null}
             <SidebarButton
               icon={<SquareTerminal className="size-4" />}
               label={thread.worktreePath ? t`Open terminal in worktree` : t`Open terminal`}

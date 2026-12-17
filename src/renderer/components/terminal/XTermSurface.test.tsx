@@ -1,4 +1,4 @@
-import { act, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { THEME_SPECS } from "@/renderer/theme/themePresets";
 import * as terminalColors from "./terminalColors";
 import { createRef } from "react";
@@ -2504,5 +2504,31 @@ describe("XTermSurface", () => {
 
     act(() => handler("new title"));
     expect(onTitleChange).toHaveBeenCalledWith("new title");
+  });
+
+  it("does not focus terminal after a slow multi-event vertical touch scroll", async () => {
+    const { container } = render(
+      <XTermSurface terminalId="test-1" touchScrollEnabled suppressTouchKeyboard />,
+    );
+    await flushFrame();
+
+    const mount = container.querySelector<HTMLElement>('[data-terminal-id="test-1"]');
+    expect(mount).not.toBeNull();
+    terminal().focus.mockClear();
+
+    fireEvent.touchStart(mount!, { touches: [{ clientX: 120, clientY: 200 }] });
+    fireEvent.touchMove(mount!, { touches: [{ clientX: 120, clientY: 204 }] });
+    fireEvent.touchMove(mount!, { touches: [{ clientX: 120, clientY: 208 }] });
+    fireEvent.touchMove(mount!, { touches: [{ clientX: 120, clientY: 213 }] });
+    fireEvent.touchEnd(mount!, { touches: [] });
+
+    expect(terminal().focus).not.toHaveBeenCalled();
+
+    // A short tap (< 8px) still focuses the terminal on touchend.
+    fireEvent.touchStart(mount!, { touches: [{ clientX: 120, clientY: 200 }] });
+    fireEvent.touchMove(mount!, { touches: [{ clientX: 121, clientY: 202 }] });
+    fireEvent.touchEnd(mount!, { touches: [] });
+
+    expect(terminal().focus).toHaveBeenCalledTimes(1);
   });
 });

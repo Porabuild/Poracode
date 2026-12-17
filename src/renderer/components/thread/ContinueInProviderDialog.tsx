@@ -16,6 +16,7 @@ import type {
 import { resolveLaunchPluginOverrides } from "@/shared/contracts";
 import { Button } from "@/renderer/components/common/Button";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
+import { useMobileBackHandler } from "@/renderer/components/common/mobileSheetStack";
 import { modelVisibilityKey } from "@/renderer/components/common/ProviderModelMenu/parts/providerIdentity";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import { useAgentSlashCommandCatalog } from "@/renderer/hooks/useAgentSlashCommandCatalog";
@@ -581,7 +582,10 @@ export function ContinueInProviderDialog(props: {
     const update = () => {
       const rect = anchor.getBoundingClientRect();
       const spaceAbove = rect.top - 8;
-      const spaceBelow = window.innerHeight - rect.bottom - 8;
+      const viewportBottom =
+        (window.visualViewport?.height ?? window.innerHeight) +
+        (window.visualViewport?.offsetTop ?? 0);
+      const spaceBelow = viewportBottom - rect.bottom - 8;
       const above = spaceAbove >= 160 || spaceAbove >= spaceBelow;
       const width = Math.min(480, window.innerWidth - 16);
       const next: CommandPanelPosition = {
@@ -966,6 +970,13 @@ export function ContinueInProviderDialog(props: {
   const targetProviderFallback = t`the target provider`;
   const switchOpensNewThread = !continuesInPlace(sourcePresentationMode, targetPresentationMode);
 
+  const sourceAgentLabel = sourceAgent?.label ?? thread.agentKind;
+  const targetAgentLabel = selectedAgent?.label ?? targetProviderFallback;
+  const showCompactModeTabs =
+    !compactLayout || (supportsTargetGuiMode && supportsTargetTerminalMode);
+
+  useMobileBackHandler(compactLayout && props.isOpen, handleCancel);
+
   return (
     <>
       <Modal.Backdrop isOpen={props.isOpen} onOpenChange={(open) => !open && handleCancel()}>
@@ -974,28 +985,39 @@ export function ContinueInProviderDialog(props: {
           <Modal.Dialog className="sm:max-w-[760px]">
             <Modal.CloseTrigger />
             <Modal.Header>
-              <Modal.Heading>
-                <Trans>Continue in another provider</Trans>
-              </Modal.Heading>
+              <div className="min-w-0">
+                <Modal.Heading>
+                  <Trans>Continue in another provider</Trans>
+                </Modal.Heading>
+                {compactLayout && phase === "select" && (
+                  <p className="mt-0.5 text-xs font-normal text-muted">
+                    <Trans>
+                      From {sourceAgentLabel} to {targetAgentLabel}
+                    </Trans>
+                  </p>
+                )}
+              </div>
             </Modal.Header>
 
-            <Modal.Body
-              className={`px-5 pb-5 pt-2${compactLayout ? " flex min-h-0 flex-1 flex-col" : ""}`}
-            >
+            <Modal.Body className={`px-5 pb-5 pt-2${compactLayout ? " flex-1" : ""}`}>
               {phase === "select" && (
-                <div className={`flex flex-col gap-1.5${compactLayout ? " min-h-0 flex-1" : ""}`}>
-                  <div className="flex items-center justify-end">
-                    <PresentationModeTabs
-                      presentationMode={targetPresentationMode}
-                      supportsTerminal={supportsTargetTerminalMode}
-                      supportsGui={supportsTargetGuiMode}
-                      compact={compactLayout}
-                      onChange={handlePresentationModeChange}
-                    />
-                  </div>
+                <div className={`flex flex-col ${compactLayout ? "gap-3" : "gap-1.5"}`}>
+                  {showCompactModeTabs && (
+                    <div className="flex items-center justify-end">
+                      <PresentationModeTabs
+                        presentationMode={targetPresentationMode}
+                        supportsTerminal={supportsTargetTerminalMode}
+                        supportsGui={supportsTargetGuiMode}
+                        compact={compactLayout}
+                        onChange={handlePresentationModeChange}
+                      />
+                    </div>
+                  )}
                   <div
                     ref={composerContainerRef}
-                    className={`relative flex flex-col gap-1.5${compactLayout ? " min-h-0 flex-1" : ""}`}
+                    className={`relative flex flex-col gap-1.5${
+                      compactLayout ? " m-continue-provider-composer" : ""
+                    }`}
                   >
                     {commandPanelPosition && mentionPortalRoot
                       ? createPortal(
@@ -1030,9 +1052,8 @@ export function ContinueInProviderDialog(props: {
                         )
                       : null}
                     <ThreadComposer
-                      autoFocus // eslint-disable-line jsx-a11y/no-autofocus -- desktop app, expected UX
+                      autoFocus={!compactLayout} // eslint-disable-line jsx-a11y/no-autofocus -- desktop app, expected UX
                       compact
-                      {...(compactLayout ? { fillHeight: true } : {})}
                       variant="draft"
                       hideSubmitButton
                       controls={dialogControls}
@@ -1065,7 +1086,7 @@ export function ContinueInProviderDialog(props: {
                       inputContent={
                         <MentionInput
                           ref={mentionRef}
-                          autoFocus // eslint-disable-line jsx-a11y/no-autofocus -- desktop app, expected UX
+                          autoFocus={!compactLayout} // eslint-disable-line jsx-a11y/no-autofocus -- desktop app, expected UX
                           compact
                           placeholder={t`Tell ${selectedAgent?.label ?? targetProviderFallback} what to do next...`}
                           projectLocation={props.projectLocation}
@@ -1212,8 +1233,8 @@ export function ContinueInProviderDialog(props: {
                     <Trans>Fork</Trans>
                   </Button>
                   <Button
-                    variant="tertiary"
-                    {...(compactLayout ? { className: "flex-1" } : {})}
+                    variant={compactLayout ? "primary" : "tertiary"}
+                    {...(compactLayout ? { className: "m-continue-provider-switch flex-1" } : {})}
                     isDisabled={!canSubmit}
                     onPress={() => {
                       void handleAction("switch");

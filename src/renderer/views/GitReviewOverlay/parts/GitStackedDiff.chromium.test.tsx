@@ -162,12 +162,13 @@ function snapRect(element: Element | null): RectSnapshot {
   };
 }
 
-function captureHeaderMetrics(header: HTMLElement, basenameText: string) {
+function captureHeaderMetrics(header: HTMLElement, basenameText: string, includeChevron = true) {
   const basename = within(header).getByText(basenameText);
   const pathRoot = basename.parentElement?.parentElement ?? null;
+  const chevron = header.querySelector("svg");
   return {
     header: snapRect(header),
-    chevron: snapRect(header.querySelector("svg")),
+    chevron: includeChevron ? snapRect(chevron) : null,
     icon: snapRect(header.querySelector("img")),
     basename: snapRect(basename),
     pathRoot: snapRect(pathRoot),
@@ -180,13 +181,14 @@ function expectSameMetrics(
   expected: ReturnType<typeof captureHeaderMetrics>,
   label: string,
 ) {
-  for (const key of ["header", "chevron", "icon", "basename", "pathRoot", "statsSlot"] as const) {
+  for (const key of ["header", "icon", "basename", "pathRoot", "statsSlot"] as const) {
     expect(actual[key].top, `${label} ${key}.top`).toBe(expected[key].top);
     expect(actual[key].left, `${label} ${key}.left`).toBe(expected[key].left);
     expect(actual[key].right, `${label} ${key}.right`).toBe(expected[key].right);
     expect(actual[key].width, `${label} ${key}.width`).toBe(expected[key].width);
     expect(actual[key].height, `${label} ${key}.height`).toBe(expected[key].height);
   }
+  expect(actual.chevron, `${label} chevron`).toEqual(expected.chevron);
 }
 
 function nextAnimationFrame(): Promise<void> {
@@ -317,8 +319,9 @@ describe("GitStackedDiff layout and loading steadiness", () => {
 
       fireEvent.pointerMove(targetHeader);
       expect(within(targetHeader).queryByTitle("Open in editor") !== null).toBe(!touch);
+      expect(targetHeader.querySelector("svg") !== null).toBe(!touch);
 
-      const beforeMetrics = captureHeaderMetrics(targetHeader, "GitBadge.tsx");
+      const beforeMetrics = captureHeaderMetrics(targetHeader, "GitBadge.tsx", !touch);
       const beforeNextTop = nextHeader.getBoundingClientRect().top;
 
       // 1. Expand while diff load is pending (<150ms): 0px header/rowSlot shift and no spinner.
@@ -326,7 +329,7 @@ describe("GitStackedDiff layout and loading steadiness", () => {
       expect(screen.queryByRole("img", { name: "Loading" })).toBeNull();
       expect(rowSlot!.getBoundingClientRect().height).toBe(collapsedHeight);
       expectSameMetrics(
-        captureHeaderMetrics(targetHeader, "GitBadge.tsx"),
+        captureHeaderMetrics(targetHeader, "GitBadge.tsx", !touch),
         beforeMetrics,
         `pending ${label} open`,
       );
@@ -343,7 +346,7 @@ describe("GitStackedDiff layout and loading steadiness", () => {
       });
 
       expectSameMetrics(
-        captureHeaderMetrics(targetHeader, "GitBadge.tsx"),
+        captureHeaderMetrics(targetHeader, "GitBadge.tsx", !touch),
         beforeMetrics,
         `loaded ${label} open`,
       );
@@ -358,7 +361,7 @@ describe("GitStackedDiff layout and loading steadiness", () => {
 
       expect(rowSlot!.getBoundingClientRect().height).toBe(collapsedHeight);
       expectSameMetrics(
-        captureHeaderMetrics(targetHeader, "GitBadge.tsx"),
+        captureHeaderMetrics(targetHeader, "GitBadge.tsx", !touch),
         beforeMetrics,
         `collapsed ${label} close`,
       );

@@ -4,6 +4,10 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import { Play, RefreshCw, Workflow } from "lucide-react";
 import { ConfirmDialog } from "@/renderer/components/common";
 import { PageLayout } from "@/renderer/components/layout/PageLayout";
+import {
+  consumeTopMobileBackHandler,
+  useMobileBackHandler,
+} from "@/renderer/components/common/mobileSheetStack";
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
@@ -144,7 +148,15 @@ export function GitHubActionsView(props: {
     if (compactLayout && runId !== null) setCompactPage("run");
   }
 
-  function compactBack() {
+  const internalBackDepth = compactLayout
+    ? compactPage === "run"
+      ? 2
+      : compactPage === "runs"
+        ? 1
+        : 0
+    : 0;
+
+  function stepInternalActionsBack() {
     if (compactPage === "run") {
       selectRun(null);
       setCompactPage("runs");
@@ -152,8 +164,13 @@ export function GitHubActionsView(props: {
     }
     if (compactPage === "runs") {
       setCompactPage("workflows");
-      return;
     }
+  }
+
+  useMobileBackHandler(internalBackDepth > 0, stepInternalActionsBack, internalBackDepth);
+
+  function compactBack() {
+    if (internalBackDepth > 0 && consumeTopMobileBackHandler()) return;
     props.onClose();
   }
 
@@ -212,7 +229,11 @@ export function GitHubActionsView(props: {
       ) : selectedWorkflow ? (
         <>
           <header
-            className={`m-page-content flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-[var(--hairline)] px-5 ${compactLayout ? "pb-3 pt-0" : "min-h-[76px] py-4"}`}
+            className={`m-page-content flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-[var(--hairline)] px-5 ${
+              compactLayout
+                ? "pb-3 pt-[calc(var(--m-page-header-safe-zone)+0.5rem)]"
+                : "min-h-[76px] py-4"
+            }`}
           >
             <div className="min-w-0">
               {!compactLayout ? (
@@ -260,7 +281,11 @@ export function GitHubActionsView(props: {
           </header>
 
           <section
-            className={`m-page-content @container min-h-0 min-w-0 flex-1 overflow-y-auto px-5 pt-4 [scrollbar-gutter:stable] ${compactLayout ? "pb-[calc(var(--m-floating-control-height)+1.75rem+env(safe-area-inset-bottom))]" : "pb-4"}`}
+            className={`m-page-content @container min-h-0 min-w-0 flex-1 overflow-y-auto px-5 [scrollbar-gutter:stable] ${
+              compactLayout
+                ? "pt-3 pb-[calc(var(--m-floating-control-height)+1.75rem+env(safe-area-inset-bottom))]"
+                : "pb-4 pt-4"
+            }`}
           >
             <div className="mb-2 flex items-center justify-between gap-3">
               <div>

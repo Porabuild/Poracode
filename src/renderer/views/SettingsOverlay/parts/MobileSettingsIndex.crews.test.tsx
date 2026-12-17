@@ -56,6 +56,8 @@ describe("MobileSettingsIndex Crews entry", () => {
     expect(onOpenSection).toHaveBeenLastCalledWith("plugins");
     fireEvent.click(screen.getByRole("button", { name: /^Search/ }));
     expect(onOpenSection).toHaveBeenLastCalledWith("search");
+    fireEvent.click(screen.getByRole("button", { name: /^Worktrees/ }));
+    expect(onOpenSection).toHaveBeenLastCalledWith("worktrees");
     fireEvent.click(screen.getByRole("button", { name: /^Threads/ }));
     expect(onOpenSection).toHaveBeenLastCalledWith("threads");
     expect(screen.queryByRole("button", { name: /^Agent Registry/ })).toBeNull();

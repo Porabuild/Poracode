@@ -62,6 +62,11 @@ vi.mock("./chat/PrAskChatPanel", () => ({
   PrAskChatPanel: () => <section aria-label="Chat page">chat</section>,
 }));
 
+import {
+  consumeTopMobileBackHandler,
+  resetMobileBackHandlersForTest,
+  useMobileBackHandler,
+} from "@/renderer/components/common/mobileSheetStack";
 import { PullRequestsOverlay } from "./PullRequestsOverlay";
 
 const project: Project = {
@@ -216,5 +221,38 @@ describe("PullRequestsOverlay in the compact layout", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
 
     expect(usePanelStore.getState().prReviewContext).toBeNull();
+  });
+
+  it("ignores mobile back when overlay is hidden and invokes nested back handlers before closing review", async () => {
+    resetMobileBackHandlersForTest();
+    usePanelStore.setState({ pullRequestsOverlayOpen: false, mobileUtilityPage: null });
+    render(<PullRequestsOverlay onClose={() => {}} />);
+
+    // Hidden overlay must not register a mobile back handler that steals Back.
+    expect(consumeTopMobileBackHandler()).toBe(false);
+
+    usePanelStore.setState({ pullRequestsOverlayOpen: true, mobileUtilityPage: "pullRequests" });
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the pixel renderer/ }));
+    await screen.findByRole("tablist", { name: "Pull request sections" });
+
+    const { useState } = await import("react");
+    const innerDismiss = vi.fn<() => void>();
+    function NestedHandler() {
+      const [active, setActive] = useState(true);
+      useMobileBackHandler(active, () => {
+        innerDismiss();
+        setActive(false);
+      });
+      return null;
+    }
+    render(<NestedHandler />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(innerDismiss).toHaveBeenCalledTimes(1);
+    expect(usePanelStore.getState().prReviewContext).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(usePanelStore.getState().prReviewContext).toBeNull();
+    resetMobileBackHandlersForTest();
   });
 });

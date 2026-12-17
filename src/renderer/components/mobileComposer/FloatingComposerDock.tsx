@@ -7,11 +7,12 @@ import { isTouchLikePointerEvent } from "./pointerModality";
 import { suppressNextGhostTap } from "./suppressGhostTap";
 import { useBubbleGrowAnimation } from "./useBubbleGrowAnimation";
 import { getComposerInput, useComposerKeyboard } from "./useComposerKeyboard";
+import { useMobileBackHandler } from "@/renderer/components/common/mobileSheetStack";
 
 const KEYBOARD_VISIBILITY_OFFSET_VAR = "--m-keyboard-visibility-offset";
 const COLLAPSE_CONTENT_SWAP_MS = 100;
 const NON_COMPOSER_INPUT_SELECTOR =
-  ".poracode-composer-send, .poracode-composer-add-menu, .poracode-selection-chip, [data-selection-preview-dialog]";
+  ".poracode-composer-send, [data-composer-voice], .poracode-composer-add-menu, .poracode-selection-chip, [data-selection-preview-dialog]";
 const COLLAPSE_FOCUS_GUARD_MS = 250;
 const COMPOSER_OVERLAY_SELECTOR = [
   '[data-slot^="popover-"]',
@@ -373,6 +374,8 @@ export function FloatingComposerDock(props: {
     dismissKeyboard();
     onComposerFocusChange?.(false);
   };
+
+  useMobileBackHandler(expanded, collapse);
 
   const expandAndFocus = (pointerType?: string) => {
     collapsedUntilRef.current = 0;

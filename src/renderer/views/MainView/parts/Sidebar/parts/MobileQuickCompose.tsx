@@ -11,6 +11,7 @@ export function MobileQuickCompose(props: { projectId: string }) {
   const { t } = useLingui();
   const [draft, setDraft] = useState({ projectId: props.projectId, revision: 0, expanded: false });
   const { expanded } = draft;
+  const [hasActiveInput, setHasActiveInput] = useState(false);
   const [restoreWorktreeSelectionToken, setRestoreWorktreeSelectionToken] = useState(0);
   const project = useAppStore((state) =>
     state.projects.find((candidate) => candidate.id === draft.projectId),
@@ -22,6 +23,7 @@ export function MobileQuickCompose(props: { projectId: string }) {
   // until the next collapse. Adjusted during render so the draft never paints
   // a frame for the wrong project.
   if (!expanded && draft.projectId !== props.projectId) {
+    setHasActiveInput(false);
     setDraft({ ...draft, projectId: props.projectId, revision: draft.revision + 1 });
   }
 
@@ -32,6 +34,7 @@ export function MobileQuickCompose(props: { projectId: string }) {
       keyboardKey={`draft:${project.id}`}
       expanded={expanded}
       focusOnExpand
+      inputHasContent={hasActiveInput}
       scrimLabel={t`Collapse composer`}
       collapsedTapLabel={t`New thread`}
       onExpandedChange={(next) => {
@@ -51,7 +54,9 @@ export function MobileQuickCompose(props: { projectId: string }) {
           paneCount={1}
           submitOnEnter={false}
           autoFocusComposer={false}
+          composerPlaceholder={t`Plan, ask, build…`}
           restoreWorktreeSelectionToken={restoreWorktreeSelectionToken}
+          onActiveInputChange={setHasActiveInput}
           {...(draftEnvironment.pickFiles ? { pickFiles: draftEnvironment.pickFiles } : {})}
           {...(draftEnvironment.importFiles ? { importFiles: draftEnvironment.importFiles } : {})}
 

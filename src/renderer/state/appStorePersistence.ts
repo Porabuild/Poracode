@@ -1,5 +1,6 @@
 import type { Project, Thread } from "@/shared/contracts";
 import type { AppStoreState } from "./slices/shared";
+import { isCompactLayoutViewport } from "@/renderer/adaptiveLayout";
 import { isBrowserClientRuntime } from "@/renderer/clientRuntime";
 import { stripVolatileSessionConfigOptions } from "./volatileSessionConfigOptions";
 
@@ -36,12 +37,16 @@ type PersistedAppState = Pick<AppStoreState, "view" | "groupLayouts"> & {
 
 /** Preserve references so transient updates don't serialize the full app state. */
 export function createAppStorePartializer() {
-  let previous: { input: Inputs; browser: boolean; value: PersistedAppState } | undefined;
+  let previous:
+    | { input: Inputs; browser: boolean; compactReset: boolean; value: PersistedAppState }
+    | undefined;
   return (state: AppStoreState): PersistedAppState => {
     const persistRemoteRows = isBrowserClientRuntime();
+    const compactReset = persistRemoteRows && isCompactLayoutViewport();
     if (
       previous &&
       previous.browser === persistRemoteRows &&
+      previous.compactReset === compactReset &&
       previous.input.projects === state.projects &&
       previous.input.threads === state.threads &&
       previous.input.view === state.view &&
@@ -78,7 +83,7 @@ export function createAppStorePartializer() {
           threads: state.threads
             .filter((thread) => !state.provisioningWorktreeThreadIds[thread.id])
             .map(stripVolatileSessionConfigOptions),
-          view: hasPendingWorktreeView ? { kind: "home" as const } : view,
+          view: compactReset || hasPendingWorktreeView ? { kind: "home" as const } : view,
           lastDraftProjectId: state.lastDraftProjectId,
           groupLayouts: state.groupLayouts,
         }
@@ -97,6 +102,7 @@ export function createAppStorePartializer() {
         provisioningWorktreeThreadIds: state.provisioningWorktreeThreadIds,
       },
       browser: persistRemoteRows,
+      compactReset,
       value,
     };
     return value;

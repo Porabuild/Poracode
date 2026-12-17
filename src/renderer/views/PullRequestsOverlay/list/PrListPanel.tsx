@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Input, TextField } from "@heroui/react";
 import {
   ChevronsUpDown,
@@ -6,12 +6,17 @@ import {
   ChevronRight,
   GitPullRequest,
   ListFilter,
+  RefreshCw,
   Search,
+  X,
 } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
+import { useMobileBackHandler } from "@/renderer/components/common/mobileSheetStack";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { sidebarRowClass } from "@/renderer/components/common/SidebarButton";
+import { MobilePageHeaderActions } from "@/renderer/components/layout/MobilePageHeaderActions";
+import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
 import {
   sidebarGroupHeaderButtonClass,
   sidebarGroupHeaderRowClass,
@@ -70,8 +75,26 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
   const { data, filterControls, filterCount, clearFilters } = controller;
   const { filters, sort, state } = controller;
   const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<GroupId>>(() => new Set());
   const [referenceMiss, setReferenceMiss] = useState(false);
+
+  const compactSearchVisible = !compact || searchOpen || query.length > 0 || referenceMiss;
+
+  const closeCompactSearch = () => {
+    setSearchOpen(false);
+    setQuery("");
+    setReferenceMiss(false);
+  };
+
+  useMobileBackHandler(compact && compactSearchVisible, closeCompactSearch);
+
+  useEffect(() => {
+    if (!compact || !searchOpen) return;
+    const frame = requestAnimationFrame(() => searchInputRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [compact, searchOpen]);
 
   const visible = filterAndSortEntries(data.entries, {
     query,
@@ -118,7 +141,19 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
   const filterCountLabel = filterCount === 1 ? t`1 filter` : t`${filterCount} filters`;
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col">
+    <div className={`relative flex h-full min-h-0 flex-col${compact ? " m-pr-list-page" : ""}`}>
+      {compact ? (
+        <MobilePageHeaderActions>
+          <MobileCircleButton
+            surface="header"
+            aria-label={t`Refresh`}
+            isDisabled={data.loading}
+            onPress={data.refresh}
+          >
+            <RefreshCw className={`size-4 ${data.loading ? "animate-spin" : ""}`} />
+          </MobileCircleButton>
+        </MobilePageHeaderActions>
+      ) : null}
       {compact || props.hideTitle ? null : (
         <div className="flex shrink-0 items-center gap-1 px-2 pb-2 pt-1">
           <h2 className="min-w-0 flex-1 truncate px-1 text-sm font-semibold text-foreground">
@@ -153,41 +188,63 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
           />
         </div>
       )}
-      <div className={`relative shrink-0 pb-2 ${compact ? "px-[var(--m-page-inline)]" : "px-2"}`}>
-        <div className="relative">
-          <Search
-            aria-hidden
-            className={`pointer-events-none absolute top-1/2 z-10 size-3.5 -translate-y-1/2 text-muted ${
-              compact ? "left-3" : "left-2.5"
-            }`}
-          />
-          <TextField
-            aria-label={t`Search or paste a pull request link`}
-            value={query}
-            onChange={(value) => {
-              setQuery(value);
-              setReferenceMiss(false);
-            }}
-          >
-            <Input
-              className={compact ? "h-10 pl-9 text-sm" : "h-8 pl-8 text-xs"}
-              placeholder={t`Search or paste a PR link`}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") submitSearch();
-                if (event.key === "Escape" && query) {
-                  event.stopPropagation();
-                  setQuery("");
-                }
-              }}
+      {compactSearchVisible ? (
+        <div
+          className={`relative shrink-0 pb-2 ${
+            compact ? "m-pr-list-search px-[var(--m-page-inline)]" : "px-2"
+          }`}
+        >
+          <div className="relative">
+            <Search
+              aria-hidden
+              className={`pointer-events-none absolute top-1/2 z-10 size-3.5 -translate-y-1/2 text-muted ${
+                compact ? "left-3" : "left-2.5"
+              }`}
             />
-          </TextField>
+            <TextField
+              aria-label={t`Search or paste a pull request link`}
+              value={query}
+              onChange={(value) => {
+                setQuery(value);
+                setReferenceMiss(false);
+              }}
+            >
+              <Input
+                ref={searchInputRef}
+                className={compact ? "h-10 pl-9 pr-9 text-sm" : "h-8 pl-8 text-xs"}
+                placeholder={t`Search or paste a PR link`}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") submitSearch();
+                  if (event.key === "Escape") {
+                    if (query) {
+                      event.stopPropagation();
+                      setQuery("");
+                    } else if (compact) {
+                      event.stopPropagation();
+                      closeCompactSearch();
+                    }
+                  }
+                }}
+              />
+            </TextField>
+            {compact ? (
+              <button
+                type="button"
+                aria-label={t`Close search`}
+                onClick={closeCompactSearch}
+                className="absolute right-2.5 top-1/2 z-10 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-full text-muted hover:text-foreground"
+              >
+                <X className="size-3.5" aria-hidden />
+              </button>
+            ) : null}
+          </div>
+          {referenceMiss ? (
+            <p role="status" className="px-1 pt-1 text-[11px] text-muted">
+              <Trans>That pull request is not in this list. Try another state filter.</Trans>
+            </p>
+          ) : null}
         </div>
-        {referenceMiss ? (
-          <p role="status" className="px-1 pt-1 text-[11px] text-muted">
-            <Trans>That pull request is not in this list. Try another state filter.</Trans>
-          </p>
-        ) : null}
-      </div>
+      ) : null}
       {!browserOnline ? (
         <p role="status" className="shrink-0 px-3 pb-2 text-[11px] text-muted">
           <Trans>Offline</Trans>
@@ -196,7 +253,9 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
       <div
         className={
           compact
-            ? "min-h-0 flex-1 overflow-y-auto px-[var(--m-page-inline)] pb-[calc(var(--m-floating-control-height)+1.5rem+env(safe-area-inset-bottom))]"
+            ? `m-pr-list-scroll min-h-0 flex-1 overflow-y-auto px-[var(--m-page-inline)] pb-[calc(var(--m-floating-control-height)+2rem+env(safe-area-inset-bottom))]${
+                compactSearchVisible ? " m-pr-list-scroll--with-search" : ""
+              }`
             : "min-h-0 flex-1 overflow-y-auto px-2 pb-3"
         }
       >
@@ -239,7 +298,7 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
                   </button>
                 </div>
                 {collapsed.has(section.id) ? null : (
-                  <div className="space-y-0.5">
+                  <div className={compact ? "space-y-1.5" : "space-y-0.5"}>
                     {section.entries.map((entry) => {
                       const key = pullRequestEntryKey(entry);
                       return (
@@ -294,8 +353,11 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
           sort={sort}
           onSortChange={controller.setSort}
           filterControls={filterControls}
-          loading={data.loading}
-          onRefresh={data.refresh}
+          searchOpen={compactSearchVisible}
+          onToggleSearch={() => {
+            if (compactSearchVisible) closeCompactSearch();
+            else setSearchOpen(true);
+          }}
           onClearFilters={clearFilters}
           desktopId={props.remoteDesktopId}
           onDesktopChange={props.onRemoteDesktopChange}

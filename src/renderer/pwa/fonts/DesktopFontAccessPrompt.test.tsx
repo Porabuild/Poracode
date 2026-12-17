@@ -7,6 +7,12 @@ import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { DesktopFontAccessPrompt } from "./DesktopFontAccessPrompt";
 
+const layout = vi.hoisted(() => ({ compact: false }));
+vi.mock("@/renderer/adaptiveLayout", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/renderer/adaptiveLayout")>()),
+  useCompactLayout: () => layout.compact,
+}));
+
 const fontMocks = vi.hoisted(() => ({
   supported: true,
   listFonts: vi.fn<() => Promise<string[]>>(),
@@ -29,6 +35,7 @@ vi.mock("@/renderer/components/terminal/terminalFonts", () => ({
 
 describe("DesktopFontAccessPrompt", () => {
   beforeEach(() => {
+    layout.compact = false;
     fontMocks.supported = true;
     fontMocks.listFonts.mockReset();
     fontMocks.listFonts.mockResolvedValue(["Menlo"]);
@@ -138,6 +145,15 @@ describe("DesktopFontAccessPrompt", () => {
     first.unmount();
     fontMocks.queryPermission.mockClear();
     render(<DesktopFontAccessPrompt />);
+    expect(fontMocks.queryPermission).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "Use desktop fonts?" })).toBeNull();
+  });
+
+  it("does not query or ask on compact mobile layouts", () => {
+    layout.compact = true;
+
+    render(<DesktopFontAccessPrompt />);
+
     expect(fontMocks.queryPermission).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog", { name: "Use desktop fonts?" })).toBeNull();
   });

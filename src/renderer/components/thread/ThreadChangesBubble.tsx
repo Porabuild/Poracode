@@ -98,11 +98,6 @@ export function ThreadChangesBubble(props: {
         aria-label={t`Review changes`}
         onClick={() => openGitReview(props.projectId, props.worktreePath)}
       >
-        {props.worktreePath ? (
-          <GitFork className="size-3.5 shrink-0 text-muted" />
-        ) : (
-          <GitBranch className="size-3.5 shrink-0 text-muted" />
-        )}
         {hasVisiblePr ? (
           <>
             <GitPullRequest
@@ -110,7 +105,11 @@ export function ThreadChangesBubble(props: {
             />
             <span>#{prNumber}</span>
           </>
-        ) : null}
+        ) : props.worktreePath ? (
+          <GitFork className="size-3.5 shrink-0 text-muted" />
+        ) : (
+          <GitBranch className="size-3.5 shrink-0 text-muted" />
+        )}
         {hasChanges ? <DiffStat insertions={insertions} deletions={deletions} /> : null}
       </button>
     );
