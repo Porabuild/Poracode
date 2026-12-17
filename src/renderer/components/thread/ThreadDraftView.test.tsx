@@ -84,6 +84,14 @@ vi.mock("@/renderer/actions/experimentActions", () => ({
   launchExperiment: launchExperimentMock,
 }));
 
+import type { ElectronHostBridge } from "@/shared/clientRuntime";
+import { PORACODE_CLIENT_RUNTIME_VERSION } from "@/shared/clientRuntime";
+import { IPC_PROCEDURE_MAP_VERSION } from "@/shared/ipc";
+import { installElectronClientRuntime, resetClientRuntimeForTest } from "@/renderer/clientRuntime";
+import {
+  setManagedRootCatalogStatus,
+  __resetManagedRootCatalogStoreForTest,
+} from "@/renderer/state/managedRootCatalog/rootCatalogStore";
 import "@/renderer/components/providers/bootstrap";
 import { msg } from "@lingui/core/macro";
 import { registerComposerRuntimeRequirement } from "@/renderer/components/providers/composerRuntimeRequirement";
@@ -6499,5 +6507,70 @@ describe("ThreadDraftView model family drafts", () => {
       expect(warningSpy).toHaveBeenCalledWith("Codex isn't available, so 5.4 stays the lead.");
     });
     warningSpy.mockRestore();
+  });
+
+  it("skips automatic draft-config persistence while the managed root catalog is still starting", async () => {
+    const dangerSpy = vi
+      .spyOn(toast, "danger")
+      .mockImplementation(() => undefined as unknown as ReturnType<typeof toast.danger>);
+    const host = {
+      clientRuntimeVersion: PORACODE_CLIENT_RUNTIME_VERSION,
+      arch: "arm64",
+      platform: "darwin",
+      ipcProcedureMapVersion: IPC_PROCEDURE_MAP_VERSION,
+      onSupervisorEvent: () => () => {},
+      onBackendSupervisorReset: () => () => {},
+      invokeProcedure: vi.fn<() => Promise<null>>(async () => null),
+    } as unknown as ElectronHostBridge;
+    Reflect.set(window, "poracodeHost", host);
+    installElectronClientRuntime(host);
+    setManagedRootCatalogStatus({ status: "starting" });
+    onTestFinished(() => {
+      dangerSpy.mockRestore();
+      resetClientRuntimeForTest();
+      __resetManagedRootCatalogStoreForTest();
+      Reflect.deleteProperty(window, "poracodeHost");
+    });
+
+    useAppStore.setState({ projects: [project] });
+    render(<ThreadDraftView project={project} agentStatuses={[codexStatus]} onStart={() => {}} />);
+
+    const modelControl = () =>
+      (
+        composerSpy.mock.lastCall?.[0] as { controls: ComposerControl[] } | undefined
+      )?.controls.find((control) => control.kind === "provider-model");
+    await waitFor(() => expect(modelControl()?.kind).toBe("provider-model"));
+
+    // Automatic startup resolution must not persist or trigger offline toasts.
+    expect(
+      useAppStore.getState().projects.find((p) => p.id === project.id)?.lastDraftConfig,
+    ).toBeUndefined();
+    expect(dangerSpy).not.toHaveBeenCalled();
+
+    // Explicit user selections still flow through persistence.
+    const picker = modelControl() as
+      | (Extract<ComposerControl, { kind: "provider-model" }> & {
+          onChange: (next: Record<string, unknown>) => void;
+        })
+      | undefined;
+    act(() => {
+      picker?.onChange({
+        agentKind: "codex",
+        model: "gpt-5.4-mini",
+        presentationMode: "terminal",
+        selectionIntent: "exact",
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        useAppStore.getState().projects.find((p) => p.id === project.id)?.lastDraftConfig?.model,
+      ).toBe("gpt-5.4-mini");
+    });
+    await waitFor(() => {
+      expect(dangerSpy).toHaveBeenCalledWith(
+        "The desktop's own server is not connected. Your change was not saved.",
+      );
+    });
   });
 });

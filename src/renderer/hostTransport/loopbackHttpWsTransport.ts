@@ -108,6 +108,12 @@ async function loadTerminalFeed(): Promise<RemoteTerminalFeedModule> {
   return terminalFeed;
 }
 
+const managedLoopbackStartupListeners = new Set<() => void>();
+
+function notifyManagedLoopbackStartupChanged(): void {
+  for (const listener of [...managedLoopbackStartupListeners]) listener();
+}
+
 /**
  * The managed window's event transports (V5 plan 2.5 / V6 B.6): the loopback
  * intake is the live data plane. Held so
@@ -117,8 +123,9 @@ const managedLoopback: {
   transport: PreloadIpcTransport | null;
   intake: DesktopLoopbackIntake | null;
   discoveryTimer: ReturnType<typeof setTimeout> | null;
-} = { transport: null, intake: null, discoveryTimer: null };
-const intakeStartup = new LoopbackIntakeStartup();
+  discoveryRetryAttempt: number;
+} = { transport: null, intake: null, discoveryTimer: null, discoveryRetryAttempt: 0 };
+const intakeStartup = new LoopbackIntakeStartup(notifyManagedLoopbackStartupChanged);
 
 /** Test seams for the wiring-created intake (real-server loopback tests drive
  * the socket with the `ws` package instead of the DOM WebSocket). */
@@ -134,14 +141,16 @@ const managedLoopbackTestSeams: {
 export function __setDesktopLoopbackIntakeTestSeamsForTest(seams: {
   readonly socketFactory?: (url: string) => DesktopLoopbackSocket;
   readonly retryDelayMs?: number;
-  readonly discoveryRetryMs?: number;
+  readonly discoveryRetryMs?: number | null;
   readonly descriptorRetryMs?: number;
   readonly preflightTimeoutMs?: number;
 }): void {
   if (seams.socketFactory !== undefined)
     managedLoopbackTestSeams.socketFactory = seams.socketFactory;
   if (seams.retryDelayMs !== undefined) managedLoopbackTestSeams.retryDelayMs = seams.retryDelayMs;
-  if (seams.discoveryRetryMs !== undefined) {
+  if (seams.discoveryRetryMs === null) {
+    delete managedLoopbackTestSeams.discoveryRetryMs;
+  } else if (seams.discoveryRetryMs !== undefined) {
     managedLoopbackTestSeams.discoveryRetryMs = seams.discoveryRetryMs;
   }
   if (seams.descriptorRetryMs !== undefined) {
@@ -166,10 +175,12 @@ export function __setManagedLoopbackIntakeForTest(
   managedLoopback.intake = intake as DesktopLoopbackIntake | null;
 }
 
-/** Re-discovery cadence while the loopback server is starting or its
- * credential was consumed by a server restart (cheap one-procedure check per
- * tick; the always-on guarantee makes the first ask succeed in practice). */
-const LOOPBACK_DISCOVERY_RETRY_MS = 30_000;
+/** Exponential discovery backoff when the loopback server is still starting
+ * or its bootstrap credential was momentarily unavailable: retries quickly at
+ * first (500 ms -> 1 s -> 2 s -> …) and caps at 30 s. */
+const LOOPBACK_DISCOVERY_RETRY_BASE_MS = 500;
+const LOOPBACK_DISCOVERY_RETRY_MAX_MS = 30_000;
+export const MANAGED_LOOPBACK_STARTUP_WAIT_MS = 8_000;
 
 /**
  * The managed loopback routing host (V5 plan 2.5 completion). Mirrors attach
@@ -387,6 +398,75 @@ function setManagedLoopbackOffline(offline: boolean): void {
   for (const listener of [...managedLoopbackOfflineListeners]) listener(offline);
 }
 
+/** True while the co-located loopback leg is actively in its initial startup
+ * handshake (bootstrap, pairing, or discovery retry) and has neither activated
+ * nor entered offline failure. */
+export function isManagedLoopbackStarting(): boolean {
+  return (
+    managedLoopbackActivation === null &&
+    !managedLoopbackOffline &&
+    (intakeStartup.isPending() ||
+      managedLoopback.intake !== null ||
+      managedLoopback.discoveryTimer !== null)
+  );
+}
+
+/**
+ * Waits up to `timeoutMs` for an in-flight initial loopback startup to
+ * produce its activation snapshot. Returns immediately with the live activation
+ * when already connected, or immediately with `null` when loopback is offline
+ * or no startup attempt is in flight.
+ */
+export function waitForManagedLoopbackActivation(
+  timeoutMs = MANAGED_LOOPBACK_STARTUP_WAIT_MS,
+): Promise<ManagedLoopbackActivationSnapshot | null> {
+  if (managedLoopbackActivation) return Promise.resolve(managedLoopbackActivation);
+  if (!isManagedLoopbackStarting()) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let unsubscribeActivation: (() => void) | null = null;
+    let unsubscribeOffline: (() => void) | null = null;
+    const onStartupChange = () => evaluate();
+    const finish = (result: ManagedLoopbackActivationSnapshot | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      unsubscribeActivation?.();
+      unsubscribeOffline?.();
+      managedLoopbackStartupListeners.delete(onStartupChange);
+      resolve(result);
+    };
+    const evaluate = () => {
+      if (managedLoopbackActivation) {
+        finish(managedLoopbackActivation);
+        return;
+      }
+      if (managedLoopbackOffline || !isManagedLoopbackStarting()) {
+        finish(null);
+      }
+    };
+    unsubscribeActivation = subscribeManagedLoopbackActivation((activation) => {
+      if (activation) finish(activation);
+    });
+    unsubscribeOffline = subscribeManagedLoopbackOffline((offline) => {
+      if (offline) finish(null);
+    });
+    managedLoopbackStartupListeners.add(onStartupChange);
+    timer = setTimeout(
+      () => {
+        finish(managedLoopbackActivation);
+      },
+      Math.max(1, timeoutMs),
+    );
+    timer.unref?.();
+    evaluate();
+  });
+}
+
 /** Catalog-membership event types the managed root schedules a pass for. */
 export type ManagedLoopbackMembershipEventType =
   | "remote-threads-changed"
@@ -441,6 +521,7 @@ function publishManagedLoopbackMembershipEvent(type: unknown, event?: unknown): 
  * a no-op while an intake is already live.
  */
 export function retryManagedLoopbackIntake(): void {
+  managedLoopback.discoveryRetryAttempt = 0;
   cancelLoopbackDiscoveryRetry();
   void startDesktopLoopbackEventIntake();
 }
@@ -551,11 +632,13 @@ export function retryManagedParentDescriptor(): void {
 
 export function attachManagedLoopbackPreload(transport: PreloadIpcTransport): void {
   if (managedLoopback.transport && managedLoopback.transport !== transport) {
+    managedLoopback.discoveryRetryAttempt = 0;
     cancelLoopbackDiscoveryRetry();
     managedLoopback.intake?.dispose();
     managedLoopback.intake = null;
     intakeStartup.invalidate();
     setManagedLoopbackOffline(false);
+    notifyManagedLoopbackStartupChanged();
   }
   managedLoopback.transport = transport;
 }
@@ -782,6 +865,7 @@ async function startOwnedDesktopLoopbackIntake(isCurrentStartup: () => boolean):
       const owner = intake;
       if (!owner || !isCurrentIntake()) return;
       if (active) {
+        managedLoopback.discoveryRetryAttempt = 0;
         cancelLoopbackDiscoveryRetry();
         // Terminal leg first: watchers switch to the feed before the
         // transport's rebuild dispatch runs (the baseline supersedes the
@@ -923,10 +1007,17 @@ async function startOwnedDesktopLoopbackIntake(isCurrentStartup: () => boolean):
 
 function scheduleLoopbackDiscoveryRetry(): void {
   if (managedLoopback.discoveryTimer || managedLoopback.intake) return;
+  const delayMs =
+    managedLoopbackTestSeams.discoveryRetryMs ??
+    Math.min(
+      LOOPBACK_DISCOVERY_RETRY_BASE_MS * 2 ** managedLoopback.discoveryRetryAttempt,
+      LOOPBACK_DISCOVERY_RETRY_MAX_MS,
+    );
+  managedLoopback.discoveryRetryAttempt += 1;
   managedLoopback.discoveryTimer = setTimeout(() => {
     managedLoopback.discoveryTimer = null;
     void startDesktopLoopbackEventIntake();
-  }, managedLoopbackTestSeams.discoveryRetryMs ?? LOOPBACK_DISCOVERY_RETRY_MS);
+  }, delayMs);
   managedLoopback.discoveryTimer.unref?.();
 }
 
@@ -934,10 +1025,12 @@ function cancelLoopbackDiscoveryRetry(): void {
   if (!managedLoopback.discoveryTimer) return;
   clearTimeout(managedLoopback.discoveryTimer);
   managedLoopback.discoveryTimer = null;
+  notifyManagedLoopbackStartupChanged();
 }
 
 /** Test seam: forget the managed loopback wiring. */
 export function resetDesktopLoopbackIntakeForTest(): void {
+  managedLoopback.discoveryRetryAttempt = 0;
   if (managedLoopback.discoveryTimer) {
     clearTimeout(managedLoopback.discoveryTimer);
     managedLoopback.discoveryTimer = null;
@@ -953,6 +1046,7 @@ export function resetDesktopLoopbackIntakeForTest(): void {
   clearManagedLoopbackOwnerRow();
   publishManagedLoopbackActivation(null);
   setManagedLoopbackOffline(false);
+  notifyManagedLoopbackStartupChanged();
   resetLiveStreamCapacityStore();
   __resetBoundedCatalogChangesCapabilityForTest();
   // The feed module may never have loaded (no intake started): then the leg
