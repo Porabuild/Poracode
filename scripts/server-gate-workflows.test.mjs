@@ -283,16 +283,21 @@ void test("the TUI manifest every build waits for comes from one Linux job", asy
   assert.equal(manifest.with.overwrite, undefined);
 
   // Consumers wait for that artifact from jobs named after the caller's job id.
-  for (const workflowName of ["_build.yml", "_server-artifact.yml"]) {
+  for (const [workflowName, jobNames] of [
+    ["_build.yml", ["build", "mac_prepare"]],
+    ["_server-artifact.yml", ["build"]],
+  ]) {
     const workflow = await readWorkflow(workflowName);
-    const waits = workflow.jobs.build.steps.filter((step) =>
-      /wait-for-run-artifact\.mjs tui-manifest/u.test(step.run ?? ""),
-    );
-    assert.equal(waits.length, 1, `${workflowName} stages the TUI manifest once`);
-    assert.match(
-      waits[0].run,
-      /wait-for-run-artifact\.mjs tui-manifest resources\/tui "tui_binaries \/"/u,
-    );
+    for (const jobName of jobNames) {
+      const waits = workflow.jobs[jobName].steps.filter((step) =>
+        /wait-for-run-artifact\.mjs tui-manifest/u.test(step.run ?? ""),
+      );
+      assert.equal(waits.length, 1, `${workflowName}/${jobName} stages the TUI manifest once`);
+      assert.match(
+        waits[0].run,
+        /wait-for-run-artifact\.mjs tui-manifest resources\/tui "tui_binaries \/"/u,
+      );
+    }
   }
   for (const releaseName of ["release.yml", "release-nightly.yml"]) {
     const release = await readWorkflow(releaseName);
@@ -493,6 +498,16 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
     ])
       assert.ok(rustCaches[0].with.key.includes(input), `workspace cache must include ${input}`);
   }
+
+  const macArtifactCaches = build.jobs.mac_prepare.steps.filter((step) =>
+    ["helper-artifact", "mcp-relay-artifact", "git-helper-artifact"].includes(step.id),
+  );
+  assert.equal(macArtifactCaches.length, 3);
+  const macRustCaches = build.jobs.mac_prepare.steps.filter((step) =>
+    step.uses?.startsWith("Swatinem/rust-cache@"),
+  );
+  assert.equal(macRustCaches.length, 1);
+  assert.equal(macRustCaches[0].with.workspaces, "native");
 
   const ci = await readWorkflow("ci.yml");
   assert.match(
@@ -847,34 +862,89 @@ void test("the server artifact workflow carries no node-pty rebuild or cross-bui
   }
 });
 
-void test("macOS updater and DMG packaging run as independent release legs", async () => {
+void test("macOS updater and DMG packaging run as independent single-arch legs and merge updater manifests", async () => {
   const build = await readWorkflow("_build.yml");
-  const macLegs = build.jobs.build.strategy.matrix.include.filter(
-    (entry) => entry.platform === "mac",
-  );
+  assert.equal(build.jobs.mac_prepare["runs-on"], "macos-15");
+  assert.equal(build.jobs.package_mac.needs, "mac_prepare");
+  assert.equal(build.jobs.package_mac["runs-on"], "macos-15");
+  assert.equal(build.jobs.mac_updater_manifest.needs, "package_mac");
+
+  const macLegs = build.jobs.package_mac.strategy.matrix.include;
   assert.deepEqual(macLegs.map((entry) => entry.artifact).sort(), [
-    "dist-mac-dmg",
-    "dist-mac-updater",
+    "dist-mac-dmg-arm64",
+    "dist-mac-dmg-x64",
+    "dist-mac-updater-arm64",
+    "dist-mac-updater-x64",
   ]);
   for (const entry of macLegs) {
     assert.ok(["zip", "dmg"].includes(entry.target));
+    assert.ok(["arm64", "x64"].includes(entry.arch));
+    assert.equal(entry.expected_lipo_arch, entry.arch === "x64" ? "x86_64" : "arm64");
     assert.ok(entry.app_pattern);
-    assert.equal(entry.expected_zips, entry.target === "zip" ? 2 : 0);
+    assert.equal(entry.expected_zips, entry.target === "zip" ? 1 : 0);
   }
-  const steps = build.jobs.build.steps;
+  const steps = build.jobs.package_mac.steps;
   const packageStep = steps.find((step) => step.name === "Package macOS");
-  assert.match(packageStep.run, /--target "\$\{\{ matrix\.target \}\}"/u);
+  assert.match(
+    packageStep.run,
+    /--target "\$\{\{ matrix\.target \}\}" --arch "\$\{\{ matrix\.arch \}\}"/u,
+  );
   const verifyStep = steps.find(
     (step) => step.name === "Verify macOS app bundles and updater ZIPs",
   );
   assert.match(verifyStep.run, /matrix\.app_pattern/u);
   assert.match(verifyStep.run, /matrix\.expected_zips/u);
+  assert.match(verifyStep.run, /matrix\.expected_lipo_arch/u);
   const upload = steps.find((step) => step.name === "Upload built artifacts");
-  assert.equal(upload.if, "matrix.target != 'dmg'");
+  assert.equal(upload.if, "matrix.target == 'zip'");
+  assert.doesNotMatch(upload.with.path, /latest\*\.yml|nightly\*\.yml|\*-mac\.yml/u);
+  const manifestFragmentUpload = steps.find(
+    (step) => step.name === "Upload macOS updater manifest fragment",
+  );
+  assert.equal(manifestFragmentUpload.if, "matrix.target == 'zip'");
+  assert.equal(manifestFragmentUpload.with.name, "mac-updater-manifest-${{ matrix.arch }}");
   const dmgUpload = steps.find((step) => step.name === "Upload macOS DMG artifacts");
   assert.equal(dmgUpload.if, "matrix.target == 'dmg'");
   assert.match(dmgUpload.with.path, /Poracode-\*\.dmg/u);
   assert.doesNotMatch(dmgUpload.with.path, /latest\*\.yml|nightly\*\.yml/u);
+
+  const mergeUpload = build.jobs.mac_updater_manifest.steps.find(
+    (step) => step.name === "Upload merged macOS updater manifest",
+  );
+  assert.equal(mergeUpload.with.name, "dist-mac-updater-manifest");
+
+  for (const releaseName of ["release.yml", "release-nightly.yml"]) {
+    const release = await readWorkflow(releaseName);
+    const downloads = release.jobs.release.steps.filter((candidate) =>
+      candidate.uses?.startsWith("actions/download-artifact@"),
+    );
+    const distDownload = downloads.find(
+      (step) => step.with.name === undefined && step.with.pattern === "dist-*",
+    );
+    assert.ok(distDownload);
+    const distPattern = new RegExp(`^${distDownload.with.pattern.replace("*", ".*")}$`, "u");
+    for (const expected of [
+      "dist-mac-updater-arm64",
+      "dist-mac-updater-x64",
+      "dist-mac-dmg-arm64",
+      "dist-mac-dmg-x64",
+      "dist-mac-updater-manifest",
+    ]) {
+      assert.match(expected, distPattern);
+    }
+    for (const step of downloads) {
+      const matcher = step.with.name ?? step.with.pattern;
+      const pattern = new RegExp(`^${matcher.replace("*", ".*")}$`, "u");
+      for (const internalArtifact of [
+        "mac-desktop-prepared",
+        "mac-updater-manifest-x64",
+        "mac-updater-manifest-arm64",
+        "win32-arm64-helpers",
+      ]) {
+        assert.doesNotMatch(internalArtifact, pattern);
+      }
+    }
+  }
 });
 
 void test("Linux desktop releases build x64 and arm64 natively without colliding caches or uploads", async () => {
@@ -960,14 +1030,34 @@ void test("desktop packaging ships the SSH worker and the preassembled archive",
   const archiveStep = build.jobs.build.steps.find(
     (step) => step.name === "Build the immutable SSH runtime archive",
   );
-  assert.ok(archiveStep, "_build.yml must build the preassembled SSH runtime archive");
+  assert.ok(archiveStep, "_build.yml/build must build the preassembled SSH runtime archive");
   assert.match(archiveStep.run, /build-ssh-runtime-archive\.mjs/u);
   assert.match(archiveStep.run, /bun run prepare:package-assets/u);
-  for (const name of ["Package Windows/Linux", "Package macOS"]) {
-    const pack = build.jobs.build.steps.find((step) => step.name === name);
-    assert.ok(build.jobs.build.steps.indexOf(pack) > build.jobs.build.steps.indexOf(archiveStep));
-    assert.doesNotMatch(pack.run, /prepare:package-assets/u);
-  }
+  const packWinLinux = build.jobs.build.steps.find((step) => step.name === "Package Windows/Linux");
+  assert.ok(
+    build.jobs.build.steps.indexOf(packWinLinux) > build.jobs.build.steps.indexOf(archiveStep),
+  );
+  assert.doesNotMatch(packWinLinux.run, /prepare:package-assets/u);
+
+  const macArchiveStep = build.jobs.mac_prepare.steps.find(
+    (step) => step.name === "Build the immutable SSH runtime archive",
+  );
+  assert.ok(
+    macArchiveStep,
+    "_build.yml/mac_prepare must build the preassembled SSH runtime archive",
+  );
+  assert.match(macArchiveStep.run, /build-ssh-runtime-archive\.mjs/u);
+  assert.match(macArchiveStep.run, /bun run prepare:package-assets/u);
+  const macArchiveUploadPrep = build.jobs.mac_prepare.steps.find(
+    (step) => step.name === "Archive prepared macOS inputs",
+  );
+  assert.ok(
+    build.jobs.mac_prepare.steps.indexOf(macArchiveUploadPrep) >
+      build.jobs.mac_prepare.steps.indexOf(macArchiveStep),
+  );
+  const packMac = build.jobs.package_mac.steps.find((step) => step.name === "Package macOS");
+  assert.equal(build.jobs.package_mac.needs, "mac_prepare");
+  assert.doesNotMatch(packMac.run, /prepare:package-assets/u);
   const server = await readWorkflow("_server-artifact.yml");
   const assemble = server.jobs.build.steps.find(
     (step) => step.name === "Build and assemble the server artifact",
@@ -1301,15 +1391,23 @@ void test("release workflows support partial --failed reruns and pin Rust setup"
   }
 
   const build = await readWorkflow("_build.yml");
-  const setupRust = build.jobs.build.steps.find((step) => step.name === "Setup Rust");
-  assert.match(
-    setupRust.uses,
-    /^dtolnay\/rust-toolchain@[0-9a-f]{40}$/u,
-    "_build.yml must pin dtolnay/rust-toolchain to a full commit SHA",
-  );
-  for (const stepName of ["Upload built artifacts", "Upload macOS DMG artifacts"]) {
-    const upload = build.jobs.build.steps.find((step) => step.name === stepName);
-    assert.equal(upload.with.overwrite, true, `_build.yml ${stepName} must overwrite on rerun`);
+  for (const [jobName, job] of Object.entries(build.jobs)) {
+    for (const step of job.steps ?? []) {
+      if (step.uses?.startsWith("dtolnay/rust-toolchain@")) {
+        assert.match(
+          step.uses,
+          /^dtolnay\/rust-toolchain@[0-9a-f]{40}$/u,
+          `_build.yml ${jobName} must pin dtolnay/rust-toolchain to a full commit SHA`,
+        );
+      }
+      if (step.uses?.startsWith("actions/upload-artifact@")) {
+        assert.equal(
+          step.with?.overwrite,
+          true,
+          `_build.yml ${jobName}/${step.name} must overwrite on rerun`,
+        );
+      }
+    }
   }
 
   const publish = await readWorkflow("publish-npm.yml");
@@ -1321,17 +1419,23 @@ void test("release workflows support partial --failed reruns and pin Rust setup"
 });
 
 void test("release helpers are complete and signed before build manifests freeze", async () => {
-  const desktop = (await readWorkflow("_build.yml")).jobs.build.steps;
-  const names = desktop.map((step) => step.name);
-  const compile = names.indexOf("Compile macOS execd slices");
-  const sign = names.indexOf("Sign macOS execd slices");
-  assert.ok(compile >= 0 && compile < sign && sign < names.indexOf("Build app"));
-  assert.equal(desktop[compile].if, "matrix.platform == 'mac'");
-  assert.match(desktop[compile].run, /prepare-execd\.mjs --out-dir tmp\/release-execd/u);
-  assert.equal(desktop[sign].if, "matrix.platform == 'mac'");
-  assert.equal(desktop[sign].run, "node scripts/sign-mac-execd.mjs");
-  assert.equal(desktop[names.indexOf("Package macOS")].env.PORACODE_PRESIGNED_EXECD, "1");
-  const verify = desktop[names.indexOf("Verify macOS app bundles and updater ZIPs")].run;
+  const buildWorkflow = await readWorkflow("_build.yml");
+  const macPrepare = buildWorkflow.jobs.mac_prepare.steps;
+  const macNames = macPrepare.map((step) => step.name);
+  const compile = macNames.indexOf("Compile macOS execd slices");
+  const sign = macNames.indexOf("Sign macOS execd slices");
+  assert.ok(compile >= 0 && compile < sign && sign < macNames.indexOf("Build app"));
+  assert.match(macPrepare[compile].run, /prepare-execd\.mjs --out-dir tmp\/release-execd/u);
+  assert.equal(macPrepare[sign].run, "node scripts/sign-mac-execd.mjs");
+
+  const packageMac = buildWorkflow.jobs.package_mac.steps;
+  assert.equal(
+    packageMac.find((step) => step.name === "Package macOS").env.PORACODE_PRESIGNED_EXECD,
+    "1",
+  );
+  const verify = packageMac.find(
+    (step) => step.name === "Verify macOS app bundles and updater ZIPs",
+  ).run;
   assert.match(verify, /cmp "resources\/\$execd"/u);
   const declaration = verify.split("\n").find((line) => line.trim().startsWith("local execd="));
   assert.ok(declaration);
@@ -1562,4 +1666,71 @@ void test("native-helper-prepare resolves ci-release profiles, macOS fast triple
     "utf8",
   );
   assert.match(prepareExecdSource, /process\.env\.PORACODE_EXECD_HOST_ONLY === "1"/u);
+});
+
+void test("release builds use ThinLTO, skip per-helper clean, parallelize Windows arm64 helpers, and avoid off-master cache bloat", async () => {
+  const cargoToml = await readFile(new URL("../native/Cargo.toml", import.meta.url), "utf8");
+  const releaseProfile =
+    /\[profile\.release\][\s\S]*?(?=\n\[profile\.)/u.exec(cargoToml)?.[0] ?? "";
+  assert.match(releaseProfile, /^lto\s*=\s*"thin"/mu);
+  assert.match(releaseProfile, /^codegen-units\s*=\s*16/mu);
+
+  const build = await readWorkflow("_build.yml");
+  assert.equal(build.jobs.build.env?.PORACODE_NATIVE_SKIP_CLEAN, "1");
+
+  const winArm64 = build.jobs.win_arm64_helpers;
+  assert.ok(winArm64, "_build.yml must define parallel win_arm64_helpers job");
+  assert.equal(winArm64["runs-on"], "windows-latest");
+  assert.equal(winArm64.env?.PORACODE_NATIVE_SKIP_CLEAN, "1");
+  const arm64Upload = winArm64.steps.find((step) => step.name === "Upload Windows arm64 helpers");
+  assert.equal(arm64Upload.with.name, "win32-arm64-helpers");
+  assert.equal(arm64Upload.with.overwrite, true);
+
+  const buildSteps = build.jobs.build.steps;
+  const stageArm64Index = buildSteps.findIndex(
+    (step) => step.name === "Stage Windows arm64 helpers",
+  );
+  const prepareCuIndex = buildSteps.findIndex(
+    (step) => step.name === "Prepare computer-use helper",
+  );
+  assert.ok(stageArm64Index >= 0 && stageArm64Index < prepareCuIndex);
+  assert.match(
+    buildSteps[stageArm64Index].run,
+    /wait-for-run-artifact\.mjs win32-arm64-helpers tmp\/win32-arm64-helpers "build \/ Build Windows arm64 helpers"/u,
+  );
+  assert.match(
+    buildSteps[stageArm64Index].run,
+    /prebuild-native-workspace\.mjs --set win-arm64-helpers --stage-from tmp\/win32-arm64-helpers --stage-target-id win32-arm64/u,
+  );
+
+  for (const releaseName of ["release.yml", "release-nightly.yml"]) {
+    const release = await readWorkflow(releaseName);
+    for (const step of release.jobs.release.steps.filter((candidate) =>
+      candidate.uses?.startsWith("actions/download-artifact@"),
+    )) {
+      const matcher = step.with.name ?? step.with.pattern;
+      const pattern = new RegExp(`^${matcher.replace("*", ".*")}$`, "u");
+      assert.doesNotMatch("win32-arm64-helpers", pattern);
+    }
+    const checkout = release.jobs.release.steps.find((step) =>
+      step.uses?.startsWith("actions/checkout@"),
+    );
+    assert.equal(
+      checkout.with["fetch-depth"],
+      1,
+      `${releaseName} release checkout should be shallow`,
+    );
+  }
+
+  const browserLayout = await readWorkflow("browser-layout.yml");
+  const playwrightCaches = browserLayout.jobs.browser_layout.steps.filter((step) =>
+    String(step.with?.key).startsWith("playwright-chromium-"),
+  );
+  assert.equal(playwrightCaches.length, 2);
+  const saveCache = playwrightCaches.find((step) => step.uses?.startsWith("actions/cache@"));
+  const restoreCache = playwrightCaches.find((step) =>
+    step.uses?.startsWith("actions/cache/restore@"),
+  );
+  assert.equal(saveCache.if, "github.ref == 'refs/heads/master'");
+  assert.equal(restoreCache.if, "github.ref != 'refs/heads/master'");
 });
