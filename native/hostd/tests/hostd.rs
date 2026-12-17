@@ -187,6 +187,7 @@ fn hello_reports_exact_contract() {
             "helper": "poracode-hostd",
             "helperVersion": env!("CARGO_PKG_VERSION"),
             "protocolVersion": 1,
+            "remoteProtocolVersion": poracode_hostd::REMOTE_PROTOCOL_VERSION,
             "platform": platform_name(),
             "arch": arch_name(),
             "capabilities": [

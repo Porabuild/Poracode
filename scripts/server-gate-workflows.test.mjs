@@ -1205,9 +1205,10 @@ void test("the terminal turn command is valid in sh, cmd.exe and PowerShell and 
   const windows = terminalTurnInput("win32");
   assert.ok(posix.endsWith("\n") && windows.endsWith("\r"));
   for (const input of [posix, windows]) {
-    // The needle is computed by node, so echoed input can never contain it.
+    // The needle is computed/formatted at runtime, so echoed input can never contain it.
     assert.ok(!input.includes("pty-192-turn"));
     assert.ok(!/\$\(|`/u.test(input), "no shell-specific expansion syntax");
+    assert.ok(!/\bnode\b/u.test(input), "zero-Node standalone shells must not require node");
   }
 });
 

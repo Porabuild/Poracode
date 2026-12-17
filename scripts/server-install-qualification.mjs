@@ -491,10 +491,12 @@ export function formatQualificationError(error) {
 }
 
 /**
- * A command line valid in sh, cmd.exe and PowerShell alike (no spaces inside
- * the script, so every shell hands node the same single argument). The needle
- * only exists in the command's OUTPUT because node performs the arithmetic.
- * Windows terminals submit with a carriage return, as a real keyboard does.
+ * A zero-Node command line valid in the platform's default shells (POSIX
+ * `sh`/`bash`/`zsh`/`fish` via `printf`, Windows `cmd.exe`/PowerShell via
+ * `powershell.exe` on `standaloneQualificationPath`). The needle only exists
+ * in the command's OUTPUT because each platform interpolates or computes it at
+ * runtime. Windows terminals submit with a carriage return, as a real keyboard
+ * does.
  */
 export { terminalTurnInput } from "./qualification-terminal.mjs";
 

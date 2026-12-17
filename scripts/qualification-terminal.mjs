@@ -7,8 +7,10 @@ import { jsonRequest } from "./qualification-http.mjs";
 export const TERMINAL_WATCH_VERSION = 1;
 
 export function terminalTurnInput(platform = process.platform) {
-  const command = `node -e "console.log('pty-'+(128+64)+'-turn')"`;
-  return `${command}${platform === "win32" ? "\r" : "\n"}`;
+  if (platform === "win32") {
+    return `powershell.exe -NoProfile -NonInteractive -Command "Write-Output ('pty-'+(128+64)+'-turn')"\r`;
+  }
+  return `printf 'pty-%s%s-turn\\n' 19 2\n`;
 }
 
 export function supportsReliableTerminalWatch(descriptor) {
