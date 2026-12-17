@@ -42,11 +42,17 @@ describe("getLatestRelease", () => {
     expect(fallback.cliInstaller).toBe(false);
   });
 
-  it("matches Linux x64 and ARM64 AppImage and Arch/Omarchy pacman assets for stable and nightly builds", async () => {
+  it("matches unified stable and nightly desktop assets and ignores TUI binaries and blockmaps", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () =>
         githubRelease([
+          { name: "poracode-tui-win32-x64.exe" },
+          { name: "Poracode-2.1.0-x64.exe.blockmap" },
+          { name: "Poracode-2.1.0-x64.exe" },
+          { name: "Poracode-2.1.0-arm64.exe" },
+          { name: "Poracode-2.1.0-arm64.dmg" },
+          { name: "Poracode-2.1.0-x64.dmg" },
           { name: "Poracode-Linux-x86_64.AppImage" },
           { name: "Poracode-Linux-arm64.AppImage" },
           { name: "Poracode-2.1.0-arm64.deb" },
@@ -56,42 +62,64 @@ describe("getLatestRelease", () => {
       ),
     );
     const stable = await getLatestRelease();
-    expect(stable.downloads["linux-x64"]).toBe(
-      "https://example.test/Poracode-Linux-x86_64.AppImage",
-    );
-    expect(stable.downloads["linux-arm64"]).toBe(
-      "https://example.test/Poracode-Linux-arm64.AppImage",
-    );
-    expect(stable.downloads["linux-pacman-x64"]).toBe(
-      "https://example.test/Poracode-2.1.0-x64.pacman",
-    );
-    expect(stable.downloads["linux-pacman-arm64"]).toBe(
-      "https://example.test/Poracode-2.1.0-aarch64.pacman",
-    );
+    expect(stable.downloads).toEqual({
+      "mac-arm64": "https://example.test/Poracode-2.1.0-arm64.dmg",
+      "mac-x64": "https://example.test/Poracode-2.1.0-x64.dmg",
+      "win-x64": "https://example.test/Poracode-2.1.0-x64.exe",
+      "win-arm64": "https://example.test/Poracode-2.1.0-arm64.exe",
+      "linux-x64": "https://example.test/Poracode-Linux-x86_64.AppImage",
+      "linux-arm64": "https://example.test/Poracode-Linux-arm64.AppImage",
+      "linux-pacman-x64": "https://example.test/Poracode-2.1.0-x64.pacman",
+      "linux-pacman-arm64": "https://example.test/Poracode-2.1.0-aarch64.pacman",
+    });
 
     vi.stubGlobal(
       "fetch",
       vi.fn(async () =>
         githubRelease([
+          { name: "poracode-tui-win32-x64.exe" },
+          { name: "Poracode-2.1.0-nightly.202611210000-x64.exe.blockmap" },
+          { name: "Poracode-2.1.0-nightly.202611210000-x64.exe" },
+          { name: "Poracode-2.1.0-nightly.202611210000-arm64.exe" },
+          { name: "Poracode-2.1.0-nightly.202611210000-arm64.dmg" },
+          { name: "Poracode-2.1.0-nightly.202611210000-x64.dmg" },
           { name: "Poracode-Nightly-Linux-x86_64.AppImage" },
           { name: "Poracode-Nightly-Linux-arm64.AppImage" },
-          { name: "Poracode-Nightly-2.1.0-nightly.202611210000-x64.pacman" },
-          { name: "Poracode-Nightly-2.1.0-nightly.202611210000-aarch64.pacman" },
+          { name: "Poracode-2.1.0-nightly.202611210000-x64.pacman" },
+          { name: "Poracode-2.1.0-nightly.202611210000-aarch64.pacman" },
         ]),
       ),
     );
     const nightly = await getLatestRelease();
-    expect(nightly.downloads["linux-x64"]).toBe(
-      "https://example.test/Poracode-Nightly-Linux-x86_64.AppImage",
+    expect(nightly.downloads).toEqual({
+      "mac-arm64": "https://example.test/Poracode-2.1.0-nightly.202611210000-arm64.dmg",
+      "mac-x64": "https://example.test/Poracode-2.1.0-nightly.202611210000-x64.dmg",
+      "win-x64": "https://example.test/Poracode-2.1.0-nightly.202611210000-x64.exe",
+      "win-arm64": "https://example.test/Poracode-2.1.0-nightly.202611210000-arm64.exe",
+      "linux-x64": "https://example.test/Poracode-Nightly-Linux-x86_64.AppImage",
+      "linux-arm64": "https://example.test/Poracode-Nightly-Linux-arm64.AppImage",
+      "linux-pacman-x64": "https://example.test/Poracode-2.1.0-nightly.202611210000-x64.pacman",
+      "linux-pacman-arm64":
+        "https://example.test/Poracode-2.1.0-nightly.202611210000-aarch64.pacman",
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        githubRelease([
+          { name: "Poracode-Setup-2.1.0-x64.exe" },
+          { name: "Poracode-Nightly-Setup-2.1.0-nightly.202611210000-arm64.exe" },
+          { name: "Poracode-Nightly-2.1.0-nightly.202611210000-x64.pacman" },
+        ]),
+      ),
     );
-    expect(nightly.downloads["linux-arm64"]).toBe(
-      "https://example.test/Poracode-Nightly-Linux-arm64.AppImage",
+    const legacy = await getLatestRelease();
+    expect(legacy.downloads["win-x64"]).toBe("https://example.test/Poracode-Setup-2.1.0-x64.exe");
+    expect(legacy.downloads["win-arm64"]).toBe(
+      "https://example.test/Poracode-Nightly-Setup-2.1.0-nightly.202611210000-arm64.exe",
     );
-    expect(nightly.downloads["linux-pacman-x64"]).toBe(
+    expect(legacy.downloads["linux-pacman-x64"]).toBe(
       "https://example.test/Poracode-Nightly-2.1.0-nightly.202611210000-x64.pacman",
-    );
-    expect(nightly.downloads["linux-pacman-arm64"]).toBe(
-      "https://example.test/Poracode-Nightly-2.1.0-nightly.202611210000-aarch64.pacman",
     );
   });
 });
