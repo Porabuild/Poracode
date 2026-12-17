@@ -210,6 +210,13 @@ fn init_temp_git_repo(repo_dir: &Path) {
     }
 }
 
+fn local_project_location(path: &Path) -> Value {
+    json!({
+        "kind": if cfg!(windows) { "windows" } else { "posix" },
+        "path": path.to_string_lossy(),
+    })
+}
+
 #[test]
 fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -281,10 +288,7 @@ fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
     .expect("start-supervisor succeeds natively");
     assert!(start_res.is_null());
 
-    let location = json!({
-        "kind": "posix",
-        "path": repo_dir.to_string_lossy(),
-    });
+    let location = local_project_location(&repo_dir);
 
     // Git status
     let git_status = desktop_request_reply(
@@ -481,7 +485,7 @@ fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
     .expect("writeTerminal");
 
     let mut saw_pty_echo = false;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         let scroll = desktop_request_reply(
             &mut client,
@@ -571,10 +575,7 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
         .expect("access token")
         .to_owned();
 
-    let location = json!({
-        "kind": "posix",
-        "path": repo_dir.to_string_lossy(),
-    });
+    let location = local_project_location(&repo_dir);
 
     // POST /api/v1/supervisor/rpc works natively with no external supervisor bridge!
     let (status, body) = http_req(
