@@ -4169,6 +4169,54 @@ describe("RemoteAccessServer", () => {
         "Timed out waiting for websocket replay rejection",
       ),
     ).resolves.toBe(401);
+
+    for (const blockedHttpOrigin of ["file://", "null"]) {
+      const httpResponse = await fetch(new URL("/healthz", info.httpBaseUrl), {
+        headers: { origin: blockedHttpOrigin },
+      });
+      expect(httpResponse.status).toBe(403);
+      await expect(httpResponse.json()).resolves.toMatchObject({
+        error: { code: "origin_not_allowed" },
+      });
+    }
+
+    const fileOriginTicket = await issueWebSocketTicket(info, token);
+    const fileOriginWsUrl = new URL("/ws", info.wsBaseUrl);
+    fileOriginWsUrl.searchParams.set("ticket", fileOriginTicket);
+    const expectRejectedFileUrlUpgrade = (origin: string) =>
+      new Promise<number>((resolve, reject) => {
+        const rejected = new WebSocket(fileOriginWsUrl, { headers: { Origin: origin } });
+        const timeout = setTimeout(
+          () => reject(new Error(`Timed out waiting for ${origin} rejection`)),
+          5_000,
+        );
+        rejected.once("unexpected-response", (_request, response) => {
+          clearTimeout(timeout);
+          resolve(response.statusCode ?? 0);
+          rejected.close();
+        });
+        rejected.once("open", () => {
+          clearTimeout(timeout);
+          reject(new Error(`Unexpected websocket connection for ${origin}`));
+        });
+        rejected.once("error", (error) => {
+          clearTimeout(timeout);
+          reject(error);
+        });
+      });
+
+    for (const rejectedOrigin of ["null", "file:///etc/passwd"]) {
+      await expect(expectRejectedFileUrlUpgrade(rejectedOrigin)).resolves.toBe(403);
+    }
+
+    const electronSocket = new WebSocket(fileOriginWsUrl, { headers: { Origin: "file://" } });
+    const electronReady = readWsMessage(electronSocket);
+    await new Promise<void>((resolve, reject) => {
+      electronSocket.once("open", resolve);
+      electronSocket.once("error", reject);
+    });
+    await expect(electronReady).resolves.toMatchObject({ type: "ready" });
+    electronSocket.close();
   });
 
   it("points dev pairing links at the canonical dev app origin", async () => {

@@ -1,3 +1,4 @@
+import { WebSocket } from "ws";
 import { RemoteAccessServer } from "./RemoteAccessServer";
 import { ManagedListener } from "./managedListener";
 import { bindRemoteManagedRoutes } from "./managedRoutes";
@@ -140,6 +141,90 @@ it("issues native viewer, renderer and independent grants without registering JS
     expect(ops).not.toContain("host.auth.registerInvitation");
   } finally {
     calls.mockRestore();
+    await server.dispose();
+  }
+});
+
+it("admits packaged Electron file:// WebSocket upgrades through native hostd while rejecting HTTP file://", async () => {
+  const root = profile();
+  const auth = await ManagedRemoteAuth.open(root);
+  const server = new RemoteAccessServer({
+    host: "127.0.0.1",
+    port: 0,
+    appVersion: "1.0.0",
+    identity: { desktopId: "native-origin-test", label: "Origin Test" },
+    authStore: auth,
+    listener: new ManagedListener(root),
+    managedRouteDispatch: await bindRemoteManagedRoutes(root),
+    tls: null,
+    truncateThreadRuntime: () => {},
+    callSupervisor: async () => {
+      throw new Error("Unexpected supervisor call");
+    },
+  });
+  try {
+    const info = await server.start();
+    const httpRejected = await fetch(new URL("/healthz", info.httpBaseUrl), {
+      headers: { origin: "file://" },
+    });
+    expect(httpRejected.status).toBe(403);
+    await expect(httpRejected.json()).resolves.toMatchObject({
+      error: { code: "origin_not_allowed" },
+    });
+
+    const renderer = await server.mintLoopbackRendererCredential();
+    if (!renderer) throw new Error("Missing renderer pairing");
+    const credential = parsePairingUrlParts(renderer.pairingUrl)?.token;
+    if (!credential) throw new Error("Missing renderer pairing token");
+    const { accessToken } = await auth.exchangePairingCredential({ credential });
+    const { ticket } = await auth.issueWebSocketTicket({ accessToken });
+
+    const wsUrl = new URL("/ws", info.wsBaseUrl);
+    wsUrl.searchParams.set("ticket", ticket);
+    wsUrl.searchParams.set("desktopInternal", "1");
+
+    const evilRejected = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl, { headers: { Origin: "https://evil.example" } });
+      const timeout = setTimeout(() => reject(new Error("Timed out waiting for 403")), 5_000);
+      ws.once("unexpected-response", (_req, res) => {
+        clearTimeout(timeout);
+        resolve(res.statusCode ?? 0);
+        ws.close();
+      });
+      ws.once("open", () => {
+        clearTimeout(timeout);
+        reject(new Error("Unexpected open for disallowed origin"));
+      });
+      ws.once("error", (error) => {
+        clearTimeout(timeout);
+        reject(error);
+      });
+    });
+    expect(evilRejected).toBe(403);
+
+    const socket = new WebSocket(wsUrl, { headers: { Origin: "file://" } });
+    const readyPromise = new Promise<unknown>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("Timed out waiting for ready")), 5_000);
+      socket.once("message", (data) => {
+        clearTimeout(timeout);
+        resolve(JSON.parse(data.toString()) as unknown);
+      });
+      socket.once("unexpected-response", (_req, res) => {
+        clearTimeout(timeout);
+        reject(new Error(`Unexpected HTTP status ${res.statusCode ?? 0}`));
+      });
+      socket.once("error", (error) => {
+        clearTimeout(timeout);
+        reject(error);
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", resolve);
+      socket.once("error", reject);
+    });
+    await expect(readyPromise).resolves.toMatchObject({ type: "ready" });
+    socket.close();
+  } finally {
     await server.dispose();
   }
 });
