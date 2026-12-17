@@ -878,24 +878,36 @@ impl DesktopHostContext for HostdServiceContext {
         &self,
         payload: &Value,
     ) -> Result<Value, ServiceRpcError> {
-        let key = require_str(payload, "key")?;
-        let mut settings = self
-            .settings
-            .read_full()
-            .map_err(Self::map_settings_err)?
-            .settings;
-        if let Some(obj) = settings
-            .get_mut("crossagentRoutingOverrides")
-            .and_then(Value::as_object_mut)
-        {
-            obj.remove(key);
+        let tags = payload
+            .get("tags")
+            .and_then(Value::as_array)
+            .filter(|items| !items.is_empty())
+            .ok_or_else(|| {
+                ServiceRpcError::InvalidPayload("routing override tags array is required".into())
+            })?;
+        let normalized_tags =
+            crate::settings_authority::normalize_crossagent_tags(Some(&Value::Array(tags.clone())));
+        if normalized_tags.is_empty() {
+            return Err(ServiceRpcError::InvalidPayload(
+                "routing override tags must contain at least one valid tag".into(),
+            ));
         }
+        let key = serde_json::to_string(&normalized_tags)
+            .map_err(|e| ServiceRpcError::InvalidPayload(e.to_string()))?;
+        let subject = crate::settings_authority::SettingsSubject::ListEntry {
+            field: "crossagentRoutingOverrides".to_owned(),
+            key,
+        };
         let committed = self
             .settings
-            .update_full(settings, None, false)
+            .update_subject(subject, None, None, false)
             .map_err(Self::map_settings_err)?;
         committed.publish_to(&self.support.events);
-        Ok(committed.settings)
+        Ok(committed
+            .settings
+            .get("crossagentRoutingOverrides")
+            .cloned()
+            .unwrap_or_else(|| json!([])))
     }
 
     fn remove_crossagent_memory_entry(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
@@ -1736,6 +1748,87 @@ mod tests {
             ctx.set_remote_access_enabled(false)
                 .expect("disable pairing"),
             json!({ "status": "disabled" })
+        );
+
+        drop(ctx);
+        let mut lease = lease;
+        lease.release();
+    }
+
+    #[test]
+    fn remove_crossagent_routing_override_deletes_matching_tag_set_and_returns_array() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("profile.host-v1");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let lease = crate::ownership::OwnerLease::acquire(&root).expect("acquire lease");
+        let custody = lease.custody();
+        let db_path = root.join("state.sqlite");
+        let db = Arc::new(EmbeddedDb::open(&db_path).expect("open db"));
+        let auth = Arc::new(AuthStore::open(&root.join("remote-access-auth.json")));
+        let events = Arc::new(EventBus::new());
+        let support = Arc::new(EmbeddedServiceSupport::new(
+            root.clone(),
+            Arc::clone(&db),
+            auth,
+            Arc::clone(&events),
+        ));
+        std::fs::write(
+            root.join("settings.json"),
+            serde_json::to_string(&json!({
+                "$poracodeSettingsVersion": 4,
+                "crossagentRoutingOverrides": [
+                    { "tags": ["backend", "review"], "agentKind": "claude", "modelId": "sonnet", "updatedAt": 1 },
+                    { "tags": ["frontend"], "agentKind": "codex", "modelId": "gpt-5", "updatedAt": 2 }
+                ]
+            }))
+            .expect("serialize"),
+        )
+        .expect("write settings");
+        let settings =
+            Arc::new(crate::settings_authority::SettingsAuthority::open(&root).expect("settings"));
+        let durable = Arc::new(crate::durable::DurableServices::new(
+            crate::durable::DurableConfig {
+                base_dir: root.clone(),
+                database_path: db_path,
+                host_id: "host-1".to_owned(),
+                owner_generation: lease.generation().to_owned(),
+                profile_namespace: "profile".to_owned(),
+                mode: "desktop".to_owned(),
+                app_version: "2.0.0".to_owned(),
+                http_base_url: None,
+                ws_base_url: None,
+                build: crate::durable::HostBuildIdentity {
+                    version: "2.0.0".to_owned(),
+                    source_revision: None,
+                    entrypoint_sha256: None,
+                    root: root.to_string_lossy().into_owned(),
+                    layout_kind: "prefix".to_owned(),
+                },
+                staging: false,
+            },
+            custody,
+            db,
+            events,
+        ));
+        let ctx = HostdServiceContext::new(support, settings.clone(), durable);
+
+        let result = dispatch_service_rpc(
+            &ctx,
+            "removeCrossagentRoutingOverride",
+            &json!({ "tags": ["Review", "backend"] }),
+        )
+        .expect("removeCrossagentRoutingOverride");
+        assert_eq!(
+            result,
+            json!([{ "tags": ["frontend"], "agentKind": "codex", "modelId": "gpt-5", "updatedAt": 2 }])
+        );
+
+        let persisted = settings.read_full().expect("read_full");
+        assert_eq!(
+            persisted.settings.get("crossagentRoutingOverrides"),
+            Some(&json!([
+                { "tags": ["frontend"], "agentKind": "codex", "modelId": "gpt-5", "updatedAt": 2 }
+            ]))
         );
 
         drop(ctx);

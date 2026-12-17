@@ -740,6 +740,10 @@ fn security_admission(params: &Value) -> Result<Value, String> {
     {
         cors_origin = Some(raw.to_owned());
         true
+    } else if direct_loopback && raw.trim().eq_ignore_ascii_case("file://") {
+        // Packaged Electron renders from file:// and reaches only the loopback listener.
+        cors_origin = Some("file://".to_owned());
+        true
     } else if let Some(origin) = normalize_origin(raw) {
         let exact = policy
             .get("allowedOrigins")
@@ -1011,6 +1015,57 @@ mod security_tests {
         let decision = security_admission(&policy)?;
         assert_eq!(decision["allowed"], true);
         assert_eq!(decision["directLoopbackPeer"], false);
+        Ok(())
+    }
+    #[test]
+    fn packaged_file_origin_is_allowed_only_on_direct_loopback_and_null_stays_rejected()
+    -> Result<(), String> {
+        let allowed = security_admission(&json!({
+            "security": {
+                "origin": "file://",
+                "host": "127.0.0.1:49200",
+                "localPort": 49200,
+                "peer": "127.0.0.1",
+                "peerPresent": true
+            }
+        }))?;
+        assert_eq!(allowed["allowed"], true);
+        assert_eq!(allowed["originAllowed"], true);
+        assert_eq!(allowed["corsOrigin"], "file://");
+
+        for denied in [
+            json!({
+                "security": {
+                    "origin": "file://",
+                    "host": "192.0.2.10:49200",
+                    "peer": "192.0.2.10",
+                    "peerPresent": true
+                }
+            }),
+            json!({
+                "security": {
+                    "origin": "file://",
+                    "host": "127.0.0.1:49200",
+                    "localPort": 49200,
+                    "peer": "127.0.0.1",
+                    "peerPresent": true,
+                    "relayHop": true
+                }
+            }),
+            json!({
+                "security": {
+                    "origin": "null",
+                    "host": "127.0.0.1:49200",
+                    "localPort": 49200,
+                    "peer": "127.0.0.1",
+                    "peerPresent": true
+                }
+            }),
+        ] {
+            let decision = security_admission(&denied)?;
+            assert_eq!(decision["originAllowed"], false, "{decision}");
+            assert_eq!(decision["allowed"], false, "{decision}");
+        }
         Ok(())
     }
 }

@@ -717,3 +717,442 @@ fn delegated_owner_desktop_ipc_acquires_fence_and_preserves_generation() {
     assert!(c2.custody().fencing_epoch().0 >= 2);
     c2.release();
 }
+
+#[test]
+fn n_minus_1_full_profile_transitions_to_rust_hostd_without_data_loss() {
+    use sha2::{Digest, Sha256};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("n-minus-1-full.host-v1");
+    std::fs::create_dir_all(&root).expect("mkdir root");
+
+    // 0. Pre-versioned legacy settings.json (without $poracodeSettingsVersion) loads cleanly.
+    let preversioned_dir = tmp.path().join("preversioned");
+    std::fs::create_dir_all(&preversioned_dir).expect("mkdir preversioned");
+    std::fs::write(
+        preversioned_dir.join("settings.json"),
+        serde_json::to_string_pretty(&json!({
+            "themeMode": "dark",
+            "workspaces": [
+                { "id": "ws-work", "name": "Work", "createdAt": "2026-07-27T17:59:45.050Z", "icon": "briefcase" }
+            ],
+            "crossagentSelectionUsage": [
+                { "agentKind": "codex", "modelId": "gpt-5", "effort": "high", "fast": false, "count": 4, "lastUsedAt": 1700000000 }
+            ]
+        }))
+        .expect("serialize preversioned"),
+    )
+    .expect("write preversioned");
+    let preversioned_auth =
+        SettingsAuthority::open(&preversioned_dir).expect("open preversioned settings");
+    let preversioned_snap = preversioned_auth.read_full().expect("read preversioned");
+    assert_eq!(preversioned_snap.settings["themeMode"], "dark");
+    assert_eq!(preversioned_snap.settings["workspaces"][0]["id"], "ws-work");
+
+    // 1. Seed a full N-1 profile: state.sqlite + $poracodeSettingsVersion:4 settings.json +
+    //    paired remote-access-auth.json + remote-access-identity.json + companion state files.
+    let conn = poracode_hostdb_writer::migrations::open_and_migrate(&root.join("state.sqlite"))
+        .expect("open_and_migrate");
+    let loc_kind = if cfg!(windows) { "windows" } else { "posix" };
+    for (idx, (pid, name, ws_id, disabled)) in [
+        ("proj-work-1", "Pora.code", Some("ws-work"), false),
+        ("proj-side-1", "SideApp", Some("ws-side"), false),
+        ("proj-unassigned", "SoloRepo", None, false),
+        ("__lightcode_home__", "Home", None, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sort_order = if pid == "__lightcode_home__" {
+            i64::from(i32::MAX)
+        } else {
+            idx as i64
+        };
+        let mut project = json!({
+            "id": pid,
+            "name": name,
+            "location": { "kind": loc_kind, "path": root.join(pid).to_string_lossy() },
+            "disabled": disabled,
+            "createdAt": "2026-07-27T17:59:45.050Z",
+        });
+        if let Some(ws) = ws_id {
+            project["workspaceId"] = json!(ws);
+        }
+        poracode_hostdb_writer::writer::execute_op(
+            &conn,
+            "upsert_project",
+            &json!({ "project": project, "sortOrder": sort_order }),
+        )
+        .expect("upsert_project");
+    }
+    for (idx, (tid, pid, title)) in [
+        ("th-work-1", "proj-work-1", "Rust hostd cutover"),
+        ("th-side-1", "proj-side-1", "Mobile sync"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        poracode_hostdb_writer::writer::execute_op(
+            &conn,
+            "upsert_thread",
+            &json!({
+                "thread": {
+                    "id": tid,
+                    "projectId": pid,
+                    "title": title,
+                    "agentKind": "codex",
+                    "config": { "model": "gpt-5" },
+                    "status": "idle",
+                    "attention": "none",
+                    "createdAt": "2026-08-01T10:00:00.000Z",
+                    "updatedAt": "2026-08-01T10:05:00.000Z",
+                },
+                "sortOrder": idx as i64,
+            }),
+        )
+        .expect("upsert_thread");
+    }
+    conn.execute(
+        "INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload)
+         VALUES (?1, ?2, 0, 'assistant', 'completed', ?3)",
+        rusqlite::params![
+            "th-work-1",
+            "item-1",
+            r#"{"text":"preserved assistant message"}"#
+        ],
+    )
+    .expect("insert runtime item");
+    conn.execute(
+        "INSERT INTO thread_terminal_scrollback (thread_id, transcript, output_length)
+         VALUES (?1, ?2, ?3)",
+        rusqlite::params!["th-work-1", "preserved pty transcript\n", 25],
+    )
+    .expect("insert scrollback");
+    conn.execute(
+        "INSERT INTO project_notes (project_id, doc, todos, updated_at, revision)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![
+            "proj-work-1",
+            r#"{"markdown":"release notes"}"#,
+            r#"[{"id":"todo-1","text":"ship","done":true}]"#,
+            "2026-08-01T10:05:00.000Z",
+            "rev-1"
+        ],
+    )
+    .expect("insert notes");
+    conn.execute(
+        "INSERT OR REPLACE INTO app_state (key, value) VALUES (?1, ?2)",
+        rusqlite::params![
+            "view",
+            r#"{"kind":"draft","projectId":"__lightcode_home__"}"#
+        ],
+    )
+    .expect("insert view state");
+    poracode_hostdb_writer::migrations::clean_shutdown(&conn);
+    drop(conn);
+
+    std::fs::write(
+        root.join("settings.json"),
+        serde_json::to_string_pretty(&json!({
+            "$poracodeSettingsVersion": 4,
+            "themeMode": "dark",
+            "themePreset": "midnight",
+            "workspaces": [
+                { "id": "ws-work", "name": "Work", "createdAt": "2026-07-27T17:59:45.050Z", "icon": "briefcase" },
+                { "id": "ws-side", "name": "Side Hustle", "createdAt": "2026-07-27T17:59:45.050Z", "icon": "rocket" }
+            ],
+            "mcpServers": [
+                { "id": "mcp-1", "name": "Local Docs", "enabled": true, "transport": { "kind": "stdio", "command": "docs" } }
+            ],
+            "crossagentRoutingOverrides": [
+                { "tags": ["backend", "review"], "agentKind": "claude", "modelId": "sonnet", "updatedAt": 1 }
+            ],
+            "crossagentSelectionUsage": [
+                { "agentKind": "codex", "modelId": "gpt-5", "effort": "high", "fast": false, "tags": ["backend"], "count": 9, "lastUsedAt": 1700000123 }
+            ],
+            "privacy": { "productAnalytics": true, "crashReports": true, "nativeCrashDumps": false, "consentDecided": true },
+            "customThemes": [{ "id": "custom-1", "name": "Slate" }],
+            "futureCompatField": { "preserved": true }
+        }))
+        .expect("serialize N-1 settings"),
+    )
+    .expect("write N-1 settings");
+
+    let expected_desktop_id = "deskid-n-minus-1-preserved-0001";
+    std::fs::write(
+        root.join("remote-access-identity.json"),
+        serde_json::to_string_pretty(&json!({
+            "desktopId": expected_desktop_id,
+            "label": "Workstation N-1"
+        }))
+        .expect("serialize identity"),
+    )
+    .expect("write identity");
+
+    let existing_bearer = "lc_access_preserved_n_minus_1_token_0123456789abcdef";
+    let bearer_hash: String = Sha256::digest(existing_bearer.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(
+        root.join("remote-access-auth.json"),
+        serde_json::to_string_pretty(&json!({
+            "accessSessions": [
+                {
+                    "id": "sess-n-minus-1",
+                    "tokenHash": bearer_hash,
+                    "scopes": ["session:read", "session:operate", "projects:manage", "terminal:read", "terminal:operate"],
+                    "client": { "clientLabel": "Poracode desktop", "deviceType": "desktop" },
+                    "issuedAtMs": 1700000000000u64,
+                    "expiresAtMs": 4102444800000u64
+                }
+            ],
+            "revokedTokenHashes": [],
+            "rotatedRefreshHashes": []
+        }))
+        .expect("serialize auth"),
+    )
+    .expect("write auth");
+
+    std::fs::write(
+        root.join("remote-access-port.json"),
+        r#"{"version":1,"ports":{"127.0.0.1":0}}"#,
+    )
+    .expect("write port file");
+    std::fs::write(
+        root.join("push-registrations.json"),
+        r#"{"formatVersion":2,"registrations":[]}"#,
+    )
+    .expect("write push registrations");
+    std::fs::write(root.join("mcp-oauth.json"), r#"{"version":1,"servers":{}}"#)
+        .expect("write mcp-oauth");
+    std::fs::write(
+        root.join("host-root.json"),
+        serde_json::to_string_pretty(&json!({
+            "layoutVersion": 1,
+            "profileNamespace": root.to_string_lossy(),
+            "dataRoot": root.to_string_lossy(),
+            "createdAt": "2026-07-27T17:59:45.050Z",
+            "source": "n-minus-1-test"
+        }))
+        .expect("serialize host-root"),
+    )
+    .expect("write host-root");
+
+    // 2. First Rust hostd standalone boot: verify existing N-1 token, packaged Electron `Origin: file://`,
+    //    and all projects/workspaces/threads/identity survive intact.
+    for boot in ["first", "restart"] {
+        let running = spawn_serve(&root, &["--exit-on-stdin-eof"]);
+        let port = running.ready["port"].as_u64().expect("port");
+        let addr = format!("127.0.0.1:{port}");
+
+        let (env_status, env_body) = http_req(
+            &addr,
+            "GET",
+            "/.well-known/poracode/environment",
+            None,
+            &[("origin", "file://")],
+            None,
+        );
+        assert_eq!(env_status, 200, "{boot} env: {env_body}");
+        assert_eq!(env_body["desktopId"], expected_desktop_id, "{boot}");
+
+        let (snap_status, snap_body) = http_req(
+            &addr,
+            "GET",
+            "/api/snapshot?reads=bounded-v1",
+            Some(existing_bearer),
+            &[("x-poracode-protocol-version", "17"), ("origin", "file://")],
+            None,
+        );
+        assert_eq!(snap_status, 200, "{boot} snapshot: {snap_body}");
+        let snap_projects = snap_body["projects"].as_array().expect("snapshot projects");
+        assert_eq!(snap_projects.len(), 4, "{boot}: {snap_projects:?}");
+        assert!(
+            snap_projects
+                .iter()
+                .any(|p| p["id"] == "proj-work-1" && p["workspaceId"] == "ws-work"),
+            "{boot}: {snap_projects:?}"
+        );
+        assert!(
+            snap_projects
+                .iter()
+                .any(|p| p["id"] == "proj-side-1" && p["workspaceId"] == "ws-side"),
+            "{boot}: {snap_projects:?}"
+        );
+        assert!(
+            snap_projects.iter().any(|p| p["id"] == "proj-unassigned"),
+            "{boot}: {snap_projects:?}"
+        );
+        let snap_threads = snap_body["threads"].as_array().expect("snapshot threads");
+        assert_eq!(snap_threads.len(), 2, "{boot}: {snap_threads:?}");
+
+        let (proj_status, proj_body) = http_req(
+            &addr,
+            "GET",
+            "/api/projects?reads=bounded-v1",
+            Some(existing_bearer),
+            &[("x-poracode-protocol-version", "17"), ("origin", "file://")],
+            None,
+        );
+        assert_eq!(proj_status, 200, "{boot} projects: {proj_body}");
+        assert_eq!(
+            proj_body["projects"].as_array().map(Vec::len),
+            Some(4),
+            "{boot}: {proj_body}"
+        );
+
+        let (hist_status, hist_body) = http_req(
+            &addr,
+            "GET",
+            "/api/threads/th-work-1/history",
+            Some(existing_bearer),
+            &[("x-poracode-protocol-version", "17"), ("origin", "file://")],
+            None,
+        );
+        assert_eq!(hist_status, 200, "{boot} history: {hist_body}");
+        assert_eq!(
+            hist_body["runtimeItems"].as_array().map(Vec::len),
+            Some(1),
+            "{boot}: {hist_body}"
+        );
+        assert_eq!(
+            hist_body["terminalScrollback"], "preserved pty transcript\n",
+            "{boot}: {hist_body}"
+        );
+
+        let (notes_status, notes_body) = http_req(
+            &addr,
+            "GET",
+            "/api/projects/proj-work-1/notes",
+            Some(existing_bearer),
+            &[("x-poracode-protocol-version", "17"), ("origin", "file://")],
+            None,
+        );
+        assert_eq!(notes_status, 200, "{boot} notes: {notes_body}");
+        assert_eq!(
+            notes_body["notes"]["todos"][0]["id"], "todo-1",
+            "{boot}: {notes_body}"
+        );
+
+        running.shutdown();
+    }
+
+    // 3. Verify desktop-ipc boot on the same N-1 profile root preserves settings, unknown fields,
+    //    projects, and threads without loss.
+    let proc_desktop = spawn_desktop_ipc(&root);
+    let ipc_info = &proc_desktop.ready["desktopIpc"];
+    let ipc_addr: SocketAddr = format!(
+        "{}:{}",
+        ipc_info["host"].as_str().expect("ipc host"),
+        ipc_info["port"].as_u64().expect("ipc port")
+    )
+    .parse()
+    .expect("parse ipc addr");
+    let token = ipc_info["token"].as_str().expect("ipc token").to_owned();
+    let mut client =
+        DesktopIpcClient::connect_tcp(ipc_addr, "main", "host", Some(&token)).expect("connect");
+
+    let init_res = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::Initialize {
+            id: "init-n1".into(),
+            payload: BackendHostInitializePayload {
+                base_dir: root.to_string_lossy().into_owned(),
+                db_path: root.join("state.sqlite").to_string_lossy().into_owned(),
+                supervisor: SupervisorInitConfig {
+                    app_version: "2.0.0-test".into(),
+                    is_dev: false,
+                    supervisor_path: root.join("supervisor.cjs").to_string_lossy().into_owned(),
+                    wsl_helpers_dir: root.join("wsl").to_string_lossy().into_owned(),
+                    bundled_skills_dir: None,
+                    bundled_plugins_dir: None,
+                    secret_storage_key: "test-key".into(),
+                    prefer_ui_responsiveness: Some(true),
+                },
+                desktop: Some(DesktopInitConfig {
+                    channel: "nightly".into(),
+                    settings_path: root.join("settings.json").to_string_lossy().into_owned(),
+                    local_control: None,
+                    dev_server_url: None,
+                    data_fence_path: None,
+                    environment_assets: None,
+                    host_capabilities: None,
+                }),
+            },
+        },
+    )
+    .expect("initialize N-1 profile");
+    assert!(init_res.is_null());
+
+    let shared_settings = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallService {
+            id: "svc-settings-n1".into(),
+            call: BackendServiceCall {
+                name: "getSharedSettings".into(),
+                payload: json!({}),
+            },
+        },
+    )
+    .expect("getSharedSettings");
+    assert_eq!(
+        shared_settings["workspaces"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(
+        shared_settings["mcpServers"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        shared_settings["crossagentRoutingOverrides"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        shared_settings["crossagentSelectionUsage"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(shared_settings["privacy"]["productAnalytics"], true);
+    assert_eq!(shared_settings["customThemes"][0]["id"], "custom-1");
+    assert_eq!(shared_settings["futureCompatField"]["preserved"], true);
+
+    let desktop_projects = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallDatabase {
+            id: "db-projects-n1".into(),
+            call: BackendDatabaseCall {
+                name: "dbGetProjects".into(),
+                payload: json!({}),
+            },
+        },
+    )
+    .expect("dbGetProjects");
+    assert_eq!(desktop_projects.as_array().map(Vec::len), Some(4));
+
+    let desktop_threads = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallDatabase {
+            id: "db-threads-n1".into(),
+            call: BackendDatabaseCall {
+                name: "dbGetThreads".into(),
+                payload: json!({}),
+            },
+        },
+    )
+    .expect("dbGetThreads");
+    assert_eq!(desktop_threads.as_array().map(Vec::len), Some(2));
+
+    desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::Dispose {
+            id: "dispose-n1".into(),
+        },
+    )
+    .expect("dispose");
+    client.close();
+    proc_desktop.shutdown();
+}

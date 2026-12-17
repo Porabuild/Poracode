@@ -708,6 +708,7 @@ struct LiveThreadSession {
     disabled_built_in_mcp_tools: HashMap<String, Vec<String>>,
     mcp_server_overrides: HashMap<String, bool>,
     active_turn_id: Option<String>,
+    last_completed_event_turn_id: Option<String>,
     pending_steer: Option<PendingSteerSlot>,
     structured_handle: Option<Arc<dyn ProviderSessionHandle>>,
     terminal: Option<TerminalRuntimeState>,
@@ -1601,6 +1602,7 @@ impl ThreadSessionService {
             disabled_built_in_mcp_tools: disabled_tools,
             mcp_server_overrides: mcp_overrides,
             active_turn_id: None,
+            last_completed_event_turn_id: None,
             pending_steer: None,
             structured_handle: None,
             terminal: None,
@@ -1821,6 +1823,7 @@ impl ThreadSessionService {
             disabled_built_in_mcp_tools: disabled_tools,
             mcp_server_overrides: mcp_overrides,
             active_turn_id: None,
+            last_completed_event_turn_id: None,
             pending_steer: None,
             structured_handle: None,
             terminal: Some(TerminalRuntimeState {
@@ -4004,6 +4007,7 @@ impl ThreadSessionService {
             session.status = ThreadStatus::Inactive;
             session.attention = ThreadAttention::None;
             session.active_turn_id = None;
+            session.last_completed_event_turn_id = None;
             session.pending_steer = None;
             let state_event = session.thread_state_event(true);
             let structured = session.structured_handle.take();
@@ -4416,6 +4420,7 @@ impl ProviderEventSink for SessionProviderSink {
                 .or_insert_with(|| json!(self.thread_id));
         }
 
+        let mut turn_completed_state_event: Option<Value> = None;
         let decision = {
             let mut guard = lock_unpoisoned(&inner.state);
             let Some(session) = guard.sessions.get_mut(&self.thread_id) else {
@@ -4454,6 +4459,22 @@ impl ProviderEventSink for SessionProviderSink {
                 }
                 "turn.completed" => {
                     session.pending_requests.clear();
+                    if let Some(tid) = event.get("turnId").and_then(Value::as_str) {
+                        session.last_completed_event_turn_id = Some(tid.to_owned());
+                    }
+                    session.active_turn_id = None;
+                    if session.status == ThreadStatus::Working {
+                        session.status = ThreadStatus::Idle;
+                        session.attention = ThreadAttention::None;
+                        let _ = inner.sessions_registry.update_state(
+                            &self.thread_id,
+                            self.generation,
+                            ThreadStatus::Idle,
+                            ThreadAttention::None,
+                            now_ms(),
+                        );
+                        turn_completed_state_event = Some(session.thread_state_event(false));
+                    }
                 }
                 "background_tasks.changed" => {
                     if let Some(tasks) = event.get("tasks").and_then(Value::as_array) {
@@ -4475,6 +4496,9 @@ impl ProviderEventSink for SessionProviderSink {
                 prefix.push(event);
                 inner.emit_runtime_events_batch(&self.thread_id, prefix);
             }
+        }
+        if let Some(ev) = turn_completed_state_event {
+            inner.publish_thread_state(&ev);
         }
     }
 
@@ -4561,25 +4585,30 @@ impl ProviderEventSink for SessionProviderSink {
             if session.generation != self.generation {
                 return;
             }
-            if session.active_turn_id.as_deref() == Some(turn_id)
-                || session.active_turn_id.is_some()
-            {
-                session.active_turn_id = None;
-            }
-            session.pending_requests.clear();
-            if session.status == ThreadStatus::Working {
-                session.status = ThreadStatus::Idle;
-                session.attention = ThreadAttention::None;
-                let _ = inner.sessions_registry.update_state(
-                    &self.thread_id,
-                    self.generation,
-                    ThreadStatus::Idle,
-                    ThreadAttention::None,
-                    now_ms(),
-                );
-                Some(session.thread_state_event(false))
-            } else {
+            if session.last_completed_event_turn_id.as_deref() == Some(turn_id) {
+                session.last_completed_event_turn_id = None;
                 None
+            } else {
+                if session.active_turn_id.as_deref() == Some(turn_id)
+                    || session.active_turn_id.is_some()
+                {
+                    session.active_turn_id = None;
+                }
+                session.pending_requests.clear();
+                if session.status == ThreadStatus::Working {
+                    session.status = ThreadStatus::Idle;
+                    session.attention = ThreadAttention::None;
+                    let _ = inner.sessions_registry.update_state(
+                        &self.thread_id,
+                        self.generation,
+                        ThreadStatus::Idle,
+                        ThreadAttention::None,
+                        now_ms(),
+                    );
+                    Some(session.thread_state_event(false))
+                } else {
+                    None
+                }
             }
         };
         let _ = stop_reason;
@@ -6640,6 +6669,65 @@ mod tests {
             )
             .expect_err("disabled instance should fail");
         assert!(disabled_err.contains("disabled"), "{disabled_err}");
+
+        h.service.clean_shutdown();
+    }
+
+    #[test]
+    fn turn_completed_runtime_event_settles_before_hook_and_trailing_callback() {
+        let h = Harness::new(vec![fake_manifest("mock-acp")]);
+        h.service
+            .dispatch(
+                "startThread",
+                &gui_start_payload("t-settle", "mock-acp", "turn 1"),
+            )
+            .expect("start");
+        let handle = h.backend.latest_handle();
+        assert_eq!(
+            h.registry.get("t-settle").expect("working").status(),
+            ThreadStatus::Working
+        );
+
+        // Runtime emits `turn.completed` before calling `sink.on_turn_completed`.
+        handle.sink.on_runtime_event(json!({
+            "type": "turn.completed",
+            "threadId": "t-settle",
+            "turnId": "turn-1",
+            "state": "completed",
+        }));
+        assert_eq!(
+            h.registry.get("t-settle").expect("idle").status(),
+            ThreadStatus::Idle
+        );
+
+        // A subsequent hook turn transition arriving before the trailing callback
+        // must not be clobbered back to Idle.
+        let acceptance = HookCoordinator::new()
+            .accept(
+                json!({
+                    "protocolVersion": 1,
+                    "agentKind": "mock-acp",
+                    "pluginVersion": "1.0.0",
+                    "sessionId": "acp-sess-1",
+                    "threadId": "t-settle",
+                    "ts": 1_700_000_000_123u64,
+                    "intent": "session.turn_started",
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .expect("valid hook");
+        h.service.observe_hook_acceptance(&acceptance);
+        assert_eq!(
+            h.registry.get("t-settle").expect("hook working").status(),
+            ThreadStatus::Working
+        );
+
+        handle.sink.on_turn_completed("turn-1", Some("completed"));
+        assert_eq!(
+            h.registry.get("t-settle").expect("still working").status(),
+            ThreadStatus::Working
+        );
 
         h.service.clean_shutdown();
     }

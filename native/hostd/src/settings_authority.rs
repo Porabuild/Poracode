@@ -1209,7 +1209,7 @@ pub fn get_settings_subject_value<'a>(
     }
 }
 
-fn normalize_crossagent_tags(value: Option<&Value>) -> Vec<String> {
+pub(crate) fn normalize_crossagent_tags(value: Option<&Value>) -> Vec<String> {
     let Some(items) = value.and_then(Value::as_array) else {
         return Vec::new();
     };

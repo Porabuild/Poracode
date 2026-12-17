@@ -1294,6 +1294,10 @@ fn evaluate_cors_origin(request: &Request, peer: SocketAddr) -> (bool, Option<St
     if raw_origin.is_empty() {
         return (true, None);
     }
+    if peer.ip().is_loopback() && raw_origin.eq_ignore_ascii_case("file://") {
+        // Packaged Electron renders from file:// against the local loopback listener only.
+        return (true, Some("file://".to_owned()));
+    }
     let Some(origin) = crate::managed_routes::normalize_origin(raw_origin) else {
         return (false, None);
     };
@@ -4815,6 +4819,48 @@ mod tests {
             header_value(&evil_resp, "access-control-allow-origin"),
             None
         );
+
+        let packaged_req = Request {
+            method: "GET".to_owned(),
+            path: "/healthz".to_owned(),
+            query: Vec::new(),
+            headers: vec![("origin".to_owned(), "file://".to_owned())],
+            body: Vec::new(),
+        };
+        let Dispatch::Respond(packaged_loopback) = dispatch(&packaged_req, loopback_peer(), &state)
+        else {
+            panic!("unexpected upgrade");
+        };
+        assert_eq!(packaged_loopback.status, 200);
+        assert_eq!(
+            header_value(&packaged_loopback, "access-control-allow-origin").as_deref(),
+            Some("file://")
+        );
+
+        let remote_peer: SocketAddr = "198.51.100.12:44321".parse().expect("remote peer");
+        let Dispatch::Respond(packaged_remote) = dispatch(&packaged_req, remote_peer, &state)
+        else {
+            panic!("unexpected upgrade");
+        };
+        assert_eq!(packaged_remote.status, 403);
+        assert_eq!(error_code(&packaged_remote), "origin_not_allowed");
+        assert_eq!(
+            header_value(&packaged_remote, "access-control-allow-origin"),
+            None
+        );
+
+        let null_req = Request {
+            method: "GET".to_owned(),
+            path: "/healthz".to_owned(),
+            query: Vec::new(),
+            headers: vec![("origin".to_owned(), "null".to_owned())],
+            body: Vec::new(),
+        };
+        let Dispatch::Respond(null_resp) = dispatch(&null_req, loopback_peer(), &state) else {
+            panic!("unexpected upgrade");
+        };
+        assert_eq!(null_resp.status, 403);
+        assert_eq!(error_code(&null_resp), "origin_not_allowed");
     }
 
     #[test]
