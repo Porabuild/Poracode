@@ -16,7 +16,7 @@ describe("payload projection tooling source", () => {
   let agents: string;
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "poracode-projection source-"));
-    agents = join(root, "src/supervisor/agents");
+    agents = join(root, "src/shared/agents");
     mkdirSync(agents, { recursive: true });
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));

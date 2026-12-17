@@ -94,6 +94,7 @@ const THREAD_EXECUTION_CONTROL_VERSION: u64 = 2;
 const THREAD_EXECUTION_RESERVATION_VERSION: u64 = 1;
 const CONTROLLED_THREAD_REQUEST_VERSION: u64 = 2;
 const APP_THREAD_REQUESTS_VERSION: u64 = 1;
+const MAX_RETAINED_TERMINALS: usize = 16;
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
@@ -818,11 +819,63 @@ impl LiveThreadSession {
 }
 
 #[derive(Default)]
+struct RetainedTerminalCache {
+    entries: HashMap<String, RetainedTerminalSnapshot>,
+    lru_order: VecDeque<String>,
+}
+
+impl RetainedTerminalCache {
+    fn contains_key(&self, thread_id: &str) -> bool {
+        self.entries.contains_key(thread_id)
+    }
+
+    fn get(&mut self, thread_id: &str) -> Option<&RetainedTerminalSnapshot> {
+        if !self.entries.contains_key(thread_id) {
+            return None;
+        }
+        self.touch(thread_id);
+        self.entries.get(thread_id)
+    }
+
+    fn insert(&mut self, thread_id: String, snapshot: RetainedTerminalSnapshot) {
+        self.lru_order.retain(|id| id != &thread_id);
+        self.entries.insert(thread_id.clone(), snapshot);
+        self.lru_order.push_back(thread_id);
+        while self.entries.len() > MAX_RETAINED_TERMINALS {
+            let Some(oldest) = self.lru_order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
+
+    fn remove(&mut self, thread_id: &str) -> Option<RetainedTerminalSnapshot> {
+        self.lru_order.retain(|id| id != thread_id);
+        self.entries.remove(thread_id)
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.lru_order.clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn touch(&mut self, thread_id: &str) {
+        self.lru_order.retain(|id| id != thread_id);
+        self.lru_order.push_back(thread_id.to_owned());
+    }
+}
+
+#[derive(Default)]
 struct SessionsState {
     sessions: BTreeMap<String, LiveThreadSession>,
     sessions_by_provider_session_id: HashMap<String, String>,
     follow_up_queues: HashMap<String, ThreadFollowUpQueue>,
-    retained_terminals: HashMap<String, RetainedTerminalSnapshot>,
+    retained_terminals: RetainedTerminalCache,
     controlled_executions: HashMap<String, ControlledExecution>,
     controlled_owners: HashMap<String, String>,
     reservations: HashMap<String, ExecutionReservation>,
@@ -1224,6 +1277,7 @@ impl ThreadSessionService {
                 }
             }
             guard.follow_up_queues.clear();
+            guard.retained_terminals.clear();
             guard.controlled_executions.clear();
             guard.controlled_owners.clear();
             guard.subagents.buffers.clear();
@@ -1309,7 +1363,7 @@ impl ThreadSessionService {
 
     /// Read in-memory or retained terminal scrollback for a thread.
     pub fn read_terminal_scrollback(&self, thread_id: &str) -> Option<String> {
-        let guard = lock_unpoisoned(&self.inner.state);
+        let mut guard = lock_unpoisoned(&self.inner.state);
         if let Some(session) = guard.sessions.get(thread_id)
             && let Some(term) = &session.terminal
         {
@@ -1323,7 +1377,7 @@ impl ThreadSessionService {
 
     /// Read live or retained terminal size for a thread.
     pub fn read_terminal_size(&self, thread_id: &str) -> Option<(u16, u16)> {
-        let guard = lock_unpoisoned(&self.inner.state);
+        let mut guard = lock_unpoisoned(&self.inner.state);
         if let Some(session) = guard.sessions.get(thread_id)
             && let Some(term) = &session.terminal
         {
@@ -1337,7 +1391,7 @@ impl ThreadSessionService {
 
     /// Read live or retained terminal snapshot for cursor-sync watches.
     pub fn read_terminal_snapshot(&self, thread_id: &str) -> Option<Value> {
-        let guard = lock_unpoisoned(&self.inner.state);
+        let mut guard = lock_unpoisoned(&self.inner.state);
         if let Some(session) = guard.sessions.get(thread_id)
             && session.presentation_mode == PresentationMode::Terminal
             && let Some(term) = &session.terminal
@@ -2233,7 +2287,12 @@ impl ThreadSessionService {
                     None,
                 );
             }
-            let _ = inner.scrollback.flush_thread(&tid_exit);
+            let _ =
+                inner
+                    .scrollback
+                    .handle_event(crate::scrollback::ScrollbackEvent::ThreadExited {
+                        thread_id: tid_exit.clone(),
+                    });
             inner.publish_thread_state(&state_event);
             inner.events.publish(json!({
                 "type": "terminal-exited",
@@ -4097,7 +4156,11 @@ impl ThreadSessionService {
                 }
                 Err(_) => confirmed = false,
             }
-            let _ = self.inner.scrollback.flush_thread(thread_id);
+            let _ = self.inner.scrollback.handle_event(
+                crate::scrollback::ScrollbackEvent::ThreadExited {
+                    thread_id: thread_id.to_owned(),
+                },
+            );
         }
 
         let _ = &self.inner.base_dir;
@@ -6799,5 +6862,53 @@ mod tests {
         );
 
         h.service.clean_shutdown();
+    }
+
+    #[test]
+    fn retained_terminals_evicts_least_recently_used_beyond_16_entries() {
+        let make_snapshot = |idx: usize| RetainedTerminalSnapshot {
+            generation: format!("gen-{idx}"),
+            from_cursor: 0,
+            to_cursor: idx,
+            data: format!("scrollback-{idx}"),
+            cols: 120,
+            rows: 30,
+            column_changes: Vec::new(),
+        };
+
+        let mut cache = RetainedTerminalCache::default();
+        for i in 0..MAX_RETAINED_TERMINALS {
+            cache.insert(format!("t-{i}"), make_snapshot(i));
+        }
+        assert_eq!(cache.len(), MAX_RETAINED_TERMINALS);
+
+        // Reading t-0 promotes it to most-recently-used, making t-1 the LRU victim.
+        assert_eq!(
+            cache.get("t-0").map(|s| s.data.as_str()),
+            Some("scrollback-0")
+        );
+
+        // Inserting a 17th entry evicts t-1 while retaining t-0 and t-16.
+        cache.insert("t-16".to_owned(), make_snapshot(16));
+        assert_eq!(cache.len(), MAX_RETAINED_TERMINALS);
+        assert!(cache.contains_key("t-0"));
+        assert!(!cache.contains_key("t-1"));
+        assert!(cache.contains_key("t-16"));
+
+        // Re-inserting an existing key updates it without growing past the cap.
+        cache.insert("t-2".to_owned(), make_snapshot(200));
+        assert_eq!(cache.len(), MAX_RETAINED_TERMINALS);
+        assert_eq!(
+            cache.get("t-2").map(|s| s.data.as_str()),
+            Some("scrollback-200")
+        );
+
+        // Removing an entry shrinks the cache and allows another without eviction.
+        assert!(cache.remove("t-2").is_some());
+        assert_eq!(cache.len(), MAX_RETAINED_TERMINALS - 1);
+        cache.insert("t-17".to_owned(), make_snapshot(17));
+        assert_eq!(cache.len(), MAX_RETAINED_TERMINALS);
+        assert!(cache.contains_key("t-0"));
+        assert!(cache.contains_key("t-17"));
     }
 }

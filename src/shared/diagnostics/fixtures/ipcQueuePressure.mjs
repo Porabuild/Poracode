@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { SupervisorIpcSender } from "../../../supervisor/supervisorIpcSender.ts";
+import { SupervisorIpcSender } from "../../ipc/transport/supervisorIpcSender.ts";
 import { startNodePerformanceDiagnostics } from "../nodePerformanceDiagnostics.ts";
 
 const messageCount = 128;

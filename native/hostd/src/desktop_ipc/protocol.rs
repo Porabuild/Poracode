@@ -65,6 +65,7 @@ pub const FRAMED_IPC_ROLE_SUPERVISOR: &str = crate::framed_ipc::FRAMED_IPC_ROLE_
 pub const DEFAULT_NATIVE_REQUEST_TIMEOUT_MS: u64 = 60_000;
 
 const FRAME_LIMIT: FrameLimit = FrameLimit::new(FRAMED_IPC_MAX_FRAME_BYTES);
+const IO_THREAD_STACK_BYTES: usize = 512 * 1024;
 const READ_POLL: Duration = Duration::from_millis(50);
 const MAX_PROFILE_NAMESPACE_BYTES: usize = 4096;
 const HOST_V1_SUFFIX: &str = ".host-v1";
@@ -1406,9 +1407,12 @@ pub struct DesktopIpcChannel {
 }
 
 impl DesktopIpcChannel {
-    /// Wrap a connected `TcpStream` (configures `nodelay` and read timeout).
+    /// Wrap a connected `TcpStream` (configures `nodelay` and blocking read mode).
     pub fn from_tcp_stream(stream: TcpStream) -> io::Result<Self> {
         let _ = stream.set_nodelay(true);
+        #[cfg(unix)]
+        let _ = stream.set_read_timeout(None);
+        #[cfg(not(unix))]
         stream.set_read_timeout(Some(READ_POLL))?;
         let writer = stream.try_clone()?;
         let closer_stream = stream.try_clone()?;
@@ -1502,7 +1506,7 @@ pub fn serve_connection(
 
     let mut decoder = FrameDecoder::new(FRAME_LIMIT);
     let mut handshake_complete = false;
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0u8; 64 * 1024];
     let mut workers: Vec<JoinHandle<()>> = Vec::new();
     let active_workers = Arc::new(AtomicUsize::new(0));
 
@@ -1665,6 +1669,7 @@ pub fn serve_connection(
         match channel.reader.read(&mut buffer) {
             Ok(0) => break Ok(()),
             Ok(count) => decoder.push(&buffer[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error)
                 if error.kind() == io::ErrorKind::WouldBlock
                     || error.kind() == io::ErrorKind::TimedOut => {}
@@ -1736,11 +1741,13 @@ impl DesktopIpcListener {
             ));
         }
         let listener = TcpListener::bind(addr)?;
+        listener.set_nonblocking(false)?;
         let local_addr = listener.local_addr()?;
         let shutdown = Arc::new(AtomicBool::new(false));
         let accept_shutdown = Arc::clone(&shutdown);
         let accept_thread = thread::Builder::new()
             .name("hostd-desktop-ipc-accept".to_owned())
+            .stack_size(IO_THREAD_STACK_BYTES)
             .spawn(move || {
                 accept_loop(listener, handler, native_requests, config, accept_shutdown);
             })?;
@@ -1780,12 +1787,14 @@ fn accept_loop(
     config: DesktopHandshakeConfig,
     shutdown: Arc<AtomicBool>,
 ) {
-    let mut connections: Vec<JoinHandle<()>> = Vec::new();
+    type ConnectionSlot = Arc<Mutex<Option<DesktopIpcSender>>>;
+    let _ = listener.set_nonblocking(false);
+    let mut connections: Vec<(JoinHandle<()>, ConnectionSlot)> = Vec::new();
     loop {
         if shutdown.load(Ordering::SeqCst) {
             break;
         }
-        connections.retain(|h| !h.is_finished());
+        connections.retain(|(h, _)| !h.is_finished());
         match listener.accept() {
             Ok((stream, _peer)) => {
                 if shutdown.load(Ordering::SeqCst) {
@@ -1794,6 +1803,8 @@ fn accept_loop(
                 let Ok(channel) = DesktopIpcChannel::from_tcp_stream(stream) else {
                     continue;
                 };
+                let conn_slot = Arc::new(Mutex::new(Some(channel.sender())));
+                let thread_slot = Arc::clone(&conn_slot);
                 let handler = Arc::clone(&handler);
                 let native_requests = Arc::clone(&native_requests);
                 let config = config.clone();
@@ -1808,27 +1819,37 @@ fn accept_loop(
                             native_requests,
                             conn_shutdown,
                         );
+                        if let Some(sender) = lock_unpoisoned(&thread_slot).take() {
+                            sender.close();
+                        }
                     })
                 {
-                    connections.push(handle);
+                    connections.push((handle, conn_slot));
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error)
                 if matches!(
                     error.kind(),
-                    io::ErrorKind::WouldBlock
+                    io::ErrorKind::Interrupted
                         | io::ErrorKind::ConnectionAborted
                         | io::ErrorKind::ConnectionReset
                 ) =>
             {
-                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let _ = listener.set_nonblocking(false);
                 continue;
             }
             Err(_) => break,
         }
     }
-    for conn in connections {
+    for (_, slot) in &connections {
+        if let Some(sender) = lock_unpoisoned(slot).take() {
+            sender.close();
+        }
+    }
+    for (conn, _) in connections {
         let _ = conn.join();
     }
 }
@@ -1854,7 +1875,16 @@ impl DesktopIpcClient {
         stream.set_read_timeout(Some(READ_POLL))?;
         let writer = stream.try_clone()?;
         let closer_stream = stream.try_clone()?;
-        Self::from_duplex_with_closer(
+        #[cfg(unix)]
+        let on_handshake: Option<Box<dyn FnOnce()>> = {
+            let reader_stream = stream.try_clone()?;
+            Some(Box::new(move || {
+                let _ = reader_stream.set_read_timeout(None);
+            }))
+        };
+        #[cfg(not(unix))]
+        let on_handshake: Option<Box<dyn FnOnce()>> = None;
+        Self::from_duplex_with_closer_and_ready(
             stream,
             writer,
             role,
@@ -1863,6 +1893,7 @@ impl DesktopIpcClient {
             Some(Box::new(move || {
                 let _ = closer_stream.shutdown(Shutdown::Both);
             })),
+            on_handshake,
         )
     }
 
@@ -1878,16 +1909,25 @@ impl DesktopIpcClient {
         R: Read + Send + 'static,
         W: Write + Send + 'static,
     {
-        Self::from_duplex_with_closer(reader, writer, role, expected_server_role, token, None)
+        Self::from_duplex_with_closer_and_ready(
+            reader,
+            writer,
+            role,
+            expected_server_role,
+            token,
+            None,
+            None,
+        )
     }
 
-    fn from_duplex_with_closer<R, W>(
+    fn from_duplex_with_closer_and_ready<R, W>(
         mut reader: R,
         mut writer: W,
         role: &str,
         expected_server_role: &str,
         token: Option<&str>,
         closer: Option<Box<dyn Fn() + Send + Sync>>,
+        on_handshake: Option<Box<dyn FnOnce()>>,
     ) -> Result<Self, DesktopIpcError>
     where
         R: Read + Send + 'static,
@@ -1911,12 +1951,15 @@ impl DesktopIpcClient {
                 peer_hello.role, peer_hello.protocol_version
             )));
         }
+        if let Some(on_handshake) = on_handshake {
+            on_handshake();
+        }
 
         let (tx, rx) = mpsc::channel();
         let reader_handle = thread::Builder::new()
             .name("desktop-ipc-client-reader".to_owned())
             .spawn(move || {
-                let mut buffer = [0u8; 64 * 1024];
+                let mut buffer = vec![0u8; 64 * 1024];
                 loop {
                     while let Some(frame) = match decoder.next() {
                         Ok(frame) => frame,
@@ -1949,6 +1992,7 @@ impl DesktopIpcClient {
                     match reader.read(&mut buffer) {
                         Ok(0) => return,
                         Ok(count) => decoder.push(&buffer[..count]),
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                         Err(error)
                             if error.kind() == io::ErrorKind::WouldBlock
                                 || error.kind() == io::ErrorKind::TimedOut => {}
@@ -2047,6 +2091,7 @@ fn read_one_json_frame<R: Read>(
                 ));
             }
             Ok(count) => decoder.push(&buffer[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error)
                 if error.kind() == io::ErrorKind::WouldBlock
                     || error.kind() == io::ErrorKind::TimedOut => {}
@@ -2541,5 +2586,53 @@ mod tests {
         let result = manager.request(&sender, req);
         assert!(matches!(result, Err(DesktopIpcError::Handler(msg)) if msg.contains("timed out")));
         assert_eq!(manager.pending_count(), 0);
+    }
+
+    #[test]
+    fn shutdown_unblocks_idle_listener_and_connected_client_promptly() {
+        let native_requests = Arc::new(NativeRequestManager::new());
+        let disposed = Arc::new(AtomicBool::new(false));
+        let handler = Arc::new(TestHandler {
+            native_requests: Arc::clone(&native_requests),
+            disposed: Arc::clone(&disposed),
+            browser_events: Arc::new(Mutex::new(Vec::new())),
+        });
+        let mut listener = DesktopIpcListener::bind(
+            handler,
+            native_requests,
+            DesktopHandshakeConfig::tcp_server("secret-token-idle"),
+        )
+        .expect("bind listener");
+        let mut client = DesktopIpcClient::connect_tcp(
+            listener.local_addr(),
+            "main",
+            "host",
+            Some("secret-token-idle"),
+        )
+        .expect("connect client");
+        client
+            .send_request(&BackendHostRequest::CallDatabase {
+                id: "db-1".into(),
+                call: BackendDatabaseCall {
+                    name: "dbGetProjects".into(),
+                    payload: json!({}),
+                },
+            })
+            .expect("send request");
+        assert!(matches!(
+            client.recv_timeout(Duration::from_secs(3)),
+            Ok(BackendHostOutboundMessage::Reply { reply_to, outcome: Ok(_) }) if reply_to == "db-1"
+        ));
+
+        let started = Instant::now();
+        listener.shutdown();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(matches!(
+            client.recv_timeout(Duration::from_secs(2)),
+            Err(DesktopIpcError::Closed(_))
+        ));
+        let close_started = Instant::now();
+        client.close();
+        assert!(close_started.elapsed() < Duration::from_secs(2));
     }
 }

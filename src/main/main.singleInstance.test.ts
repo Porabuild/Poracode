@@ -29,6 +29,11 @@ const mocks = vi.hoisted(() => ({
   },
   reportSingleInstanceRefusal: vi.fn<(userDataDir: string) => string>(),
   ensureMainWindow: vi.fn<() => Partial<BrowserWindow>>(),
+  showAndFocusWindow: vi.fn<(win: Partial<BrowserWindow>) => void>((win) => {
+    if (win.isMinimized?.()) win.restore?.();
+    if (!win.isVisible?.()) win.show?.();
+    win.focus?.();
+  }),
   startDesktopApp: vi.fn<() => Promise<void>>(),
 }));
 
@@ -38,7 +43,12 @@ vi.mock("@/shared/diagnostics/nodePerformanceDiagnostics", () => ({
 }));
 vi.mock("@/shared/host/poracodeData", () => ({}));
 vi.mock("./attachments/localFiles", () => ({ registerLocalFileProtocolScheme: () => undefined }));
-vi.mock("./browser", () => ({ registerPickerProtocolScheme: () => undefined }));
+vi.mock("./browser/picker/pickerProtocol", () => ({
+  registerPickerProtocolScheme: () => undefined,
+}));
+vi.mock("./window/showAndFocusWindow", () => ({
+  showAndFocusWindow: mocks.showAndFocusWindow,
+}));
 vi.mock("./diagnostics/appMetricsSample", () => ({ sampleElectronAppMetrics: () => [] }));
 vi.mock("./startupFailureDialog", () => ({ handleStartupFailure: () => undefined }));
 vi.mock("./singleInstanceRefusal", () => ({
@@ -113,7 +123,9 @@ describe("desktop single-instance launch", () => {
     expect(onSecondInstance).toBeDefined();
     onSecondInstance![1]({}, ["poracode.exe"]);
 
-    expect(mocks.ensureMainWindow).toHaveBeenCalledOnce();
+    await vi.waitFor(() => {
+      expect(mocks.ensureMainWindow).toHaveBeenCalledOnce();
+    });
     expect(mocks.window.restore).toHaveBeenCalledTimes(minimized ? 1 : 0);
     expect(mocks.window.show).toHaveBeenCalledTimes(visible ? 0 : 1);
     expect(mocks.window.focus).toHaveBeenCalledOnce();
@@ -129,10 +141,36 @@ describe("desktop single-instance launch", () => {
     const onSecondInstance = mocks.app.on.mock.calls.find(([event]) => event === "second-instance");
     expect(onSecondInstance).toBeDefined();
     onSecondInstance![1]({}, ["poracode.exe"]);
+    await Promise.resolve();
+    await Promise.resolve();
 
     expect(mocks.ensureMainWindow).not.toHaveBeenCalled();
     expect(mocks.window.show).not.toHaveBeenCalled();
     expect(mocks.window.focus).not.toHaveBeenCalled();
+  });
+
+  it("defers second-instance window creation until startDesktopApp completes", async () => {
+    mocks.app.requestSingleInstanceLock.mockReturnValue(true);
+    let resolveStartup!: () => void;
+    const startupGate = new Promise<void>((resolve) => {
+      resolveStartup = resolve;
+    });
+    mocks.startDesktopApp.mockReturnValueOnce(startupGate);
+    await import("./main");
+
+    const onSecondInstance = mocks.app.on.mock.calls.find(([event]) => event === "second-instance");
+    expect(onSecondInstance).toBeDefined();
+    onSecondInstance![1]({}, ["poracode.exe"]);
+    await vi.waitFor(() => {
+      expect(mocks.startDesktopApp).toHaveBeenCalledOnce();
+    });
+
+    expect(mocks.ensureMainWindow).not.toHaveBeenCalled();
+
+    resolveStartup();
+    await vi.waitFor(() => {
+      expect(mocks.ensureMainWindow).toHaveBeenCalledOnce();
+    });
   });
 
   it.runIf(process.platform === "win32")(
@@ -146,6 +184,8 @@ describe("desktop single-instance launch", () => {
       );
       expect(onSecondInstance).toBeDefined();
       onSecondInstance![1]({}, ["poracode.exe", "--startup"]);
+      await Promise.resolve();
+      await Promise.resolve();
 
       expect(mocks.ensureMainWindow).not.toHaveBeenCalled();
       expect(mocks.window.focus).not.toHaveBeenCalled();

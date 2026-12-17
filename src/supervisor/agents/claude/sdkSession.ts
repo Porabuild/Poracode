@@ -85,7 +85,7 @@ import {
   steerClaudeTurn,
   type ClaudeMapperState,
 } from "./sdkCanonicalMapping";
-import { mapClaudeSlashCommands } from "./probe";
+import { mapClaudeSlashCommands } from "./slashCommands";
 import { ClaudeContextSteer } from "./contextSteer";
 import { AsyncPromptQueue } from "./promptQueue";
 import {

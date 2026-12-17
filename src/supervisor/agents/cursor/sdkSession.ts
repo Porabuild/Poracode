@@ -23,7 +23,7 @@ import {
   type StructuredSessionUpdate,
   type ThreadHistory,
 } from "../base";
-import { resolveSessionCwd } from "../acp/sessionPaths";
+import { resolveSessionCwd } from "@/shared/agents/sessionPaths";
 import { resolveWslHomeDirectoryAsync } from "../base/processRuntime";
 import { createContextUsageEvent } from "../contextUsage";
 import {

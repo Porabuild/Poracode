@@ -1,7 +1,7 @@
 import type { ProjectLocation, ThreadConfig } from "@/shared/contracts";
 import { isClaudeAutoCapable } from "@/shared/agents/claudeModels";
 import { migrateClaudeUltracodeEffort } from "@/shared/agents/claudeEfforts";
-import { CLAUDE_DEFAULT_APPROVAL_POLICY } from "./detection";
+import { CLAUDE_DEFAULT_APPROVAL_POLICY } from "./capabilities";
 import { prepareClaudeMergedSettingsFile } from "./mergedSettings";
 import { claudeContextManagedModelId, resolveClaudeContextWindowTokens } from "./contextWindow";
 

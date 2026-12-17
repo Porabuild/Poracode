@@ -331,3 +331,117 @@ name = "poracode-orphan"
     ["crate:poracode-orphan"],
   );
 });
+
+void test("an unreachable src/supervisor file fails the closure audit while reachable entrypoints pass", () => {
+  const root = cleanFixture();
+  writeFixtureFile(
+    root,
+    "tsdown.config.ts",
+    `export default [{ entry: { sidecarEntry: "src/supervisor/sidecar/main.ts" } }];\n`,
+  );
+  writeFixtureFile(
+    root,
+    "src/supervisor/sidecar/main.ts",
+    `import { helper } from "../helper";\nexport const run = () => helper();\n`,
+  );
+  writeFixtureFile(root, "src/supervisor/helper.ts", `export const helper = () => 1;\n`);
+
+  const passed = runClosureAudit({ repoRoot: root });
+  assert.equal(passed.ok, true);
+  assert.deepEqual(passed.findings, []);
+
+  writeFixtureFile(root, "src/supervisor/orphan.ts", `export const unused = true;\n`);
+  const failed = runClosureAudit({ repoRoot: root });
+  assert.equal(failed.ok, false);
+  assert.deepEqual(
+    failed.blocking.map((finding) => finding.id),
+    ["supervisor-orphan:src/supervisor/orphan.ts"],
+  );
+});
+
+void test("an external non-test import into src/supervisor fails the closure audit", () => {
+  const root = cleanFixture();
+  writeFixtureFile(
+    root,
+    "tsdown.config.ts",
+    `export default [{ entry: { sidecarEntry: "src/supervisor/sidecar/main.ts" } }];\n`,
+  );
+  writeFixtureFile(root, "src/supervisor/sidecar/main.ts", `export const ok = true;\n`);
+  writeFixtureFile(
+    root,
+    "src/shared/leak.ts",
+    `import { ok } from "@/supervisor/sidecar/main";\nexport const leaked = ok;\n`,
+  );
+
+  const report = runClosureAudit({ repoRoot: root });
+  assert.equal(report.ok, false);
+  assert.deepEqual(
+    report.blocking.map((finding) => finding.id),
+    ["external-supervisor-import:src/shared/leak.ts"],
+  );
+});
+
+void test("retired src/supervisor/agents/acp subtree and @agentclientprotocol/sdk dependency cannot be reintroduced", () => {
+  const root = cleanFixture();
+  writeFixtureFile(
+    root,
+    "tsdown.config.ts",
+    `export default [{ entry: { sidecarEntry: "src/supervisor/sidecar/main.ts" } }];\n`,
+  );
+  writeFixtureFile(
+    root,
+    "src/supervisor/sidecar/main.ts",
+    `import "@agentclientprotocol/sdk";\nexport const ok = true;\n`,
+  );
+  writeFixtureFile(root, "src/supervisor/agents/acp/session.ts", `export const acp = true;\n`);
+  writeFixtureFile(
+    root,
+    "package.json",
+    JSON.stringify({ dependencies: { "@agentclientprotocol/sdk": "2.12.0" } }),
+  );
+
+  const report = runClosureAudit({ repoRoot: root });
+  assert.equal(report.ok, false);
+  assert.deepEqual(
+    report.blocking.map((finding) => finding.id),
+    [
+      "retired-dependency:@agentclientprotocol/sdk:package.json",
+      "retired-dependency:@agentclientprotocol/sdk:src/supervisor/sidecar/main.ts",
+      "retired-subtree:src/supervisor/agents/acp",
+      "supervisor-orphan:src/supervisor/agents/acp/session.ts",
+    ],
+  );
+});
+
+void test("packages/ non-test modules are scanned while node_modules, dist, build, and test directories are excluded", () => {
+  const root = cleanFixture();
+  writeFixtureFile(
+    root,
+    "packages/demo/src/index.ts",
+    `import { helper } from "@/supervisor/helper";\nexport const leaked = helper;\n`,
+  );
+  writeFixtureFile(
+    root,
+    "packages/demo/node_modules/ignored/index.ts",
+    `import "@agentclientprotocol/sdk";\n`,
+  );
+  writeFixtureFile(
+    root,
+    "packages/demo/dist/index.mjs",
+    `import { helper } from "@/supervisor/helper";\n`,
+  );
+  writeFixtureFile(root, "packages/demo/build/index.mjs", `import "@agentclientprotocol/sdk";\n`);
+  writeFixtureFile(
+    root,
+    "packages/demo/tests/helper.ts",
+    `import { helper } from "@/supervisor/helper";\n`,
+  );
+  writeFixtureFile(root, "packages/demo/test/helper.mjs", `import "@agentclientprotocol/sdk";\n`);
+
+  const report = runClosureAudit({ repoRoot: root });
+  assert.equal(report.ok, false);
+  assert.deepEqual(
+    report.blocking.map((finding) => finding.id),
+    ["external-supervisor-import:packages/demo/src/index.ts"],
+  );
+});

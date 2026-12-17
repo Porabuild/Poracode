@@ -16,10 +16,11 @@
 
 use std::hint::black_box;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+#[cfg(not(unix))]
 use std::time::Duration;
 
 use poracode_framing::{
@@ -42,6 +43,8 @@ pub const FRAMED_IPC_ROLE_HOST: &str = "host";
 pub const FRAMED_IPC_ROLE_SUPERVISOR: &str = "supervisor";
 
 const FRAME_LIMIT: FrameLimit = FrameLimit::new(FRAMED_IPC_MAX_FRAME_BYTES);
+const IO_THREAD_STACK_BYTES: usize = 512 * 1024;
+#[cfg(not(unix))]
 const READ_POLL: Duration = Duration::from_millis(100);
 
 /// First frame on every framed channel.
@@ -202,12 +205,15 @@ pub fn serve_connection(
     shutdown: Arc<AtomicBool>,
 ) -> Result<(), FramedIpcError> {
     let _ = stream.set_nodelay(true);
+    #[cfg(unix)]
+    let _ = stream.set_read_timeout(None);
+    #[cfg(not(unix))]
     stream.set_read_timeout(Some(READ_POLL))?;
     write_json(&mut stream, &serde_json::to_value(FramedIpcHello::host())?)?;
 
     let mut decoder = FrameDecoder::new(FRAME_LIMIT);
     let mut handshake_complete = false;
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0u8; 64 * 1024];
     loop {
         if shutdown.load(Ordering::SeqCst) {
             return Ok(());
@@ -237,6 +243,7 @@ pub fn serve_connection(
         match stream.read(&mut buffer) {
             Ok(0) => return Ok(()),
             Ok(count) => decoder.push(&buffer[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error)
                 if error.kind() == io::ErrorKind::WouldBlock
                     || error.kind() == io::ErrorKind::TimedOut => {}
@@ -269,12 +276,16 @@ impl FramedIpcListener {
             ));
         }
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(false)?;
         let addr = listener.local_addr()?;
         let shutdown = Arc::new(AtomicBool::new(false));
         let accept_shutdown = Arc::clone(&shutdown);
-        let accept_thread = thread::spawn(move || {
-            accept_loop(listener, handler, session_token, accept_shutdown);
-        });
+        let accept_thread = thread::Builder::new()
+            .name("hostd-framed-ipc-accept".to_owned())
+            .stack_size(IO_THREAD_STACK_BYTES)
+            .spawn(move || {
+                accept_loop(listener, handler, session_token, accept_shutdown);
+            })?;
         Ok(Self {
             addr,
             shutdown,
@@ -310,36 +321,62 @@ fn accept_loop(
     session_token: Arc<str>,
     shutdown: Arc<AtomicBool>,
 ) {
+    type ConnectionSlot = Arc<Mutex<Option<TcpStream>>>;
+    let _ = listener.set_nonblocking(false);
+    let mut connections: Vec<(JoinHandle<()>, ConnectionSlot)> = Vec::new();
     loop {
         if shutdown.load(Ordering::SeqCst) {
-            return;
+            break;
         }
+        connections.retain(|(handle, _)| !handle.is_finished());
         match listener.accept() {
             Ok((stream, _peer)) => {
                 if shutdown.load(Ordering::SeqCst) {
-                    return;
+                    break;
                 }
+                let wake_slot = Arc::new(Mutex::new(stream.try_clone().ok()));
+                let thread_slot = Arc::clone(&wake_slot);
                 let handler = Arc::clone(&handler);
                 let token = Arc::clone(&session_token);
                 let connection_shutdown = Arc::clone(&shutdown);
-                thread::spawn(move || {
-                    let _ = serve_connection(stream, handler, token, connection_shutdown);
-                });
+                if let Ok(handle) = thread::Builder::new()
+                    .name("hostd-framed-ipc-conn".to_owned())
+                    .spawn(move || {
+                        let _ = serve_connection(stream, handler, token, connection_shutdown);
+                        if let Some(wake) =
+                            thread_slot.lock().unwrap_or_else(|p| p.into_inner()).take()
+                        {
+                            let _ = wake.shutdown(Shutdown::Both);
+                        }
+                    })
+                {
+                    connections.push((handle, wake_slot));
+                }
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error)
                 if matches!(
                     error.kind(),
-                    io::ErrorKind::WouldBlock
+                    io::ErrorKind::Interrupted
                         | io::ErrorKind::ConnectionAborted
                         | io::ErrorKind::ConnectionReset
                 ) =>
             {
-                thread::sleep(Duration::from_millis(5));
                 continue;
             }
-            Err(_) => return,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let _ = listener.set_nonblocking(false);
+                continue;
+            }
+            Err(_) => break,
         }
+    }
+    for (_, slot) in &connections {
+        if let Some(stream) = slot.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+    for (handle, _) in connections {
+        let _ = handle.join();
     }
 }
 
@@ -625,7 +662,7 @@ fn now_ms() -> u64 {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::net::Shutdown;
+    use std::time::{Duration, Instant};
 
     const TEST_TOKEN: &str = "test-session-token";
 
@@ -997,5 +1034,26 @@ mod tests {
         assert!(
             dispatch_supervisor_operation("db.op", &json!({}), &sessions, &dispatcher).is_none()
         );
+    }
+
+    #[test]
+    fn shutdown_unblocks_idle_listener_and_reader_promptly() {
+        let mut idle_listener =
+            FramedIpcListener::bind(test_handler(), TEST_TOKEN).expect("bind idle listener");
+        let idle_started = Instant::now();
+        idle_listener.shutdown();
+        assert!(idle_started.elapsed() < Duration::from_secs(2));
+
+        let (mut listener, mut client) = spawn_server();
+        client.expect_server_hello();
+        client.send_hello();
+        client.write_json(&json!({"type": "ping", "id": 1}));
+        assert_eq!(client.read_json()["id"], json!(1));
+
+        // Keep `client` connected and idle across `listener.shutdown()`.
+        let started = Instant::now();
+        listener.shutdown();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        client.expect_closed();
     }
 }

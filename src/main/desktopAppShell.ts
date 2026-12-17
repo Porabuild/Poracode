@@ -17,7 +17,7 @@ import { createWindowsJobObjectOwner } from "./windowsNativeJobObject";
 import { captureMainException } from "./diagnostics/sentry";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { installLocalFileProtocolHandler } from "./attachments/localFiles";
-import { installPickerProtocolHandler } from "./browser";
+import { installPickerProtocolHandler } from "./browser/picker/pickerProtocol";
 import { startUsageLoginCookieMirror } from "./usageLogin/UsageLoginCookieMirror";
 import { readSharedSettingsFile } from "@/shared/host/sharedSettingsFile";
 import { shouldStartMinimized, syncWindowsStartupRegistration } from "./startupSettings";
