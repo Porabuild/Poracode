@@ -1,13 +1,21 @@
 //! Host-side counterpart of shared/handoffTranscript.ts. Keep one snapshot
 //! from the original request through the newest turn, even during live writes.
-use super::{assemble_streams, assistant_display_text, parsed_payload};
+use super::{assemble_streams, assistant_display_text_owned, parsed_payload};
 use crate::writer::{OpResult, failed, req_str, sql_failed};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
 const EARLIER: &str = "[earlier turns omitted]";
 const GAP: &str = "[turns omitted]";
 const SEP: &str = "\n\n";
+
+fn utf16_len(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.encode_utf16().count()
+    }
+}
 
 /// The clients measure string lengths in UTF-16 units. Never split a scalar
 /// when a limit lands in the middle of an astral character.
@@ -15,8 +23,12 @@ fn clip(text: &str, limit: usize, tail: bool) -> String {
     if text.len() <= limit {
         return text.to_owned();
     }
-    let mut left = limit;
     if tail {
+        let start = text.len() - limit;
+        if text.is_char_boundary(start) && text.as_bytes()[start..].is_ascii() {
+            return format!("[message truncated]\n{}", &text[start..]);
+        }
+        let mut left = limit;
         for (i, c) in text.char_indices().rev() {
             if c.len_utf16() > left {
                 return format!("[message truncated]\n{}", &text[i + c.len_utf8()..]);
@@ -24,6 +36,10 @@ fn clip(text: &str, limit: usize, tail: bool) -> String {
             left -= c.len_utf16();
         }
     } else {
+        if text.is_char_boundary(limit) && text.as_bytes()[..limit].is_ascii() {
+            return format!("{}\n[message truncated]", &text[..limit]);
+        }
+        let mut left = limit;
         for (i, c) in text.char_indices() {
             if c.len_utf16() > left {
                 return format!("{}\n[message truncated]", &text[..i]);
@@ -35,8 +51,15 @@ fn clip(text: &str, limit: usize, tail: bool) -> String {
 }
 
 fn content(payload: &Value, assistant: Option<String>) -> String {
+    let blocks_slice = payload["content"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if blocks_slice.is_empty() {
+        return assistant.unwrap_or_default();
+    }
     let include_text = assistant.is_none();
-    let blocks = payload["content"].as_array().into_iter().flatten();
+    let blocks = blocks_slice.iter();
     assistant
         .into_iter()
         .chain(blocks.filter_map(|block| {
@@ -151,7 +174,7 @@ enum Segment {
 }
 
 fn take(remaining: &mut usize, text: &str) -> bool {
-    let cost = text.encode_utf16().count() + 2 * SEP.len() + EARLIER.len();
+    let cost = utf16_len(text) + 2 * SEP.len() + EARLIER.len();
     if cost > *remaining {
         return false;
     }
@@ -194,6 +217,17 @@ fn join(mut newest: Vec<Segment>, mut remaining: usize) -> Option<String> {
     (!result.is_empty()).then_some(result)
 }
 
+fn thread_has_stream_heads(db: &Connection, id: &str) -> OpResult<bool> {
+    let mut stmt = db
+        .prepare_cached("SELECT 1 FROM thread_runtime_item_stream_heads WHERE thread_id=? LIMIT 1")
+        .map_err(sql_failed)?;
+    Ok(stmt
+        .query_row([id], |row| row.get::<_, i64>(0))
+        .optional()
+        .map_err(sql_failed)?
+        .is_some())
+}
+
 pub(crate) fn read(conn: &Connection, params: &Value) -> OpResult<Value> {
     let id = req_str(params, "threadId")?;
     let budget = params["maxChars"]
@@ -205,6 +239,7 @@ pub(crate) fn read(conn: &Connection, params: &Value) -> OpResult<Value> {
     }
     let limit = budget.saturating_sub(100).min(6000);
     let db = conn.unchecked_transaction().map_err(sql_failed)?;
+    let has_stream_heads = thread_has_stream_heads(&db, &id)?;
     let mut conversation = budget;
     let mut original =
         first_request(&db, &id, limit)?.filter(|(_, text)| take(&mut conversation, text));
@@ -222,11 +257,19 @@ pub(crate) fn read(conn: &Connection, params: &Value) -> OpResult<Value> {
         )
         .map_err(sql_failed)?;
     let mut hydrate = db
-        .prepare_cached(
+        .prepare_cached(if has_stream_heads {
             "SELECT item_id,state,payload,
         CASE WHEN type='assistant_message' THEN streams END
-        FROM thread_runtime_items WHERE rowid=?",
-        )
+        FROM thread_runtime_items WHERE rowid=?"
+        } else {
+            "SELECT item_id,state,payload,
+        CASE WHEN type='assistant_message'
+              AND json_valid(streams)
+              AND json_type(streams, '$.assistant_text') = 'text'
+          THEN json_extract(streams, '$.assistant_text')
+        END
+        FROM thread_runtime_items WHERE rowid=?"
+        })
         .map_err(sql_failed)?;
     let mut rows = scan.query([&id]).map_err(sql_failed)?;
     let mut conversation_full = false;
@@ -261,8 +304,22 @@ pub(crate) fn read(conn: &Connection, params: &Value) -> OpResult<Value> {
             .map_err(sql_failed)?;
         let payload = parsed_payload(payload.as_deref()).unwrap_or(Value::Null);
         let assistant = if kind == "assistant_message" {
-            let streams = assemble_streams(&db, &id, &item_id, seed.as_deref())?;
-            Some(assistant_display_text(Some(&payload), &streams, completed))
+            let stream = if has_stream_heads {
+                let mut streams = assemble_streams(&db, &id, &item_id, seed.as_deref())?;
+                streams
+                    .remove("assistant_text")
+                    .and_then(|value| match value {
+                        Value::String(text) => Some(text),
+                        _ => None,
+                    })
+            } else {
+                seed
+            };
+            Some(assistant_display_text_owned(
+                Some(&payload),
+                stream,
+                completed,
+            ))
         } else {
             None
         };
