@@ -111,7 +111,6 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native
-          workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
           key: linux-arm64-helpers-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-credstore.mjs', 'scripts/prepare-hostdb-writer.mjs', 'scripts/prepare-hostd.mjs', 'scripts/prepare-cli.mjs', 'scripts/prepare-relay.mjs', 'scripts/prepare-usage-scanner.mjs', 'scripts/prepare-hook.mjs', 'scripts/prepare-chrome-native-host.mjs', 'scripts/prepare-mcp-relay.mjs', 'scripts/prepare-git-helper.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
 

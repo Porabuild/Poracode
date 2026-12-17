@@ -278,7 +278,7 @@ void test("packaging PRs exercise the release recipe without starting unrelated 
   for (const path of [
     "android/app/build.gradle.kts",
     "scripts/ci-android-api37.sh",
-    "src/server/createHeadlessRemoteHost.ts",
+    "src/renderer/App.tsx",
     "native/git-helper/src/lib.rs",
   ]) {
     assert.equal(pullRequestScope([path]).nativeServerInstall, false, path);
