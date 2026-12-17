@@ -623,8 +623,28 @@ fn default_bin_directory(explicit: Option<&Path>) -> PathBuf {
     }
 }
 
+fn strip_windows_verbatim_prefix_str(text: &str) -> &str {
+    if let Some(unc) = text.strip_prefix("\\\\?\\UNC\\") {
+        // Keep the leading `\\server\share` handled via Owned below; helper
+        // returns suffix after `\\?\UNC\`.
+        let _ = unc;
+    }
+    text.strip_prefix("\\\\?\\").unwrap_or(text)
+}
+
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(unc) = text.strip_prefix("\\\\?\\UNC\\") {
+        return PathBuf::from(format!("\\\\{unc}"));
+    }
+    if text.starts_with("\\\\?\\") {
+        return PathBuf::from(strip_windows_verbatim_prefix_str(&text));
+    }
+    path
+}
+
 fn canonical_for_prefix_compare(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| abs_path(path))
+    strip_windows_verbatim_prefix(fs::canonicalize(path).unwrap_or_else(|_| abs_path(path)))
 }
 
 fn entry_targets_prefix(
@@ -806,7 +826,10 @@ fn remove_prefix_tree(prefix: &Path) -> Result<&'static str, String> {
     use std::os::windows::process::CommandExt;
     let _stdio_guard = windows_stdio::StdioInheritGuard::disable_inheritance();
     let mut cmd = Command::new("cmd.exe");
-    cmd.args(["/d", "/s", "/c", &format!("\"{loop_cmd}\"")])
+    cmd.raw_arg("/d")
+        .raw_arg("/s")
+        .raw_arg("/c")
+        .raw_arg(format!("\"{loop_cmd}\""))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1260,5 +1283,21 @@ mod tests {
         if !cfg!(windows) {
             assert_eq!(program, "tar");
         }
+    }
+
+    #[test]
+    fn strip_windows_verbatim_prefix_handles_drive_and_unc_paths() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\D:\a\b")),
+            PathBuf::from(r"D:\a\b")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\UNC\srv\share\dir")),
+            PathBuf::from(r"\\srv\share\dir")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from("/tmp/poracode")),
+            PathBuf::from("/tmp/poracode")
+        );
     }
 }

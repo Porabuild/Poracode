@@ -92,7 +92,7 @@
   }
 
   function Invoke-ProfileMigration([string] $command) {
-    $helpText = & $command migrate-install --help 2>$null
+    $helpText = try { & $command migrate-install --help 2>$null } catch { $null }
     if ($LASTEXITCODE -eq 0 -and (($helpText -join "`n") -match "migrate-install")) {
       & $command migrate-install
       if ($LASTEXITCODE -ne 0) { Fail "the service profile migration did not finish; inspect it before retrying" }
@@ -221,7 +221,7 @@
     }
   } else {
     $releaseCommand = Join-Path $releaseDir "bin\poracode.cmd"
-    $activationHelp = & $releaseCommand install-activate --help 2>$null
+    $activationHelp = try { & $releaseCommand install-activate --help 2>$null } catch { $null }
     if ($LASTEXITCODE -eq 0 -and (($activationHelp -join "`n") -match "install-activate PREFIX RELEASE")) {
       & $releaseCommand install-activate $prefix $releaseDir
       if ($LASTEXITCODE -ne 0) { Fail "could not select the release while another install or migration is active; retry" }
