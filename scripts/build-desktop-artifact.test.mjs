@@ -413,3 +413,29 @@ void test("desktop packaging verifies every required native helper target includ
   rmSync(join(root, "hostd/win32-arm64/poracode-hostd.exe"));
   assert.throws(() => verifyDesktopNativeHelpers(root, ["x64", "arm64"], "win"), /win32-arm64/u);
 });
+
+void test("unifies versioned installer artifact names across channels while keeping AppImage channel-prefixed", () => {
+  const original = process.env.PORACODE_CHANNEL;
+  try {
+    for (const [channel, expectedAppImage] of [
+      [undefined, "Poracode-Linux-${arch}.${ext}"],
+      ["stable", "Poracode-Linux-${arch}.${ext}"],
+      ["nightly", "Poracode-Nightly-Linux-${arch}.${ext}"],
+    ]) {
+      if (channel === undefined) delete process.env.PORACODE_CHANNEL;
+      else process.env.PORACODE_CHANNEL = channel;
+      const config = parse(buildElectronBuilderConfig("branded"));
+      assert.equal(config.nsis.artifactName, "Poracode-${version}-${arch}.${ext}", String(channel));
+      assert.equal(
+        config.linux.artifactName,
+        "Poracode-${version}-${arch}.${ext}",
+        String(channel),
+      );
+      assert.equal(config.mac.artifactName, "Poracode-${version}-${arch}.${ext}", String(channel));
+      assert.equal(config.appImage.artifactName, expectedAppImage, String(channel));
+    }
+  } finally {
+    if (original === undefined) delete process.env.PORACODE_CHANNEL;
+    else process.env.PORACODE_CHANNEL = original;
+  }
+});
