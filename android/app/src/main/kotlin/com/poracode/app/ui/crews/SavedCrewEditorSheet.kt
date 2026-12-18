@@ -100,10 +100,11 @@ internal fun SavedCrewEditorSheet(
                     },
                 )
             }
-            if (leadModels.size > 1) {
+            if (leadModels.size > 1 || (leadModels.size == 1 && leadModels.first().first in leadHidden)) {
                 PoracodeChoiceSection(
                     label = stringResource(R.string.crews_lead_model),
-                    options = leadModels.take(8).map { (id, label) -> PoracodeChoiceOption(id, label) },
+                    options = boundedModelOptions(leadModels, draft.lead.model, 8)
+                        .map { (id, label) -> PoracodeChoiceOption(id, label) },
                     selectedId = draft.lead.model,
                     onSelect = { model -> draft = draft.copy(lead = draft.lead.copy(model = model)) },
                 )
@@ -178,10 +179,11 @@ internal fun SavedCrewEditorSheet(
                             },
                         )
                     }
-                    if (roleModels.size > 1) {
+                    if (roleModels.size > 1 || (roleModels.size == 1 && roleModels.first().first in roleHidden)) {
                         PoracodeChoiceSection(
                             label = stringResource(R.string.crews_role_model),
-                            options = roleModels.take(6).map { (id, label) -> PoracodeChoiceOption(id, label) },
+                            options = boundedModelOptions(roleModels, role.selection.model, 6)
+                                .map { (id, label) -> PoracodeChoiceOption(id, label) },
                             selectedId = role.selection.model,
                             onSelect = { model ->
                                 draft = draft.copy(

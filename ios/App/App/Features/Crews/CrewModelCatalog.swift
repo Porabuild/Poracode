@@ -15,14 +15,21 @@ struct CrewModelCatalog {
   let leads: [CrewModelChoice]
   let helpers: [CrewModelChoice]
   private let statuses: [AgentStatusRecord]
+  private let document: SettingsDocument?
+  private let presentation: ThreadPresentationMode
+  private let leadKind: String?
 
   init(statuses: [AgentStatusRecord], document: SettingsDocument?,
     providerOrder: [String]? = nil,
     presentation: ThreadPresentationMode = .gui, pausedHelpers: Set<String> = [],
     hiddenHelperModels: [String: [String]] = [:], leadKind: String? = nil,
-    currentLead: CrewMemberSelection? = nil, leadInstanceID: String? = nil,
+    currentLead: CrewMemberSelection? = nil, currentHelpers: [CrewMemberSelection] = [],
+    leadInstanceID: String? = nil,
     liveLeadControls: RichChatComposerControlCatalog? = nil) {
     self.statuses = statuses
+    self.document = document
+    self.presentation = presentation
+    self.leadKind = leadKind
     let paused = pausedHelpers.union(document?.crossagentPausedProviders ?? [])
     var seen = Set<String>()
     let unique = statuses.filter { $0.installed && seen.insert($0.kind).inserted }
@@ -40,11 +47,12 @@ struct CrewModelCatalog {
       var rows = controls.rawModels
       if let currentLead, currentLead.agentKind == status.kind,
         !rows.contains(where: { $0.id == currentLead.model }),
-        controls.capabilities["models"]?.arrayValue?.contains(where: { $0.objectValue?["id"]?.stringValue == currentLead.model }) == true {
+        let match = controls.capabilities["models"]?.arrayValue?.first(where: { $0.objectValue?["id"]?.stringValue == currentLead.model }) {
         // A staged family edit can move to a hidden member before the outer
         // composer's live catalog is rebuilt. Keep that exact configured UID
         // reachable, just as the composer's current-model row is re-admitted.
-        rows.append(.init(id: currentLead.model, label: controls.modelLabel(currentLead.model)))
+        let label = match.objectValue?["label"]?.stringValue ?? controls.modelLabel(currentLead.model)
+        rows.append(.init(id: currentLead.model, label: label))
       }
       return rows.map { .init(agent: status, model: $0.id, label: $0.label, controls: controls) }
     }
@@ -64,8 +72,11 @@ struct CrewModelCatalog {
       let hidden = Set((document?.hiddenModels[status.kind] ?? [])
         + (document?.hiddenModels[status.kind + "-acp"] ?? []) + (hiddenHelperModels[status.kind] ?? [])
         + (document?.crossagentHiddenModels?[status.kind] ?? []))
+      let activeHelperModels = Set(currentHelpers.filter { $0.agentKind == status.kind }.map(\.model))
       return (caps["models"]?.arrayValue ?? []).compactMap { value in
-        guard let model = value.objectValue?["id"]?.stringValue, !hidden.contains(model) else { return nil }
+        guard let model = value.objectValue?["id"]?.stringValue,
+          !hidden.contains(model) || activeHelperModels.contains(model)
+        else { return nil }
         return .init(agent: root, model: model,
           label: value.objectValue?["label"]?.stringValue ?? model, controls: controls)
       }
@@ -80,16 +91,46 @@ struct CrewModelCatalog {
       ?? (presentation == .gui ? "launch" : "none")) != "none"
   }
 
+  func supportsLead(_ selection: CrewMemberSelection) -> Bool {
+    if leads.contains(where: { $0.agent.kind == selection.agentKind && $0.model == selection.model }) {
+      return true
+    }
+    guard leadKind == nil || leadKind == selection.agentKind,
+      let status = statuses.first(where: { $0.kind == selection.agentKind && $0.installed }),
+      !ComposerProviderCatalog.available([status], presentation: presentation, settings: document).isEmpty
+    else { return false }
+    let caps = HomeComposerCatalog.capabilities(for: status, presentationMode: presentation)
+    guard Self.canLead(caps, presentation: presentation) else { return false }
+    return caps["models"]?.arrayValue?.contains(where: {
+      $0.objectValue?["id"]?.stringValue == selection.model
+    }) == true
+  }
+
   func choice(for selection: CrewMemberSelection, lead: Bool) -> CrewModelChoice? {
     (lead ? leads : helpers).first { $0.agent.kind == selection.agentKind && $0.model == selection.model }
   }
 
   func label(for selection: CrewMemberSelection) -> String {
     if let named = leads.first(where: { $0.agent.kind == selection.agentKind && $0.model == selection.model }) { return named.label }
+    if let helper = helpers.first(where: { $0.agent.kind == selection.agentKind && $0.model == selection.model }) { return helper.label }
     guard let status = statuses.first(where: { $0.kind == selection.agentKind }) else { return selection.model }
-    let models = HomeComposerCatalog.capabilities(for: status, presentationMode: .gui)["models"]?.arrayValue ?? []
-    return models.first { $0.objectValue?["id"]?.stringValue == selection.model }?.objectValue?["label"]?.stringValue
-      ?? selection.model
+    var catalogs: [[JSONValue]?] = [
+      HomeComposerCatalog.capabilities(for: status, presentationMode: .gui)["models"]?.arrayValue,
+      HomeComposerCatalog.capabilities(for: status, presentationMode: .terminal)["models"]?.arrayValue,
+      status.capabilities["models"]?.arrayValue,
+    ]
+    if let variants = status.raw["runtimeVariants"]?.objectValue {
+      for variant in variants.values {
+        catalogs.append(variant.objectValue?["capabilities"]?.objectValue?["models"]?.arrayValue)
+      }
+    }
+    for models in catalogs {
+      if let label = models?.first(where: { $0.objectValue?["id"]?.stringValue == selection.model })?
+        .objectValue?["label"]?.stringValue {
+        return label
+      }
+    }
+    return selection.model
   }
 
   func defaultHelper(for lead: CrewMemberSelection) -> CrewMemberSelection? {

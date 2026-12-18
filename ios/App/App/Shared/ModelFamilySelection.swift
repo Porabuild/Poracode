@@ -148,7 +148,8 @@ enum ModelVisibility {
     currentModelID: String?
   ) -> [String] {
     guard !hidden.isEmpty else { return ids }
-    return ids.filter { !hidden.contains($0) || $0 == currentModelID }
+    let kept = ids.filter { !hidden.contains($0) || $0 == currentModelID }
+    return kept.isEmpty ? ids : kept
   }
 }
 

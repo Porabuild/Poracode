@@ -19,7 +19,7 @@ struct RichChatComposerSelectors: View {
 
   private var effort: String? {
     let id = catalog.displayedEffort(for: configuration) ?? catalog.effortDefault(for: configuration.model)
-    return id.map { value in catalog.effortOptions(for: configuration.model).first { $0.id == value }?.label ?? value.capitalized }
+    return id.map { value in catalog.effortOptions(for: configuration.model).first { $0.id == value }?.label ?? RichChatComposerControlCatalog.effortLabel(value) }
   }
   private var context: String? {
     guard let id = configuration.contextSize ?? catalog.contextOptions(for: configuration.model).first?.id else { return nil }

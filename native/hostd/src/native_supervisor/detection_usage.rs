@@ -111,6 +111,7 @@ pub struct AgentDetectionSpec {
     pub supports_resume: bool,
     pub presentation_mode: &'static str,
     pub presentation_modes: &'static [&'static str],
+    pub wsl_presentation_modes: Option<&'static [&'static str]>,
     pub mcp_scope_terminal: &'static str,
     pub mcp_scope_gui: &'static str,
     pub default_models: &'static [(&'static str, &'static str)],
@@ -152,6 +153,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "always",
         default_models: &[
@@ -210,6 +212,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[
@@ -265,6 +268,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[
@@ -282,7 +286,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["copilot"],
         version_args: &["--version"],
         auth_env_vars: &["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"],
-        auth_files: &[".copilot/config.json", ".config/gh/hosts.yml"],
+        auth_files: &[],
         config_files: &[".copilot/config.json"],
         login_command: Some("copilot login"),
         base_spawn_env: &[],
@@ -307,9 +311,10 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
-        default_models: &[("default", "Default")],
+        default_models: &[],
         default_efforts: &["low", "medium", "high", "xhigh"],
         default_effort: Some("high"),
         default_approval_policies: &[],
@@ -328,7 +333,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
             "BAILIAN_CODING_PLAN_API_KEY",
             "QWEN_API_KEY",
         ],
-        auth_files: &[".qwen/oauth_creds.json"],
+        auth_files: &[],
         config_files: &[".qwen/settings.json"],
         login_command: Some("qwen -i /auth"),
         base_spawn_env: &[],
@@ -353,6 +358,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[("qwen3.8-max", "Qwen3.8 Max")],
@@ -366,8 +372,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         label: "Qoder",
         binaries: &["qodercli"],
         version_args: &["--version"],
-        auth_env_vars: &["QODER_PERSONAL_ACCESS_TOKEN", "QODER_API_KEY"],
-        auth_files: &[".qoder/.auth/user", ".qoder/auth.json"],
+        auth_env_vars: &["QODER_PERSONAL_ACCESS_TOKEN"],
+        auth_files: &[".qoder/.auth/user"],
         config_files: &[".qoder/settings.json"],
         login_command: Some("qodercli login"),
         base_spawn_env: &[],
@@ -392,6 +398,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[("auto", "Auto")],
@@ -434,6 +441,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[("default", "Default")],
@@ -491,6 +499,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[("default", "Default")],
@@ -546,6 +555,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[("muse-spark-1.3", "Muse Spark 1.3")],
@@ -591,6 +601,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[("default", "Default")],
@@ -630,6 +641,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[("default", "Default")],
@@ -682,6 +694,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "gui",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "always",
         default_models: &[("anthropic/claude-sonnet-4-5", "Claude Sonnet 4.5")],
@@ -699,11 +712,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
             "ANTHROPIC_API_KEY",
             "OPENAI_API_KEY",
             "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
             "OPENROUTER_API_KEY",
             "XAI_API_KEY",
             "GROQ_API_KEY",
             "MISTRAL_API_KEY",
-            "PI_CODING_AGENT_API_KEY",
         ],
         auth_files: &[".pi/agent/auth.json"],
         config_files: &[".pi/agent/settings.json"],
@@ -737,10 +750,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: Some(&["terminal"]),
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
-        default_models: &[("default", "Default")],
-        default_efforts: &["off", "minimal", "low", "medium", "high", "xhigh"],
+        default_models: &[],
+        default_efforts: &[],
         default_effort: Some("medium"),
         default_approval_policies: &[],
         default_sandbox_modes: &[],
@@ -776,6 +790,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "gui",
         presentation_modes: &["gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "none",
         mcp_scope_gui: "launch",
         default_models: &[("default", "Default")],
@@ -827,6 +842,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "none",
         mcp_scope_gui: "launch",
         default_models: &[("default", "Default")],
@@ -871,6 +887,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "gui",
         presentation_modes: &["gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "none",
         mcp_scope_gui: "launch",
         default_models: &[(
@@ -887,8 +904,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         label: "fx",
         binaries: &["fx"],
         version_args: &["--version"],
-        auth_env_vars: &["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN", "FX_API_KEY"],
-        auth_files: &[".fx/auth.json"],
+        auth_env_vars: &["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
+        auth_files: &[],
         config_files: &[".fx/config.json"],
         login_command: Some("fx login"),
         base_spawn_env: &[("FX_AUTO_UPGRADE", "0")],
@@ -913,9 +930,10 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "none",
         mcp_scope_gui: "launch",
-        default_models: &[("default", "Default")],
+        default_models: &[],
         default_efforts: &[],
         default_effort: None,
         default_approval_policies: &[],
@@ -3582,7 +3600,7 @@ fn probe_wsl_distro_batch(
         return Vec::new();
     }
     let mut script = String::from(
-        "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin:$HOME/.kimi-code/bin:$HOME/.grok/bin:$HOME/.opencode2/node_modules/@opencode/cli/bin:/usr/local/bin:/usr/bin:/bin:$PATH\"; export PATH\n",
+        "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin:$HOME/.pnpm:$HOME/.volta/bin:$HOME/.asdf/shims:$HOME/.local/share/mise/shims:$HOME/.fnm/aliases/default/bin:$HOME/.kimi-code/bin:$HOME/.grok/bin:$HOME/.opencode2/node_modules/@opencode/cli/bin:/usr/local/bin:/usr/bin:/bin:$PATH\"; for d in \"$HOME/.nvm/versions/node/\"*/bin; do [ -d \"$d\" ] && PATH=\"$d:$PATH\"; done; export PATH\n",
     );
     let mut out = Vec::with_capacity(specs.len());
     let mut active_indices = Vec::new();
@@ -3636,7 +3654,7 @@ fn probe_wsl_distro_batch(
             ));
         }
         script.push_str(&format!(
-            "  printf '__PORA_{idx}|1|%s|%s|%s\\n' \"$p\" \"$v\" \"$a\"\nelse\n  printf '__PORA_{idx}|0|||unknown\\n'\nfi\n"
+            "  printf '__PORA_{idx}|1|%s|%s|%s\\n' \"$p\" \"$v\" \"$a\"\nelse\n  printf '__PORA_{idx}|0|||missing\\n'\nfi\n"
         ));
     }
     script.push_str("exit 0\n");
@@ -3680,12 +3698,15 @@ fn probe_wsl_distro_batch(
         let (installed, exec_path, version, auth_state) =
             parsed_rows
                 .remove(&idx)
-                .unwrap_or((false, None, None, "unknown".to_owned()));
+                .unwrap_or((false, None, None, "missing".to_owned()));
         let mut caps = build_spec_capabilities(spec);
-        if spec.auth_logout_supported
+        if let Some(wsl_modes) = spec.wsl_presentation_modes
             && let Some(cap_obj) = caps.as_object_mut()
         {
-            cap_obj.insert("authLogoutSupported".into(), json!(true));
+            cap_obj.insert(
+                "presentationModes".into(),
+                Value::Array(wsl_modes.iter().map(|m| json!(m)).collect()),
+            );
         }
         let update_val = build_update_value(spec);
         let mut obj = Map::new();
@@ -3699,6 +3720,9 @@ fn probe_wsl_distro_batch(
             obj.insert("version".into(), json!(ver));
         }
         obj.insert("authState".into(), json!(auth_state));
+        if spec.auth_logout_supported {
+            obj.insert("authLogoutSupported".into(), json!(true));
+        }
         if let Some(login) = spec.login_command {
             obj.insert("loginCommand".into(), json!(login));
         }
@@ -4032,12 +4056,7 @@ fn probe_spec_instance(
         detect_auth_state_from_spec(spec)
     };
 
-    let mut capabilities = build_spec_capabilities(spec);
-    if spec.auth_logout_supported
-        && let Some(cap_obj) = capabilities.as_object_mut()
-    {
-        cap_obj.insert("authLogoutSupported".into(), json!(true));
-    }
+    let capabilities = build_spec_capabilities(spec);
 
     let update_val = build_update_value(spec);
 
@@ -4058,6 +4077,9 @@ fn probe_spec_instance(
         obj.insert("version".into(), json!(ver));
     }
     obj.insert("authState".into(), json!(auth_state));
+    if spec.auth_logout_supported {
+        obj.insert("authLogoutSupported".into(), json!(true));
+    }
     if let Some(login) = spec.login_command {
         obj.insert("loginCommand".into(), json!(login));
     }
@@ -4741,11 +4763,19 @@ mod tests {
             let models = status["capabilities"]["models"]
                 .as_array()
                 .expect("models array");
-            assert!(
-                !models.is_empty(),
-                "expected non-empty models for {}",
-                spec.kind
-            );
+            if spec.default_models.is_empty() {
+                assert!(
+                    models.is_empty(),
+                    "expected dynamic-only uninstalled spec {} to omit placeholder models",
+                    spec.kind
+                );
+            } else {
+                assert!(
+                    !models.is_empty(),
+                    "expected non-empty models for {}",
+                    spec.kind
+                );
+            }
             for model in models {
                 assert!(
                     model["id"].as_str().is_some_and(|s| !s.is_empty()),
@@ -4757,6 +4787,10 @@ mod tests {
                     "model label missing for {}",
                     spec.kind
                 );
+            }
+            if spec.auth_logout_supported {
+                assert_eq!(status["authLogoutSupported"], json!(true));
+                assert!(status["capabilities"].get("authLogoutSupported").is_none());
             }
         }
     }

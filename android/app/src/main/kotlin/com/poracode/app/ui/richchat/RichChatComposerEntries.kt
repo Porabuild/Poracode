@@ -54,17 +54,23 @@ internal fun humanizedComposerId(value: String): String {
     }.joinToString(" ").ifBlank { value }
 }
 
-internal fun composerOptions(value: JsonElement?): List<RichChatComposerOption> =
+internal fun formatComposerEffortLabel(value: String): String =
+    if (value.equals("xhigh", ignoreCase = true)) "Extra High" else humanizedComposerId(value)
+
+internal fun composerOptions(
+    value: JsonElement?,
+    formatId: (String) -> String = ::humanizedComposerId,
+): List<RichChatComposerOption> =
     (value as? JsonArray).orEmpty().mapNotNull { element ->
         val direct = element.stringValue()
         if (!direct.isNullOrBlank()) {
-            RichChatComposerOption(direct, humanizedComposerId(direct))
+            RichChatComposerOption(direct, formatId(direct))
         } else {
             val objectValue = element as? JsonObject ?: return@mapNotNull null
             val id = objectValue["id"].stringValue()?.takeIf(String::isNotBlank)
                 ?: return@mapNotNull null
             val label = objectValue["label"].stringValue()?.takeIf(String::isNotBlank)
-                ?: humanizedComposerId(id)
+                ?: formatId(id)
             RichChatComposerOption(id, label, objectValue["description"].stringValue())
         }
     }.distinctBy { it.id }

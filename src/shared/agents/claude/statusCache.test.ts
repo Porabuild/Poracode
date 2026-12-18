@@ -14,16 +14,16 @@ describe("decodeAgentStatusCache", () => {
         capabilities: agentCapabilitySchema.parse({}),
       };
       const unaffected = { ...cached, kind: "unaffected", label: "Unaffected" };
-      // v91 rows could come from the incomplete Rust stub cache.
+      // v92 rows could come from prior discovery before v93 parity fixes.
       expect(
         decodeAgentStatusCache({
-          version: 91,
+          version: 92,
           windows: [cached, unaffected],
           wsl: [],
         }),
       ).toEqual({
         state: "available",
-        version: 91,
+        version: 92,
         statuses: { windows: [unaffected], wsl: [], fromCache: false },
       });
     },
@@ -41,10 +41,10 @@ describe("decodeAgentStatusCache", () => {
       };
       const unaffected = { ...cached, kind: "unaffected", label: "Unaffected" };
       expect(
-        decodeAgentStatusCache({ version: 92, windows: [cached, unaffected], wsl: [] }),
+        decodeAgentStatusCache({ version: 93, windows: [cached, unaffected], wsl: [] }),
       ).toEqual({
         state: "available",
-        version: 92,
+        version: 93,
         statuses: { windows: [cached, unaffected], wsl: [], fromCache: true },
       });
     },

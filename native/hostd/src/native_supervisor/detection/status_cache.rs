@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::native_supervisor::detection::providers::PROVIDER_STATUS_CACHE_POLICIES;
 
-pub const STATUS_CACHE_VERSION: u32 = 92;
+pub const STATUS_CACHE_VERSION: u32 = 93;
 pub const MIN_COMPAT_STATUS_CACHE_VERSION: u32 = 67;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -167,6 +167,28 @@ mod tests {
         )
         .unwrap();
 
+        let decoded = read_status_cache_at(dir.path()).expect("decoded");
+        assert!(!decoded.future_version);
+        assert!(!decoded.from_cache);
+        assert_eq!(decoded.windows.len(), 1);
+        assert_eq!(decoded.windows[0]["kind"], "unaffected-custom");
+        assert_eq!(decoded.wsl.len(), 1);
+        assert_eq!(decoded.wsl[0]["kind"], "unaffected-custom");
+        assert_eq!(decoded.wsl[0]["envKind"], "wsl");
+
+        let prev_v92 = json!({
+            "version": 92,
+            "windows": [
+                { "kind": "pi", "installed": false, "capabilities": { "models": [] } },
+                { "kind": "claude", "installed": true, "capabilities": { "models": [] } },
+                { "kind": "unaffected-custom", "installed": true, "capabilities": { "models": [] } }
+            ],
+            "wsl": [
+                { "kind": "qwen", "installed": true, "envKind": "wsl", "capabilities": { "models": [] } },
+                { "kind": "unaffected-custom", "installed": true, "envKind": "wsl", "capabilities": { "models": [] } }
+            ]
+        });
+        fs::write(&path, serde_json::to_string(&prev_v92).unwrap()).unwrap();
         let decoded = read_status_cache_at(dir.path()).expect("decoded");
         assert!(!decoded.future_version);
         assert!(!decoded.from_cache);

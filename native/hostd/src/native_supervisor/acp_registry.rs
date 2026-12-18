@@ -44,7 +44,8 @@ use super::binary_exec::{
 };
 use super::detection::providers::acp_providers::probe_acp_generic_instance;
 use super::detection::providers::{
-    acp_registry_npx_arg_rewrites, acp_registry_retired_reason, is_retired_acp_generic_id,
+    ConfiguredAgentInstance, acp_registry_npx_arg_rewrites, acp_registry_retired_reason,
+    is_retired_acp_generic_id,
 };
 use super::detection_usage::{AGENT_DETECTION_SPECS, iso_now, now_ms};
 use super::usage::secrets::{SECRET_PREFIX, UsageSecretStore};
@@ -1950,14 +1951,20 @@ fn warm_registry_install(
                 .collect()
         })
         .unwrap_or_default();
-    let probe = probe_acp_generic_instance(
-        &format!("acp-generic:{agent_id}"),
-        agent_id,
-        binary,
-        &args,
-        &Default::default(),
-        REGISTRY_INSTALL_PROBE_TIMEOUT,
-    );
+    let probe_inst = ConfiguredAgentInstance {
+        id: agent_id.to_owned(),
+        kind: format!("acp-generic:{agent_id}"),
+        driver: "acp-generic".to_owned(),
+        label: instance
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or(agent_id)
+            .to_owned(),
+        binary: Some(binary.to_owned()),
+        args,
+        ..ConfiguredAgentInstance::default()
+    };
+    let probe = probe_acp_generic_instance(&probe_inst, REGISTRY_INSTALL_PROBE_TIMEOUT);
     probe.get("models").is_some()
 }
 

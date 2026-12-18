@@ -173,6 +173,15 @@ export function GenConfigSection(props: {
 
   const providers = buildProviderModelMenuProviders(eligibleAgents, {
     ...(presentationMode ? { presentationMode } : {}),
+    ...(displayAgent && displayResolved?.model
+      ? {
+          visibleModelSelection: {
+            agentKind: displayAgent.kind,
+            model: displayResolved.model,
+            ...(presentationMode ? { presentationMode } : {}),
+          },
+        }
+      : {}),
   });
 
   function changeMode(next: Mode) {

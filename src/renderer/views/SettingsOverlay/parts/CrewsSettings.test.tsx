@@ -247,6 +247,50 @@ describe("CrewsSettings", () => {
     expect(within(listbox).getByText("Codex Model")).toBeInTheDocument();
   });
 
+  it("retains a default-hidden current lead model when editing a saved crew", async () => {
+    useAgentStatusesStore.setState({
+      agentStatuses: [
+        {
+          ...leadStatus,
+          capabilities: {
+            ...capabilities,
+            models: [
+              { id: "codex-model", label: "Codex Model" },
+              { id: "codex-retired", label: "Codex Retired" },
+            ],
+            defaultHiddenModels: ["codex-retired"],
+          },
+        },
+      ],
+      wslAgentStatuses: [],
+    });
+    useSharedSettings.setState({
+      hiddenModels: {},
+      crews: [
+        {
+          id: "crew-retired",
+          name: "Legacy Crew",
+          lead: { agentKind: "codex", model: "codex-retired", effort: "low" },
+          roles: [
+            {
+              id: "sidekick",
+              label: "Sidekick",
+              selection: { agentKind: "codex", model: "codex-model", effort: "low" },
+            },
+          ],
+          policy: "crew-only",
+          updatedAt: 1,
+        },
+      ],
+    });
+    renderWithI18n(<CrewsSettings />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit Legacy Crew" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Model for Lead" }));
+    const listbox = await screen.findByRole("listbox", { name: "Models" });
+    expect(within(listbox).getByText("Codex Retired")).toBeInTheDocument();
+    expect(within(listbox).getByText("Codex Model")).toBeInTheDocument();
+  });
+
   it("disables New crew when every installed lead model is hidden", () => {
     useSharedSettings.setState({ hiddenModels: { codex: ["codex-model"] } });
     renderWithI18n(<CrewsSettings />);

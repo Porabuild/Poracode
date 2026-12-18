@@ -1,6 +1,9 @@
 import type { AgentStatus, Thread } from "@/shared/contracts";
 import { agentStatusForPresentation } from "@/shared/agentSelection";
-import { canonicalProviderModelId } from "@/renderer/components/providers/modelConfig";
+import {
+  canonicalProviderModelId,
+  composerCapabilitiesForSession,
+} from "@/renderer/components/providers/modelConfig";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { PoracodeGlyph } from "@/renderer/components/common/PoracodeGlyph";
 import { Lock, SlidersHorizontal } from "lucide-react";
@@ -36,9 +39,20 @@ export function ComposerCompactSummary(props: {
   const presentationMode =
     thread.presentationMode ?? agentStatus?.capabilities.presentationMode ?? "terminal";
   const effectiveAgentStatus = agentStatus
-    ? agentStatusForPresentation(agentStatus, presentationMode, thread.sessionRef)
+    ? agentStatusForPresentation(
+        agentStatus,
+        presentationMode,
+        thread.sessionRef,
+        thread.config.runtimeVariant,
+      )
     : undefined;
-  const presentationCapabilities = effectiveAgentStatus?.capabilities;
+  const presentationCapabilities = effectiveAgentStatus
+    ? composerCapabilitiesForSession(
+        thread.agentKind,
+        effectiveAgentStatus.capabilities,
+        thread.sessionConfigOptions,
+      )
+    : undefined;
   const modelId = canonicalProviderModelId(
     thread.agentKind,
     thread.config.model,

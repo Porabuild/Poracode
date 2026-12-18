@@ -255,9 +255,14 @@ fun PoracodeApp(
                                         ?.get("showAllPermissionModes") as? kotlinx.serialization.json.JsonPrimitive)
                                         ?.booleanOrNull
                                 } ?: false
+                                val userHiddenModels = settingsHostLease?.let {
+                                    settingsInformation.entries[it.key]?.settings?.settings
+                                        ?.get("hiddenModels") as? kotlinx.serialization.json.JsonObject
+                                }
                                 androidx.compose.runtime.CompositionLocalProvider(
                                     com.poracode.app.ui.crews.LocalSavedCrews provides savedCrews,
                                     com.poracode.app.ui.components.LocalShowAllPermissionModes provides showAllPermissionModes,
+                                    com.poracode.app.ui.components.LocalUserHiddenModels provides userHiddenModels,
                                     com.poracode.app.ui.settings.LocalHostApiClientProvider provides {
                                         settings.createBoundApiClient()
                                     },
@@ -281,10 +286,7 @@ fun PoracodeApp(
                                 onPushAction = onPushAction,
                                 notificationBanner = notificationBanner,
                                 deviceSettingsState = deviceSettingsState,
-                                userHiddenModels = settingsHostLease?.let {
-                                    settingsInformation.entries[it.key]?.settings?.settings
-                                        ?.get("hiddenModels") as? kotlinx.serialization.json.JsonObject
-                                },
+                                userHiddenModels = userHiddenModels,
                                 onRefreshModelVisibility = settings.controller::refreshModelVisibility,
                                 providerUsageControl = { thread, agent, location ->
                                     com.poracode.app.ui.richchat.RichChatProviderUsageControl(

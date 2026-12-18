@@ -98,7 +98,16 @@ extension HomeQuickComposeView {
     if models.isEmpty, let defaults,
       defaults.agentKind != launchSeed?.excludedAgentKind
     {
-      let label = HomeComposerCatalog.normalizedLabel(
+      let advertisedLabel = environmentAgents
+        .first(where: { $0.kind == defaults.agentKind })
+        .flatMap {
+          HomeComposerCatalog.models(
+            for: $0,
+            presentationMode: draft.presentationMode,
+            runtimeVariant: draft.configuredConfiguration?.runtimeVariant
+          ).first(where: { $0.modelID == defaults.configuration.model })?.label
+        }
+      let label = advertisedLabel ?? HomeComposerCatalog.normalizedLabel(
         agentKind: defaults.agentKind,
         modelID: defaults.configuration.model,
         advertisedLabel: defaults.configuration.model
@@ -232,12 +241,24 @@ extension HomeQuickComposeView {
   private func effectiveModelIsRepresentedByRow(_ model: HomeComposerModel) -> Bool {
     guard let effectiveModel = effectiveConfiguration?.model else { return false }
     if effectiveModel == model.modelID { return true }
-    guard let agent = availableAgents.first(where: { $0.kind == model.agentKind }) else {
+    guard let agent = environmentAgents.first(where: { $0.kind == model.agentKind }) else {
       return false
     }
+    let mode = model.runtime?.presentationMode ?? draft.presentationMode
+    let variant = model.runtime == nil
+      ? (draft.configuredConfiguration?.runtimeVariant ?? launchSeed?.initialConfiguration?.runtimeVariant)
+      : model.runtime?.variant
     let capabilities = HomeComposerCatalog.capabilities(
-      for: agent, presentationMode: draft.presentationMode)
-    return ModelFamilies.family(for: effectiveModel, in: capabilities)?.model == model.modelID
+      for: agent, presentationMode: mode, runtimeVariant: variant)
+    let accepted = Set(
+      HomeComposerCatalog.pickerModels(
+        for: agent,
+        presentationMode: mode,
+        runtimeVariant: variant,
+        userHiddenModels: draft.hiddenModels,
+        currentModelID: effectiveModel
+      ).map(\.modelID))
+    return ModelFamilies.family(for: effectiveModel, in: capabilities, accepted: accepted)?.model == model.modelID
   }
 
   @ViewBuilder

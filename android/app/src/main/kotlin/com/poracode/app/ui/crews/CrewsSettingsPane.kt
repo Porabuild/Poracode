@@ -31,6 +31,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
+import com.poracode.app.model.AgentStatusEntry
 import com.poracode.app.model.settings.HostSettingsPatch
 import com.poracode.app.session.replay.HostReplayCacheUi
 import com.poracode.app.session.settings.SettingsHostInformationEntry
@@ -162,6 +163,7 @@ internal fun CrewsSettingsPane(
             items(crews, key = { it.id }) { crew ->
                 SavedCrewCard(
                     crew = crew,
+                    agents = agents,
                     canWrite = canWrite,
                     canDuplicate = canWrite && crews.size < SavedCrew.MAX_SAVED_CREWS,
                     onEdit = {
@@ -216,6 +218,7 @@ internal fun CrewsSettingsPane(
 @Composable
 private fun SavedCrewCard(
     crew: SavedCrew,
+    agents: List<AgentStatusEntry> = emptyList(),
     canWrite: Boolean,
     canDuplicate: Boolean,
     onEdit: () -> Unit,
@@ -239,7 +242,7 @@ private fun SavedCrewCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "${crew.lead.agentKind}/${crew.lead.model} · ${stringResource(R.string.rich_chat_crew_helpers_count, crew.helperCount)}",
+                    "${crewMemberDisplaySummary(crew.lead.agentKind, crew.lead.model, agents)} · ${stringResource(R.string.rich_chat_crew_helpers_count, crew.helperCount)}",
                     style = PoracodeTextStyles.rowDescription,
                     color = colors.muted,
                     maxLines = 2,
@@ -286,6 +289,7 @@ internal fun SavedCrewPickerSheet(
     selectedCrewId: String?,
     onSelect: (SavedCrew?) -> Unit,
     onDismiss: () -> Unit,
+    agents: List<AgentStatusEntry> = emptyList(),
 ) {
     val colors = PoracodeTheme.colors
     PoracodeSheet(
@@ -326,7 +330,7 @@ internal fun SavedCrewPickerSheet(
                                     color = if (selected) colors.accent else colors.foreground,
                                 )
                                 Text(
-                                    "${crew.lead.agentKind}/${crew.lead.model} · ${stringResource(R.string.rich_chat_crew_helpers_count, crew.helperCount)}",
+                                    "${crewMemberDisplaySummary(crew.lead.agentKind, crew.lead.model, agents)} · ${stringResource(R.string.rich_chat_crew_helpers_count, crew.helperCount)}",
                                     style = PoracodeTextStyles.rowDescription,
                                     color = colors.muted,
                                 )
