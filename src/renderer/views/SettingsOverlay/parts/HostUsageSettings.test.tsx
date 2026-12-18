@@ -344,10 +344,10 @@ describe("remote usage settings", () => {
       },
     ]);
     render(<HostUsageSettings connectionId="connection" selector={null} />);
-    expect(screen.getByText(/8.76/)).toBeTruthy();
-    expect(screen.queryByText(/4.32/)).toBeNull();
+    expect(screen.getByText(/8[.,]76/)).toBeTruthy();
+    expect(screen.queryByText(/4[.,]32/)).toBeNull();
     act(() => useSharedSettings.getState().setUsageSetting("showEstimatedCost", true));
-    expect(screen.getByText(/4.32/)).toBeTruthy();
+    expect(screen.getByText(/4[.,]32/)).toBeTruthy();
     expect(screen.queryByText("No windows reported")).toBeNull();
   });
 
