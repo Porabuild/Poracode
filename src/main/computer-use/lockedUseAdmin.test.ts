@@ -1,6 +1,10 @@
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { LockedComputerUseStatus } from "@/shared/contracts/lockedComputerUse";
+import { quoteAppleScriptString } from "./adminCommand";
 import {
+  LOCKED_USE_INSTALLER_NAME,
+  LOCKED_USE_RESOURCES_DIR_NAME,
   LockedComputerUseAdmin,
   resolveLockedComputerUseResourcesDir,
   type AdminPromptResult,
@@ -8,7 +12,7 @@ import {
 } from "./lockedUseAdmin";
 
 const RESOURCES = "/App/Resources/locked-computer-use";
-const INSTALLER = `${RESOURCES}/locked-computer-use-installer`;
+const INSTALLER = join(RESOURCES, LOCKED_USE_INSTALLER_NAME);
 
 function baseStatus(overrides: Partial<LockedComputerUseStatus> = {}): LockedComputerUseStatus {
   return {
@@ -25,10 +29,10 @@ function baseStatus(overrides: Partial<LockedComputerUseStatus> = {}): LockedCom
 describe("LockedComputerUseAdmin", () => {
   it("resolves the installer folder beside computer-use-helper", () => {
     expect(resolveLockedComputerUseResourcesDir("/App/Resources/computer-use-helper")).toBe(
-      "/App/Resources/locked-computer-use",
+      join(dirname("/App/Resources/computer-use-helper"), LOCKED_USE_RESOURCES_DIR_NAME),
     );
     expect(resolveLockedComputerUseResourcesDir("/repo/resources/computer-use-helper-dev")).toBe(
-      "/repo/resources/locked-computer-use",
+      join(dirname("/repo/resources/computer-use-helper-dev"), LOCKED_USE_RESOURCES_DIR_NAME),
     );
   });
 
@@ -122,7 +126,10 @@ describe("LockedComputerUseAdmin", () => {
     await expect(admin.install()).resolves.toEqual({ ok: true, status: afterInstall });
     expect(runAdminPrompt).toHaveBeenCalledExactlyOnceWith(
       "/usr/bin/osascript",
-      ["-e", `do shell script "'${INSTALLER}' install --user 501" with administrator privileges`],
+      [
+        "-e",
+        `do shell script ${quoteAppleScriptString(`'${INSTALLER}' install --user 501`)} with administrator privileges`,
+      ],
       { timeoutMs: 10 * 60_000 },
     );
     expect(refreshStatus).toHaveBeenCalledOnce();

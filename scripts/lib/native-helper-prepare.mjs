@@ -104,15 +104,22 @@ export function commandExists(command) {
   return !result.error && result.status === 0;
 }
 
+export function releaseChannel(env = process.env) {
+  const raw = env.PORACODE_RELEASE_CHANNEL?.trim() || env.PORACODE_CHANNEL?.trim() || "";
+  return raw.toLowerCase() === "nightly" ? "nightly" : "stable";
+}
+
 export function nativeSourceFingerprint(
   workspaceRoot,
   additionalFiles = [],
   targetDirectory = join(workspaceRoot, "target"),
+  env = process.env,
 ) {
   const digest = createHash("sha256");
   const targetPath = existsSync(targetDirectory)
     ? realpathSync.native(targetDirectory)
     : resolve(targetDirectory);
+  digest.update(`${JSON.stringify(["PORACODE_RELEASE_CHANNEL", releaseChannel(env)])}\n`);
   const addFile = (name, path) => {
     const contentHash = createHash("sha256").update(readFileSync(path)).digest("hex");
     digest.update(`${JSON.stringify([name, contentHash])}\n`);
@@ -144,11 +151,12 @@ export function nativeSourceFingerprint(
   return digest.digest("hex");
 }
 
-function helperSourceFingerprint(ctx, targetDirectory) {
+function helperSourceFingerprint(ctx, targetDirectory, env = process.env) {
   return nativeSourceFingerprint(
     join(ctx.repoRoot, "native"),
     [fileURLToPath(import.meta.url), join(ctx.repoRoot, "scripts", `${ctx.scriptName}.mjs`)],
     targetDirectory,
+    env,
   );
 }
 
@@ -341,7 +349,7 @@ export function prepareWindowsOrLinux(
   fingerprint,
   force,
   targetDirectory,
-  { skipClean = process.env.PORACODE_NATIVE_SKIP_CLEAN === "1" } = {},
+  { skipClean = process.env.PORACODE_NATIVE_SKIP_CLEAN === "1", env = process.env } = {},
 ) {
   let built = false;
   for (const target of targets) {
@@ -356,7 +364,7 @@ export function prepareWindowsOrLinux(
       ctx.crateRoot,
       "cargo",
       ["build", "--profile", ctx.profile, "--locked", "--target", target.triple],
-      { env: cargoBuildEnv(platform, target) },
+      { env: cargoBuildEnv(platform, target, env) },
     );
     copyBuiltBinary(
       builtBinary(
@@ -368,7 +376,7 @@ export function prepareWindowsOrLinux(
       ),
       destination,
     );
-    if (helperSourceFingerprint(ctx, targetDirectory) !== fingerprint)
+    if (helperSourceFingerprint(ctx, targetDirectory, env) !== fingerprint)
       throw new Error(
         "Native workspace inputs changed during the helper build; rerun preparation.",
       );
@@ -393,6 +401,7 @@ export function prepareMac(
     hostArch = process.arch,
     macHostArchOnly = process.env.PORACODE_MAC_HOST_ARCH_ONLY === "1",
     skipClean = process.env.PORACODE_NATIVE_SKIP_CLEAN === "1",
+    env = process.env,
   } = {},
 ) {
   const id = "darwin-universal";
@@ -409,14 +418,12 @@ export function prepareMac(
   for (const triple of triples) {
     run(ctx.crateRoot, "rustup", ["target", "add", triple]);
     if (!skipClean) cleanPackage(ctx, triple);
-    run(ctx.crateRoot, "cargo", [
-      "build",
-      "--profile",
-      ctx.profile,
-      "--locked",
-      "--target",
-      triple,
-    ]);
+    run(
+      ctx.crateRoot,
+      "cargo",
+      ["build", "--profile", ctx.profile, "--locked", "--target", triple],
+      { env },
+    );
   }
   mkdirSync(dirname(destination), { recursive: true });
   if (triples.length === 1) {
@@ -434,7 +441,7 @@ export function prepareMac(
     ]);
     chmodSync(destination, 0o755);
   }
-  if (helperSourceFingerprint(ctx, targetDirectory) !== fingerprint)
+  if (helperSourceFingerprint(ctx, targetDirectory, env) !== fingerprint)
     throw new Error("Native workspace inputs changed during the helper build; rerun preparation.");
   recordFreshness(destination, fingerprint, targetDirectory, ctx.profile, { macHostArchOnly });
   console.log(
@@ -612,7 +619,7 @@ export function runNativeHelperPrepare(spec, io = {}) {
 
   const env = io.env ?? process.env;
   const targetDirectory = cargoTargetDirectory(spec.crateRoot);
-  const fingerprint = helperSourceFingerprint(ctx, targetDirectory);
+  const fingerprint = helperSourceFingerprint(ctx, targetDirectory, env);
   const skipClean = env.PORACODE_NATIVE_SKIP_CLEAN === "1";
   const macHostArchOnly = env.PORACODE_MAC_HOST_ARCH_ONLY === "1";
   const built =
@@ -621,9 +628,11 @@ export function runNativeHelperPrepare(spec, io = {}) {
           hostArch,
           macHostArchOnly,
           skipClean,
+          env,
         })
       : prepareWindowsOrLinux(ctx, platform, targets, fingerprint, options.force, targetDirectory, {
           skipClean,
+          env,
         });
   const executable = runnableBinary(ctx, platform);
   if (!executable || !existsSync(executable)) {

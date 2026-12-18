@@ -6,13 +6,18 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use notify::{
+    Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+};
+use poracode_paths::watch::{git_noise, ignored_tree};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -61,9 +66,8 @@ const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const GIT_HELPER_BINARY_NAME: &str = "poracode-git-helper";
 const GIT_HELPER_PROTOCOL_VERSION: u32 = 6;
-const WATCHER_POLL_INTERVAL: Duration = Duration::from_millis(250);
-const WATCHER_MAX_POLL_INTERVAL: Duration = Duration::from_secs(5);
-const WATCHER_IDLE_FAST_POLLS: u32 = 2;
+const WATCHER_DEBOUNCE: Duration = Duration::from_millis(150);
+const WATCHER_EVENT_QUEUE_CAPACITY: usize = 2048;
 const HELPER_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_UNTRACKED_LINE_COUNT_BYTES: usize = 2 * 1024 * 1024;
 const LOCK_MAP_PRUNE_THRESHOLD: usize = 64;
@@ -4507,7 +4511,6 @@ impl GitWorkspaceService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .invalidate_prefix(&prefix);
-        self.watcher.note_activity();
         if !location.is_wsl() {
             let _ = self.helper.query(
                 &self.base_dir,
@@ -7510,556 +7513,711 @@ impl GitWorkspaceService {
 // Group 4: Filesystem Watchers & Clean Shutdown
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DirSignature {
-    git_sig: u64,
-    tree_sig: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum WatchScope {
+    Git,
+    Tree,
 }
 
-fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(1_099_511_628_211);
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum WatchTargetKey {
+    Project(String),
+    Worktree {
+        project_id: String,
+        worktree_path: String,
+    },
+}
+
+struct WatchedTarget {
+    key: WatchTargetKey,
+    project_id: String,
+    worktree_path: Option<String>,
+    root: PathBuf,
+    git_dirs: Vec<PathBuf>,
+    paths: HashSet<PathBuf>,
+    pending: HashMap<WatchScope, Instant>,
+}
+
+enum WatcherCommand {
+    WatchProject {
+        project_id: String,
+        location: ProjectLocation,
+        ack: mpsc::SyncSender<()>,
+    },
+    WatchWorktrees {
+        project_id: String,
+        worktree_paths: Vec<String>,
+        ack: mpsc::SyncSender<()>,
+    },
+    UnwatchProject {
+        project_id: String,
+    },
+    UnwatchWorktree {
+        path: String,
+    },
+    Shutdown,
+}
+
+enum WatcherInput {
+    Event(notify::Result<Event>),
+    Wake,
+}
+
+fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
     }
-    hash
+    path.to_path_buf()
 }
 
-fn mtime_nanos(meta: &fs::Metadata) -> u128 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
-}
-
-fn is_ignored_watch_rel_path(rel: &str) -> bool {
-    const PREFIXES: &[&str] = &[
-        "node_modules/",
-        ".poracode/worktrees/",
-        ".next/",
-        "dist/",
-        "build/",
-        ".turbo/",
-        "__pycache__/",
-        ".venv/",
-        "target/debug/",
-        "target/release/",
-        ".vite/",
-        ".cache/",
-        ".swc/",
-        ".parcel-cache/",
-        ".tmp/",
-    ];
-    if rel == ".git" || rel.starts_with(".git/") || rel.contains("/.git/") {
-        return true;
+fn relative_watch_name(base: &Path, path: &Path) -> Option<String> {
+    let base_clean = strip_windows_verbatim(base);
+    let path_clean = strip_windows_verbatim(path);
+    if let Ok(rel) = path_clean.strip_prefix(&base_clean) {
+        let s = rel.to_string_lossy().replace('\\', "/");
+        return (!s.is_empty()).then_some(s);
     }
-    if PREFIXES.iter().any(|p| rel.starts_with(p)) {
-        return true;
-    }
-    false
-}
-
-fn is_known_git_noise_rel(rel: &str) -> bool {
-    rel == "FETCH_HEAD"
-        || rel == "index"
-        || rel == "index.lock"
-        || rel.starts_with(".watchman-cookie-")
-        || rel.starts_with("logs/")
-        || rel.starts_with("objects/")
-        || (rel.starts_with("worktrees/") && {
-            let rest = &rel["worktrees/".len()..];
-            !rest.contains('/') || rest.ends_with("/index") || rest.ends_with("/index.lock")
-        })
-}
-
-fn resolve_git_dir_for_watch(root: &Path) -> Option<PathBuf> {
-    let dot_git = root.join(".git");
-    let meta = fs::symlink_metadata(&dot_git).ok()?;
-    if meta.is_dir() {
-        return Some(dot_git);
-    }
-    if meta.is_file() {
-        let content = fs::read_to_string(&dot_git).ok()?;
-        let line = content.lines().next()?.trim();
-        let raw = line.strip_prefix("gitdir:")?.trim();
-        let path = PathBuf::from(raw);
-        return Some(if path.is_absolute() {
-            path
-        } else {
-            root.join(path)
-        });
+    #[cfg(windows)]
+    {
+        let base_str = to_forward_slash(&base_clean.to_string_lossy());
+        let path_str = to_forward_slash(&path_clean.to_string_lossy());
+        let base_trim = base_str.trim_end_matches('/');
+        if path_str.len() > base_trim.len()
+            && path_str[..base_trim.len()].eq_ignore_ascii_case(base_trim)
+            && path_str.as_bytes()[base_trim.len()] == b'/'
+        {
+            let rest = &path_str[base_trim.len() + 1..];
+            return (!rest.is_empty()).then(|| rest.to_owned());
+        }
     }
     None
 }
 
-fn hash_tree_recursive(dir: &Path, prefix: &str, hash: &mut u64, budget: &mut usize) {
-    if *budget == 0 {
+fn path_starts_with_norm(path: &Path, parent: &Path) -> bool {
+    #[cfg(not(windows))]
+    {
+        path.starts_with(parent)
+            || strip_windows_verbatim(path).starts_with(strip_windows_verbatim(parent))
+    }
+    #[cfg(windows)]
+    {
+        if path.starts_with(parent) {
+            return true;
+        }
+        let p_clean = strip_windows_verbatim(path);
+        let par_clean = strip_windows_verbatim(parent);
+        if p_clean.starts_with(&par_clean) {
+            return true;
+        }
+        let p_str = to_forward_slash(&p_clean.to_string_lossy());
+        let par_str = to_forward_slash(&par_clean.to_string_lossy());
+        let par_trim = par_str.trim_end_matches('/');
+        p_str.eq_ignore_ascii_case(par_trim)
+            || (p_str.len() > par_trim.len()
+                && p_str[..par_trim.len()].eq_ignore_ascii_case(par_trim)
+                && p_str.as_bytes()[par_trim.len()] == b'/')
+    }
+}
+
+fn resolve_git_dirs_for_watch(root: &Path) -> Vec<PathBuf> {
+    let dot_git = root.join(".git");
+    let Ok(meta) = fs::symlink_metadata(&dot_git) else {
+        return Vec::new();
+    };
+    if meta.is_dir() {
+        return fs::canonicalize(&dot_git)
+            .map(|p| strip_windows_verbatim(&p))
+            .into_iter()
+            .collect();
+    }
+    if meta.is_file() {
+        let Ok(content) = fs::read_to_string(&dot_git) else {
+            return Vec::new();
+        };
+        let Some(raw) = content
+            .lines()
+            .next()
+            .map(str::trim)
+            .and_then(|l| l.strip_prefix("gitdir:"))
+            .map(str::trim)
+        else {
+            return Vec::new();
+        };
+        let joined = if Path::new(raw).is_absolute() {
+            PathBuf::from(raw)
+        } else {
+            root.join(raw)
+        };
+        let Ok(git_dir) = fs::canonicalize(&joined).map(|p| strip_windows_verbatim(&p)) else {
+            return Vec::new();
+        };
+        let mut dirs = vec![git_dir.clone()];
+        if let Ok(pointer) = fs::read_to_string(git_dir.join("commondir"))
+            && let Ok(common_dir) =
+                fs::canonicalize(git_dir.join(pointer.trim())).map(|p| strip_windows_verbatim(&p))
+            && common_dir != git_dir
+        {
+            dirs.push(common_dir);
+        }
+        return dirs;
+    }
+    Vec::new()
+}
+
+fn publish_notify_event(
+    sender: &SyncSender<WatcherInput>,
+    overflow: &AtomicU8,
+    event: notify::Result<Event>,
+) {
+    if event
+        .as_ref()
+        .is_ok_and(|ev| matches!(ev.kind, EventKind::Access(_)) && !ev.need_rescan())
+    {
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut items: Vec<(String, fs::DirEntry)> = entries
-        .filter_map(Result::ok)
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e))
-        .collect();
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, entry) in items {
-        if *budget == 0 {
-            break;
+    let is_error = event.is_err();
+    if let Err(TrySendError::Full(_)) = sender.try_send(WatcherInput::Event(event)) {
+        overflow.fetch_or(if is_error { 2 } else { 1 }, Ordering::Relaxed);
+        let _ = sender.try_send(WatcherInput::Wake);
+    }
+}
+
+struct WatcherActor {
+    events: Arc<EventBus>,
+    watcher: RecommendedWatcher,
+    targets: HashMap<WatchTargetKey, WatchedTarget>,
+    path_refs: HashMap<PathBuf, usize>,
+    registered: HashSet<PathBuf>,
+}
+
+impl WatcherActor {
+    fn new(events: Arc<EventBus>, watcher: RecommendedWatcher) -> Self {
+        Self {
+            events,
+            watcher,
+            targets: HashMap::new(),
+            path_refs: HashMap::new(),
+            registered: HashSet::new(),
         }
-        let rel = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
+    }
+
+    fn add_path(&mut self, path: &Path) -> bool {
+        if let Some(count) = self.path_refs.get_mut(path) {
+            *count += 1;
+            return true;
+        }
+        self.path_refs.insert(path.to_path_buf(), 1);
+        if self.sync_paths().is_err() {
+            self.path_refs.remove(path);
+            let _ = self.sync_paths();
+            return false;
+        }
+        true
+    }
+
+    fn remove_path(&mut self, path: &Path) {
+        let Some(count) = self.path_refs.get_mut(path) else {
+            return;
         };
-        if is_ignored_watch_rel_path(&rel) {
-            continue;
+        *count -= 1;
+        if *count == 0 {
+            self.path_refs.remove(path);
+            let _ = self.sync_paths();
         }
-        *budget = budget.saturating_sub(1);
-        *hash = fnv1a_update(*hash, rel.as_bytes());
-        *hash = fnv1a_update(*hash, b"\0");
-        if let Ok(meta) = fs::symlink_metadata(entry.path()) {
-            let kind_byte = if meta.is_dir() {
-                b'd'
-            } else if meta.is_file() {
-                b'f'
-            } else {
-                b'o'
-            };
-            *hash = fnv1a_update(*hash, &[kind_byte]);
-            *hash = fnv1a_update(*hash, &meta.len().to_le_bytes());
-            *hash = fnv1a_update(*hash, &mtime_nanos(&meta).to_le_bytes());
-            if meta.is_dir() && !meta.file_type().is_symlink() {
-                let dir_rel = format!("{rel}/");
-                if !is_ignored_watch_rel_path(&dir_rel) {
-                    hash_tree_recursive(&entry.path(), &rel, hash, budget);
+    }
+
+    fn sync_paths(&mut self) -> notify::Result<()> {
+        let desired: HashSet<PathBuf> = self
+            .path_refs
+            .keys()
+            .filter(|path| {
+                !self
+                    .path_refs
+                    .keys()
+                    .any(|parent| *parent != **path && path_starts_with_norm(path, parent))
+            })
+            .cloned()
+            .collect();
+        let added: Vec<PathBuf> = desired.difference(&self.registered).cloned().collect();
+        for path in added {
+            if !path.is_dir() {
+                continue;
+            }
+            self.watcher.watch(&path, RecursiveMode::Recursive)?;
+            self.registered.insert(path);
+        }
+        let removed: Vec<PathBuf> = self.registered.difference(&desired).cloned().collect();
+        for path in &removed {
+            let _ = self.watcher.unwatch(path);
+            self.registered.remove(path);
+        }
+        Ok(())
+    }
+
+    fn insert_target(
+        &mut self,
+        key: WatchTargetKey,
+        project_id: String,
+        worktree_path: Option<String>,
+        fs_path: &Path,
+    ) {
+        self.remove_target(&key);
+        let Ok(root) = fs::canonicalize(fs_path).map(|p| strip_windows_verbatim(&p)) else {
+            return;
+        };
+        if !root.is_dir() {
+            return;
+        }
+        let git_dirs = resolve_git_dirs_for_watch(&root);
+        let mut paths = HashSet::from([root.clone()]);
+        paths.extend(
+            git_dirs
+                .iter()
+                .filter(|dir| !path_starts_with_norm(dir, &root))
+                .cloned(),
+        );
+        let mut watched_paths = HashSet::new();
+        for p in paths {
+            if self.add_path(&p) {
+                watched_paths.insert(p);
+            }
+        }
+        self.targets.insert(
+            key.clone(),
+            WatchedTarget {
+                key,
+                project_id,
+                worktree_path,
+                root,
+                git_dirs,
+                paths: watched_paths,
+                pending: HashMap::new(),
+            },
+        );
+    }
+
+    fn remove_target(&mut self, key: &WatchTargetKey) {
+        if let Some(target) = self.targets.remove(key) {
+            for p in &target.paths {
+                self.remove_path(p);
+            }
+        }
+    }
+
+    fn refresh_target_metadata(&mut self, key: &WatchTargetKey) -> bool {
+        let Some(target) = self.targets.get(key) else {
+            return false;
+        };
+        let dirs = resolve_git_dirs_for_watch(&target.root);
+        if dirs == target.git_dirs {
+            return false;
+        }
+        let mut desired = HashSet::from([target.root.clone()]);
+        desired.extend(
+            dirs.iter()
+                .filter(|dir| !path_starts_with_norm(dir, &target.root))
+                .cloned(),
+        );
+        let old = target.paths.clone();
+        for p in desired.difference(&old) {
+            self.add_path(p);
+        }
+        for p in old.difference(&desired) {
+            self.remove_path(p);
+        }
+        if let Some(target) = self.targets.get_mut(key) {
+            target.git_dirs = dirs;
+            target.paths = desired;
+        }
+        true
+    }
+
+    fn handle_command(&mut self, cmd: WatcherCommand) -> bool {
+        match cmd {
+            WatcherCommand::WatchProject {
+                project_id,
+                location,
+                ack,
+            } => {
+                let key = WatchTargetKey::Project(project_id.clone());
+                if location.is_wsl() {
+                    self.remove_target(&key);
+                } else {
+                    let fs_path = PathBuf::from(location.fs_path());
+                    self.insert_target(key, project_id, None, &fs_path);
+                }
+                let _ = ack.send(());
+                false
+            }
+            WatcherCommand::WatchWorktrees {
+                project_id,
+                worktree_paths,
+                ack,
+            } => {
+                let desired: HashSet<String> = worktree_paths.iter().cloned().collect();
+                let to_remove: Vec<WatchTargetKey> = self
+                    .targets
+                    .keys()
+                    .filter(|k| match k {
+                        WatchTargetKey::Worktree {
+                            project_id: pid,
+                            worktree_path,
+                        } => pid == &project_id && !desired.contains(worktree_path),
+                        WatchTargetKey::Project(_) => false,
+                    })
+                    .cloned()
+                    .collect();
+                for k in to_remove {
+                    self.remove_target(&k);
+                }
+                for wt_path in worktree_paths {
+                    let key = WatchTargetKey::Worktree {
+                        project_id: project_id.clone(),
+                        worktree_path: wt_path.clone(),
+                    };
+                    if !self.targets.contains_key(&key) {
+                        self.insert_target(
+                            key,
+                            project_id.clone(),
+                            Some(wt_path.clone()),
+                            Path::new(&wt_path),
+                        );
+                    }
+                }
+                let _ = ack.send(());
+                false
+            }
+            WatcherCommand::UnwatchProject { project_id } => {
+                let to_remove: Vec<WatchTargetKey> = self
+                    .targets
+                    .values()
+                    .filter(|t| t.project_id == project_id)
+                    .map(|t| t.key.clone())
+                    .collect();
+                for k in to_remove {
+                    self.remove_target(&k);
+                }
+                false
+            }
+            WatcherCommand::UnwatchWorktree { path } => {
+                let target_norm = to_forward_slash(&path).to_lowercase();
+                let to_remove: Vec<WatchTargetKey> = self
+                    .targets
+                    .values()
+                    .filter_map(|t| {
+                        t.worktree_path.as_deref().and_then(|wp| {
+                            (to_forward_slash(wp).to_lowercase() == target_norm)
+                                .then(|| t.key.clone())
+                        })
+                    })
+                    .collect();
+                for k in to_remove {
+                    self.remove_target(&k);
+                }
+                false
+            }
+            WatcherCommand::Shutdown => true,
+        }
+    }
+
+    fn handle_event(&mut self, event: Event) {
+        if matches!(event.kind, EventKind::Access(_)) && !event.need_rescan() {
+            return;
+        }
+        let now = Instant::now();
+        let deadline = now + WATCHER_DEBOUNCE;
+        let mut refresh_keys: Vec<WatchTargetKey> = Vec::new();
+        let mut dirty: Vec<(WatchTargetKey, WatchScope)> = Vec::new();
+
+        for target in self.targets.values() {
+            if event.need_rescan() {
+                dirty.push((target.key.clone(), WatchScope::Git));
+                dirty.push((target.key.clone(), WatchScope::Tree));
+                refresh_keys.push(target.key.clone());
+                continue;
+            }
+            for path in &event.paths {
+                if let Some(name) = relative_watch_name(&target.root, path) {
+                    if name == ".git" {
+                        refresh_keys.push(target.key.clone());
+                        if path.is_file() {
+                            dirty.push((target.key.clone(), WatchScope::Git));
+                        }
+                    } else if let Some(git_rel) = name.strip_prefix(".git/") {
+                        if target.git_dirs.is_empty() || git_rel == "commondir" {
+                            refresh_keys.push(target.key.clone());
+                        }
+                        if !git_noise(git_rel) {
+                            dirty.push((target.key.clone(), WatchScope::Git));
+                        }
+                    } else if !ignored_tree(&name) {
+                        dirty.push((target.key.clone(), WatchScope::Tree));
+                    }
+                }
+                for (index, git_dir) in target.git_dirs.iter().enumerate() {
+                    if path_starts_with_norm(git_dir, &target.root) {
+                        continue;
+                    }
+                    let Some(git_rel) = relative_watch_name(git_dir, path) else {
+                        continue;
+                    };
+                    if index > 0 && git_rel.starts_with("worktrees/") {
+                        continue;
+                    }
+                    if git_noise(&git_rel) {
+                        continue;
+                    }
+                    if git_rel == "commondir" {
+                        refresh_keys.push(target.key.clone());
+                    }
+                    dirty.push((target.key.clone(), WatchScope::Git));
                 }
             }
         }
-    }
-}
 
-fn hash_git_dir_recursive(dir: &Path, prefix: &str, hash: &mut u64, budget: &mut usize) {
-    if *budget == 0 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut items: Vec<(String, fs::DirEntry)> = entries
-        .filter_map(Result::ok)
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e))
-        .collect();
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, entry) in items {
-        if *budget == 0 {
-            break;
+        for key in refresh_keys {
+            if self.refresh_target_metadata(&key) {
+                dirty.push((key, WatchScope::Git));
+            }
         }
-        let rel = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        if is_known_git_noise_rel(&rel) {
-            continue;
-        }
-        *budget = budget.saturating_sub(1);
-        *hash = fnv1a_update(*hash, rel.as_bytes());
-        *hash = fnv1a_update(*hash, b"\0");
-        if let Ok(meta) = fs::symlink_metadata(entry.path()) {
-            *hash = fnv1a_update(*hash, &meta.len().to_le_bytes());
-            *hash = fnv1a_update(*hash, &mtime_nanos(&meta).to_le_bytes());
-            if meta.is_dir() && !meta.file_type().is_symlink() {
-                hash_git_dir_recursive(&entry.path(), &rel, hash, budget);
+        for (key, scope) in dirty {
+            if let Some(target) = self.targets.get_mut(&key) {
+                target.pending.entry(scope).or_insert(deadline);
             }
         }
     }
-}
 
-fn compute_dir_signature(root: &Path) -> DirSignature {
-    const OFFSET_BASIS: u64 = 14_695_981_039_346_656_037;
-    let mut tree_sig = OFFSET_BASIS;
-    let mut tree_budget = 20_000usize;
-    if root.is_dir() {
-        hash_tree_recursive(root, "", &mut tree_sig, &mut tree_budget);
+    fn mark_all_rescan(&mut self) {
+        let deadline = Instant::now() + WATCHER_DEBOUNCE;
+        for target in self.targets.values_mut() {
+            target.pending.entry(WatchScope::Git).or_insert(deadline);
+            target.pending.entry(WatchScope::Tree).or_insert(deadline);
+        }
     }
 
-    let mut git_sig = OFFSET_BASIS;
-    if let Some(git_dir) = resolve_git_dir_for_watch(root) {
-        let mut git_budget = 4_000usize;
-        hash_git_dir_recursive(&git_dir, "", &mut git_sig, &mut git_budget);
+    fn next_deadline(&self) -> Option<Instant> {
+        self.targets
+            .values()
+            .flat_map(|t| t.pending.values())
+            .min()
+            .copied()
     }
 
-    DirSignature { git_sig, tree_sig }
-}
-
-struct WatchedProjectTarget {
-    project_id: String,
-    fs_path: PathBuf,
-    is_wsl: bool,
-    last_sig: DirSignature,
-}
-
-struct WatchedWorktreeTarget {
-    project_id: String,
-    worktree_path: String,
-    fs_path: PathBuf,
-    is_wsl: bool,
-    last_sig: DirSignature,
-}
-
-fn next_watcher_poll_interval(base: Duration, max: Duration, idle_passes: u32) -> Duration {
-    let max = max.max(base);
-    if idle_passes <= WATCHER_IDLE_FAST_POLLS {
-        return base;
+    fn flush_due(&mut self) {
+        let now = Instant::now();
+        let mut emit_events: Vec<Value> = Vec::new();
+        for target in self.targets.values_mut() {
+            let due: Vec<WatchScope> = target
+                .pending
+                .iter()
+                .filter(|(_, ts)| **ts <= now)
+                .map(|(scope, _)| *scope)
+                .collect();
+            for scope in due {
+                target.pending.remove(&scope);
+                let event_type = match scope {
+                    WatchScope::Git => "git-changed",
+                    WatchScope::Tree => "project-tree-changed",
+                };
+                let mut obj = Map::new();
+                obj.insert("type".to_owned(), json!(event_type));
+                obj.insert("projectId".to_owned(), json!(target.project_id));
+                if let Some(ref wp) = target.worktree_path {
+                    obj.insert("worktreePath".to_owned(), json!(wp));
+                }
+                emit_events.push(Value::Object(obj));
+            }
+        }
+        for ev in emit_events {
+            self.events.publish(ev);
+        }
     }
-    let shift = (idle_passes - WATCHER_IDLE_FAST_POLLS).min(16);
-    let factor = 1u32.checked_shl(shift).unwrap_or(u32::MAX);
-    base.saturating_mul(factor).min(max)
-}
-
-struct WatcherState {
-    projects: HashMap<String, WatchedProjectTarget>,
-    worktrees: HashMap<String, WatchedWorktreeTarget>,
-    stopped: bool,
-    thread_started: bool,
-    notify_seq: u64,
 }
 
 struct WatcherCoordinator {
     events: Arc<EventBus>,
-    state: Mutex<WatcherState>,
-    wakeup: Condvar,
+    stopped: AtomicBool,
+    commands: Mutex<VecDeque<WatcherCommand>>,
+    sender: Mutex<Option<SyncSender<WatcherInput>>>,
     handle: Mutex<Option<JoinHandle<()>>>,
-    base_poll_interval: Duration,
-    max_poll_interval: Duration,
 }
 
 impl WatcherCoordinator {
     fn new(events: Arc<EventBus>) -> Arc<Self> {
-        Self::with_poll_intervals(events, WATCHER_POLL_INTERVAL, WATCHER_MAX_POLL_INTERVAL)
-    }
-
-    fn with_poll_intervals(
-        events: Arc<EventBus>,
-        base_poll_interval: Duration,
-        max_poll_interval: Duration,
-    ) -> Arc<Self> {
         Arc::new(Self {
             events,
-            state: Mutex::new(WatcherState {
-                projects: HashMap::new(),
-                worktrees: HashMap::new(),
-                stopped: false,
-                thread_started: false,
-                notify_seq: 0,
-            }),
-            wakeup: Condvar::new(),
+            stopped: AtomicBool::new(false),
+            commands: Mutex::new(VecDeque::new()),
+            sender: Mutex::new(None),
             handle: Mutex::new(None),
-            base_poll_interval,
-            max_poll_interval,
         })
     }
 
-    fn note_activity(&self) {
-        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if st.stopped || (st.projects.is_empty() && st.worktrees.is_empty()) {
-            return;
+    fn ensure_started(self: &Arc<Self>) -> Option<SyncSender<WatcherInput>> {
+        if self.stopped.load(Ordering::Acquire) {
+            return None;
         }
-        st.notify_seq = st.notify_seq.wrapping_add(1);
-        drop(st);
-        self.wakeup.notify_all();
-    }
-
-    fn ensure_started(self: &Arc<Self>) {
-        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if st.stopped || st.thread_started {
-            return;
+        let mut sender_guard = self.sender.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = sender_guard.as_ref() {
+            return Some(existing.clone());
         }
-        st.thread_started = true;
-        drop(st);
+        let (tx, rx) = mpsc::sync_channel::<WatcherInput>(WATCHER_EVENT_QUEUE_CAPACITY);
+        let event_tx = tx.clone();
+        let overflow = Arc::new(AtomicU8::new(0));
+        let event_overflow = Arc::clone(&overflow);
+        let Ok(watcher) = RecommendedWatcher::new(
+            move |event| publish_notify_event(&event_tx, &event_overflow, event),
+            NotifyConfig::default().with_follow_symlinks(false),
+        ) else {
+            return None;
+        };
 
         let me = Arc::clone(self);
-        if let Ok(join) = thread::Builder::new()
+        let Ok(join) = thread::Builder::new()
             .name("poracode-git-watcher".to_owned())
-            .spawn(move || me.run_loop())
+            .spawn(move || me.run_loop(watcher, rx, overflow))
+        else {
+            return None;
+        };
+        *sender_guard = Some(tx.clone());
+        *self.handle.lock().unwrap_or_else(|p| p.into_inner()) = Some(join);
+        Some(tx)
+    }
+
+    fn enqueue(&self, cmd: WatcherCommand) {
+        self.commands
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push_back(cmd);
+        if let Some(tx) = self
+            .sender
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
         {
-            *self.handle.lock().unwrap_or_else(|p| p.into_inner()) = Some(join);
-        } else {
-            self.state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .thread_started = false;
+            let _ = tx.try_send(WatcherInput::Wake);
         }
     }
 
     fn watch_project(self: &Arc<Self>, project_id: &str, location: ProjectLocation) {
-        let fs_path = PathBuf::from(location.fs_path());
-        let is_wsl = location.is_wsl();
-        let last_sig = if is_wsl {
-            DirSignature {
-                git_sig: 0,
-                tree_sig: 0,
-            }
-        } else {
-            compute_dir_signature(&fs_path)
-        };
-        {
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if st.stopped {
-                return;
-            }
-            st.projects.insert(
-                project_id.to_owned(),
-                WatchedProjectTarget {
-                    project_id: project_id.to_owned(),
-                    fs_path,
-                    is_wsl,
-                    last_sig,
-                },
-            );
-            st.notify_seq = st.notify_seq.wrapping_add(1);
+        if location.is_wsl() {
+            self.unwatch_project(project_id);
+            return;
         }
-        self.ensure_started();
-        self.wakeup.notify_all();
+        if self.ensure_started().is_some() {
+            let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+            self.enqueue(WatcherCommand::WatchProject {
+                project_id: project_id.to_owned(),
+                location,
+                ack: ack_tx,
+            });
+            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+        }
     }
 
     fn watch_worktrees(self: &Arc<Self>, project_id: &str, worktree_paths: Vec<String>) {
-        let desired: HashSet<String> = worktree_paths.iter().cloned().collect();
-        let (is_wsl, new_targets): (bool, Vec<(String, PathBuf, DirSignature)>) = {
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if st.stopped {
-                return;
-            }
-            st.worktrees
-                .retain(|path, entry| entry.project_id != project_id || desired.contains(path));
-            let is_wsl = st.projects.get(project_id).is_some_and(|p| p.is_wsl);
-            let mut to_add = Vec::new();
-            for wt_path in worktree_paths {
-                if !st.worktrees.contains_key(&wt_path) {
-                    to_add.push(wt_path);
-                }
-            }
-            drop(st);
-            let computed = to_add
-                .into_iter()
-                .map(|wt_path| {
-                    let fs_path = PathBuf::from(&wt_path);
-                    let sig = if is_wsl {
-                        DirSignature {
-                            git_sig: 0,
-                            tree_sig: 0,
-                        }
-                    } else {
-                        compute_dir_signature(&fs_path)
-                    };
-                    (wt_path, fs_path, sig)
-                })
-                .collect();
-            (is_wsl, computed)
-        };
-
+        if worktree_paths.is_empty()
+            && self
+                .sender
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_none()
         {
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if st.stopped {
-                return;
-            }
-            for (wt_path, fs_path, last_sig) in new_targets {
-                st.worktrees
-                    .entry(wt_path.clone())
-                    .or_insert(WatchedWorktreeTarget {
-                        project_id: project_id.to_owned(),
-                        worktree_path: wt_path,
-                        fs_path,
-                        is_wsl,
-                        last_sig,
-                    });
-            }
-            st.notify_seq = st.notify_seq.wrapping_add(1);
+            return;
         }
-        self.ensure_started();
-        self.wakeup.notify_all();
+        if self.ensure_started().is_some() {
+            let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+            self.enqueue(WatcherCommand::WatchWorktrees {
+                project_id: project_id.to_owned(),
+                worktree_paths,
+                ack: ack_tx,
+            });
+            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+        }
     }
 
     fn unwatch_project(&self, project_id: &str) {
-        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.projects.remove(project_id);
-        st.worktrees
-            .retain(|_, entry| entry.project_id != project_id);
-        st.notify_seq = st.notify_seq.wrapping_add(1);
-        drop(st);
-        self.wakeup.notify_all();
+        if self
+            .sender
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+        {
+            self.enqueue(WatcherCommand::UnwatchProject {
+                project_id: project_id.to_owned(),
+            });
+        }
     }
 
     fn unwatch_worktree(&self, path: &str) {
-        let target_norm = to_forward_slash(path).to_lowercase();
-        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.worktrees
-            .retain(|wt_path, _| to_forward_slash(wt_path).to_lowercase() != target_norm);
-        st.notify_seq = st.notify_seq.wrapping_add(1);
-        drop(st);
-        self.wakeup.notify_all();
+        if self
+            .sender
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+        {
+            self.enqueue(WatcherCommand::UnwatchWorktree {
+                path: path.to_owned(),
+            });
+        }
     }
 
     fn shutdown(&self) {
-        {
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            st.stopped = true;
-            st.projects.clear();
-            st.worktrees.clear();
-            st.notify_seq = st.notify_seq.wrapping_add(1);
-        }
-        self.wakeup.notify_all();
+        self.stopped.store(true, Ordering::Release);
+        self.enqueue(WatcherCommand::Shutdown);
         if let Some(join) = self.handle.lock().unwrap_or_else(|p| p.into_inner()).take() {
             let _ = join.join();
         }
+        *self.sender.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
-    fn run_loop(self: Arc<Self>) {
-        let mut idle_passes = 0u32;
-        let mut last_seen_seq = 0u64;
+    fn run_loop(
+        self: Arc<Self>,
+        watcher: RecommendedWatcher,
+        rx: Receiver<WatcherInput>,
+        overflow: Arc<AtomicU8>,
+    ) {
+        let mut actor = WatcherActor::new(Arc::clone(&self.events), watcher);
         loop {
-            let snapshot: Vec<(bool, String, Option<String>, PathBuf, DirSignature)> = {
-                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                loop {
-                    if st.stopped {
-                        return;
-                    }
-                    if st.projects.is_empty() && st.worktrees.is_empty() {
-                        idle_passes = 0;
-                        last_seen_seq = st.notify_seq;
-                        st = self.wakeup.wait(st).unwrap_or_else(|p| p.into_inner());
-                        continue;
-                    }
-                    if st.notify_seq != last_seen_seq {
-                        last_seen_seq = st.notify_seq;
-                        idle_passes = 0;
-                    }
-                    let wait_interval = next_watcher_poll_interval(
-                        self.base_poll_interval,
-                        self.max_poll_interval,
-                        idle_passes,
-                    );
-                    let (guard, timeout_res) = self
-                        .wakeup
-                        .wait_timeout(st, wait_interval)
-                        .unwrap_or_else(|p| p.into_inner());
-                    st = guard;
-                    if st.stopped {
-                        return;
-                    }
-                    if st.notify_seq != last_seen_seq {
-                        last_seen_seq = st.notify_seq;
-                        idle_passes = 0;
-                        continue;
-                    }
-                    if timeout_res.timed_out()
-                        && (!st.projects.is_empty() || !st.worktrees.is_empty())
-                    {
-                        break;
-                    }
-                }
-                let mut list = Vec::with_capacity(st.projects.len() + st.worktrees.len());
-                for proj in st.projects.values() {
-                    if !proj.is_wsl {
-                        list.push((
-                            false,
-                            proj.project_id.clone(),
-                            None,
-                            proj.fs_path.clone(),
-                            proj.last_sig.clone(),
-                        ));
-                    }
-                }
-                for wt in st.worktrees.values() {
-                    if !wt.is_wsl {
-                        list.push((
-                            true,
-                            wt.project_id.clone(),
-                            Some(wt.worktree_path.clone()),
-                            wt.fs_path.clone(),
-                            wt.last_sig.clone(),
-                        ));
-                    }
-                }
-                list
-            };
-
-            let mut updates: Vec<(bool, String, Option<String>, DirSignature, bool, bool)> =
-                Vec::new();
-            for (is_wt, project_id, wt_path, fs_path, old_sig) in snapshot {
-                if self.state.lock().unwrap_or_else(|p| p.into_inner()).stopped {
+            loop {
+                let next_cmd = self
+                    .commands
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .pop_front();
+                let Some(cmd) = next_cmd else {
+                    break;
+                };
+                if actor.handle_command(cmd) || self.stopped.load(Ordering::Acquire) {
                     return;
                 }
-                let next_sig = compute_dir_signature(&fs_path);
-                let git_changed = next_sig.git_sig != old_sig.git_sig;
-                let tree_changed = next_sig.tree_sig != old_sig.tree_sig;
-                if git_changed || tree_changed {
-                    updates.push((
-                        is_wt,
-                        project_id,
-                        wt_path,
-                        next_sig,
-                        git_changed,
-                        tree_changed,
-                    ));
-                }
             }
+            if self.stopped.load(Ordering::Acquire) {
+                return;
+            }
+            if overflow.swap(0, Ordering::Relaxed) != 0 {
+                actor.mark_all_rescan();
+            }
+            actor.flush_due();
 
-            if updates.is_empty() {
-                idle_passes = idle_passes.saturating_add(1);
-            } else {
-                idle_passes = 0;
-                let mut emit_events: Vec<Value> = Vec::new();
-                {
-                    let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                    if st.stopped {
-                        return;
-                    }
-                    for (is_wt, project_id, wt_path, next_sig, git_changed, tree_changed) in updates
-                    {
-                        let still_watched = if is_wt {
-                            if let Some(ref wp) = wt_path
-                                && let Some(entry) = st.worktrees.get_mut(wp)
-                            {
-                                entry.last_sig = next_sig;
-                                true
-                            } else {
-                                false
-                            }
-                        } else if let Some(entry) = st.projects.get_mut(&project_id) {
-                            entry.last_sig = next_sig;
-                            true
-                        } else {
-                            false
-                        };
-                        if !still_watched {
-                            continue;
-                        }
-                        if git_changed {
-                            let mut obj = Map::new();
-                            obj.insert("type".to_owned(), json!("git-changed"));
-                            obj.insert("projectId".to_owned(), json!(project_id));
-                            if let Some(ref wp) = wt_path {
-                                obj.insert("worktreePath".to_owned(), json!(wp));
-                            }
-                            emit_events.push(Value::Object(obj));
-                        }
-                        if tree_changed {
-                            let mut obj = Map::new();
-                            obj.insert("type".to_owned(), json!("project-tree-changed"));
-                            obj.insert("projectId".to_owned(), json!(project_id));
-                            if let Some(ref wp) = wt_path {
-                                obj.insert("worktreePath".to_owned(), json!(wp));
-                            }
-                            emit_events.push(Value::Object(obj));
-                        }
-                    }
+            let msg = match actor.next_deadline() {
+                Some(deadline) => {
+                    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 }
-                for ev in emit_events {
-                    self.events.publish(ev);
-                }
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match msg {
+                Ok(WatcherInput::Wake) | Err(RecvTimeoutError::Timeout) => {}
+                Ok(WatcherInput::Event(Ok(event))) => actor.handle_event(event),
+                Ok(WatcherInput::Event(Err(_))) => actor.mark_all_rescan(),
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     }
@@ -10042,6 +10200,44 @@ mod tests {
     }
 
     #[test]
+    fn watcher_ignores_noisy_paths_and_emits_nothing_when_idle() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
+        init_git_repo(&repo);
+        let (svc, bus) = make_service(tmp.path());
+        let (_conn_id, rx) = bus.subscribe_v3(true);
+        let loc = posix_loc(&repo);
+
+        svc.dispatch(
+            "gitWatchProject",
+            &json!({ "projectId": "proj-noise", "projectLocation": loc }),
+        )
+        .unwrap();
+
+        // Drain any initial events from gitWatchProject setup if any.
+        while rx.recv_timeout(Duration::from_millis(50)).is_ok() {}
+
+        fs::write(repo.join("node_modules/pkg/index.js"), "console.log(1);").unwrap();
+        fs::write(repo.join(".git/index.lock"), "lock").unwrap();
+
+        let idle_deadline = Instant::now() + Duration::from_millis(450);
+        while Instant::now() < idle_deadline {
+            if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(50)) {
+                let kind = ev["type"].as_str().unwrap_or("");
+                assert!(
+                    kind != "project-tree-changed" && kind != "git-changed",
+                    "unexpected watcher event for ignored/idle repo: {ev}"
+                );
+            }
+        }
+
+        svc.dispatch("gitUnwatchProject", &json!({ "projectId": "proj-noise" }))
+            .unwrap();
+        svc.clean_shutdown();
+    }
+
+    #[test]
     fn experiments_snapshot_stats_and_removal() {
         let tmp = TempDir::new().unwrap();
         let repo = tmp.path().join("repo");
@@ -10442,67 +10638,6 @@ mod tests {
         );
 
         svc.clean_shutdown();
-    }
-
-    #[test]
-    fn watcher_adaptive_backoff_scales_and_resets_on_activity() {
-        let base = Duration::from_millis(20);
-        let max = Duration::from_millis(160);
-        assert_eq!(next_watcher_poll_interval(base, max, 0), base);
-        assert_eq!(next_watcher_poll_interval(base, max, 1), base);
-        assert_eq!(next_watcher_poll_interval(base, max, 2), base);
-        assert_eq!(
-            next_watcher_poll_interval(base, max, 3),
-            Duration::from_millis(40)
-        );
-        assert_eq!(
-            next_watcher_poll_interval(base, max, 4),
-            Duration::from_millis(80)
-        );
-        assert_eq!(
-            next_watcher_poll_interval(base, max, 5),
-            Duration::from_millis(160)
-        );
-        assert_eq!(
-            next_watcher_poll_interval(base, max, 10),
-            Duration::from_millis(160)
-        );
-
-        let tmp = TempDir::new().unwrap();
-        let repo = tmp.path().join("repo");
-        fs::create_dir_all(&repo).unwrap();
-        init_git_repo(&repo);
-        let bus = Arc::new(EventBus::new());
-        let (_conn_id, rx) = bus.subscribe_v3(true);
-        let watcher = WatcherCoordinator::with_poll_intervals(
-            Arc::clone(&bus),
-            Duration::from_millis(20),
-            Duration::from_millis(400),
-        );
-        watcher.watch_project(
-            "proj-backoff",
-            ProjectLocation::Posix {
-                path: repo.to_string_lossy().into_owned(),
-                remote_server_id: None,
-            },
-        );
-        // Let watcher accumulate several idle passes, then notify activity + mutate
-        thread::sleep(Duration::from_millis(180));
-        fs::write(repo.join("after_idle.txt"), "hi\n").unwrap();
-        watcher.note_activity();
-
-        let deadline = Instant::now() + Duration::from_secs(1);
-        let mut saw_tree = false;
-        while Instant::now() < deadline && !saw_tree {
-            if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(50))
-                && ev["type"] == json!("project-tree-changed")
-                && ev["projectId"] == json!("proj-backoff")
-            {
-                saw_tree = true;
-            }
-        }
-        assert!(saw_tree, "expected fast event after note_activity wakeup");
-        watcher.shutdown();
     }
 
     #[test]

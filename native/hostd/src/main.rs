@@ -2398,6 +2398,13 @@ fn run() -> Result<(), String> {
     {
         return poracode_hostd::managed_supervisor::internal_read_resolv_conf(distro);
     }
+    if let [mode, flag] = args.as_slice()
+        && mode == "--ssh-transport"
+        && flag == "--cancel-on-stdin-eof"
+    {
+        return poracode_hostd::managed_ssh::serve_with_cancel_on_eof(true)
+            .map_err(|e| e.to_string());
+    }
     if let [mode] = args.as_slice() {
         match mode.as_str() {
             "--ssh-transport" => {

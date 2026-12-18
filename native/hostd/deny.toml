@@ -23,7 +23,13 @@ allow = [
   "ISC",
   "MIT-0",
   "CDLA-Permissive-2.0",
+  "CC0-1.0",
 ]
+
+[[licenses.exceptions]]
+name = "xxhash-rust"
+version = "=0.8.21"
+allow = ["BSL-1.0"]
 
 [advisories]
 unmaintained = "workspace"

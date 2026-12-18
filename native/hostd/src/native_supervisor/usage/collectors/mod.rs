@@ -1,0 +1,524 @@
+//! Provider-isolated usage collectors registered behind a static table.
+//!
+//! Each provider's HTTP/CLI/credential logic lives in its own isolated function
+//! under [`oauth_providers`] or [`cloud_and_cli`]; shared dispatchers only look
+//! up entries by `CollectorSpec::id`.
+
+pub mod cloud_and_cli;
+pub mod oauth_providers;
+
+use std::collections::{BTreeMap, HashMap};
+use std::env;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value, json};
+
+use crate::native_supervisor::binary_exec::user_home_dir;
+
+use super::secrets::UsageSecretStore;
+
+const MAX_USAGE_HTTP_BYTES: usize = 2 * 1024 * 1024;
+pub const USER_AGENT: &str = "Poracode";
+
+#[derive(Clone)]
+pub struct CollectorContext {
+    pub provider_id: String,
+    pub secrets: Arc<UsageSecretStore>,
+    pub http: ureq::Agent,
+    pub env_overrides: BTreeMap<String, String>,
+    pub now_ms: u64,
+    pub isolated_home: bool,
+}
+
+impl CollectorContext {
+    pub fn env_var(&self, key: &str) -> Option<String> {
+        if let Some(val) = self.env_overrides.get(key) {
+            let trimmed = val.trim();
+            return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        }
+        if self.isolated_home {
+            return None;
+        }
+        env::var(key)
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    }
+
+    pub fn home_dir(&self) -> Option<PathBuf> {
+        user_home_dir()
+    }
+
+    pub fn secret(&self, key: &str) -> Option<String> {
+        self.secrets
+            .get_usage_secret(&self.provider_id, key)
+            .or_else(|| {
+                let base = self.provider_id.split(':').next()?;
+                if base != self.provider_id && !self.isolated_home {
+                    self.secrets.get_usage_secret(base, key)
+                } else {
+                    None
+                }
+            })
+    }
+
+    pub fn set_secret(&self, key: &str, plaintext: &str) {
+        let _ = self
+            .secrets
+            .set_usage_secret(&self.provider_id, key, plaintext);
+    }
+
+    pub fn with_provider_id(&self, snapshot: Value) -> Value {
+        let mut obj = snapshot.as_object().cloned().unwrap_or_default();
+        obj.insert("providerId".into(), json!(self.provider_id));
+        Value::Object(obj)
+    }
+}
+
+pub struct HttpReply {
+    pub status: u16,
+    pub headers: HashMap<String, String>,
+    pub body: String,
+}
+
+pub type CollectorFn = fn(&CollectorContext) -> Value;
+
+#[derive(Clone, Copy)]
+pub struct CollectorSpec {
+    pub id: &'static str,
+    pub default_interval_minutes: u64,
+    pub backoff_ms: &'static [u64],
+    pub home_env_key: Option<&'static str>,
+    pub collect: CollectorFn,
+}
+
+const SLOW_BACKOFF_MS: &[u64] = &[15 * 60_000, 30 * 60_000, 60 * 60_000];
+
+pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
+    CollectorSpec {
+        id: "claude",
+        default_interval_minutes: 0,
+        backoff_ms: &[],
+        home_env_key: Some("CLAUDE_CONFIG_DIR"),
+        collect: oauth_providers::collect_claude,
+    },
+    CollectorSpec {
+        id: "codex",
+        default_interval_minutes: 0,
+        backoff_ms: &[],
+        home_env_key: Some("CODEX_HOME"),
+        collect: oauth_providers::collect_codex,
+    },
+    CollectorSpec {
+        id: "copilot",
+        default_interval_minutes: 0,
+        backoff_ms: &[],
+        home_env_key: None,
+        collect: oauth_providers::collect_copilot,
+    },
+    CollectorSpec {
+        id: "grok",
+        default_interval_minutes: 0,
+        backoff_ms: &[],
+        home_env_key: Some("GROK_HOME"),
+        collect: cloud_and_cli::collect_grok,
+    },
+    CollectorSpec {
+        id: "gemini",
+        default_interval_minutes: 0,
+        backoff_ms: &[],
+        home_env_key: Some("GEMINI_CLI_HOME"),
+        collect: oauth_providers::collect_gemini,
+    },
+    CollectorSpec {
+        id: "commandcode",
+        default_interval_minutes: 0,
+        backoff_ms: &[],
+        home_env_key: None,
+        collect: oauth_providers::collect_commandcode,
+    },
+    CollectorSpec {
+        id: "muse",
+        default_interval_minutes: 15,
+        backoff_ms: SLOW_BACKOFF_MS,
+        home_env_key: None,
+        collect: cloud_and_cli::collect_muse,
+    },
+    CollectorSpec {
+        id: "factory",
+        default_interval_minutes: 0,
+        backoff_ms: &[],
+        home_env_key: None,
+        collect: cloud_and_cli::collect_factory,
+    },
+    CollectorSpec {
+        id: "zai",
+        default_interval_minutes: 0,
+        backoff_ms: &[],
+        home_env_key: None,
+        collect: cloud_and_cli::collect_zai,
+    },
+    CollectorSpec {
+        id: "devin",
+        default_interval_minutes: 0,
+        backoff_ms: &[],
+        home_env_key: Some("DEVIN_CONFIG_DIR"),
+        collect: oauth_providers::collect_devin,
+    },
+    CollectorSpec {
+        id: "kimi",
+        default_interval_minutes: 0,
+        backoff_ms: &[],
+        home_env_key: None,
+        collect: cloud_and_cli::collect_kimi,
+    },
+    CollectorSpec {
+        id: "qwen",
+        default_interval_minutes: 0,
+        backoff_ms: &[],
+        home_env_key: None,
+        collect: cloud_and_cli::collect_qwen,
+    },
+    CollectorSpec {
+        id: "qoder",
+        default_interval_minutes: 0,
+        backoff_ms: &[],
+        home_env_key: None,
+        collect: cloud_and_cli::collect_qoder,
+    },
+    CollectorSpec {
+        id: "antigravity",
+        default_interval_minutes: 15,
+        backoff_ms: SLOW_BACKOFF_MS,
+        home_env_key: None,
+        collect: cloud_and_cli::collect_antigravity,
+    },
+    CollectorSpec {
+        id: "opencode",
+        default_interval_minutes: 0,
+        backoff_ms: &[],
+        home_env_key: None,
+        collect: cloud_and_cli::collect_opencode,
+    },
+    CollectorSpec {
+        id: "fx",
+        default_interval_minutes: 0,
+        backoff_ms: &[],
+        home_env_key: None,
+        collect: cloud_and_cli::collect_fx,
+    },
+];
+
+pub fn find_collector_spec(id: &str) -> Option<&'static CollectorSpec> {
+    let base = id.split(':').next().unwrap_or(id);
+    BUILTIN_COLLECTORS.iter().find(|c| c.id == base)
+}
+
+#[derive(Clone)]
+pub struct ProfileUsageTarget {
+    pub provider_id: String,
+    pub spec: &'static CollectorSpec,
+    pub env_overrides: BTreeMap<String, String>,
+    pub isolated_home: bool,
+}
+
+pub fn expand_tilde_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if (trimmed.starts_with("~/") || trimmed.starts_with("~\\"))
+        && let Some(home) = user_home_dir()
+    {
+        return home.join(&trimmed[2..]).to_string_lossy().into_owned();
+    }
+    trimmed.to_owned()
+}
+
+pub fn extract_profile_targets(
+    settings_doc: &Value,
+    secrets: &UsageSecretStore,
+) -> Vec<ProfileUsageTarget> {
+    let Some(instances) = settings_doc
+        .get("agentInstances")
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+    let mut targets = Vec::new();
+    for (map_key, instance) in instances {
+        if instance.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let Some(driver) = instance
+            .get("driver")
+            .or_else(|| instance.get("kind"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(spec) = find_collector_spec(driver) else {
+            continue;
+        };
+        let raw_id = instance
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(map_key.as_str());
+        let provider_id = if raw_id.starts_with(&format!("{driver}:")) {
+            raw_id.to_owned()
+        } else {
+            format!("{driver}:{raw_id}")
+        };
+
+        let mut env_overrides = BTreeMap::new();
+        let mut isolated_home = false;
+        if let Some(vars) = instance.get("environment").and_then(Value::as_object) {
+            for (k, entry) in vars {
+                if let Some(v) = entry.get("value").and_then(Value::as_str)
+                    && let Ok(unsealed) = secrets.decrypt_value(v)
+                {
+                    env_overrides.insert(k.clone(), unsealed);
+                }
+            }
+        }
+        if let Some(cfg_env) = instance.pointer("/config/env").and_then(Value::as_object) {
+            for (k, val) in cfg_env {
+                if let Some(s) = val.as_str()
+                    && let Ok(unsealed) = secrets.decrypt_value(s)
+                {
+                    env_overrides.insert(k.clone(), unsealed);
+                }
+            }
+        }
+        if let Some(home_dir) = instance
+            .pointer("/config/homeDir")
+            .or_else(|| instance.pointer("/config/configDir"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && let Some(env_key) = spec.home_env_key
+        {
+            env_overrides.insert(env_key.to_owned(), expand_tilde_path(home_dir));
+            isolated_home = true;
+        }
+        if let Some(env_key) = spec.home_env_key
+            && env_overrides.get(env_key).is_some_and(|v| !v.is_empty())
+        {
+            isolated_home = true;
+        }
+        targets.push(ProfileUsageTarget {
+            provider_id,
+            spec,
+            env_overrides,
+            isolated_home,
+        });
+    }
+    targets
+}
+
+pub fn epoch_ms_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+pub fn http_request(
+    agent: &ureq::Agent,
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Result<HttpReply, String> {
+    let read_reply = |resp: ureq::http::Response<ureq::Body>| -> Result<HttpReply, String> {
+        let status = resp.status().as_u16();
+        let mut hdrs = HashMap::new();
+        for (name, val) in resp.headers() {
+            if let Ok(s) = val.to_str() {
+                hdrs.insert(name.as_str().to_ascii_lowercase(), s.to_owned());
+            }
+        }
+        let mut raw = Vec::new();
+        resp.into_body()
+            .as_reader()
+            .take(MAX_USAGE_HTTP_BYTES as u64)
+            .read_to_end(&mut raw)
+            .map_err(|e| format!("Failed reading HTTP body: {e}"))?;
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        Ok(HttpReply {
+            status,
+            headers: hdrs,
+            body: text,
+        })
+    };
+
+    if method.eq_ignore_ascii_case("POST") {
+        let mut req = agent.post(url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let resp = req
+            .send(body.unwrap_or(""))
+            .map_err(|e| format!("HTTP POST failed: {e}"))?;
+        read_reply(resp)
+    } else {
+        let mut req = agent.get(url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let resp = req.call().map_err(|e| format!("HTTP GET failed: {e}"))?;
+        read_reply(resp)
+    }
+}
+
+pub fn simple_snapshot(
+    provider_id: &str,
+    status: &str,
+    now_ms: u64,
+    error: Option<&str>,
+    rate_limited_until: Option<u64>,
+) -> Value {
+    let mut obj = Map::new();
+    obj.insert("providerId".into(), json!(provider_id));
+    obj.insert("status".into(), json!(status));
+    obj.insert("windows".into(), json!([]));
+    obj.insert("fetchedAt".into(), json!(now_ms));
+    if let Some(err) = error.filter(|s| !s.is_empty()) {
+        obj.insert("error".into(), json!(err));
+    }
+    if let Some(until) = rate_limited_until {
+        obj.insert("rateLimitedUntil".into(), json!(until));
+    }
+    Value::Object(obj)
+}
+
+pub fn clamp_percent(v: f64) -> f64 {
+    if !v.is_finite() {
+        return 0.0;
+    }
+    let rounded = (v * 10.0).round() / 10.0;
+    rounded.clamp(0.0, 100.0)
+}
+
+pub fn json_f64(val: &Value) -> Option<f64> {
+    if let Some(n) = val.as_f64() {
+        return n.is_finite().then_some(n);
+    }
+    val.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|n| n.is_finite())
+}
+
+pub fn to_epoch_ms(val: &Value) -> Option<u64> {
+    if let Some(num) = json_f64(val) {
+        if num <= 0.0 || !num.is_finite() {
+            return None;
+        }
+        let ms = if num < 10_000_000_000.0 {
+            num * 1000.0
+        } else {
+            num
+        };
+        return Some(ms.round() as u64);
+    }
+    let s = val.as_str()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    parse_iso8601_utc_ms(s)
+}
+
+/// Parse an ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SS(.fff)?(Z|+HH:MM|-HH:MM)`) into epoch ms.
+pub fn parse_iso8601_utc_ms(input: &str) -> Option<u64> {
+    let s = input.trim();
+    let date_part = s.get(0..10)?;
+    let bytes = date_part.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year: i64 = date_part[0..4].parse().ok()?;
+    let month: u32 = date_part[5..7].parse().ok()?;
+    let day: u32 = date_part[8..10].parse().ok()?;
+
+    let rest = s.get(10..)?;
+    let (hour, min, sec, tz_rest) = if let Some(after_t) = rest.strip_prefix(['T', 't', ' ']) {
+        let h: u64 = after_t.get(0..2)?.parse().ok()?;
+        let m: u64 = after_t.get(3..5)?.parse().ok()?;
+        let sec_val: u64 = after_t.get(6..8)?.parse().ok()?;
+        let mut tail = after_t.get(8..).unwrap_or("");
+        if let Some(frac_tail) = tail.strip_prefix('.') {
+            let idx = frac_tail
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(frac_tail.len());
+            tail = &frac_tail[idx..];
+        }
+        (h, m, sec_val, tail)
+    } else {
+        (0, 0, 0, "")
+    };
+
+    let days = days_from_civil(year, month, day)?;
+    let mut total_secs = days
+        .checked_mul(86_400)?
+        .checked_add((hour * 3600 + min * 60 + sec) as i64)?;
+
+    if !tz_rest.is_empty() && tz_rest != "Z" && tz_rest != "z" {
+        let sign = if tz_rest.starts_with('+') {
+            1i64
+        } else if tz_rest.starts_with('-') {
+            -1i64
+        } else {
+            return None;
+        };
+        let tz_digits = tz_rest.get(1..)?;
+        let (off_h, off_m) = if let Some((h_str, m_str)) = tz_digits.split_once(':') {
+            (h_str.parse::<i64>().ok()?, m_str.parse::<i64>().ok()?)
+        } else if tz_digits.len() >= 4 {
+            (
+                tz_digits.get(0..2)?.parse::<i64>().ok()?,
+                tz_digits.get(2..4)?.parse::<i64>().ok()?,
+            )
+        } else if tz_digits.len() == 2 {
+            (tz_digits.get(0..2)?.parse::<i64>().ok()?, 0)
+        } else {
+            return None;
+        };
+        total_secs -= sign * (off_h * 3600 + off_m * 60);
+    }
+
+    u64::try_from(total_secs)
+        .ok()
+        .and_then(|sec_u| sec_u.checked_mul(1000))
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = year - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+pub fn parse_retry_after(headers: &HashMap<String, String>, now_ms: u64) -> Option<u64> {
+    let raw = headers.get("retry-after")?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = raw.parse::<f64>()
+        && secs.is_finite()
+        && secs > 0.0
+    {
+        return Some(now_ms + (secs * 1000.0).round() as u64);
+    }
+    None
+}

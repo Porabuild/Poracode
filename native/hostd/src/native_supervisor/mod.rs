@@ -15,6 +15,7 @@
 //! - `poracode_supervisor` shared core (`SupervisorSessionRegistry`,
 //!   `RuntimeEventBuffer`, `HookCoordinator`, `ProviderRuntimeDispatcher`)
 
+pub mod binary_exec;
 pub mod detection_usage;
 pub mod execd_client;
 pub mod forges;
@@ -27,6 +28,7 @@ pub mod sessions;
 pub mod sidecar_host;
 pub mod skills_plugins;
 pub mod terminal;
+pub mod usage;
 pub mod wsl;
 
 use std::path::PathBuf;
@@ -285,6 +287,12 @@ impl NativeSupervisor {
             dispatcher,
             disposed: AtomicBool::new(false),
         }
+    }
+
+    /// Forward the Electron `safeStorage`-derived secret-sealing key to
+    /// runtime subsystems that decrypt stored provider secrets.
+    pub fn set_secret_storage_key(&self, key_b64: &str) {
+        self.detection_usage.set_secret_storage_key(key_b64);
     }
 
     /// Whether any embedded Rust supervisor subsystem owns `method`.

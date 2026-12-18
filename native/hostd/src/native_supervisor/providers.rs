@@ -1486,7 +1486,7 @@ impl AcpTerminalRegistry {
             .filter(|&v| v > 0)
             .unwrap_or(DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT);
 
-        let mut env = BTreeMap::new();
+        let mut env = super::binary_exec::collect_sanitized_env_with_merged_path();
         if let Some(arr) = params.get("env").and_then(Value::as_array) {
             for item in arr {
                 if let (Some(k), Some(v)) = (
@@ -1535,9 +1535,12 @@ impl AcpTerminalRegistry {
             },
         );
 
-        let mut start_params = ExecdStartParams::new(format!("acp:{terminal_id}"), command, cwd);
+        let (resolved_cmd, resolved_args) =
+            super::binary_exec::resolve_launch_command(command, &args);
+        let mut start_params =
+            ExecdStartParams::new(format!("acp:{terminal_id}"), resolved_cmd, cwd);
         start_params.mode = StartMode::Pipe;
-        start_params.args = args;
+        start_params.args = resolved_args;
         start_params.env = env;
 
         let exec_handle = self
@@ -2125,14 +2128,18 @@ fn spawn_pipe_for_config(
     config: &ProviderSessionConfig,
     extra_env: BTreeMap<String, String>,
 ) -> Result<ExecdPipeIo, String> {
+    let (resolved_cmd, resolved_args) = super::binary_exec::resolve_launch_command(command, &args);
     let mut params = ExecdStartParams::new(
         format!("{scope_prefix}:{}", config.thread_id),
-        command,
+        resolved_cmd,
         &config.cwd,
     );
     params.mode = StartMode::Pipe;
-    params.args = args;
-    params.env = extra_env;
+    params.args = resolved_args;
+    params.env = super::binary_exec::collect_sanitized_env_with_merged_path();
+    for (k, v) in extra_env {
+        params.env.insert(k, v);
+    }
     for (k, v) in &config.env {
         params.env.insert(k.clone(), v.clone());
     }

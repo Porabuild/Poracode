@@ -190,6 +190,11 @@ impl DesktopHostRouter {
         };
 
         self.supervisor.set_outbound_sender(Some(sender.clone()));
+        if let Some(native) = self.supervisor.native_supervisor()
+            && !payload.supervisor.secret_storage_key.trim().is_empty()
+        {
+            native.set_secret_storage_key(&payload.supervisor.secret_storage_key);
+        }
         if let Some(desktop) = &payload.desktop
             && let Some(assets) = &desktop.environment_assets
         {

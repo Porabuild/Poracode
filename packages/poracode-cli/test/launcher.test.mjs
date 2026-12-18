@@ -17,7 +17,7 @@ import fs, {
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, posix, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -41,11 +41,14 @@ void test("runtime cache is shared across profiles and old cache entries remain 
   const oldCache = join(home, ".poracode", "runtime", "2.0.0", "linux-x64");
   mkdirSync(oldCache, { recursive: true });
   writeFileSync(join(oldCache, ".poracode-runtime.json"), "old cache");
-  const root = join(home, ".local", "share", "poracode");
-  assert.equal(defaultCliInstallPrefix({ env: {}, home, platform: "linux" }), join(root, "server"));
+  const posixRoot = posix.join("/home/u", ".local", "share", "poracode");
   assert.equal(
-    resolveRuntimeCacheRoot({ PORACODE_BASE_DIR: join(home, "other") }, home, "linux"),
-    join(root, "runtime-cache"),
+    defaultCliInstallPrefix({ env: {}, home: "/home/u", platform: "linux" }),
+    posix.join(posixRoot, "server"),
+  );
+  assert.equal(
+    resolveRuntimeCacheRoot({ PORACODE_BASE_DIR: "/home/u/other" }, "/home/u", "linux"),
+    posix.join(posixRoot, "runtime-cache"),
   );
   assert.equal(readFileSync(join(oldCache, ".poracode-runtime.json"), "utf8"), "old cache");
   assert.equal(

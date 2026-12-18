@@ -52,7 +52,7 @@ diff --git a/min/vs/lspLanguageFeatures-Cog3rVVE.js b/min/vs/lspLanguageFeatures
 diff --git a/esm/vs/platform/clipboard/browser/clipboardService.js b/esm/vs/platform/clipboard/browser/clipboardService.js
 --- a/esm/vs/platform/clipboard/browser/clipboardService.js
 +++ b/esm/vs/platform/clipboard/browser/clipboardService.js
-@@ -71,6 +71,9 @@ let BrowserClipboardService = class BrowserClipboardService extends Disposable
+@@ -78,6 +78,9 @@ let BrowserClipboardService = class BrowserClipboardService extends Disposable
              const currentWritePromise = new DeferredPromise();
              // Cancel the previous promise since we just created a new one in response to this new event
              if (this.webKitPendingClipboardWritePromise && !this.webKitPendingClipboardWritePromise.isSettled) {

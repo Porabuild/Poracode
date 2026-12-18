@@ -11,7 +11,8 @@ use poracode_hostd::app_controls::AppControlsMcpServer;
 use poracode_hostd::db::EmbeddedDb;
 use poracode_hostd::desktop_ipc::protocol::{
     BackendHostInitializePayload, BackendHostOutboundMessage, BackendHostRequest,
-    DesktopInitConfig, DesktopIpcClient, SupervisorInitConfig, SupervisorRequest,
+    BackendServiceCall, DesktopInitConfig, DesktopIpcClient, SupervisorInitConfig,
+    SupervisorRequest,
 };
 use poracode_hostd::events::EventBus;
 use poracode_hostd::native_supervisor::NativeSupervisor;
@@ -61,10 +62,14 @@ impl RunningProcess {
 }
 
 fn spawn_desktop_ipc(root: &Path) -> RunningProcess {
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).expect("mkdir home");
     let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
         .args(["--desktop-ipc", "--root"])
         .arg(root)
         .arg("--exit-on-stdin-eof")
+        .env("USERPROFILE", &home)
+        .env("HOME", &home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -85,6 +90,8 @@ fn spawn_desktop_ipc(root: &Path) -> RunningProcess {
 }
 
 fn spawn_serve(root: &Path) -> RunningProcess {
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).expect("mkdir home");
     let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
         .args([
             "--serve",
@@ -93,6 +100,8 @@ fn spawn_serve(root: &Path) -> RunningProcess {
             "--root",
         ])
         .arg(root)
+        .env("USERPROFILE", &home)
+        .env("HOME", &home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -450,6 +459,20 @@ fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
     .expect("getResourceAdmissionStatus");
     assert!(admission["policy"].is_object(), "{admission}");
     assert!(admission["usage"].is_object(), "{admission}");
+
+    // Skip host PowerShell user profile scripts so the test shell remains
+    // hermetic against developer machine startup helpers on Windows.
+    let _ = desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::CallService {
+            id: "svc-shell-args".into(),
+            call: BackendServiceCall {
+                name: "setSharedSettings".into(),
+                payload: json!({ "windowsShellArguments": "-NoProfile" }),
+            },
+        },
+    )
+    .expect("setSharedSettings");
 
     // Shell lifecycle: startShell -> writeTerminal -> readTerminalScrollback -> close
     let _ = desktop_request_reply(

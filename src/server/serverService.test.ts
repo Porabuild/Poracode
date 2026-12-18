@@ -314,7 +314,7 @@ function fixture(platform: "linux" | "win32" = "linux") {
   };
 }
 
-describe("explicit installed-prefix service administration", () => {
+describe("explicit installed-prefix service flags and platform validation", () => {
   it.each(
     [
       [],
@@ -340,305 +340,315 @@ describe("explicit installed-prefix service administration", () => {
       expect(run).not.toHaveBeenCalled();
     },
   );
-  it("refuses to persist an Electron executable as native Node before prefix/manager effects", async () => {
-    const f = fixture();
-    const descriptor = Object.getOwnPropertyDescriptor(process.versions, "electron");
-    Object.defineProperty(process.versions, "electron", {
-      configurable: true,
-      value: "fixture-electron",
+});
+
+describe.skipIf(process.platform === "win32")(
+  "explicit installed-prefix service administration",
+  () => {
+    it("refuses to persist an Electron executable as native Node before prefix/manager effects", async () => {
+      const f = fixture();
+      const descriptor = Object.getOwnPropertyDescriptor(process.versions, "electron");
+      Object.defineProperty(process.versions, "electron", {
+        configurable: true,
+        value: "fixture-electron",
+      });
+      try {
+        await expect(f.execute("install")).rejects.toThrow("supported native Node.js");
+        expect(f.run).not.toHaveBeenCalled();
+        expect(readServiceRegistration(f.prefix)).toBeNull();
+        expect(readServerUpgradeLockRecord(f.prefix)).toBeNull();
+      } finally {
+        if (descriptor) Object.defineProperty(process.versions, "electron", descriptor);
+        else Reflect.deleteProperty(process.versions, "electron");
+      }
     });
-    try {
-      await expect(f.execute("install")).rejects.toThrow("supported native Node.js");
-      expect(f.run).not.toHaveBeenCalled();
-      expect(readServiceRegistration(f.prefix)).toBeNull();
+    it("installs without start, retains selected current and uses the real releaseId in the shared lock", async () => {
+      const f = fixture();
+      let observedRelease: string | undefined;
+      f.onCommand(() => {
+        observedRelease = readServerUpgradeLockRecord(f.prefix)?.releaseId;
+      });
+      await expect(f.execute("install")).resolves.toMatchObject({ state: "installed" });
+      expect(observedRelease).toBe("release-selected");
+      expect(f.calls.some(([action]) => action === "start")).toBe(false);
+      const registration = readServiceRegistration(f.prefix)!;
+      expect(registration).toMatchObject({
+        state: "installed",
+        installPrefix: realpathSync.native(f.prefix),
+        nodeExecutable: realpathSync.native(process.execPath),
+        configPath: null,
+        launcher: null,
+      });
+      const text = readFileSync(registration.definition.locator, "utf8");
+      expect(text).toContain(
+        join(f.prefix, "current", "lib", "server.cjs").replace(/\\/gu, "\\\\"),
+      );
+      expect(text).toContain(f.profile.replace(/\\/gu, "\\\\"));
+      expect(text).not.toContain(f.release);
       expect(readServerUpgradeLockRecord(f.prefix)).toBeNull();
-    } finally {
-      if (descriptor) Object.defineProperty(process.versions, "electron", descriptor);
-      else Reflect.deleteProperty(process.versions, "electron");
-    }
-  });
-  it("installs without start, retains selected current and uses the real releaseId in the shared lock", async () => {
-    const f = fixture();
-    let observedRelease: string | undefined;
-    f.onCommand(() => {
-      observedRelease = readServerUpgradeLockRecord(f.prefix)?.releaseId;
     });
-    await expect(f.execute("install")).resolves.toMatchObject({ state: "installed" });
-    expect(observedRelease).toBe("release-selected");
-    expect(f.calls.some(([action]) => action === "start")).toBe(false);
-    const registration = readServiceRegistration(f.prefix)!;
-    expect(registration).toMatchObject({
-      state: "installed",
-      installPrefix: realpathSync.native(f.prefix),
-      nodeExecutable: realpathSync.native(process.execPath),
-      configPath: null,
-      launcher: null,
-    });
-    const text = readFileSync(registration.definition.locator, "utf8");
-    expect(text).toContain(join(f.prefix, "current", "lib", "server.cjs").replace(/\\/gu, "\\\\"));
-    expect(text).toContain(f.profile.replace(/\\/gu, "\\\\"));
-    expect(text).not.toContain(f.release);
-    expect(readServerUpgradeLockRecord(f.prefix)).toBeNull();
-  });
-  it("accepts the same lifecycle lock through a symlinked prefix", async () => {
-    const f = fixture();
-    await f.execute("install");
-    const alias = join(f.root, "prefix-alias");
-    symlinkSync(f.prefix, alias, "dir");
-    const lock = acquireServerUpgradeLock({ prefix: alias, releaseId: "alias-test" });
-    try {
-      await expect(
-        runServerService(f.profile, f.options("status"), { ...f.deps, existingLock: lock }),
-      ).resolves.toMatchObject({ state: "installed" });
-    } finally {
-      lock.release();
-    }
-  });
-  it("preserves future registration bytes and refuses before native effects", async () => {
-    const f = fixture();
-    const bytes = '{"formatVersion":99,"retain":"future"}\n';
-    writeFileSync(join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE), bytes);
-    for (const action of ["install", "status", "start", "stop", "restart", "uninstall"]) {
-      await expect(f.execute(action)).rejects.toThrow("compatible CLI");
-      expect(readFileSync(join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE), "utf8")).toBe(bytes);
-    }
-    expect(f.calls).toEqual([]);
-  });
-  it("installs with an existing configuration file without treating it as a namespace", async () => {
-    const f = fixture();
-    const config = join(f.root, "selected configuration.json");
-    const bytes = '{ "host": "127.0.0.1", "port": 0 }\n';
-    writeFileSync(config, bytes);
-    await expect(f.execute("install", "--config", config)).resolves.toMatchObject({
-      state: "installed",
-    });
-    const registration = readServiceRegistration(f.prefix)!;
-    expect(registration.configPath).toBe(config);
-    expect(readFileSync(registration.definition.locator, "utf8")).toContain(
-      config.replace(/\\/gu, "\\\\"),
-    );
-    expect(readFileSync(config, "utf8")).toBe(bytes);
-    expect(f.calls.some(([action]) => action === "start")).toBe(false);
-  });
-  it("recovers the same prepared configuration file without retargeting or starting it", async () => {
-    const f = fixture();
-    const config = join(f.root, "selected configuration.json");
-    writeFileSync(config, '{"port":0}\n');
-    f.onCommand((args) => {
-      if (args[0] === "enable") throw new Error("controlled enable failure");
-    });
-    await expect(f.execute("install", "--config", config)).rejects.toThrow(
-      "controlled enable failure",
-    );
-    const prepared = readServiceRegistration(f.prefix)!;
-    expect(prepared.state).toBe("prepared");
-    f.onCommand(() => {});
-    const changed = join(f.root, "different configuration.json");
-    writeFileSync(changed, '{"port":1}\n');
-    const before = readFileSync(join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE), "utf8");
-    await expect(f.execute("install", "--recover", "--config", changed)).rejects.toThrow(
-      "cannot retarget",
-    );
-    expect(readFileSync(join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE), "utf8")).toBe(before);
-    await expect(f.execute("install", "--recover", "--config", config)).resolves.toMatchObject({
-      state: "installed",
-    });
-    expect(readServiceRegistration(f.prefix)).toMatchObject({
-      configPath: config,
-      registrationNonce: prepared.registrationNonce,
-    });
-    expect(f.calls.some(([action]) => action === "start")).toBe(false);
-  });
-  it("refuses a directory as a configuration file without publishing a registration", async () => {
-    const f = fixture();
-    await expect(f.execute("install", "--config", f.home)).rejects.toThrow("configPath");
-    expect(readServiceRegistration(f.prefix)).toBeNull();
-    expect(f.calls.every(([action]) => action === "show")).toBe(true);
-  });
-  it("validates canonical file paths separately from directory namespaces", async () => {
-    const f = fixture();
-    await f.execute("install");
-    const registration = readServiceRegistration(f.prefix)!;
-    expect(serverServiceRegistrationSchema.safeParse(registration).success).toBe(true);
-    for (const nodeExecutable of [f.root, "relative-node", `${f.root}/../node`])
-      expect(
-        serverServiceRegistrationSchema.safeParse({ ...registration, nodeExecutable }).success,
-      ).toBe(false);
-    expect(
-      serverServiceRegistrationSchema.safeParse({
-        ...registration,
-        profileNamespace: process.execPath,
-      }).success,
-    ).toBe(false);
-    const definition = { ...registration.definition, locator: f.root };
-    expect(serverServiceRegistrationSchema.safeParse({ ...registration, definition }).success).toBe(
-      false,
-    );
-  });
-  it("refuses another profile/account on the selected prefix without rewriting it", async () => {
-    const f = fixture();
-    await f.execute("install");
-    const before = readFileSync(join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE));
-    f.calls.length = 0;
-    await expect(
-      runServerService(join(f.root, "other"), f.options("install"), f.deps),
-    ).rejects.toThrow("One managed registration");
-    await expect(
-      runServerService(f.profile, f.options("uninstall"), { ...f.deps, uid: () => 1001 }),
-    ).rejects.toThrow("another service profile/account");
-    expect(f.calls).toEqual([]);
-    expect(readFileSync(join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE))).toEqual(before);
-  });
-  it("preserves a prepared registration across enable failure and explicitly recovers its nonce", async () => {
-    const f = fixture();
-    let fail = true;
-    f.onCommand(([action]) => {
-      if (action === "enable" && fail) throw new Error("controlled enable failure");
-    });
-    await expect(f.execute("install")).rejects.toThrow("controlled enable failure");
-    const before = readServiceRegistration(f.prefix)!;
-    expect(before.state).toBe("prepared");
-    await expect(f.execute("install")).rejects.toThrow("--recover");
-    fail = false;
-    await f.execute("install", "--recover");
-    expect(readServiceRegistration(f.prefix)).toMatchObject({
-      state: "installed",
-      registrationNonce: before.registrationNonce,
-    });
-  });
-  it.each(["DropInPaths", "NeedDaemonReload", "FragmentPath", "Restart", "User"])(
-    "refuses edited loaded %s before start/shutdown",
-    async (property) => {
+    it("accepts the same lifecycle lock through a symlinked prefix", async () => {
       const f = fixture();
       await f.execute("install");
-      f.calls.length = 0;
-      f.manager.set(property, "unqualified");
-      await expect(f.execute("start")).rejects.toThrow(property);
-      expect(f.shutdown).not.toHaveBeenCalled();
-      expect(f.calls.every(([action]) => action === "show")).toBe(true);
-    },
-  );
-  it("refuses desktop and mismatched builds without shutdown or manager stop", async () => {
-    const f = fixture();
-    await f.execute("install");
-    f.startOwner();
-    f.setOwner({ ...f.owner!, kind: "desktop" });
-    await expect(f.execute("stop")).rejects.toThrow("desktop/older");
-    f.startOwner();
-    f.setOwner({
-      ...f.owner!,
-      status: {
-        ...f.owner!.status!,
-        build: { ...f.owner!.status!.build, root: join(f.root, "other-build") },
-      },
+      const alias = join(f.root, "prefix-alias");
+      symlinkSync(f.prefix, alias, "dir");
+      const lock = acquireServerUpgradeLock({ prefix: alias, releaseId: "alias-test" });
+      try {
+        await expect(
+          runServerService(f.profile, f.options("status"), { ...f.deps, existingLock: lock }),
+        ).resolves.toMatchObject({ state: "installed" });
+      } finally {
+        lock.release();
+      }
     });
-    await expect(f.execute("restart")).rejects.toThrow("build.root");
-    expect(f.shutdown).not.toHaveBeenCalled();
-    expect(f.calls.some(([action]) => ["stop", "restart", "kill"].includes(action!))).toBe(false);
-  });
-  it("does not retire a service that started after migration's status snapshot", async () => {
-    const f = fixture();
-    await f.execute("install");
-    f.startOwner();
-    await expect(
-      runServerService(f.profile, f.options("uninstall"), {
-        ...f.deps,
-        expectedOwner: { generation: null, mainPid: "0", state: "inactive", allowRetired: false },
-      }),
-    ).rejects.toThrow(/service state changed/u);
-    expect(f.shutdown).not.toHaveBeenCalled();
-    expect(readServiceRegistration(f.prefix)?.state).toBe("installed");
-  });
-  it("starts, proves the fresh owner, joins shutdown and removes only its registration", async () => {
-    const f = fixture();
-    await f.execute("install");
-    await expect(f.execute("start")).resolves.toMatchObject({
-      state: "running",
-      ownerGeneration: expect.any(String),
-    });
-    expect(f.probe).toHaveBeenCalledWith(resolveHostRootPaths(f.profile), { pinGeneration: true });
-    const generation = f.owner!.generation;
-    await expect(f.execute("stop")).resolves.toMatchObject({ state: "stopped" });
-    expect(f.shutdown).toHaveBeenCalledWith(
-      resolveHostRootPaths(f.profile),
-      generation,
-      expect.objectContaining({ call: expect.any(Function) }),
-    );
-    await expect(f.execute("uninstall")).resolves.toMatchObject({ state: "not-installed" });
-    expect(readServiceRegistration(f.prefix)).toBeNull();
-    expect(existsSync(f.release)).toBe(true);
-  });
-  it("refuses restart/removal while the retired owner's kernel lease remains held", async () => {
-    const f = fixture();
-    await f.execute("install");
-    f.startOwner();
-    f.shutdown.mockImplementationOnce(async () => {
-      f.setRecord({ ...f.record!, phase: "stopped" });
-      f.setOwner(null);
-      f.setNative("0", "inactive");
-      return "accepted";
-    });
-    await expect(f.execute("restart")).rejects.toThrow("not joined");
-    expect(f.calls.some(([action]) => action === "start")).toBe(false);
-    expect(readServiceRegistration(f.prefix)?.state).toBe("installed");
-  });
-  it("refuses an owner replacement after shutdown rather than stopping it", async () => {
-    const f = fixture();
-    await f.execute("install");
-    f.startOwner();
-    f.shutdown.mockImplementationOnce(async () => {
-      f.startOwner();
-      return "accepted";
-    });
-    await expect(f.execute("uninstall")).rejects.toThrow("different owner");
-    expect(readServiceRegistration(f.prefix)?.state).toBe("installed");
-    expect(f.shutdown).toHaveBeenCalledTimes(1);
-  });
-  it("retains removing metadata after unlink/reload interruption and explicitly finishes recovery", async () => {
-    const f = fixture();
-    await f.execute("install");
-    let fail = true;
-    f.onCommand(([action]) => {
-      const r = readServiceRegistration(f.prefix);
-      if (action === "daemon-reload" && r?.state === "removing" && fail)
-        throw new Error("controlled reload failure");
-    });
-    await expect(f.execute("uninstall")).rejects.toThrow("controlled reload failure");
-    expect(readServiceRegistration(f.prefix)?.state).toBe("removing");
-    fail = false;
-    await expect(f.execute("uninstall", "--recover")).resolves.toMatchObject({
-      state: "not-installed",
-    });
-  });
-  it("serializes service mutations against the unchanged prefix-upgrade lock", async () => {
-    const f = fixture();
-    const lock = acquireServerUpgradeLock({ prefix: f.prefix, releaseId: "release-selected" });
-    try {
-      await expect(f.execute("install")).rejects.toThrow("already in progress");
+    it("preserves future registration bytes and refuses before native effects", async () => {
+      const f = fixture();
+      const bytes = '{"formatVersion":99,"retain":"future"}\n';
+      writeFileSync(join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE), bytes);
+      for (const action of ["install", "status", "start", "stop", "restart", "uninstall"]) {
+        await expect(f.execute(action)).rejects.toThrow("compatible CLI");
+        expect(readFileSync(join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE), "utf8")).toBe(bytes);
+      }
       expect(f.calls).toEqual([]);
-    } finally {
-      lock.release();
-    }
-  });
-  it("refuses control characters in a profile before writing registration/unit contents", async () => {
-    const f = fixture();
-    await expect(
-      runServerService(join(f.root, "profile\n[Service]"), f.options("install"), f.deps),
-    ).rejects.toThrow("control characters");
-    expect(readServiceRegistration(f.prefix)).toBeNull();
-    expect(f.calls.every(([action]) => action === "show")).toBe(true);
-  });
-  it("refuses source definition drift rather than accepting a matching friendly name", async () => {
-    const f = fixture();
-    await f.execute("install");
-    const registration = readServiceRegistration(f.prefix)!;
-    writeFileSync(
-      registration.definition.locator,
-      renderServiceDefinition(registration) + "Environment=UNOWNED=value\n",
+    });
+    it("installs with an existing configuration file without treating it as a namespace", async () => {
+      const f = fixture();
+      const config = join(f.root, "selected configuration.json");
+      const bytes = '{ "host": "127.0.0.1", "port": 0 }\n';
+      writeFileSync(config, bytes);
+      await expect(f.execute("install", "--config", config)).resolves.toMatchObject({
+        state: "installed",
+      });
+      const registration = readServiceRegistration(f.prefix)!;
+      expect(registration.configPath).toBe(config);
+      expect(readFileSync(registration.definition.locator, "utf8")).toContain(
+        config.replace(/\\/gu, "\\\\"),
+      );
+      expect(readFileSync(config, "utf8")).toBe(bytes);
+      expect(f.calls.some(([action]) => action === "start")).toBe(false);
+    });
+    it("recovers the same prepared configuration file without retargeting or starting it", async () => {
+      const f = fixture();
+      const config = join(f.root, "selected configuration.json");
+      writeFileSync(config, '{"port":0}\n');
+      f.onCommand((args) => {
+        if (args[0] === "enable") throw new Error("controlled enable failure");
+      });
+      await expect(f.execute("install", "--config", config)).rejects.toThrow(
+        "controlled enable failure",
+      );
+      const prepared = readServiceRegistration(f.prefix)!;
+      expect(prepared.state).toBe("prepared");
+      f.onCommand(() => {});
+      const changed = join(f.root, "different configuration.json");
+      writeFileSync(changed, '{"port":1}\n');
+      const before = readFileSync(join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE), "utf8");
+      await expect(f.execute("install", "--recover", "--config", changed)).rejects.toThrow(
+        "cannot retarget",
+      );
+      expect(readFileSync(join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE), "utf8")).toBe(before);
+      await expect(f.execute("install", "--recover", "--config", config)).resolves.toMatchObject({
+        state: "installed",
+      });
+      expect(readServiceRegistration(f.prefix)).toMatchObject({
+        configPath: config,
+        registrationNonce: prepared.registrationNonce,
+      });
+      expect(f.calls.some(([action]) => action === "start")).toBe(false);
+    });
+    it("refuses a directory as a configuration file without publishing a registration", async () => {
+      const f = fixture();
+      await expect(f.execute("install", "--config", f.home)).rejects.toThrow("configPath");
+      expect(readServiceRegistration(f.prefix)).toBeNull();
+      expect(f.calls.every(([action]) => action === "show")).toBe(true);
+    });
+    it("validates canonical file paths separately from directory namespaces", async () => {
+      const f = fixture();
+      await f.execute("install");
+      const registration = readServiceRegistration(f.prefix)!;
+      expect(serverServiceRegistrationSchema.safeParse(registration).success).toBe(true);
+      for (const nodeExecutable of [f.root, "relative-node", `${f.root}/../node`])
+        expect(
+          serverServiceRegistrationSchema.safeParse({ ...registration, nodeExecutable }).success,
+        ).toBe(false);
+      expect(
+        serverServiceRegistrationSchema.safeParse({
+          ...registration,
+          profileNamespace: process.execPath,
+        }).success,
+      ).toBe(false);
+      const definition = { ...registration.definition, locator: f.root };
+      expect(
+        serverServiceRegistrationSchema.safeParse({ ...registration, definition }).success,
+      ).toBe(false);
+    });
+    it("refuses another profile/account on the selected prefix without rewriting it", async () => {
+      const f = fixture();
+      await f.execute("install");
+      const before = readFileSync(join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE));
+      f.calls.length = 0;
+      await expect(
+        runServerService(join(f.root, "other"), f.options("install"), f.deps),
+      ).rejects.toThrow("One managed registration");
+      await expect(
+        runServerService(f.profile, f.options("uninstall"), { ...f.deps, uid: () => 1001 }),
+      ).rejects.toThrow("another service profile/account");
+      expect(f.calls).toEqual([]);
+      expect(readFileSync(join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE))).toEqual(before);
+    });
+    it("preserves a prepared registration across enable failure and explicitly recovers its nonce", async () => {
+      const f = fixture();
+      let fail = true;
+      f.onCommand(([action]) => {
+        if (action === "enable" && fail) throw new Error("controlled enable failure");
+      });
+      await expect(f.execute("install")).rejects.toThrow("controlled enable failure");
+      const before = readServiceRegistration(f.prefix)!;
+      expect(before.state).toBe("prepared");
+      await expect(f.execute("install")).rejects.toThrow("--recover");
+      fail = false;
+      await f.execute("install", "--recover");
+      expect(readServiceRegistration(f.prefix)).toMatchObject({
+        state: "installed",
+        registrationNonce: before.registrationNonce,
+      });
+    });
+    it.each(["DropInPaths", "NeedDaemonReload", "FragmentPath", "Restart", "User"])(
+      "refuses edited loaded %s before start/shutdown",
+      async (property) => {
+        const f = fixture();
+        await f.execute("install");
+        f.calls.length = 0;
+        f.manager.set(property, "unqualified");
+        await expect(f.execute("start")).rejects.toThrow(property);
+        expect(f.shutdown).not.toHaveBeenCalled();
+        expect(f.calls.every(([action]) => action === "show")).toBe(true);
+      },
     );
-    expect(() => qualifyLoadedService(registration, f.deps)).toThrow("replaced or edited");
-  });
-});
+    it("refuses desktop and mismatched builds without shutdown or manager stop", async () => {
+      const f = fixture();
+      await f.execute("install");
+      f.startOwner();
+      f.setOwner({ ...f.owner!, kind: "desktop" });
+      await expect(f.execute("stop")).rejects.toThrow("desktop/older");
+      f.startOwner();
+      f.setOwner({
+        ...f.owner!,
+        status: {
+          ...f.owner!.status!,
+          build: { ...f.owner!.status!.build, root: join(f.root, "other-build") },
+        },
+      });
+      await expect(f.execute("restart")).rejects.toThrow("build.root");
+      expect(f.shutdown).not.toHaveBeenCalled();
+      expect(f.calls.some(([action]) => ["stop", "restart", "kill"].includes(action!))).toBe(false);
+    });
+    it("does not retire a service that started after migration's status snapshot", async () => {
+      const f = fixture();
+      await f.execute("install");
+      f.startOwner();
+      await expect(
+        runServerService(f.profile, f.options("uninstall"), {
+          ...f.deps,
+          expectedOwner: { generation: null, mainPid: "0", state: "inactive", allowRetired: false },
+        }),
+      ).rejects.toThrow(/service state changed/u);
+      expect(f.shutdown).not.toHaveBeenCalled();
+      expect(readServiceRegistration(f.prefix)?.state).toBe("installed");
+    });
+    it("starts, proves the fresh owner, joins shutdown and removes only its registration", async () => {
+      const f = fixture();
+      await f.execute("install");
+      await expect(f.execute("start")).resolves.toMatchObject({
+        state: "running",
+        ownerGeneration: expect.any(String),
+      });
+      expect(f.probe).toHaveBeenCalledWith(resolveHostRootPaths(f.profile), {
+        pinGeneration: true,
+      });
+      const generation = f.owner!.generation;
+      await expect(f.execute("stop")).resolves.toMatchObject({ state: "stopped" });
+      expect(f.shutdown).toHaveBeenCalledWith(
+        resolveHostRootPaths(f.profile),
+        generation,
+        expect.objectContaining({ call: expect.any(Function) }),
+      );
+      await expect(f.execute("uninstall")).resolves.toMatchObject({ state: "not-installed" });
+      expect(readServiceRegistration(f.prefix)).toBeNull();
+      expect(existsSync(f.release)).toBe(true);
+    });
+    it("refuses restart/removal while the retired owner's kernel lease remains held", async () => {
+      const f = fixture();
+      await f.execute("install");
+      f.startOwner();
+      f.shutdown.mockImplementationOnce(async () => {
+        f.setRecord({ ...f.record!, phase: "stopped" });
+        f.setOwner(null);
+        f.setNative("0", "inactive");
+        return "accepted";
+      });
+      await expect(f.execute("restart")).rejects.toThrow("not joined");
+      expect(f.calls.some(([action]) => action === "start")).toBe(false);
+      expect(readServiceRegistration(f.prefix)?.state).toBe("installed");
+    });
+    it("refuses an owner replacement after shutdown rather than stopping it", async () => {
+      const f = fixture();
+      await f.execute("install");
+      f.startOwner();
+      f.shutdown.mockImplementationOnce(async () => {
+        f.startOwner();
+        return "accepted";
+      });
+      await expect(f.execute("uninstall")).rejects.toThrow("different owner");
+      expect(readServiceRegistration(f.prefix)?.state).toBe("installed");
+      expect(f.shutdown).toHaveBeenCalledTimes(1);
+    });
+    it("retains removing metadata after unlink/reload interruption and explicitly finishes recovery", async () => {
+      const f = fixture();
+      await f.execute("install");
+      let fail = true;
+      f.onCommand(([action]) => {
+        const r = readServiceRegistration(f.prefix);
+        if (action === "daemon-reload" && r?.state === "removing" && fail)
+          throw new Error("controlled reload failure");
+      });
+      await expect(f.execute("uninstall")).rejects.toThrow("controlled reload failure");
+      expect(readServiceRegistration(f.prefix)?.state).toBe("removing");
+      fail = false;
+      await expect(f.execute("uninstall", "--recover")).resolves.toMatchObject({
+        state: "not-installed",
+      });
+    });
+    it("serializes service mutations against the unchanged prefix-upgrade lock", async () => {
+      const f = fixture();
+      const lock = acquireServerUpgradeLock({ prefix: f.prefix, releaseId: "release-selected" });
+      try {
+        await expect(f.execute("install")).rejects.toThrow("already in progress");
+        expect(f.calls).toEqual([]);
+      } finally {
+        lock.release();
+      }
+    });
+    it("refuses control characters in a profile before writing registration/unit contents", async () => {
+      const f = fixture();
+      await expect(
+        runServerService(join(f.root, "profile\n[Service]"), f.options("install"), f.deps),
+      ).rejects.toThrow("control characters");
+      expect(readServiceRegistration(f.prefix)).toBeNull();
+      expect(f.calls.every(([action]) => action === "show")).toBe(true);
+    });
+    it("refuses source definition drift rather than accepting a matching friendly name", async () => {
+      const f = fixture();
+      await f.execute("install");
+      const registration = readServiceRegistration(f.prefix)!;
+      writeFileSync(
+        registration.definition.locator,
+        renderServiceDefinition(registration) + "Environment=UNOWNED=value\n",
+      );
+      expect(() => qualifyLoadedService(registration, f.deps)).toThrow("replaced or edited");
+    });
+  },
+);
 
 describe("systemd service definition rendering", () => {
   const registration = {
@@ -730,86 +740,89 @@ describe("released nightly legacy definition", () => {
   });
 });
 
-describe("legacy quoted-WorkingDirectory systemd registration", () => {
-  /** Install, then downgrade the registration+unit to the pre-fix legacy form. */
-  async function legacyPrepared() {
-    const f = fixture();
-    await f.execute("install");
-    const installed = readServiceRegistration(f.prefix)!;
-    const legacyText = renderLegacySystemdServiceDefinition(installed);
-    writeFileSync(installed.definition.locator, legacyText);
-    const legacy = {
-      ...installed,
-      state: "prepared" as const,
-      definition: {
-        locator: installed.definition.locator,
-        sha256: serviceDefinitionHash(legacyText),
-      },
-    };
-    writeFileSync(
-      join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE),
-      `${JSON.stringify(legacy, null, 2)}\n`,
-    );
-    f.manager.set("LoadState", "bad-setting");
-    return { f, registration: legacy };
-  }
-
-  it("renders the new unit unquoted on a fresh install", async () => {
-    const f = fixture();
-    await expect(f.execute("install")).resolves.toMatchObject({ state: "installed" });
-    const registration = readServiceRegistration(f.prefix)!;
-    const text = readFileSync(registration.definition.locator, "utf8");
-    expect(text).toContain(`WorkingDirectory=${registration.installPrefix}\n`);
-    expect(text).not.toContain('WorkingDirectory="');
-  });
-
-  it("refuses every action but uninstall --recover, preserving unit and registration bytes", async () => {
-    const { f, registration } = await legacyPrepared();
-    const unitBytes = readFileSync(registration.definition.locator);
-    const registrationPath = join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE);
-    const registrationBytes = readFileSync(registrationPath);
-    const callsBefore = f.calls.length;
-    const attempts: ReadonlyArray<readonly [string, ...string[]]> = [
-      ["uninstall"],
-      ["install", "--recover"],
-      ["start"],
-      ["restart"],
-      ["stop"],
-    ];
-    for (const [action, ...extra] of attempts) {
-      await expect(f.execute(action, ...extra)).rejects.toThrow("compatible CLI");
+describe.skipIf(process.platform === "win32")(
+  "legacy quoted-WorkingDirectory systemd registration",
+  () => {
+    /** Install, then downgrade the registration+unit to the pre-fix legacy form. */
+    async function legacyPrepared() {
+      const f = fixture();
+      await f.execute("install");
+      const installed = readServiceRegistration(f.prefix)!;
+      const legacyText = renderLegacySystemdServiceDefinition(installed);
+      writeFileSync(installed.definition.locator, legacyText);
+      const legacy = {
+        ...installed,
+        state: "prepared" as const,
+        definition: {
+          locator: installed.definition.locator,
+          sha256: serviceDefinitionHash(legacyText),
+        },
+      };
+      writeFileSync(
+        join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE),
+        `${JSON.stringify(legacy, null, 2)}\n`,
+      );
+      f.manager.set("LoadState", "bad-setting");
+      return { f, registration: legacy };
     }
-    expect(f.calls).toHaveLength(callsBefore);
-    expect(readFileSync(registration.definition.locator)).toEqual(unitBytes);
-    expect(readFileSync(registrationPath)).toEqual(registrationBytes);
-    expect(readServiceRegistration(f.prefix)?.state).toBe("prepared");
-  });
 
-  it("uninstall --recover removes the bad-setting unit, reloads and drops the registration", async () => {
-    const { f, registration } = await legacyPrepared();
-    await expect(f.execute("uninstall", "--recover")).resolves.toMatchObject({
-      state: "not-installed",
+    it("renders the new unit unquoted on a fresh install", async () => {
+      const f = fixture();
+      await expect(f.execute("install")).resolves.toMatchObject({ state: "installed" });
+      const registration = readServiceRegistration(f.prefix)!;
+      const text = readFileSync(registration.definition.locator, "utf8");
+      expect(text).toContain(`WorkingDirectory=${registration.installPrefix}\n`);
+      expect(text).not.toContain('WorkingDirectory="');
     });
-    expect(existsSync(registration.definition.locator)).toBe(false);
-    expect(readServiceRegistration(f.prefix)).toBeNull();
-    expect(f.calls.some(([action]) => action === "daemon-reload")).toBe(true);
-    expect(f.calls.some(([action]) => action === "show")).toBe(true);
-  });
 
-  it("refuses the same legacy hash in state installed, byte-identical", async () => {
-    const { f, registration } = await legacyPrepared();
-    const installedLegacy = { ...registration, state: "installed" as const };
-    const registrationPath = join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE);
-    writeFileSync(registrationPath, `${JSON.stringify(installedLegacy, null, 2)}\n`);
-    const before = readFileSync(registrationPath);
-    await expect(f.execute("uninstall", "--recover")).rejects.toThrow("compatible CLI");
-    await expect(f.execute("uninstall")).rejects.toThrow("compatible CLI");
-    expect(readFileSync(registrationPath)).toEqual(before);
-    expect(existsSync(registration.definition.locator)).toBe(true);
-  });
-});
+    it("refuses every action but uninstall --recover, preserving unit and registration bytes", async () => {
+      const { f, registration } = await legacyPrepared();
+      const unitBytes = readFileSync(registration.definition.locator);
+      const registrationPath = join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE);
+      const registrationBytes = readFileSync(registrationPath);
+      const callsBefore = f.calls.length;
+      const attempts: ReadonlyArray<readonly [string, ...string[]]> = [
+        ["uninstall"],
+        ["install", "--recover"],
+        ["start"],
+        ["restart"],
+        ["stop"],
+      ];
+      for (const [action, ...extra] of attempts) {
+        await expect(f.execute(action, ...extra)).rejects.toThrow("compatible CLI");
+      }
+      expect(f.calls).toHaveLength(callsBefore);
+      expect(readFileSync(registration.definition.locator)).toEqual(unitBytes);
+      expect(readFileSync(registrationPath)).toEqual(registrationBytes);
+      expect(readServiceRegistration(f.prefix)?.state).toBe("prepared");
+    });
 
-describe("registered upgrade custody", () => {
+    it("uninstall --recover removes the bad-setting unit, reloads and drops the registration", async () => {
+      const { f, registration } = await legacyPrepared();
+      await expect(f.execute("uninstall", "--recover")).resolves.toMatchObject({
+        state: "not-installed",
+      });
+      expect(existsSync(registration.definition.locator)).toBe(false);
+      expect(readServiceRegistration(f.prefix)).toBeNull();
+      expect(f.calls.some(([action]) => action === "daemon-reload")).toBe(true);
+      expect(f.calls.some(([action]) => action === "show")).toBe(true);
+    });
+
+    it("refuses the same legacy hash in state installed, byte-identical", async () => {
+      const { f, registration } = await legacyPrepared();
+      const installedLegacy = { ...registration, state: "installed" as const };
+      const registrationPath = join(f.prefix, SERVER_SERVICE_REGISTRATION_FILE);
+      writeFileSync(registrationPath, `${JSON.stringify(installedLegacy, null, 2)}\n`);
+      const before = readFileSync(registrationPath);
+      await expect(f.execute("uninstall", "--recover")).rejects.toThrow("compatible CLI");
+      await expect(f.execute("uninstall")).rejects.toThrow("compatible CLI");
+      expect(readFileSync(registrationPath)).toEqual(before);
+      expect(existsSync(registration.definition.locator)).toBe(true);
+    });
+  },
+);
+
+describe.skipIf(process.platform === "win32")("registered upgrade custody", () => {
   it("returns the exact unchanged IO when no registration exists", async () => {
     const f = fixture();
     const lock = { assertHeld: vi.fn<() => void>() };

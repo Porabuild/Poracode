@@ -63,11 +63,18 @@ export function nativeLauncherSourceFiles(
   return files.sort();
 }
 
+function launcherReleaseChannel(env: NodeJS.ProcessEnv = process.env): "nightly" | "stable" {
+  const raw = env.PORACODE_RELEASE_CHANNEL?.trim() || env.PORACODE_CHANNEL?.trim() || "";
+  return raw.toLowerCase() === "nightly" ? "nightly" : "stable";
+}
+
 export function nativeLauncherSourceFingerprint(
   root: string,
   name: "pty-job-owner" | "server-service-launcher" | "execd",
+  env: NodeJS.ProcessEnv = process.env,
 ) {
   const digest = createHash("sha256");
+  digest.update(`${JSON.stringify(["PORACODE_RELEASE_CHANNEL", launcherReleaseChannel(env)])}\n`);
   for (const file of nativeLauncherSourceFiles(root, name)) {
     if (!lstatSync(file).isFile())
       throw new Error(`Native launcher input is not a regular file: ${file}`);
