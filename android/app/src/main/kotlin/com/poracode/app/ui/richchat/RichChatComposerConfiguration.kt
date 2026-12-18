@@ -69,6 +69,14 @@ internal class RichChatComposerControlCatalog(
         .mapNotNull { option -> option.modelDescription?.let { option.id to it } }
         .toMap()
 
+    private val advertisedModels: List<RichChatComposerOption> = live?.model?.options
+        ?.map { option ->
+            option.copy(modelDescription = modelDescriptions[option.id])
+        }
+        ?: composerOptions(capabilities["models"])
+
+    private val pickerFamilies: ProjectedModelFamilies
+
     /**
      * Raw choices with the hidden ids removed (user override, then provider
      * defaults; the current selection is re-admitted so a configured model
@@ -76,11 +84,7 @@ internal class RichChatComposerControlCatalog(
      * member collapsed into one row per family.
      */
     val models: List<RichChatComposerOption> = buildList {
-        val advertised = live?.model?.options
-            ?.map { option ->
-                option.copy(modelDescription = modelDescriptions[option.id])
-            }
-            ?: composerOptions(capabilities["models"])
+        val advertised = advertisedModels
         val hidden = ModelVisibility.hiddenModelIds(
             capabilities,
             userHiddenModels,
@@ -97,7 +101,7 @@ internal class RichChatComposerControlCatalog(
         // hidden representative substitutes, so collapsed rows track what the
         // menu can actually show. The full projection above keeps resolving
         // edits and controls for the configured model.
-        val pickerFamilies = ProjectedModelFamilies.project(
+        pickerFamilies = ProjectedModelFamilies.project(
             capabilities["modelFamilies"],
             visible.map(RichChatComposerOption::id),
         )
@@ -149,11 +153,13 @@ internal class RichChatComposerControlCatalog(
     /** Membership-resolved label: a family member reads its family row label. */
     fun modelLabel(modelId: String): String {
         families.familyForModel(modelId)?.let { return it.family.label }
-        return models.firstOrNull { it.id == modelId }?.label ?: humanizedComposerId(modelId)
+        return models.firstOrNull { it.id == modelId }?.label
+            ?: advertisedModels.firstOrNull { it.id == modelId }?.label
+            ?: humanizedComposerId(modelId)
     }
 
     fun effortLabel(modelId: String, effort: String): String =
-        effortOptions(modelId).firstOrNull { it.id == effort }?.label ?: humanizedComposerId(effort)
+        effortOptions(modelId).firstOrNull { it.id == effort }?.label ?: formatComposerEffortLabel(effort)
 
     fun effortOptions(modelId: String): List<RichChatComposerOption> {
         // A model-bound family owns Effort as an encoded coordinate: the
@@ -161,7 +167,7 @@ internal class RichChatComposerControlCatalog(
         val ref = families.familyForModel(modelId)
         if (ref != null && ref.family.effortEncoded) {
             return EffortOrder.sortIds(families.encodedEfforts(ref))
-                .map { RichChatComposerOption(it, humanizedComposerId(it)) }
+                .map { RichChatComposerOption(it, formatComposerEffortLabel(it)) }
         }
         // The negotiated ladder is session truth for the model the session
         // actually negotiated — including an authoritative empty ladder (this
@@ -169,7 +175,7 @@ internal class RichChatComposerControlCatalog(
         // or a missing/retired inventory, keeps the static detection fallback.
         if (modelId == live?.nativeModelId) return live?.effort?.options ?: emptyList()
         val modelEfforts = capabilities["modelEfforts"] as? JsonObject
-        return composerOptions(modelEfforts?.get(modelId) ?: capabilities["efforts"])
+        return composerOptions(modelEfforts?.get(modelId) ?: capabilities["efforts"], ::formatComposerEffortLabel)
     }
 
     fun contextOptions(modelId: String): List<RichChatComposerOption> {
@@ -289,8 +295,19 @@ internal class RichChatComposerControlCatalog(
      */
     fun applyModel(configuration: ThreadConfig, modelId: String): ThreadConfig {
         val next = when {
-            families.isFamilyRow(modelId) ->
-                families.applyFamilyRowEdit(configuration, modelId) ?: configuration
+            pickerFamilies.isFamilyRow(modelId) -> {
+                val activeFamily = families.familyForModel(configuration.model)?.family
+                val pickedFamily = pickerFamilies.familyForModel(modelId)?.family
+                if (activeFamily != null && pickedFamily != null && activeFamily.label == pickedFamily.label &&
+                    activeFamily.members.any { it.model == modelId }
+                ) {
+                    configuration
+                } else {
+                    pickerFamilies.applyFamilyRowEdit(configuration, modelId)
+                        ?: families.applyFamilyRowEdit(configuration, modelId)
+                        ?: configuration
+                }
+            }
             families.containsModel(modelId) ->
                 families.applyModelEdit(configuration, modelId) ?: configuration
             else -> applyRawModel(configuration, modelId)

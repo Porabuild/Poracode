@@ -168,7 +168,17 @@ struct CrewsSettingsView: View {
 
   private func edit(_ crew: SavedCrew) {
     guard let lease = readableLease else { return }
-    editor = .init(value: crew, baseline: crew, lease: lease, catalog: catalog)
+    let owner = lease.connectionID
+    let crewCatalog = CrewModelCatalog(
+      statuses: session.state.replay.agentStatuses.ordered,
+      document: controller.document,
+      providerOrder: session.composerPreferences.providerOrder(
+        connectionID: owner, location: nil, fallback: controller.document?.providerOrder ?? []
+      ),
+      currentLead: crew.lead,
+      currentHelpers: crew.roles.map(\.selection) + crew.roles.flatMap(\.fallbacks)
+    )
+    editor = .init(value: crew, baseline: crew, lease: lease, catalog: crewCatalog)
   }
 
   private func requestDeletion(_ crew: SavedCrew) {

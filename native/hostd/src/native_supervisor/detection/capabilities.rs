@@ -14,6 +14,7 @@ pub struct ProbedCapabilities {
     pub runtime_label: Option<String>,
     pub show_runtime_label_in_picker: Option<bool>,
     pub models: Vec<Value>,
+    pub replace_models: bool,
     pub default_hidden_models: Option<Vec<String>>,
     pub efforts: Option<Vec<String>>,
     pub default_effort: Option<String>,
@@ -93,7 +94,7 @@ pub fn apply_probed_capabilities(base: &mut Value, probed: ProbedCapabilities) {
     if let Some(v) = probed.show_runtime_label_in_picker {
         obj.insert("showRuntimeLabelInPicker".into(), Value::Bool(v));
     }
-    if !probed.models.is_empty() {
+    if probed.replace_models || !probed.models.is_empty() {
         obj.insert("models".into(), Value::Array(probed.models));
     }
     if let Some(v) = probed.default_hidden_models {

@@ -24,10 +24,14 @@ import com.poracode.app.R
 import com.poracode.app.model.AgentStatusEntry
 import com.poracode.app.model.settings.HostSettingsPatch
 import com.poracode.app.model.settings.HostSettingsSnapshot
+import com.poracode.app.model.threads.ThreadPresentationMode
 import com.poracode.app.session.replay.HostReplayCacheUi
+import com.poracode.app.ui.components.ModelVisibility
 import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeSheet
 import com.poracode.app.ui.crews.agentModelOptions
+import com.poracode.app.ui.crews.modelOptionsFromCapabilities
+import com.poracode.app.ui.home.HomeQuickComposeCatalog
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
@@ -43,6 +47,7 @@ import kotlinx.serialization.json.put
 internal data class AgentsSettingsConfig(
     val disabledAgents: Set<String> = emptySet(),
     val hiddenModels: Map<String, Set<String>> = emptyMap(),
+    val rawHiddenModels: JsonObject? = null,
     val providerOrder: List<String> = emptyList(),
     /** Host-owned composer preference; null when an older host omits it. */
     val showAllPermissionModes: Boolean? = null,
@@ -53,16 +58,63 @@ internal data class AgentsSettingsConfig(
             val disabled = (raw["disabledAgents"] as? JsonArray).orEmpty()
                 .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 .toSet()
-            val hidden = (raw["hiddenModels"] as? JsonObject).orEmpty().mapValues { (_, v) ->
+            val rawHidden = raw["hiddenModels"] as? JsonObject
+            val hidden = rawHidden.orEmpty().mapValues { (_, v) ->
                 (v as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet()
             }
             val order = (raw["providerOrder"] as? JsonArray).orEmpty()
                 .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 .distinct()
             val showAll = (raw["showAllPermissionModes"] as? JsonPrimitive)?.booleanOrNull
-            return AgentsSettingsConfig(disabled, hidden, order, showAll)
+            return AgentsSettingsConfig(disabled, hidden, rawHidden, order, showAll)
         }
     }
+}
+
+internal fun modelVisibilitySurface(agent: AgentStatusEntry): Pair<JsonObject, String?> {
+    val guiVariant = ModelVisibility.declaredGuiVariant(agent)
+    val resolved = HomeQuickComposeCatalog.resolveCapabilities(
+        agent,
+        ThreadPresentationMode.Gui,
+        guiVariant,
+    )
+    val models = modelOptionsFromCapabilities(resolved)
+    return if (models.isNotEmpty() || guiVariant != null) {
+        resolved to guiVariant
+    } else {
+        agent.capabilities to null
+    }
+}
+
+internal fun visibilityModelsForAgent(agent: AgentStatusEntry): List<Pair<String, String>> {
+    val (caps, _) = modelVisibilitySurface(agent)
+    val surfaceModels = modelOptionsFromCapabilities(caps)
+    return surfaceModels.ifEmpty { agentModelOptions(agent) }
+}
+
+internal fun effectiveHiddenModelsForAgent(
+    agent: AgentStatusEntry,
+    rawHiddenModels: JsonObject?,
+): Set<String> {
+    val (caps, variant) = modelVisibilitySurface(agent)
+    return ModelVisibility.hiddenModelIds(caps, rawHiddenModels, agent.kind, variant)
+}
+
+internal fun toggleModelVisibilityJson(
+    rawHiddenModels: JsonObject?,
+    agent: AgentStatusEntry,
+    modelId: String,
+    visible: Boolean,
+): JsonObject {
+    val (caps, variant) = modelVisibilitySurface(agent)
+    val currentHidden = ModelVisibility.hiddenModelIds(caps, rawHiddenModels, agent.kind, variant)
+    val nextHidden = if (visible) currentHidden - modelId else currentHidden + modelId
+    val key = variant?.let { "${agent.kind}-$it" } ?: agent.kind
+    val nextMap = rawHiddenModels.orEmpty().toMutableMap()
+    // Preserve an explicit empty list (`[]`) instead of deleting the key so
+    // unhiding the last model does not snap back to `defaultHiddenModels`.
+    nextMap[key] = buildJsonArray { nextHidden.sorted().forEach { add(JsonPrimitive(it)) } }
+    return JsonObject(nextMap)
 }
 
 @Composable
@@ -118,12 +170,14 @@ internal fun SettingsAgentsControlsSection(
             }
         }
 
-        val totalModels = remember(orderedAgents) { orderedAgents.sumOf { agentModelOptions(it).size } }
+        val totalModels = remember(orderedAgents) {
+            orderedAgents.sumOf { visibilityModelsForAgent(it).size }
+        }
         if (totalModels > 0) {
-            val hiddenCount = remember(orderedAgents, config.hiddenModels) {
+            val hiddenCount = remember(orderedAgents, config.rawHiddenModels) {
                 orderedAgents.sumOf { agent ->
-                    val hidden = config.hiddenModels[agent.kind].orEmpty()
-                    agentModelOptions(agent).count { (id, _) -> id in hidden }
+                    val hidden = effectiveHiddenModelsForAgent(agent, config.rawHiddenModels)
+                    visibilityModelsForAgent(agent).count { (id, _) -> id in hidden }
                 }
             }
             SettingsSection(stringResource(R.string.settings_agents_visible_models)) {
@@ -232,25 +286,19 @@ internal fun SettingsAgentsControlsSection(
     if (showModelVisibility) {
         ModelVisibilitySheet(
             agents = orderedAgents,
-            hiddenModels = config.hiddenModels,
+            rawHiddenModels = config.rawHiddenModels,
             canWrite = canWrite,
-            onToggleModel = { agentKind, modelId, visible ->
-                val currentHidden = config.hiddenModels[agentKind].orEmpty()
-                val nextAgentHidden = if (visible) currentHidden - modelId else currentHidden + modelId
-                val nextMap = config.hiddenModels.toMutableMap()
-                if (nextAgentHidden.isEmpty()) nextMap.remove(agentKind)
-                else nextMap[agentKind] = nextAgentHidden
+            onToggleModel = { agent, modelId, visible ->
+                val nextHiddenJson = toggleModelVisibilityJson(
+                    config.rawHiddenModels,
+                    agent,
+                    modelId,
+                    visible,
+                )
                 onSaveSettings(
                     HostSettingsPatch.from(
                         buildJsonObject {
-                            put(
-                                "hiddenModels",
-                                buildJsonObject {
-                                    nextMap.forEach { (kind, ids) ->
-                                        put(kind, buildJsonArray { ids.sorted().forEach { add(JsonPrimitive(it)) } })
-                                    }
-                                },
-                            )
+                            put("hiddenModels", nextHiddenJson)
                         },
                     ),
                 )
@@ -263,9 +311,9 @@ internal fun SettingsAgentsControlsSection(
 @Composable
 private fun ModelVisibilitySheet(
     agents: List<AgentStatusEntry>,
-    hiddenModels: Map<String, Set<String>>,
+    rawHiddenModels: JsonObject?,
     canWrite: Boolean,
-    onToggleModel: (agentKind: String, modelId: String, visible: Boolean) -> Unit,
+    onToggleModel: (agent: AgentStatusEntry, modelId: String, visible: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     PoracodeSheet(
@@ -277,16 +325,16 @@ private fun ModelVisibilitySheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             agents.forEach { agent ->
-                val models = agentModelOptions(agent)
+                val models = visibilityModelsForAgent(agent)
                 if (models.isNotEmpty()) {
                     SettingsSection(agent.label) {
-                        val hidden = hiddenModels[agent.kind].orEmpty()
+                        val hidden = effectiveHiddenModelsForAgent(agent, rawHiddenModels)
                         models.forEach { (id, label) ->
                             SettingsSwitchRow(
                                 label = label,
                                 checked = id !in hidden,
                                 enabled = canWrite,
-                                onChange = { visible -> onToggleModel(agent.kind, id, visible) },
+                                onChange = { visible -> onToggleModel(agent, id, visible) },
                             )
                         }
                     }

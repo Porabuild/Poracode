@@ -176,6 +176,8 @@ export function buildProviderModelMenuProviders(
     filterAgent?: (agent: AgentStatus) => boolean;
     includeAlternatePresentations?: boolean;
     includeRuntimeVariants?: boolean;
+    /** Skip hidden-model filtering when callers apply `filterHiddenModels` + `withModelVisible` themselves. */
+    includeHiddenModels?: boolean;
     /** Restrict the picker to the requested presentation, even for grouped providers. */
     lockPresentation?: boolean;
   },
@@ -188,6 +190,7 @@ export function buildProviderModelMenuProviders(
     filterAgent,
     includeAlternatePresentations,
     includeRuntimeVariants = includeAlternatePresentations,
+    includeHiddenModels = false,
     lockPresentation,
   } = options ?? {};
 
@@ -223,10 +226,12 @@ export function buildProviderModelMenuProviders(
             .map(([variant]) => makeMenuProvider(agent, mode, variant));
         })
         .map((menuProvider) => {
-          const filteredCapabilities = filterHiddenModels(
-            menuProvider.capabilities,
-            hiddenModelsByAgent?.[providerVisibilityKey(menuProvider)],
-          );
+          const filteredCapabilities = includeHiddenModels
+            ? menuProvider.capabilities
+            : filterHiddenModels(
+                menuProvider.capabilities,
+                hiddenModelsByAgent?.[providerVisibilityKey(menuProvider)],
+              );
           const matchesVisibleSelection =
             visibleModelSelection !== undefined &&
             visibleModelSelection.agentKind === menuProvider.kind &&

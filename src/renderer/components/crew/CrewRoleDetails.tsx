@@ -168,7 +168,9 @@ export function CrewRoleDetails(props: {
             >
               <ProviderModelMenu
                 triggerAppearance="field"
-                providers={model.helperOptions.providers}
+                providers={
+                  model.helperOptions.providersFor?.(fallback) ?? model.helperOptions.providers
+                }
                 currentAgentKind={fallback.agentKind}
                 currentModel={fallback.model}
                 {...(fallback.runtimeVariant

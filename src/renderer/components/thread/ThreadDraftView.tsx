@@ -1515,6 +1515,18 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
     presentationMode,
     includeRuntimeVariants: true,
     hiddenModelsByAgent: allHiddenModels,
+    ...(selectedAgent && model
+      ? {
+          visibleModelSelection: {
+            agentKind: selectedAgent.kind,
+            model,
+            presentationMode,
+            ...(presentationMode === "gui" && selectedRuntimeVariant
+              ? { runtimeVariant: selectedRuntimeVariant }
+              : {}),
+          },
+        }
+      : {}),
   }).filter((provider) => canLeadCrew(provider.capabilities, presentationMode));
   const leadRuntimeVariant =
     presentationMode === "gui"

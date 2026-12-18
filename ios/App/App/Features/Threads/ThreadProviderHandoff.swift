@@ -29,6 +29,13 @@ func richChatModelLabels(from providers: [AgentStatusRecord]) -> [String: String
     if let gui = capabilities["presentationCapabilities"]?.objectValue?["gui"]?.objectValue {
       catalogs.append(gui["models"])
     }
+    if let variants = provider.raw["runtimeVariants"]?.objectValue {
+      for variant in variants.values {
+        if let models = variant.objectValue?["capabilities"]?.objectValue?["models"] {
+          catalogs.append(models)
+        }
+      }
+    }
     for catalog in catalogs {
       for entry in catalog?.arrayValue ?? [] {
         guard let object = entry.objectValue,

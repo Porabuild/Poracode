@@ -104,6 +104,9 @@ private fun ReadOnlyCrewMember(
     fast: Boolean,
     noEdits: Boolean,
 ) {
+    val modelLabels = LocalRichChatModelLabels.current
+    val resolvedModel = modelLabels[model] ?: model
+    val resolvedEffort = effort?.takeIf(String::isNotBlank)?.let(::formatComposerEffortLabel)
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(
             Modifier.fillMaxWidth(),
@@ -122,7 +125,7 @@ private fun ReadOnlyCrewMember(
             }
         }
         Text(
-            listOfNotNull(agentKind, model, effort).joinToString(" · "),
+            listOfNotNull(agentKind, resolvedModel, resolvedEffort).joinToString(" · "),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

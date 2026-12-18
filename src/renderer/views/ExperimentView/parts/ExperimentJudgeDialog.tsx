@@ -52,7 +52,16 @@ export function ExperimentJudgeDialog(props: {
     props.agents.find((candidate) => candidate.kind === props.config.agentKind) ?? props.agents[0];
   const controls = selectedAgent
     ? buildModelPickerControls({
-        providers: buildProviderModelMenuProviders(props.agents),
+        providers: buildProviderModelMenuProviders(props.agents, {
+          ...(selectedAgent && props.config.model
+            ? {
+                visibleModelSelection: {
+                  agentKind: selectedAgent.kind,
+                  model: props.config.model,
+                },
+              }
+            : {}),
+        }),
         selectedAgentKind: selectedAgent.kind,
         model: props.config.model,
         effort: props.config.effort,

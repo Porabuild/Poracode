@@ -54,6 +54,8 @@ struct RichChatComposerControlCatalog {
   /// capability inventory stays the authority for edit resolution, so a
   /// hidden configured member keeps its controls.
   let rawModels: [RichChatComposerOption]
+  let advertisedModels: [RichChatComposerOption]
+  let rowAuthority: Set<String>
   /// The chooser rows: the visible inventory with every represented family
   /// member collapsed into one labeled family row (no descriptor → identical
   /// list).
@@ -162,6 +164,8 @@ struct RichChatComposerControlCatalog {
       Set(live.values.map(\.value).filter { visibleSet.contains($0) })
     }
     let rowAuthority = liveIDs ?? visibleSet
+    self.advertisedModels = advertised
+    self.rowAuthority = rowAuthority
     let familyRowIDs = Set(
       ModelFamilies.project(capabilities, accepted: rowAuthority).map(\.model))
     let acceptedPairs = visibleAdvertised.map { (id: $0.id, label: $0.label) }
@@ -184,17 +188,18 @@ struct RichChatComposerControlCatalog {
       !ModelFamilies.pickerRepresents(
         configuration.model,
         capabilities: capabilities,
-        acceptedIDs: liveIDs
+        acceptedIDs: rowAuthority
       )
     {
       options.insert(
         RichChatComposerOption(
           id: configuration.model,
-          label: HomeComposerCatalog.normalizedLabel(
-            agentKind: agentStatus?.kind ?? "",
-            modelID: configuration.model,
-            advertisedLabel: configuration.model
-          )
+          label: advertised.first(where: { $0.id == configuration.model })?.label
+            ?? HomeComposerCatalog.normalizedLabel(
+              agentKind: agentStatus?.kind ?? "",
+              modelID: configuration.model,
+              advertisedLabel: configuration.model
+            )
         ),
         at: 0
       )
@@ -214,10 +219,14 @@ struct RichChatComposerControlCatalog {
     }
     return rawModels.first { $0.id == modelID }?.label
       ?? models.first { $0.id == modelID }?.label
+      ?? advertisedModels.first { $0.id == modelID }?.label
       ?? modelID
   }
 
   func selectedModelRow(for configuration: ThreadConfig) -> String {
+    if models.contains(where: { $0.id == configuration.model }) {
+      return configuration.model
+    }
     guard let family = ModelFamilies.family(for: configuration.model, in: capabilities, accepted: familyAcceptedIDs) else {
       return configuration.model
     }
@@ -341,7 +350,7 @@ struct RichChatComposerControlCatalog {
       let source = sources[id]
       return RichChatComposerOption(
         id: id,
-        label: source?.name ?? Self.humanized(id)
+        label: source?.name ?? Self.effortLabel(id)
       )
     }
   }
@@ -366,7 +375,7 @@ struct RichChatComposerControlCatalog {
       config: ThreadConfig(model: modelID),
       accepted: familyAcceptedIDs
     )
-    return values.map { RichChatComposerOption(id: $0, label: Self.humanized($0)) }
+    return values.map { RichChatComposerOption(id: $0, label: Self.effortLabel($0)) }
   }
 
   func contextOptions(for modelID: String) -> [RichChatComposerOption] {
@@ -790,6 +799,10 @@ struct RichChatComposerControlCatalog {
   ) -> [RichChatSlashCommandOption] {
     var seen = Set<String>()
     return commands.filter { seen.insert($0.displayID.lowercased()).inserted }
+  }
+
+  static func effortLabel(_ value: String) -> String {
+    value.lowercased() == "xhigh" ? HomeStrings.extraHigh : humanized(value)
   }
 
   private static func humanized(_ value: String) -> String {

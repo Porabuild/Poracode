@@ -273,13 +273,45 @@ internal fun visibleAgentModelOptions(
 internal fun firstVisibleModelId(agent: AgentStatusEntry, hidden: Set<String>): String? =
     visibleAgentModelOptions(agent, hidden).firstOrNull()?.first
 
-internal fun agentModelOptions(agent: AgentStatusEntry): List<Pair<String, String>> =
-    (agent.capabilities["models"] as? JsonArray).orEmpty().mapNotNull { item ->
+internal fun modelOptionsFromCapabilities(capabilities: JsonObject): List<Pair<String, String>> =
+    (capabilities["models"] as? JsonArray).orEmpty().mapNotNull { item ->
         val obj = item as? JsonObject
         val id = obj?.string("id") ?: (item as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
         val label = obj?.string("label")?.takeIf(String::isNotBlank) ?: id
         id to label
     }
+
+internal fun agentModelOptions(agent: AgentStatusEntry): List<Pair<String, String>> =
+    modelOptionsFromCapabilities(agent.capabilities)
+
+/** Keep [selectedId] visible inside a capped option slice even when its catalog index >= [limit]. */
+internal fun boundedModelOptions(
+    options: List<Pair<String, String>>,
+    selectedId: String,
+    limit: Int,
+): List<Pair<String, String>> {
+    if (options.size <= limit || limit <= 0) return options
+    val head = options.take(limit)
+    if (head.any { it.first == selectedId }) return head
+    val selected = options.firstOrNull { it.first == selectedId } ?: return head
+    return options.take(limit - 1) + selected
+}
+
+internal fun crewMemberDisplaySummary(
+    agentKind: String,
+    modelId: String,
+    agents: List<AgentStatusEntry>,
+): String {
+    val agent = agents.firstOrNull { it.kind == agentKind }
+    val agentLabel = agent?.label?.takeIf(String::isNotBlank) ?: agentKind
+    val modelLabel = agent?.let { status ->
+        agentModelOptions(status).firstOrNull { it.first == modelId }?.second
+            ?: ((status.capabilities["presentationCapabilities"] as? JsonObject)
+                ?.get("gui") as? JsonObject)
+                ?.let { modelOptionsFromCapabilities(it).firstOrNull { entry -> entry.first == modelId }?.second }
+    } ?: modelId
+    return "$agentLabel/$modelLabel"
+}
 
 private fun JsonObject.string(key: String): String? =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content

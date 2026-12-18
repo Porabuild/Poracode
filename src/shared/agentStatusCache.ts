@@ -56,7 +56,9 @@ import {
 // re-probe through their policies; unaffected providers retain their cached rows.
 // v92 restores full native Rust provider capability/model probing and formatting,
 // invalidating incomplete v91 stub caches across all providers.
-export const STATUS_CACHE_VERSION = 92;
+// v93 completes parity for agentInstances, remaining providers (pi/qwen/qoder/
+// copilot/fx), and WSL spec metadata without placeholder model leaks.
+export const STATUS_CACHE_VERSION = 93;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION = 67;
 
 export interface AgentStatusCacheSnapshot {

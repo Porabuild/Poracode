@@ -750,4 +750,26 @@ final class HomeQuickComposeStateTests: XCTestCase {
     XCTAssertEqual(session.composerPreferences.modelPreferences(for:
       .init(agentKind: "fixture", presentationMode: .gui))["pro"]?.effort, "high")
   }
+
+  func testRichChatModelLabelsIncludeRuntimeVariants() throws {
+    let status = try AgentStatusRecord(wire: .object([
+      "kind": .string("alpha"),
+      "label": .string("Alpha"),
+      "installed": .bool(true),
+      "authState": .string("authenticated"),
+      "capabilities": .object(["models": .array([])]),
+      "runtimeVariants": .object([
+        "sdk": .object([
+          "presentationMode": .string("gui"),
+          "capabilities": .object([
+            "models": .array([
+              .object(["id": .string("alpha-sdk-model"), "label": .string("Alpha SDK Model")])
+            ])
+          ]),
+        ])
+      ]),
+    ]))
+    let labels = richChatModelLabels(from: [status])
+    XCTAssertEqual(labels["alpha-sdk-model"], "Alpha SDK Model")
+  }
 }

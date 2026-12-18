@@ -120,7 +120,7 @@ extension HomeQuickComposeView {
       return
     }
     let wanted = crew.lead
-    let accepted = crewCatalog.leads.contains { $0.agent.kind == wanted.agentKind && $0.model == wanted.model }
+    let accepted = crewCatalog.supportsLead(wanted)
     let applied: Bool
     if accepted {
       applied = applyCrew(crew.binding, lead: wanted)
