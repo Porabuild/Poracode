@@ -530,9 +530,10 @@ jobs:
         env:
           PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
           PORACODE_HOSTDB_WRITER_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostdb-writer
+          PORACODE_GIT_HELPER_BIN: ${{ github.workspace }}/native/target/debug/poracode-git-helper
         run: |
-          PORACODE_GIT_HELPER_BIN="${{ github.workspace }}/native/target/debug/poracode-git-helper" cargo test --manifest-path native/Cargo.toml --locked -p poracode-hostd native_supervisor::git_workspace
-          bun run vitest run --configLoader runner --config vitest.perf.config.ts src/perf/p2Checkpoint.perf.test.ts src/perf/s3GitLineFraming.perf.test.ts
+          cargo test --manifest-path native/Cargo.toml --locked -p poracode-hostd native_supervisor::git_workspace
+          env -u PORACODE_GIT_HELPER_BIN bun run vitest run --configLoader runner --config vitest.perf.config.ts src/perf/p2Checkpoint.perf.test.ts src/perf/s3GitLineFraming.perf.test.ts
 
   host_services:
     name: Host services (${{ matrix.os }})
