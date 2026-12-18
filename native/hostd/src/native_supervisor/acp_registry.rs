@@ -49,6 +49,7 @@ use super::detection::providers::{
 };
 use super::detection_usage::{AGENT_DETECTION_SPECS, iso_now, now_ms};
 use super::usage::secrets::{SECRET_PREFIX, UsageSecretStore};
+#[cfg(windows)]
 use super::wsl::to_wsl_unc_path;
 
 pub const ACP_REGISTRY_INSTALL_DIR: &str = "acp-registry";
@@ -775,8 +776,8 @@ fn build_binary_instance(
                 cmd_path,
                 staging_root,
                 staging_install_dir,
-                None,
-                None,
+                None::<String>,
+                None::<&str>,
             )
         }
         InstallTarget::Wsl { distro } => {

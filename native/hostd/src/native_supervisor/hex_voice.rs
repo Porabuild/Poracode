@@ -979,14 +979,17 @@ impl Drop for HexDaemonClient {
     }
 }
 
+#[cfg(windows)]
 fn command_for_hex(executable: &Path, args: &[String]) -> Command {
+    use std::os::windows::process::CommandExt;
     let mut cmd = binary_exec::command_for_binary(executable, args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(binary_exec::CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(binary_exec::CREATE_NO_WINDOW);
     cmd
+}
+
+#[cfg(not(windows))]
+fn command_for_hex(executable: &Path, args: &[String]) -> Command {
+    binary_exec::command_for_binary(executable, args)
 }
 
 fn parse_handshake_line(line: &str, expected_pid: Option<u32>) -> Result<(String, String), String> {
