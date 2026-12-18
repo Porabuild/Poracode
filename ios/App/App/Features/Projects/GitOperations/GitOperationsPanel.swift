@@ -13,6 +13,10 @@ struct GitOperationsPanel: View {
       branchesSection
       worktreesSection
     }
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(760)
+    .scrollDismissesKeyboard(.interactively)
+    .refreshable { await refreshAuthoritativeState() }
     .navigationTitle(GitOperationsStrings.title)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar { toolbarContent }
@@ -73,8 +77,15 @@ struct GitOperationsPanel: View {
       Button(commit.accessibilityLabel, systemImage: commit.symbol) {
         guard let lease, activeLease == lease, canWrite else { return }
         let message = commitMessage
-        commitMessage = ""
-        perform(.gitCommit(.init(projectLocation: lease.location, message: message)), expectedLease: lease)
+        Task {
+          await controller.submit(
+            .gitCommit(.init(projectLocation: lease.location, message: message)),
+            expectedLease: lease
+          )
+          if controller.state.failure == nil, activeLease == lease {
+            commitMessage = ""
+          }
+        }
       }
       .disabled(!canWrite || commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }

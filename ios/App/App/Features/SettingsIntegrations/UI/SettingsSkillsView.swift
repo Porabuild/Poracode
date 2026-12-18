@@ -28,8 +28,13 @@ struct SettingsSkillsView: View {
       }
       if mode == .installed { installedSections } else { marketplaceSections }
     }
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(740)
-    .modifier(MarketplaceSearchModifier(isActive: mode == .marketplace, query: $query))
+    .searchable(
+      text: $query,
+      placement: .navigationBarDrawer(displayMode: .always),
+      prompt: SettingsIntegrationsStrings.searchMarketplace
+    )
     .navigationTitle(SettingsIntegrationsStrings.skills)
     .toolbar { refreshButton }
     .confirmationDialog(
@@ -100,7 +105,13 @@ struct SettingsSkillsView: View {
 
   @ViewBuilder
   private func skillSection(_ scope: SettingsSkillScope, title: String) -> some View {
-    let values = controller.skills.filter { $0.scope == scope }
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let values = controller.skills.filter { skill in
+      skill.scope == scope
+        && (trimmed.isEmpty
+          || skill.name.localizedCaseInsensitiveContains(trimmed)
+          || skill.descriptionText.localizedCaseInsensitiveContains(trimmed))
+    }
     if !values.isEmpty {
       Section(title) {
         ForEach(values) { skill in skillRow(skill) }
@@ -138,15 +149,30 @@ struct SettingsSkillsView: View {
         Spacer()
         if skill.importState == .available {
           importMenu(skill)
+            .poracodeSurfaceButtonStyle()
+            .controlSize(.small)
         }
         if skill.mutable {
           Button(SettingsIntegrationsStrings.delete, role: .destructive) { deleteCandidate = skill }
+            .poracodeSurfaceButtonStyle(tint: .red)
+            .controlSize(.small)
             .disabled(!canOperate || controller.isMutating)
         }
       }
       .font(.caption)
     }
     .padding(.vertical, 4)
+    .poracodeRowActions {
+      if skill.importState == .available {
+        importMenu(skill)
+      }
+      if skill.mutable {
+        Button(SettingsIntegrationsStrings.delete, systemImage: "trash", role: .destructive) {
+          deleteCandidate = skill
+        }
+        .disabled(!canOperate || controller.isMutating)
+      }
+    }
   }
 
   private func marketplaceRow(_ skill: SettingsMarketplaceSkill) -> some View {
@@ -165,6 +191,8 @@ struct SettingsSkillsView: View {
           }
           .disabled(controller.access?.context.projectLocation == nil)
         }
+        .poracodeSurfaceButtonStyle()
+        .controlSize(.small)
         .disabled(!canOperate || controller.isMutating)
       }
     }
@@ -195,7 +223,7 @@ struct SettingsSkillsView: View {
 
   @ToolbarContentBuilder private var refreshButton: some ToolbarContent {
     ToolbarItem(placement: .primaryAction) {
-      SettingsIntegrationsActionButton {
+      Button {
         Task { await controller.loadSkills() }
       } label: {
         Label(SettingsIntegrationsStrings.refresh, systemImage: "arrow.clockwise")
@@ -211,23 +239,6 @@ struct SettingsSkillsView: View {
       query: query,
       context: controller.access?.context
     )
-  }
-}
-
-private struct MarketplaceSearchModifier: ViewModifier {
-  let isActive: Bool
-  @Binding var query: String
-
-  func body(content: Content) -> some View {
-    if isActive {
-      content.searchable(
-        text: $query,
-        placement: .navigationBarDrawer(displayMode: .always),
-        prompt: SettingsIntegrationsStrings.searchMarketplace
-      )
-    } else {
-      content
-    }
   }
 }
 

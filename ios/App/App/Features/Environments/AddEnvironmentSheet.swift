@@ -19,6 +19,7 @@ struct AddEnvironmentSheet: View {
     let controller: EnvironmentManagementController
     @Bindable var draft: AddEnvironmentDraft
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var portFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -41,6 +42,7 @@ struct AddEnvironmentSheet: View {
                         prompt: Text(EnvironmentStrings.addPortPlaceholder)
                     )
                     .keyboardType(.numberPad)
+                    .focused($portFocused)
                     .accessibilityIdentifier("native-e2e.environment-editor.port")
                     TextField(
                         EnvironmentStrings.addCredential,
@@ -58,6 +60,8 @@ struct AddEnvironmentSheet: View {
                     }
                 }
             }
+            .poracodeGroupedListTheme()
+            .scrollDismissesKeyboard(.interactively)
             .disabled(draft.isSubmitting)
             .navigationTitle(EnvironmentStrings.addTitle)
             #if os(iOS)
@@ -81,6 +85,12 @@ struct AddEnvironmentSheet: View {
                     .disabled(draft.isSubmitting || !controller.canCreate)
                     .accessibilityIdentifier("native-e2e.environment-editor.confirm")
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button(StateViewStrings.done) {
+                        portFocused = false
+                    }
+                }
             }
             .interactiveDismissDisabled(draft.isSubmitting)
             .confirmationDialog(
@@ -97,6 +107,7 @@ struct AddEnvironmentSheet: View {
                 Text(EnvironmentStrings.addConfirmMessage)
             }
         }
+        .tint(Color.primary)
     }
 
     private func beginConfirmation() {

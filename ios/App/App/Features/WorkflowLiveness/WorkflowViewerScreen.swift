@@ -77,19 +77,25 @@ struct WorkflowViewerScreen: View {
 
   private var agents: some View {
     List(selection: Binding(get: { controller.agentID }, set: { controller.agentID = $0 })) {
-      Section {
-        VStack(alignment: .leading, spacing: 8) {
-        if let summary = controller.run?.summary ?? controller.plan.description, !summary.isEmpty {
-          Text(summary).font(.subheadline).textSelection(.enabled)
-        }
-        statistics
-        }
-        if controller.failed {
-          VStack(alignment: .leading, spacing: 8) {
-            Text(WorkflowViewerStrings.readFailed).foregroundStyle(.secondary)
-            Button(RichChatStrings.retry) { retry = UUID() }.poracodeGlassButtonStyle()
+      let summary = controller.run?.summary ?? controller.plan.description
+      let hasSummary = summary.map { !$0.isEmpty } ?? false
+      if hasSummary || controller.run != nil || controller.failed {
+        Section {
+          if hasSummary || controller.run != nil {
+            VStack(alignment: .leading, spacing: 8) {
+              if let summary, !summary.isEmpty {
+                Text(summary).font(.subheadline).textSelection(.enabled)
+              }
+              statistics
+            }
           }
-          .accessibilityIdentifier("native-e2e.workflow-read-failure")
+          if controller.failed {
+            VStack(alignment: .leading, spacing: 8) {
+              Text(WorkflowViewerStrings.readFailed).foregroundStyle(.secondary)
+              Button(RichChatStrings.retry) { retry = UUID() }.poracodeSurfaceButtonStyle()
+            }
+            .accessibilityIdentifier("native-e2e.workflow-read-failure")
+          }
         }
       }
       if !controller.projection.phases.isEmpty {
@@ -152,20 +158,20 @@ struct WorkflowViewerScreen: View {
 
   private func agentRows(_ rows: [RichWorkflowAgentRow], phase: String) -> some View {
     ForEach(rows) { row in
-      let selected = controller.agentID == row.id
-      let foreground = selected ? Color(uiColor: .systemBackground) : Color.primary
       NavigationLink(value: row.id) {
         HStack(spacing: 10) {
           WorkflowViewerAgentState(state: row.agent.state)
           VStack(alignment: .leading, spacing: 3) {
-            Text(row.label(in: phase)).font(.subheadline.weight(.medium))
+            Text(row.label(in: phase))
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(.primary)
             Text([row.model, row.agent.tokens.map { WorkflowViewerStrings.tokens($0.formatted()) }]
               .compactMap { $0 }.joined(separator: " · "))
-              .font(.caption).foregroundStyle(selected ? foreground.opacity(0.75) : Color.secondary).lineLimit(1)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
           }
         }
-        .foregroundStyle(foreground)
-        .tint(foreground)
       }
       .accessibilityIdentifier("native-e2e.workflow-agent.\(row.id)")
     }

@@ -35,6 +35,8 @@ struct ProjectReviewDetailsView: View {
         }
       }
     }
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(760)
     .navigationTitle(ProjectReviewStrings.title)
     .navigationBarTitleDisplayMode(.inline)
     .task(id: activationID) { controller.synchronize() }

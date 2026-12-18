@@ -46,11 +46,11 @@ struct ThreadWorkspaceBar: View {
           HStack(spacing: 7) {
             if summary.ahead > 0 {
               Text("↑\(summary.ahead)")
-                .foregroundStyle(.tint)
+                .foregroundStyle(.secondary)
             }
             if summary.behind > 0 {
               Text("↓\(summary.behind)")
-                .foregroundStyle(.tint)
+                .foregroundStyle(.secondary)
             }
             if summary.totalInsertions > 0 {
               Text("+\(summary.totalInsertions)")
@@ -82,6 +82,7 @@ struct ThreadWorkspaceBar: View {
       .foregroundStyle(.primary)
       .padding(.horizontal, 12)
       .padding(.vertical, 8)
+      .frame(minHeight: 44)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

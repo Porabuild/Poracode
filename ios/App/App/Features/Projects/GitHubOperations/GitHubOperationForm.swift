@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+  import UIKit
+#endif
 
 struct GitHubOperationFormView: View {
   let procedure: GitHubProcedure
@@ -58,11 +61,21 @@ struct GitHubOperationFormView: View {
             .foregroundStyle(.red)
         }
       }
-        .disabled(draft.isSubmitting)
-        .navigationTitle(GitHubOperationsStrings.action(procedure))
-        .gitHubInlineNavigationTitle()
-        .toolbar {
-          ToolbarItem(placement: .cancellationAction) {
+      .poracodeGroupedListTheme()
+      .gitHubKeyboardDismissal()
+      .disabled(draft.isSubmitting)
+      .navigationTitle(GitHubOperationsStrings.action(procedure))
+      .gitHubInlineNavigationTitle()
+      .toolbar {
+        #if os(iOS)
+          ToolbarItemGroup(placement: .keyboard) {
+            Spacer()
+            Button(StateViewStrings.done) {
+              UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
+          }
+        #endif
+        ToolbarItem(placement: .cancellationAction) {
             Button(GitHubOperationsStrings.cancel, systemImage: "xmark") { dismiss() }
               .disabled(draft.isSubmitting)
           }
@@ -84,6 +97,8 @@ struct GitHubOperationFormView: View {
           }
         }
     }
+    .tint(.primary)
+    .poracodeFormSheetSizing()
     .interactiveDismissDisabled(draft.isSubmitting)
   }
 
@@ -176,16 +191,10 @@ struct GitHubOperationFormView: View {
       .foregroundStyle(.secondary)
   }
 
-  private var branchField: some View {
-    textField(GitHubOperationsStrings.branch, text: $draft.branch)
-  }
+  private var branchField: some View { textField(GitHubOperationsStrings.branch, text: $draft.branch) }
 
   private var pullRequestField: some View {
-    textField(
-      GitHubOperationsStrings.pullRequestNumber,
-      text: $draft.pullRequestNumber,
-      usesNumberPad: true
-    )
+    textField(GitHubOperationsStrings.pullRequestNumber, text: $draft.pullRequestNumber, usesNumberPad: true)
   }
 
   private var accountFields: some View {
@@ -196,32 +205,18 @@ struct GitHubOperationFormView: View {
   }
 
   private var optionalWorkflowField: some View {
-    textField(
-      GitHubOperationsStrings.optionalWorkflowId,
-      text: $draft.workflowId,
-      usesNumberPad: true
-    )
+    textField(GitHubOperationsStrings.optionalWorkflowId, text: $draft.workflowId, usesNumberPad: true)
   }
 
   private var workflowField: some View {
-    textField(
-      GitHubOperationsStrings.workflowId,
-      text: $draft.workflowId,
-      usesNumberPad: true
-    )
+    textField(GitHubOperationsStrings.workflowId, text: $draft.workflowId, usesNumberPad: true)
   }
 
   private var workflowRunField: some View {
-    textField(
-      GitHubOperationsStrings.workflowRunId,
-      text: $draft.workflowRunId,
-      usesNumberPad: true
-    )
+    textField(GitHubOperationsStrings.workflowRunId, text: $draft.workflowRunId, usesNumberPad: true)
   }
 
-  private var refField: some View {
-    textField(GitHubOperationsStrings.ref, text: $draft.ref)
-  }
+  private var refField: some View { textField(GitHubOperationsStrings.ref, text: $draft.ref) }
 
   private var bodyField: some View {
     Section(GitHubOperationsStrings.body) {
@@ -270,6 +265,15 @@ extension View {
   fileprivate func gitHubInlineNavigationTitle() -> some View {
     #if os(iOS)
       navigationBarTitleDisplayMode(.inline)
+    #else
+      self
+    #endif
+  }
+
+  @ViewBuilder
+  fileprivate func gitHubKeyboardDismissal() -> some View {
+    #if os(iOS)
+      scrollDismissesKeyboard(.interactively)
     #else
       self
     #endif

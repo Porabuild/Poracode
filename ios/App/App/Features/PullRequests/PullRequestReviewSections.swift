@@ -13,10 +13,12 @@ struct PullRequestOverviewView: View {
           Label(author, systemImage: "person.crop.circle")
             .foregroundStyle(.secondary)
         }
-        LabeledContent(
-          GitHubOperationsStrings.branch,
-          value: "\(details?.headBranch ?? route.headBranch ?? "") → \(details?.baseBranch ?? "")"
-        )
+        if let branches = branchRange {
+          LabeledContent(
+            GitHubOperationsStrings.branch,
+            value: branches
+          )
+        }
         if let details {
           Text(ProjectReviewStrings.changedFiles(Int(details.changedFiles)))
           HStack {
@@ -57,6 +59,15 @@ struct PullRequestOverviewView: View {
       }
     }
     .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(760)
+  }
+
+  private var branchRange: String? {
+    let head = (details?.headBranch ?? route.headBranch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let base = (details?.baseBranch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let parts = [head, base].filter { !$0.isEmpty }
+    return parts.isEmpty ? nil : parts.joined(separator: " → ")
   }
 }
 
@@ -108,8 +119,11 @@ struct PullRequestFilesView: View {
                 systemImage: forge.viewedState(file.path) == "viewed" ? "checkmark.circle.fill" : "circle"
               )
               .labelStyle(.iconOnly)
+              .frame(minWidth: 32, minHeight: 28)
+              .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
+            .tint(.primary)
             .disabled(!forge.canMutate || forge.viewedFingerprint(file.path) == nil)
           }
           }
@@ -117,6 +131,8 @@ struct PullRequestFilesView: View {
       }
     }
     .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(760)
   }
 }
 
@@ -148,6 +164,8 @@ struct PullRequestChecksView: View {
       }
     }
     .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(760)
   }
 
   private func checkRow(
@@ -266,6 +284,8 @@ struct PullRequestConversationView: View {
       }
     }
     .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(760)
   }
 
   @ViewBuilder
@@ -375,6 +395,7 @@ struct PullRequestSectionNavigator: View {
     }
     .padding(.horizontal)
     .padding(.vertical, 8)
+    .poracodeReadableWidth(760)
     .frame(maxWidth: .infinity)
     .poracodeBarBackground()
     .onChange(of: sections) { _, available in

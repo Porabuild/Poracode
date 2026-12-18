@@ -221,6 +221,8 @@ final class ThreadRuntimeTruncateAndCloseReachabilityTests: XCTestCase {
 
   func testTheThreadViewOffersCloseBehindConfirmationAndNavigatesOnlyOnSuccess() throws {
     let view = try Self.source("App/Features/RichChat/UI/Pages/RichChatThreadView.swift")
+      + "\n"
+      + Self.source("App/Features/RichChat/UI/Pages/RichChatThreadView+Helpers.swift")
     let menuContent = try Self.source(
       "App/Features/Threads/Components/ThreadDetailActionMenuContent.swift"
     )
@@ -236,6 +238,8 @@ final class ThreadRuntimeTruncateAndCloseReachabilityTests: XCTestCase {
 
   func testTheThreadMenuOffersCompactPWAWorkspaceAndLifecycleParity() throws {
     let actions = try Self.source("App/Features/Threads/ThreadDetailActionMenu.swift")
+      + "\n"
+      + Self.source("App/Features/Threads/Views/ThreadDetailActionMenu+Actions.swift")
     let menuContent = try Self.source(
       "App/Features/Threads/Components/ThreadDetailActionMenuContent.swift"
     )

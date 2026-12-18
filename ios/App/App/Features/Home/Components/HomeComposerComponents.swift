@@ -112,14 +112,7 @@ struct HomeServerStatusIcon: View {
   let online: Bool
 
   var body: some View {
-    Image(systemName: "server.rack")
-      .font(.caption)
-      .overlay(alignment: .bottomTrailing) {
-        Circle()
-          .fill(online ? Color.green : Color.secondary)
-          .frame(width: 5, height: 5)
-          .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 0.75))
-      }
+    PoracodeHostStatusGlyph(online: online, size: 12)
       .frame(width: 16, height: 16)
   }
 }

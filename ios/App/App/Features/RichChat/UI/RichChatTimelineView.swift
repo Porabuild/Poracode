@@ -1,9 +1,5 @@
 import SwiftUI
 
-private enum RichChatTimelineScrollAnchor: Hashable {
-  case bottom
-}
-
 struct RichChatTimelineView: View {
   let controller: RichChatTranscriptController
   let mediaController: RichChatMediaController
@@ -29,23 +25,24 @@ struct RichChatTimelineView: View {
   var askInSideChat: ((String) -> Void)? = nil
   var recordRevertedPrompt: (@MainActor @Sendable (RichChatRevertedPrompt, RichChatThreadTarget) -> Void)? = nil
   let find: RichChatFindState
+  var promptJumpTarget: RichChatPromptJumpTarget? = nil
   let allowsThreadToolbar: Bool
 
   @Environment(\.richChatCompactOverlayClearance) private var compactOverlayClearance
   @Environment(\.richChatProjectLinkLocation) private var projectLinkLocation
-  @Environment(\.transcriptDisclosures) private var disclosures
+  @Environment(\.transcriptDisclosures) var disclosures
   @Environment(\.poracodeComposerAvailableHeight) private var keyboardTop
 
   @State var truncateIntent: RichChatTruncateIntent?
   @State var revertIntent: RichChatRevertIntent?
   @State var showsLocalOnlyRevert = false
-  @State private var followsBottom = true
+  @State var followsBottom = true
   @State private var bottomIsVisible = false
-  @State private var completedInitialScroll = false
+  @State var completedInitialScroll = false
   @State private var hasVerticalBar = false
   @State private var viewportBottom: CGFloat = 0
-  @State private var pendingFindReveal: RichChatFindTarget?
-  @State private var keepsFindSelectionVisible = false
+  @State var pendingFindReveal: RichChatFindTarget?
+  @State var keepsFindSelectionVisible = false
   @ScaledMetric(relativeTo: .body) private var newUserMessageSpacing = 16
 
   var body: some View {
@@ -90,7 +87,10 @@ struct RichChatTimelineView: View {
                   requestFork(rawAnchor)
                 } label: {
                   Label { Text(RichChatMessageActionStrings.forkAction) } icon: { RichChatIcon(.fork) }
+                    .frame(minWidth: 32, minHeight: 28)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.borderless)
                 .font(.caption)
                 .tint(.secondary)
                 .labelStyle(.iconOnly)
@@ -167,6 +167,13 @@ struct RichChatTimelineView: View {
       .onChange(of: find.repeatRevealRequest) { _, _ in
         if let target = find.viewportRevealTarget { revealFindMatch(target, proxy: proxy) }
       }
+      .onChange(of: promptJumpTarget) { _, target in
+        guard let target else { return }
+        followsBottom = false
+        withAnimation(.easeOut(duration: 0.2)) {
+          proxy.scrollTo(target.rowID, anchor: .top)
+        }
+      }
       .onChange(of: activityTailID, initial: true) { _, groupID in
         if projection != nil { disclosures?.updateActivityTail(groupID) }
       }
@@ -235,70 +242,5 @@ struct RichChatTimelineView: View {
     // While Find owns the keyboard, the composer is behind it. Reserve only
     // the occluded part of the viewport that still needs to scroll into view.
     return max(0, ceil(viewportBottom - keyboardTop))
-  }
-
-  private func jumpToBottom(_ proxy: ScrollViewProxy) {
-    find.rememberLatestPosition()
-    stopKeepingFindSelectionVisible()
-    disclosures?.clearFocus()
-    followsBottom = true
-    withAnimation(.easeOut(duration: 0.2)) {
-      proxy.scrollTo(RichChatTimelineScrollAnchor.bottom, anchor: .bottom)
-    }
-  }
-
-  private func restoreInitialScroll(_ proxy: ScrollViewProxy) {
-    guard !completedInitialScroll, let projection = controller.timeline, !projection.rawItems.isEmpty else { return }
-    // A rebuilt adaptive column already has expanded rows from the window
-    // store. Let the scroll view place them before the next user gesture;
-    // forcing a large lazy group to its top while it is being measured can
-    // leave the lazy layout in a placement loop after rotation.
-    if let target = find.viewportRevealTarget {
-      revealFindMatch(target, proxy: proxy)
-    } else if disclosures?.focusID != nil {
-      followsBottom = false
-    } else {
-      proxy.scrollTo(RichChatTimelineScrollAnchor.bottom, anchor: .bottom)
-    }
-    completedInitialScroll = true
-  }
-
-  private func revealFindMatch(_ target: RichChatFindTarget, proxy: ScrollViewProxy) {
-    followsBottom = false
-    keepsFindSelectionVisible = true
-    pendingFindReveal = target
-    proxy.scrollTo(target.match.rowID, anchor: .center)
-  }
-
-  private var maintainedFindTarget: RichChatFindTarget? {
-    keepsFindSelectionVisible ? find.viewportRevealTarget : nil
-  }
-
-  private func findViewportWidthChanged(_ proxy: ScrollViewProxy) {
-    guard completedInitialScroll else { return }
-    if let target = maintainedFindTarget { revealFindMatch(target, proxy: proxy) }
-    else { keepLatestVisibleAfterResize(proxy) }
-  }
-
-  private func findViewportHeightChanged(_ proxy: ScrollViewProxy) {
-    // The keyboard can resize the viewport after a button has already
-    // revealed the match. Keep that line clear of the new viewport edge.
-    if let target = maintainedFindTarget { pendingFindReveal = target }
-    else { keepLatestVisibleAfterResize(proxy) }
-  }
-
-  private func keepLatestVisibleAfterResize(_ proxy: ScrollViewProxy) {
-    guard completedInitialScroll, followsBottom, find.isPresented, find.followsLatestOnRestore else { return }
-    // The keyboard and transcript can settle at different times during a
-    // display change. Pin against the final layout on the next main-loop turn.
-    DispatchQueue.main.async {
-      guard followsBottom, find.isPresented, find.followsLatestOnRestore else { return }
-      proxy.scrollTo(RichChatTimelineScrollAnchor.bottom, anchor: .bottom)
-    }
-  }
-
-  private func stopKeepingFindSelectionVisible() {
-    keepsFindSelectionVisible = false
-    pendingFindReveal = nil
   }
 }

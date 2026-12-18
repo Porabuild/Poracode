@@ -37,6 +37,37 @@ struct HomeThreadStatusFilterRow: View {
   }
 }
 
+struct HomeWorkspaceFilterRow: View {
+  let item: HomeWorkspace
+  let isSelected: Bool
+  let select: () -> Void
+
+  var body: some View {
+    Button(action: select) {
+      HStack(spacing: 12) {
+        Image(systemName: item.systemImage)
+          .foregroundStyle(.secondary)
+          .frame(width: 22)
+          .accessibilityHidden(true)
+        Text(item.name)
+          .font(.subheadline)
+        Spacer(minLength: 8)
+        if isSelected {
+          Image(systemName: "checkmark")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.primary)
+            .accessibilityHidden(true)
+        }
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .poracodeDrawerRowSurface()
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
+    .accessibilityIdentifier("native-e2e.project-filter.workspace.\(item.id)")
+  }
+}
+
 struct HomeAllProjectsFilterRow: View {
   let isSelected: Bool
   let select: () -> Void

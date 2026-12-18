@@ -5,28 +5,27 @@ struct SettingsUnavailableView: View {
   var retry: (() -> Void)?
 
   var body: some View {
-    ContentUnavailableView {
-      Label(SettingsUIStrings.unavailable, systemImage: "gearshape.slash")
-    } description: {
-      Text(SettingsUIStrings.failure(failure))
-    } actions: {
-      if let retry {
-        Button(SettingsUIStrings.retry, action: retry)
-          .poracodeGlassButtonStyle()
-      }
+    if let retry {
+      ErrorStateView(
+        message: SettingsUIStrings.failure(failure),
+        title: SettingsUIStrings.unavailable,
+        systemImage: "gearshape.slash",
+        retryTitle: SettingsUIStrings.retry,
+        retry: retry
+      )
+    } else {
+      EmptyStateView(
+        title: SettingsUIStrings.unavailable,
+        systemImage: "gearshape.slash",
+        description: SettingsUIStrings.failure(failure)
+      )
     }
   }
 }
 
 struct SettingsLoadingView: View {
   var body: some View {
-    VStack(spacing: 12) {
-      ProgressView()
-        .controlSize(.large)
-      Text(SettingsUIStrings.loading)
-        .foregroundStyle(.secondary)
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    LoadingStateView(message: SettingsUIStrings.loading)
   }
 }
 
@@ -37,27 +36,21 @@ struct SettingsMutationBanner: View {
 
   var body: some View {
     if let notice {
-      banner(
-        SettingsUIStrings.mutationNotice(notice),
-        systemImage: notice == .saved ? "checkmark.circle" : "arrow.clockwise.circle"
+      PoracodeNoticeBanner(
+        message: SettingsUIStrings.mutationNotice(notice),
+        systemImage: notice == .saved ? "checkmark.circle" : "arrow.clockwise.circle",
+        tone: .neutral,
+        dismissLabel: SettingsUIStrings.done,
+        onDismiss: dismiss
       )
     } else if let failure {
-      banner(SettingsUIStrings.failure(failure), systemImage: "exclamationmark.triangle")
+      PoracodeNoticeBanner(
+        message: SettingsUIStrings.failure(failure),
+        tone: .warning,
+        dismissLabel: SettingsUIStrings.done,
+        onDismiss: dismiss
+      )
     }
-  }
-
-  private func banner(_ message: String, systemImage: String) -> some View {
-    HStack(spacing: 12) {
-      Label(message, systemImage: systemImage)
-        .font(.footnote)
-      Spacer(minLength: 8)
-      Button(SettingsUIStrings.done, systemImage: "xmark", action: dismiss)
-        .labelStyle(.iconOnly)
-        .accessibilityLabel(SettingsUIStrings.done)
-    }
-    .padding(12)
-    .frame(maxWidth: .infinity)
-    .settingsGlassSurface()
   }
 }
 
@@ -66,16 +59,12 @@ struct SettingsRefreshFailureBanner: View {
   let retry: () -> Void
 
   var body: some View {
-    HStack(spacing: 12) {
-      Label(SettingsUIStrings.failure(failure), systemImage: "exclamationmark.triangle")
-        .font(.footnote)
-      Spacer(minLength: 8)
-      Button(SettingsUIStrings.retry, action: retry)
-        .poracodeSurfaceButtonStyle()
-    }
-    .padding(12)
-    .frame(maxWidth: .infinity)
-    .settingsGlassSurface()
+    PoracodeNoticeBanner(
+      message: SettingsUIStrings.failure(failure),
+      tone: .warning,
+      actionTitle: SettingsUIStrings.retry,
+      action: retry
+    )
   }
 }
 
@@ -147,12 +136,5 @@ struct SettingsFilterBar: View {
       .pickerStyle(.menu)
       .accessibilityIdentifier("native-e2e.profile-filter.device")
     }
-  }
-}
-
-extension View {
-  @ViewBuilder
-  fileprivate func settingsGlassSurface() -> some View {
-    poracodeGlassBackground(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
   }
 }

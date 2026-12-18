@@ -342,6 +342,8 @@ final class PullRequestReviewTests: XCTestCase {
     XCTAssertTrue(transcript.contains("GitHubPullRequestLink.parse(url)"))
     XCTAssertTrue(transcript.contains("RichChatPullRequestPresentation"))
     let thread = try source("App/Features/RichChat/UI/Pages/RichChatThreadView.swift")
+      + "\n"
+      + source("App/Features/RichChat/UI/Pages/RichChatThreadView+Helpers.swift")
     XCTAssertTrue(thread.contains("session.state.replay.gitState.projects"))
     XCTAssertTrue(thread.contains("GitHubPullRequestLinkPreference.isEnabled"))
   }

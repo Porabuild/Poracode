@@ -46,12 +46,12 @@ struct SettingsAgentsView: View {
         NavigationLink {
           AcpRegistryManagementView { await session.currentBoundAPIClient() }
         } label: {
-          Label("ACP Registry", systemImage: "shippingbox")
+          Label(SettingsUIStrings.acpRegistry, systemImage: "shippingbox")
         }
       }
     }
     .accessibilityIdentifier("native-e2e.settings.agents.list")
-    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(740)
     .settingsSearchScroll()
     .refreshable {
@@ -62,7 +62,7 @@ struct SettingsAgentsView: View {
     }
     .poracodeUseKeyboardLayoutGuide()
     .toolbar {
-      ToolbarItem(placement: .bottomBar) {
+      PoracodeTrailingBottomBarItem {
         Button(SettingsUIStrings.refreshDetectedAgents, systemImage: "arrow.clockwise") { beginDiscovery() }
           .disabled(controller.isDiscoveringAgents || composition.isMutating || composition.gate(.sessionOperate) != nil)
           .accessibilityIdentifier("native-e2e.settings.agents.discover")
@@ -79,6 +79,7 @@ struct SettingsAgentsView: View {
       if let lease = composition.selection?.lease {
         SettingsModelVisibilityView(catalog: visibilityCatalog,
           controller: .init(composition: composition, lease: lease))
+          .poracodeFormSheetSizing()
       }
     }
     .onChange(of: composition.selection?.lease) {

@@ -13,60 +13,6 @@ extension RichChatThreadView {
   }
 }
 
-enum RichChatRightPanelTab: String, CaseIterable, Identifiable, Hashable {
-  case info
-  case files
-  case git
-  case terminal
-  case browser
-  case notes
-  case ports
-  case sideChat
-
-  var id: String { rawValue }
-
-  var title: String {
-    switch self {
-    case .info: HomeStrings.threadInfo
-    case .files: ProjectWorkspaceStrings.files
-    case .git: ProjectWorkspaceStrings.git
-    case .terminal: TerminalStrings.title
-    case .browser: BrowserMirrorStrings.title
-    case .notes: ProjectManagementStrings.notes
-    case .ports: PortForwardingStrings.title
-    case .sideChat: SideChatStrings.title
-    }
-  }
-
-  var systemImage: String {
-    switch self {
-    case .info: "info.circle"
-    case .files: "folder"
-    case .git: "arrow.triangle.branch"
-    case .terminal: "terminal"
-    case .browser: "globe"
-    case .notes: "note.text"
-    case .ports: "network"
-    case .sideChat: "bubble.left.and.bubble.right"
-    }
-  }
-}
-
-enum RichChatPanelTabLayout {
-  static func split(
-    _ tabs: [RichChatRightPanelTab], width: CGFloat, reservesExpand: Bool
-  ) -> (inline: [RichChatRightPanelTab], overflow: [RichChatRightPanelTab]) {
-    let reservedExpand: CGFloat = reservesExpand ? 52 : 0
-    let usableWidth = max(100, width - 24 - 12 - reservedExpand)
-    let slotWidth: CGFloat = 44
-    let slotSpacing: CGFloat = 2
-    let capacity = max(2, Int(floor((usableWidth + slotSpacing) / (slotWidth + slotSpacing))))
-    guard tabs.count > capacity else { return (tabs, []) }
-    let inlineCapacity = max(2, Int(floor((usableWidth - slotWidth) / (slotWidth + slotSpacing))))
-    return (Array(tabs.prefix(inlineCapacity)), Array(tabs.dropFirst(inlineCapacity)))
-  }
-}
-
 /// Connects the thread's live state to the reusable inspector shell.
 struct RichChatThreadInspector: View {
   let session: AppSession
@@ -105,7 +51,8 @@ struct RichChatThreadInspector: View {
         galleryIdentity: pageState.activationID,
         crewStatuses: session.state.replay.agentStatuses.ordered,
         savedCrews: pageState.inspectorSavedCrews,
-        openCrew: pageState.canConfigureComposer && pageState.canOperate ? { pageState.openCrewRoster() } : nil
+        openCrew: pageState.canConfigureComposer && pageState.canOperate ? { pageState.openCrewRoster() } : nil,
+        workflowActivity: session.workflowActivity
       )
     }
   }
@@ -128,10 +75,8 @@ struct RichChatRightPanelView<InfoContent: View>: View {
   var newSideChat: () -> Void = {}
   @ViewBuilder let infoContent: () -> InfoContent
 
-  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.richChatInspectorVisible) private var isVisible
   @Environment(\.richChatInspectorWidth) private var panelWidth
-  @Namespace private var tabSelectionNamespace
 
   @State private var hasVisitedWorkspace = false
   @State private var workspaceMode: ProjectWorkspaceMode = .files
@@ -171,12 +116,6 @@ struct RichChatRightPanelView<InfoContent: View>: View {
     return tabs
   }
 
-  private var tabSplit: (inline: [RichChatRightPanelTab], overflow: [RichChatRightPanelTab]) {
-    RichChatPanelTabLayout.split(
-      availableTabs, width: panelWidth, reservesExpand: expandAction(for: activeTab) != nil
-    )
-  }
-
   private var isWorkspaceTabActive: Bool {
     activeTab == .files || activeTab == .git
   }
@@ -186,7 +125,12 @@ struct RichChatRightPanelView<InfoContent: View>: View {
       .environment(\.poracodeEmbeddedInInspector, true)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .poracodeFloatingBottomBar(clearance: 62) {
-        switcherBar
+        RichChatRightPanelTabStrip(
+          availableTabs: availableTabs,
+          panelWidth: panelWidth,
+          activeTab: $activeTab,
+          expandAction: expandAction(for: activeTab)
+        )
       }
       .onChange(of: activationID) { _, _ in
         hasVisitedWorkspace = false
@@ -231,103 +175,6 @@ struct RichChatRightPanelView<InfoContent: View>: View {
       }
   }
 
-  private var switcherBar: some View {
-    let split = tabSplit
-    let overflowIsSelected = split.overflow.contains(activeTab)
-    return PoracodeGlassGroup(spacing: 8) {
-      HStack(spacing: 8) {
-        PoracodePanelControlStrip {
-          ForEach(split.inline) { tab in
-            tabButton(tab)
-          }
-          if !split.overflow.isEmpty {
-            overflowMenu(tabs: split.overflow, isSelected: overflowIsSelected)
-          }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(HomeStrings.inspectorPanels)
-
-        if let expand = expandAction(for: activeTab) {
-          PoracodeCircleButton(size: 30, action: expand) {
-            Image(systemName: "arrow.up.left.and.arrow.down.right")
-              .font(.caption.weight(.semibold))
-          }
-          .accessibilityLabel(HomeStrings.expandPanel)
-          .accessibilityIdentifier("native-e2e.inspector.expand")
-        }
-      }
-    }
-    .padding(.horizontal, 12)
-    .frame(width: panelWidth)
-    .padding(.top, 4)
-    .padding(.bottom, 8)
-  }
-
-  @ViewBuilder
-  private func tabButton(_ tab: RichChatRightPanelTab) -> some View {
-    let isSelected = activeTab == tab
-    Button {
-      selectTab(tab)
-    } label: {
-      Image(systemName: tab.systemImage)
-        .font(.subheadline.weight(isSelected ? .semibold : .regular))
-        .foregroundStyle(isSelected ? Color.primary : Color.poracodeSecondaryLabel)
-        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
-        .background {
-          if isSelected {
-            Capsule()
-              .fill(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.10))
-              .matchedGeometryEffect(
-                id: "rich-chat-right-panel-tab-selection",
-                in: tabSelectionNamespace
-              )
-          }
-        }
-        .contentShape(Capsule())
-    }
-    .buttonStyle(.plain)
-    .accessibilityLabel(tab.title)
-    .accessibilityIdentifier("native-e2e.inspector.tab.\(tab.rawValue)")
-    .accessibilityAddTraits(isSelected ? .isSelected : AccessibilityTraits())
-  }
-
-  private func overflowMenu(tabs: [RichChatRightPanelTab], isSelected: Bool) -> some View {
-    Menu {
-      ForEach(tabs) { tab in
-        Button {
-          selectTab(tab)
-        } label: {
-          if activeTab == tab {
-            Label(tab.title, systemImage: "checkmark")
-          } else {
-            Label(tab.title, systemImage: tab.systemImage)
-          }
-        }
-      }
-    } label: {
-      Image(systemName: isSelected ? activeTab.systemImage : "ellipsis")
-        .font(.subheadline.weight(isSelected ? .semibold : .regular))
-        .foregroundStyle(isSelected ? Color.primary : Color.poracodeSecondaryLabel)
-        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
-        .background {
-          if isSelected {
-            Capsule()
-              .fill(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.10))
-              .matchedGeometryEffect(
-                id: "rich-chat-right-panel-tab-selection",
-                in: tabSelectionNamespace
-              )
-          }
-        }
-        .contentShape(Capsule())
-    }
-    .buttonStyle(.plain)
-    .accessibilityLabel(HomeStrings.more)
-    .accessibilityValue(isSelected ? activeTab.title : "")
-    .accessibilityAddTraits(isSelected ? .isSelected : AccessibilityTraits())
-    .accessibilityIdentifier("native-e2e.inspector.tab.more")
-  }
-
   @ViewBuilder
   private var panelBody: some View {
     ZStack {
@@ -366,6 +213,7 @@ struct RichChatRightPanelView<InfoContent: View>: View {
             .id(sideChatEntry.id)
         } else if let openSideChat {
           Button(SideChatStrings.newChat, systemImage: "bubble.left.and.bubble.right", action: openSideChat)
+            .poracodeGlassButtonStyle()
         }
       case .files, .git:
         if !hasProjectWorkspace {
@@ -413,12 +261,6 @@ struct RichChatRightPanelView<InfoContent: View>: View {
     }
   }
 
-  private func selectTab(_ tab: RichChatRightPanelTab) {
-    withAnimation(.snappy(duration: 0.22)) {
-      activeTab = tab
-    }
-  }
-
   private func expandAction(for tab: RichChatRightPanelTab) -> (() -> Void)? {
     switch tab {
     case .info, .sideChat:
@@ -441,5 +283,4 @@ struct RichChatRightPanelView<InfoContent: View>: View {
       }
     }
   }
-
 }

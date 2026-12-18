@@ -56,7 +56,7 @@ struct SettingsActivityView: View {
           )
         }
       }
-      .listStyle(.insetGrouped)
+      .poracodeGroupedListTheme()
       .poracodeReadableListMargins(740)
       .refreshable { refresh() }
     }
@@ -100,7 +100,7 @@ struct SettingsTokensView: View {
             }
           }
         }
-        .listStyle(.insetGrouped)
+        .poracodeGroupedListTheme()
         .poracodeReadableListMargins(740)
         .refreshable { refresh() }
       } else {
@@ -240,6 +240,8 @@ private struct SettingsIdentityEditor: View {
         }
         .disabled(!hasSourceAccess || isSaving)
       }
+      .poracodeGroupedListTheme()
+      .scrollDismissesKeyboard(.interactively)
       .navigationTitle(SettingsUIStrings.identityEditorTitle)
       #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -266,6 +268,7 @@ private struct SettingsIdentityEditor: View {
         }
       }
     }
+    .tint(Color.primary)
     .interactiveDismissDisabled(isSaving)
   }
 }

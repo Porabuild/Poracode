@@ -68,6 +68,7 @@ extension AppSession {
 
 struct SettingsSessionView: View {
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   @Bindable var session: AppSession
   private let gateway: any SettingsSessionGateway
   private let initialPage: InitialPage
@@ -90,28 +91,41 @@ struct SettingsSessionView: View {
     gateway = session.makeSettingsSessionGateway()
   }
 
+  @ViewBuilder
   var body: some View {
-    NavigationStack {
-      Group {
-        switch initialPage {
-        case .hostRoute(let route):
-          SettingsMoreRouteView(session: session, route: route)
-        case .destination(let destination):
-          DeviceSettingsDestinationView(session: session, destination: destination)
-        case .index:
-          DeviceSettingsView(
-            session: session,
-            selection: session.currentSettingsHostSelection,
-            gateway: gateway
-          )
+    if case .index = initialPage, horizontalSizeClass == .regular {
+      DeviceSettingsView(
+        session: session,
+        selection: session.currentSettingsHostSelection,
+        gateway: gateway,
+        usesSplitNavigation: true,
+        onDismiss: { dismiss() }
+      )
+      .tint(Color.primary)
+    } else {
+      NavigationStack {
+        Group {
+          switch initialPage {
+          case .hostRoute(let route):
+            SettingsMoreRouteView(session: session, route: route)
+          case .destination(let destination):
+            DeviceSettingsDestinationView(session: session, destination: destination)
+          case .index:
+            DeviceSettingsView(
+              session: session,
+              selection: session.currentSettingsHostSelection,
+              gateway: gateway
+            )
+          }
+        }
+        .toolbar {
+          ToolbarItem(placement: .topBarTrailing) {
+            Button(SettingsUIStrings.done, systemImage: "checkmark") { dismiss() }
+              .accessibilityIdentifier("native-e2e.settings.close")
+          }
         }
       }
-      .toolbar {
-        ToolbarItem(placement: .topBarTrailing) {
-          Button(SettingsUIStrings.done) { dismiss() }
-            .accessibilityIdentifier("native-e2e.settings.close")
-        }
-      }
+      .tint(Color.primary)
     }
   }
 }

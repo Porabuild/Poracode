@@ -78,7 +78,7 @@ struct ProjectNotesPageView: View {
             }
           }
           if projects.count > 1, let project {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .bottomBar) {
               projectPickerMenu(current: project)
             }
           }

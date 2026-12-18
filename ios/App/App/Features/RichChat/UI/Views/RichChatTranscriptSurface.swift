@@ -143,6 +143,7 @@ struct RichChatTranscriptSurface: View {
   var isConnectingHost = false
   var openPullRequestLink: ((GitHubPullRequestLink) -> Bool)? = nil
   let find: RichChatFindState
+  var promptJumpTarget: RichChatPromptJumpTarget? = nil
   let showsHistory: Bool
   let allowsThreadToolbar: Bool
 
@@ -231,7 +232,7 @@ struct RichChatTranscriptSurface: View {
         forkBoundaryItemID: forkBoundaryItemID,
         fallbackCompletedTurn: fallbackCompletedTurn,
         askInSideChat: askInSideChat, recordRevertedPrompt: recordRevertedPrompt,
-        find: find, allowsThreadToolbar: allowsThreadToolbar
+        find: find, promptJumpTarget: promptJumpTarget, allowsThreadToolbar: allowsThreadToolbar
       )
     } else {
       switch controller.state.loadState {

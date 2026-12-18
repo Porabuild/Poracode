@@ -2,7 +2,7 @@ import SwiftUI
 
 enum SettingsSearchField: Hashable, Sendable {
   case language, contentLanguage, homeShortcuts, openGitHubPullRequests
-  case appearanceMode, customTheme, theme, chatTextSize
+  case appearanceMode, customTheme, theme, chatTextSize, colorfulProjectBadges, translucentSidebar
   case terminalFont, agentTerminalTextSize, projectTerminalTextSize
   case microphone, dictationButton, dictationLanguage, dictationBackend
   case notificationsEnabled, notificationSound, notificationPresentation
@@ -17,7 +17,7 @@ enum SettingsSearchField: Hashable, Sendable {
 enum SettingsSearchDestination: Hashable {
   case device(DeviceSettingsDestination)
   case host(SettingsScreenRoute)
-  case desktop, createPRAction, schedules, prWatches, hostUpdate, environments, globalMCP, integrations
+  case desktop, createPRAction, schedules, prWatches, hostUpdate, environments, plugins, search, globalMCP, integrations, diagnostics
 
   var label: (title: String, description: String?, symbol: String) {
     switch self {
@@ -30,15 +30,18 @@ enum SettingsSearchDestination: Hashable {
     case .prWatches: (RemoteIntegrationsStrings.prWatches, nil, "arrow.triangle.branch")
     case .hostUpdate: (RemoteIntegrationsStrings.update, nil, "arrow.down.circle")
     case .environments: (EnvironmentStrings.title, EnvironmentStrings.subtitle, "server.rack")
+    case .plugins: (SettingsUIStrings.pluginsTitle, SettingsUIStrings.pluginsDescription, "puzzlepiece")
+    case .search: (SettingsUIStrings.searchTitle, SettingsUIStrings.searchDescription, "magnifyingglass")
     case .globalMCP: (ProjectSettingsStrings.mcpServers, nil, "server.rack")
     case .integrations: (SettingsIntegrationsStrings.title, nil, "puzzlepiece.extension")
+    case .diagnostics: (SettingsUIStrings.diagnosticsTitle, nil, "stethoscope")
     }
   }
 
   var requiresHost: Bool {
     switch self {
     case .device(let page): page.requiresSelectedHost
-    case .createPRAction: false
+    case .createPRAction, .diagnostics: false
     default: true
     }
   }
@@ -49,7 +52,9 @@ enum SettingsSearchDestination: Hashable {
       (.homeShortcuts, SettingsUIStrings.homeShortcuts), (.openGitHubPullRequests, SettingsUIStrings.openGitHubPullRequests)]
     case .device(.appearance): [(.appearanceMode, SettingsUIStrings.appearanceMode),
       (.customTheme, String(localized: "Custom theme", table: "CustomThemes")),
-      (.theme, SettingsUIStrings.theme), (.chatTextSize, SettingsUIStrings.chatTextSize)]
+      (.theme, SettingsUIStrings.theme), (.chatTextSize, SettingsUIStrings.chatTextSize),
+      (.colorfulProjectBadges, SettingsUIStrings.colorfulProjectBadges),
+      (.translucentSidebar, SettingsUIStrings.translucentSidebar)]
     case .device(.terminal): [(.terminalFont, TerminalStrings.fontTitle),
       (.agentTerminalTextSize, SettingsUIStrings.agentTerminalTextSize), (.projectTerminalTextSize, SettingsUIStrings.projectTerminalTextSize)]
     case .device(.audio): [(.microphone, VoiceStrings.microphone), (.dictationButton, VoiceStrings.showButton),
@@ -105,14 +110,14 @@ enum NativeSettingsSearch {
   static func results(_ query: String, desktopOnly: Bool, hasDesktop: Bool, offersEnvironments: Bool) -> [SettingsSearchHit] {
     let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
     guard !terms.isEmpty else { return [] }
-    let common: [SettingsSearchDestination] = [.schedules, .prWatches, .hostUpdate, .globalMCP, .integrations]
+    let common: [SettingsSearchDestination] = [.schedules, .prWatches, .hostUpdate, .plugins, .search, .globalMCP, .integrations]
     let routes: [SettingsSearchDestination]
     if desktopOnly {
       routes = SettingsScreenRoute.allCases.map(SettingsSearchDestination.host)
         + [.device(.git), .device(.crews), .device(.archived), .device(.sessionImport)] + common
     } else {
       routes = DeviceSettingsDestination.allCases.map(SettingsSearchDestination.device)
-        + [.desktop, .createPRAction, .host(.memory), .host(.devices), .host(.activity), .host(.tokens)] + common
+        + [.desktop, .createPRAction, .diagnostics, .host(.memory), .host(.devices), .host(.activity), .host(.tokens)] + common
     }
     let candidates = (routes + (offersEnvironments ? [.environments] : [])).flatMap { destination -> [SettingsSearchHit] in
       guard hasDesktop || !destination.requiresHost else { return [] }
@@ -145,6 +150,7 @@ struct SettingsSearchResults<CreatePR: View>: View {
   let gateway: any SettingsSessionGateway
   let query: String
   var desktopOnly = false
+  var onSelect: (@MainActor (SettingsSearchHit) -> Void)? = nil
   @ViewBuilder let createPR: () -> CreatePR
 
   var body: some View {
@@ -157,10 +163,24 @@ struct SettingsSearchResults<CreatePR: View>: View {
       ForEach(results) { hit in
         if hit.id.destination == .createPRAction {
           createPR()
+        } else if let onSelect {
+          Button {
+            onSelect(hit)
+          } label: {
+            DeviceSettingsLabel(title: hit.title, description: hit.description, systemImage: hit.symbol)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
         } else {
           NavigationLink {
-            destination(hit.id.destination)
-              .environment(\.settingsSearchField, hit.id.field)
+            SettingsSearchDestinationView(
+              session: session,
+              selection: selection,
+              gateway: gateway,
+              route: hit.id.destination
+            )
+            .environment(\.settingsSearchField, hit.id.field)
           } label: {
             DeviceSettingsLabel(title: hit.title, description: hit.description, systemImage: hit.symbol)
           }
@@ -168,8 +188,15 @@ struct SettingsSearchResults<CreatePR: View>: View {
       }
     }
   }
+}
 
-  @ViewBuilder private func destination(_ route: SettingsSearchDestination) -> some View {
+struct SettingsSearchDestinationView: View {
+  @Bindable var session: AppSession
+  let selection: SettingsHostSelection?
+  let gateway: any SettingsSessionGateway
+  let route: SettingsSearchDestination
+
+  var body: some View {
     switch route {
     case .device(let page): DeviceSettingsDestinationView(session: session, destination: page)
     case .host(let page): SettingsMoreRouteView(session: session, route: page)
@@ -181,6 +208,10 @@ struct SettingsSearchResults<CreatePR: View>: View {
       if let connection = session.selectedConnectionId {
         EnvironmentsView(session: session, boundConnectionId: connection).id(connection)
       }
+    case .plugins:
+      HostPluginsManagementView { await session.currentBoundAPIClient() }
+    case .search:
+      SettingsSearchHostPage(session: session)
     case .globalMCP: GlobalMCPSettingsView(session: session)
     case .integrations:
       SettingsIntegrationsSessionView(
@@ -188,6 +219,8 @@ struct SettingsSearchResults<CreatePR: View>: View {
         embeddedInNavigationStack: true,
         allowsRouteSelection: true
       )
+    case .diagnostics:
+      CrashDiagnosticsSettingsView()
     case .createPRAction: EmptyView()
     }
   }

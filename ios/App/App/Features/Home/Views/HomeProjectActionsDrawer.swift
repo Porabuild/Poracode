@@ -98,7 +98,6 @@ struct HomeProjectActionsDrawer: View {
         systemImage: "arrow.triangle.branch"
       )
     }
-    .buttonStyle(.plain)
   }
 
   private var removalSection: some View {
@@ -106,16 +105,11 @@ struct HomeProjectActionsDrawer: View {
       Button(role: .destructive) {
         confirmRemoval = true
       } label: {
-        HStack(spacing: 12) {
-          Image(systemName: "trash")
-            .foregroundStyle(.secondary)
-            .frame(width: 22)
-          Text(ProjectManagementStrings.remove)
-            .foregroundStyle(.red)
-          Spacer(minLength: 0)
-        }
-        .contentShape(Rectangle())
-        .frame(maxWidth: .infinity, alignment: .leading)
+        HomeProjectActionLabel(
+          ProjectManagementStrings.remove,
+          systemImage: "trash",
+          tone: .destructive
+        )
       }
       .buttonStyle(.plain)
     }

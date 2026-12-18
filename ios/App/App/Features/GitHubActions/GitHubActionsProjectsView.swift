@@ -27,6 +27,7 @@ struct GitHubActionsProjectsView: View {
           }
         }
         .listStyle(.insetGrouped)
+        .poracodeGroupedListTheme()
         .poracodeReadableListMargins(760)
       }
     }

@@ -74,6 +74,8 @@ struct RichChatThreadInformationMenu: View {
   let find: RichChatFindState?
   let showInfo: () -> Void
   let select: (RichChatCompactControlDestination) -> Void
+  var showPrompts: (() -> Void)? = nil
+  var showAgentVision: (() -> Void)? = nil
 
   var body: some View {
     Section {
@@ -81,6 +83,12 @@ struct RichChatThreadInformationMenu: View {
       if showsResourceDetails {
         if let find {
           Button(RichChatStrings.findInChat, systemImage: "magnifyingglass") { find.open() }
+        }
+        if let showPrompts {
+          Button(RichChatMessageActionStrings.promptsTitle, systemImage: "list.bullet.indent", action: showPrompts)
+        }
+        if let showAgentVision {
+          Button(RichChatMessageActionStrings.agentVisionTitle, systemImage: "eye", action: showAgentVision)
         }
         if hasContext {
           Button(RichChatStrings.contextWindow, systemImage: "circle.dashed.inset.filled") {
@@ -95,6 +103,44 @@ struct RichChatThreadInformationMenu: View {
   }
 }
 
+struct RichChatUsageBubbleSummary: Equatable {
+  let contextPercent: Int?
+  let quotaPercent: Int?
+
+  init?(contextUsage: RichContextUsage?, providerUsage: RichChatProviderUsagePresentation?) {
+    let context = RichChatPresentation.contextUsage(contextUsage)?.percent
+    let quota = providerUsage?.rings.outerPercent.map { Int($0.rounded()) }
+    guard context != nil || quota != nil else { return nil }
+    self.contextPercent = context
+    self.quotaPercent = quota
+  }
+
+  var compactText: String {
+    if let contextPercent {
+      return "\(contextPercent)%"
+    }
+    if let quotaPercent {
+      return "\(quotaPercent)%"
+    }
+    return ""
+  }
+
+  var accessibilityLabel: String {
+    contextPercent != nil ? RichChatStrings.contextWindow : SettingsUIStrings.usageTitle
+  }
+
+  var accessibilityValue: String {
+    var parts: [String] = []
+    if let contextPercent {
+      parts.append("\(RichChatStrings.contextWindow) \(contextPercent)%")
+    }
+    if let quotaPercent {
+      parts.append("\(SettingsUIStrings.usageTitle) \(quotaPercent)%")
+    }
+    return parts.joined(separator: ", ")
+  }
+}
+
 /// Summary controls keep their values visible at narrow widths. Secondary
 /// destinations such as context, quota usage and thread info live in the header.
 struct RichChatCompactInfoControls: View {
@@ -103,6 +149,7 @@ struct RichChatCompactInfoControls: View {
   let isPaused: Bool
   let turnClock: RichChatLiveTurnClock
   let glassNamespace: Namespace.ID
+  var usageBubble: RichChatUsageBubbleSummary? = nil
   let select: (RichChatCompactControlDestination) -> Void
 
   var body: some View {
@@ -111,6 +158,9 @@ struct RichChatCompactInfoControls: View {
         HStack(spacing: 2) {
           if let liveStartedAt {
             RichChatLiveTurnIndicator(startedAt: liveStartedAt, paused: isPaused, clock: turnClock, sharesSurface: true)
+          }
+          if let usageBubble {
+            usageBubbleButton(usageBubble)
           }
           ForEach(controls) { control in
             controlButton(control)
@@ -123,6 +173,33 @@ struct RichChatCompactInfoControls: View {
     .padding(.horizontal, 12)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("native-e2e.info-controls.compact")
+  }
+
+  private func usageBubbleButton(_ summary: RichChatUsageBubbleSummary) -> some View {
+    let destination: RichChatCompactControlDestination = summary.contextPercent != nil ? .context : .usage
+    return Button {
+      select(destination)
+    } label: {
+      HStack(spacing: 4) {
+        Image(systemName: summary.contextPercent != nil ? "circle.dashed.inset.filled" : "gauge.with.dots.needle.67percent")
+          .resizable()
+          .scaledToFit()
+          .frame(width: 13, height: 13)
+          .foregroundStyle(.secondary)
+        Text(summary.compactText)
+          .foregroundStyle(.primary)
+      }
+      .font(.caption2.monospacedDigit().weight(.medium))
+      .frame(minWidth: 44, minHeight: 44)
+      .padding(.horizontal, 6)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .tint(.secondary)
+    .accessibilityLabel(summary.accessibilityLabel)
+    .accessibilityValue(summary.accessibilityValue)
+    .accessibilityIdentifier("native-e2e.info-control.\(destination.id)")
+    .poracodeZoomSource(id: destination.id, in: glassNamespace)
   }
 
   private func controlButton(_ control: RichChatCompactInfoControl) -> some View {
@@ -209,6 +286,7 @@ struct RichChatWideInfoControls: View {
   let isPaused: Bool
   let turnClock: RichChatLiveTurnClock
   let glassNamespace: Namespace.ID
+  var usageBubble: RichChatUsageBubbleSummary? = nil
   let select: (RichChatCompactControlDestination) -> Void
 
   var body: some View {
@@ -218,6 +296,9 @@ struct RichChatWideInfoControls: View {
       }
       Spacer(minLength: 0)
       HStack(spacing: 6) {
+        if let usageBubble {
+          wideUsageBubbleButton(usageBubble)
+        }
         ForEach(controls) { control in
           button(control)
         }
@@ -229,12 +310,40 @@ struct RichChatWideInfoControls: View {
     .accessibilityIdentifier("native-e2e.info-controls.expanded")
   }
 
+  private func wideUsageBubbleButton(_ summary: RichChatUsageBubbleSummary) -> some View {
+    let destination: RichChatCompactControlDestination = summary.contextPercent != nil ? .context : .usage
+    return Button {
+      select(destination)
+    } label: {
+      HStack(spacing: 5) {
+        Image(systemName: summary.contextPercent != nil ? "circle.dashed.inset.filled" : "gauge.with.dots.needle.67percent")
+          .foregroundStyle(.secondary)
+        Text(summary.compactText)
+      }
+      .font(.caption2.monospacedDigit().weight(.medium))
+      .foregroundStyle(.primary)
+      .padding(.horizontal, 10)
+      .frame(minHeight: 28)
+      .poracodeGlassBackground(in: Capsule(), interactive: true)
+      .frame(minWidth: 44, minHeight: 44)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(summary.accessibilityLabel)
+    .accessibilityValue(summary.accessibilityValue)
+    .accessibilityIdentifier("native-e2e.info-control.\(destination.id)")
+    .poracodeZoomSource(id: destination.id, in: glassNamespace)
+  }
+
   private func button(_ control: RichChatCompactInfoControl) -> some View {
     Button {
       select(control.destination)
     } label: {
       HStack(spacing: 5) {
-        if let goal = control.goal {
+        if control.gitChanges != nil {
+          RichChatIcon(.gitBranch)
+            .foregroundStyle(control.tone.color)
+        } else if let goal = control.goal {
           RichChatGoalStatusIcon(status: goal.status, diameter: 18)
         } else {
           Image(systemName: control.systemImage)

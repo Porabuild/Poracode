@@ -114,6 +114,7 @@ struct ProjectWorktreeSettingsView: View {
         Text(ProjectSettingsStrings.copyIgnoredFilesDescription)
       }
     }
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(760)
     .scrollDismissesKeyboard(.interactively)
     .navigationTitle(ProjectSettingsStrings.worktrees)

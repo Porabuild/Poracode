@@ -31,11 +31,16 @@ enum HomeThreadSearchPresentation {
 /// using iOS search placement, list rows, dismissal, and navigation depth.
 struct HomeThreadSearchView: View {
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.poracodeColorfulProjectBadges) private var colorfulProjectBadges
 
   let items: [UnifiedThreadListItem]
   let open: (UnifiedThreadListItem) -> Void
   let drafts: RichChatComposerDraftStore
   let lifecycle: HomeThreadLifecycleCoordinator
+  var selectedConnectionID: ClientConnectionID? = nil
+  var projects: [HomeProjectFilterOption] = []
+  var openProject: ((HomeProjectFilterOption) -> Void)? = nil
   var hasBackgroundActivity: (UnifiedThreadListItem) -> Bool = { _ in false }
   var commands: [String]? = nil
   var runCommand: (String) -> Void = { _ in }
@@ -48,7 +53,7 @@ struct HomeThreadSearchView: View {
   var body: some View {
     NavigationStack {
       Group {
-        if results.isEmpty && matchingCommands.isEmpty && messageHits.isEmpty {
+        if results.isEmpty && matchingCommands.isEmpty && matchingProjects.isEmpty && messageHits.isEmpty {
           if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             ContentUnavailableView(
               HomeStrings.emptyThreadsTitle,
@@ -68,12 +73,46 @@ struct HomeThreadSearchView: View {
                 }
               }
             }
+            if !matchingProjects.isEmpty, let openProject {
+              Section(ProjectManagementStrings.title) {
+                ForEach(matchingProjects) { option in
+                  Button {
+                    openProject(option)
+                    dismiss()
+                  } label: {
+                    Label {
+                      VStack(alignment: .leading, spacing: 2) {
+                        Text(option.project.name)
+                          .font(.subheadline.weight(.medium))
+                          .foregroundStyle(.primary)
+                          .lineLimit(1)
+                        Text(HomeDeviceName.display(option.host))
+                          .font(.caption)
+                          .foregroundStyle(.secondary)
+                          .lineLimit(1)
+                      }
+                    } icon: {
+                      Image(systemName: "folder")
+                        .foregroundStyle(
+                          HomeProjectBadgeColor.tint(
+                            for: option.project.id,
+                            enabled: colorfulProjectBadges,
+                            colorScheme: colorScheme
+                          )
+                        )
+                    }
+                  }
+                  .buttonStyle(.plain)
+                  .accessibilityIdentifier("native-e2e.search-project.\(option.project.id)")
+                }
+              }
+            }
             ForEach(results) { item in resultButton(item) }
             if !messageHits.isEmpty {
-              Section("Messages") {
+              Section(HomeStrings.messages) {
                 ForEach(messageHits, id: \.itemID) { hit in
                   Button {
-                    if let matched = items.first(where: { $0.thread.id == hit.threadID }) {
+                    if let matched = matchingThread(for: hit) {
                       open(matched)
                       dismiss()
                     }
@@ -81,6 +120,7 @@ struct HomeThreadSearchView: View {
                     VStack(alignment: .leading, spacing: 2) {
                       Text(hit.title.isEmpty ? hit.projectName : hit.title)
                         .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
                       Text(hit.excerpt)
                         .font(.caption)
@@ -88,6 +128,7 @@ struct HomeThreadSearchView: View {
                         .lineLimit(2)
                     }
                   }
+                  .buttonStyle(.plain)
                 }
               }
             }
@@ -123,10 +164,10 @@ struct HomeThreadSearchView: View {
         }
       }
     }
+    .tint(Color.primary)
     .poracodeFormSheetSizing()
     .presentationDetents([.large])
     .presentationDragIndicator(.visible)
-    .presentationCornerRadius(28)
   }
 
   private var results: [UnifiedThreadListItem] {
@@ -142,6 +183,27 @@ struct HomeThreadSearchView: View {
     return (commands ?? []).filter {
       search.isEmpty || NativeShortcutStrings.commandTitle($0).localizedCaseInsensitiveContains(search)
     }
+  }
+
+  private var matchingProjects: [HomeProjectFilterOption] {
+    let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !search.isEmpty, openProject != nil else { return [] }
+    return Array(
+      projects
+        .filter {
+          $0.project.id != RemoteProject.homeScopeID
+            && ($0.project.name.localizedCaseInsensitiveContains(search)
+              || $0.host.localizedCaseInsensitiveContains(search))
+        }
+        .prefix(8)
+    )
+  }
+
+  private func matchingThread(for hit: RemoteConversationSearchEntry) -> UnifiedThreadListItem? {
+    if let selectedConnectionID {
+      return items.first { $0.connectionID == selectedConnectionID && $0.thread.id == hit.threadID }
+    }
+    return items.first { $0.thread.id == hit.threadID }
   }
 
   private func resultButton(_ item: UnifiedThreadListItem) -> some View {
@@ -160,7 +222,7 @@ struct HomeThreadSearchView: View {
       )
     }
     .buttonStyle(.plain)
-    .contextMenu {
+    .poracodeRowActions {
       Button(RichChatStrings.closeThread, systemImage: "xmark.circle") {
         dismiss()
         DispatchQueue.main.async {

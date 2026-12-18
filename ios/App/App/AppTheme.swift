@@ -40,9 +40,9 @@ struct PoracodeThemeVariant: Sendable {
   let borderHex: String
   let sidebarHex: String
   let contentHex: String
-  var contentSurfaceHex: String = "#ececee"
-  var inputSurfaceHex: String = "#e1e1e2"
-  var fieldPlaceholderHex: String = "#5c5c5f"
+  let contentSurfaceHex: String
+  let inputSurfaceHex: String
+  let fieldPlaceholderHex: String
   var tertiarySurfaceHex: String? = nil
   var accentForegroundHex: String? = nil
   var composerHex: String? = nil
@@ -57,6 +57,8 @@ struct PoracodeThemeVariant: Sendable {
   var inputSurface: Color { Color(poracodeHex: inputSurfaceHex) }
   var foreground: Color { Color(poracodeHex: foregroundHex) }
   var accent: Color { Color(poracodeHex: accentHex) }
+  var accentForeground: Color? { accentForegroundHex.map { Color(poracodeHex: $0) } }
+  var muted: Color { mutedHex.map { Color(poracodeHex: $0) } ?? .poracodeSecondaryLabel }
   var border: Color { Color(poracodeHex: borderHex) }
   var sidebar: Color { Color(poracodeHex: sidebarHex) }
   var content: Color { Color(poracodeHex: contentHex) }
@@ -128,75 +130,76 @@ struct PoracodeThemePreset: Identifiable, Sendable {
   static let all: [Self] = [
     preset(
       "default", "Poracode",
-      light: ("#f1f1f4", "#fafafb", "#18181b", "#5f6cd9", "#cacace", "#ececef", "#f6f6f9", "#e7e7e8", "#e7e7e8", "#555558"),
-      dark: ("#070709", "#0e0e14", "#fafafa", "#8892ef", "#24242e", "#0e0e14", "#0b0b11", "#1b1b20", "#1b1b20", "#98989a")
+      light: ("#f1f1f4", "#fafafb", "#18181b", "#5f6cd9", "#cacace", "#ececef", "#f6f6f9", "#e7e7e8", "#e7e7e8", "#555558", "#666669", "#ffffff", nil, nil),
+      dark: ("#070709", "#0e0e14", "#fafafa", "#8892ef", "#24242e", "#0e0e14", "#0b0b11", "#1b1b20", "#1b1b20", "#98989a", "#838384", "#0a0a12", nil, "#1d1d22")
     ),
     preset(
       "poracode-legacy", "Poracode Legacy",
-      light: ("#f1f1f4", "#fafafb", "#18181b", "#478cc4", "#cacace", "#ececef", "#f6f6f9", "#e7e7e8", "#e7e7e8", "#555558"),
-      dark: ("#141416", "#1a1a1c", "#fcfcfc", "#88bae4", "#303033", "#1a1a1c", "#161618", "#262627", "#262627", "#a6a6a7")
+      light: ("#f1f1f4", "#fafafb", "#18181b", "#478cc4", "#cacace", "#ececef", "#f6f6f9", "#e7e7e8", "#e7e7e8", "#555558", "#666669", "#ffffff", "#e7e7e8", nil),
+      dark: ("#141416", "#1a1a1c", "#fcfcfc", "#88bae4", "#303033", "#1a1a1c", "#161618", "#262627", "#262627", "#a6a6a7", "#8d8d8e", "#111113", "#262627", "#272729")
     ),
     preset(
       "catppuccin", "Catppuccin",
-      light: ("#eff1f5", "#ffffff", "#3d3f54", "#8839ef", "#bcc0cc", "#e6e9ef", "#eff1f5", "#ffffff", "#ffffff", "#5c5e70"),
-      dark: ("#1e1e2e", "#27273a", "#d2daf5", "#cba6f7", "#313244", "#181825", "#1e1e2e", "#2f3042", "#2f3042", "#aab0c8")
+      light: ("#eff1f5", "#ffffff", "#3d3f54", "#8839ef", "#bcc0cc", "#e6e9ef", "#eff1f5", "#ffffff", "#ffffff", "#5c5e70", "#6b6d7e", "#ffffff", "#ffffff", nil),
+      dark: ("#1e1e2e", "#27273a", "#d2daf5", "#cba6f7", "#313244", "#181825", "#1e1e2e", "#2f3042", "#2f3042", "#aab0c8", "#9398af", "#1e1e2e", "#2f3042", "#2f3042")
     ),
     preset(
       "github", "GitHub",
-      light: ("#ffffff", "#f6f8fa", "#1f2328", "#0969da", "#d0d7de", "#f6f8fa", "#ffffff", "#e4e6e8", "#e4e6e8", "#53565a"),
-      dark: ("#0d1117", "#161b22", "#e6edf3", "#2f81f7", "#30363d", "#0d1117", "#0d1117", "#20262d", "#20262d", "#9da3a9")
+      light: ("#ffffff", "#f6f8fa", "#1f2328", "#0969da", "#d0d7de", "#f6f8fa", "#ffffff", "#e4e6e8", "#e4e6e8", "#53565a", "#64676b", "#ffffff", "#e4e6e8", nil),
+      dark: ("#0d1117", "#161b22", "#e6edf3", "#2f81f7", "#30363d", "#0d1117", "#0d1117", "#20262d", "#20262d", "#9da3a9", "#878c92", "#ffffff", "#20262d", "#20262d")
     ),
     preset(
       "one", "One",
-      light: ("#fafafa", "#ffffff", "#383a42", "#4078f2", "#e5e5e6", "#eaeaeb", "#fafafa", "#eeeeef", "#eeeeef", "#5a5c62"),
-      dark: ("#282c34", "#2c313a", "#dee0e6", "#61afef", "#3b4048", "#21252b", "#282c34", "#2a2f37", "#2a2f37", "#b2b4bb")
+      light: ("#fafafa", "#ffffff", "#383a42", "#4078f2", "#e5e5e6", "#eaeaeb", "#fafafa", "#eeeeef", "#eeeeef", "#5a5c62", "#6a6c72", "#ffffff", "#eeeeef", nil),
+      dark: ("#282c34", "#2c313a", "#dee0e6", "#61afef", "#3b4048", "#21252b", "#282c34", "#2a2f37", "#2a2f37", "#b2b4bb", "#93969d", "#282c34", "#2a2f37", "#363a41")
     ),
     preset(
       "dracula", "Dracula",
-      light: ("#fffbeb", "#ffffff", "#1f1f1f", "#644ac9", "#d4cfc0", "#f3eedd", "#fffbeb", "#ececec", "#ececec", "#5b5a56"),
-      dark: ("#282a36", "#343746", "#f8f8f2", "#bd93f9", "#44475a", "#21222c", "#282a36", "#3d404c", "#3d404c", "#c6c6c4")
+      light: ("#fffbeb", "#ffffff", "#1f1f1f", "#644ac9", "#d4cfc0", "#f3eedd", "#fffbeb", "#ececec", "#ececec", "#5b5a56", "#6b6a64", "#ffffff", "#ececec", nil),
+      dark: ("#282a36", "#343746", "#f8f8f2", "#bd93f9", "#44475a", "#21222c", "#282a36", "#3d404c", "#3d404c", "#c6c6c4", "#abacac", "#282a36", "#3d404c", "#3d404c")
     ),
     preset(
       "nord", "Nord",
-      light: ("#eceff4", "#ffffff", "#2e3440", "#5e81ac", "#d8dee9", "#e5e9f0", "#eceff4", "#edeeef", "#edeeef", "#565c66"),
-      dark: ("#2e3440", "#3b4252", "#eff2f6", "#88c0d0", "#434c5e", "#2b303b", "#2e3440", "#383f4e", "#383f4e", "#cbced4")
+      light: ("#eceff4", "#ffffff", "#2e3440", "#5e81ac", "#d8dee9", "#e5e9f0", "#eceff4", "#edeeef", "#edeeef", "#565c66", "#676c76", "#ffffff", "#edeeef", nil),
+      dark: ("#2e3440", "#3b4252", "#eff2f6", "#88c0d0", "#434c5e", "#2b303b", "#2e3440", "#383f4e", "#383f4e", "#cbced4", "#a6aab1", "#2e3440", "#383f4e", "#3c424e")
     ),
     preset(
       "tokyo-night", "Tokyo Night",
-      light: ("#e1e2e7", "#ffffff", "#303651", "#2e7de9", "#c4c8da", "#d6d8df", "#e1e2e7", "#edeef0", "#edeef0", "#4f546b"),
-      dark: ("#1a1b26", "#1f2335", "#cdd5f7", "#7aa2f7", "#292e42", "#16161e", "#1a1b26", "#272c3e", "#272c3e", "#a2a8c4")
+      light: ("#e1e2e7", "#ffffff", "#303651", "#2e7de9", "#c4c8da", "#d6d8df", "#e1e2e7", "#edeef0", "#edeef0", "#4f546b", "#606479", "#ffffff", "#edeef0", nil),
+      dark: ("#1a1b26", "#1f2335", "#cdd5f7", "#7aa2f7", "#292e42", "#16161e", "#1a1b26", "#272c3e", "#272c3e", "#a2a8c4", "#8d92ac", "#1a1b26", "#272c3e", "#272c3e")
     ),
     preset(
       "gruvbox", "Gruvbox",
-      light: ("#fbf1c7", "#f9f5d7", "#3c3836", "#d65d0e", "#d5c4a1", "#ebdbb2", "#fbf1c7", "#e9e5c9", "#e9e5c9", "#5a554d"),
-      dark: ("#282828", "#32302f", "#f0e5c7", "#fe8019", "#504945", "#1d2021", "#282828", "#302e2d", "#302e2d", "#beb59f")
+      light: ("#fbf1c7", "#f9f5d7", "#3c3836", "#d65d0e", "#d5c4a1", "#ebdbb2", "#fbf1c7", "#e9e5c9", "#e9e5c9", "#5a554d", "#6a6459", "#fbf1c7", "#e9e5c9", nil),
+      dark: ("#282828", "#32302f", "#f0e5c7", "#fe8019", "#504945", "#1d2021", "#282828", "#302e2d", "#302e2d", "#beb59f", "#9c9684", "#282828", "#302e2d", "#373634")
     ),
     preset(
       "solarized", "Solarized",
-      light: ("#fdf6e3", "#eee8d5", "#2e3c41", "#268bd2", "#ddd6c1", "#eee8d5", "#fdf6e3", "#eee8d5", "#eee8d5", "#495456"),
-      dark: ("#002b36", "#073642", "#e3e8e8", "#268bd2", "#0a4a5a", "#002028", "#002b36", "#07333f", "#07333f", "#a8b6ba")
+      light: ("#fdf6e3", "#eee8d5", "#2e3c41", "#268bd2", "#ddd6c1", "#eee8d5", "#fdf6e3", "#eee8d5", "#eee8d5", "#495456", "#626a69", "#fdf6e3", "#eee8d5", nil),
+      dark: ("#002b36", "#073642", "#e3e8e8", "#268bd2", "#0a4a5a", "#002028", "#002b36", "#07333f", "#07333f", "#a8b6ba", "#84999d", "#002b36", "#07333f", "#113943")
     ),
     preset(
       "rose-pine", "Rosé Pine",
-      light: ("#faf4ed", "#fffaf3", "#423e5c", "#907aa9", "#dfdad9", "#f2e9e1", "#faf4ed", "#fffaf3", "#fffaf3", "#5d5971"),
-      dark: ("#232136", "#2a273f", "#e0def4", "#c4a7e7", "#44415a", "#1f1d2e", "#232136", "#323046", "#323046", "#b2b0c6")
+      light: ("#faf4ed", "#fffaf3", "#423e5c", "#907aa9", "#dfdad9", "#f2e9e1", "#faf4ed", "#fffaf3", "#fffaf3", "#5d5971", "#726d82", "#ffffff", "#fffaf3", nil),
+      dark: ("#232136", "#2a273f", "#e0def4", "#c4a7e7", "#44415a", "#1f1d2e", "#232136", "#323046", "#323046", "#b2b0c6", "#9a98ae", "#232136", "#323046", "#323046")
     ),
     preset(
       "everforest", "Everforest",
-      light: ("#fdf6e3", "#f4f0d9", "#374147", "#677700", "#e0dcc7", "#efebd4", "#fdf6e3", "#f4f0d9", "#f4f0d9", "#51585b"),
-      dark: ("#2d353b", "#343f44", "#eee8dd", "#a7c080", "#475258", "#272e33", "#2d353b", "#313c41", "#313c41", "#c8c5bd")
+      light: ("#fdf6e3", "#f4f0d9", "#374147", "#677700", "#e0dcc7", "#efebd4", "#fdf6e3", "#f4f0d9", "#f4f0d9", "#51585b", "#686e6e", "#ffffff", "#f4f0d9", nil),
+      dark: ("#2d353b", "#343f44", "#eee8dd", "#a7c080", "#475258", "#272e33", "#2d353b", "#313c41", "#313c41", "#c8c5bd", "#a5a49f", "#2d353b", "#313c41", "#3b4247")
     ),
     preset(
       "monokai", "Monokai",
-      light: ("#fbfbf8", "#ffffff", "#2c2b29", "#e0156d", "#e4e3da", "#f1f1ea", "#fbfbf8", "#ededed", "#ededed", "#5c5b59"),
-      dark: ("#272822", "#2f302a", "#f8f8f2", "#f92672", "#3e3d32", "#1d1e19", "#272822", "#383933", "#383933", "#bcbcb6")
+      light: ("#fbfbf8", "#ffffff", "#2c2b29", "#e0156d", "#e4e3da", "#f1f1ea", "#fbfbf8", "#ededed", "#ededed", "#5c5b59", "#6c6b69", "#ffffff", "#ededed", nil),
+      dark: ("#272822", "#2f302a", "#f8f8f2", "#f92672", "#3e3d32", "#1d1e19", "#272822", "#383933", "#383933", "#bcbcb6", "#a2a39d", "#ffffff", "#383933", "#383933")
     ),
   ]
   // END GENERATED THEME PRESETS
 
   private typealias Anchors = (
     background: String, surface: String, foreground: String, accent: String, border: String,
-    sidebar: String, content: String, panel: String, field: String, hint: String
+    sidebar: String, content: String, panel: String, field: String, hint: String,
+    muted: String, accentForeground: String, composer: String?, sidebarRowActive: String?
   )
 
   private static func preset(
@@ -222,13 +225,33 @@ struct PoracodeThemePreset: Identifiable, Sendable {
       contentSurfaceHex: anchors.panel,
       inputSurfaceHex: anchors.field,
       fieldPlaceholderHex: anchors.hint,
-      tertiarySurfaceHex: tertiary ?? PoracodeThemeColorMix.mix(anchors.surface, anchors.foreground, amount: 0.15)
+      tertiarySurfaceHex: tertiary ?? PoracodeThemeColorMix.mix(anchors.surface, anchors.foreground, amount: 0.15),
+      accentForegroundHex: anchors.accentForeground,
+      composerHex: anchors.composer,
+      sidebarRowActiveHex: anchors.sidebarRowActive,
+      mutedHex: anchors.muted
     )
   }
 }
 
+/// Device-local appearance preferences aligned with the PWA defaults.
+enum PoracodeAppearancePreferences {
+  static let colorfulProjectBadgesKey = "ios.appearance.colorfulProjectBadges.v1"
+  static let defaultColorfulProjectBadges = false
+  static let translucentSidebarKey = "ios.appearance.translucentSidebar.v1"
+  static let defaultTranslucentSidebar = true
+}
+
 private struct PoracodeThemeEnvironmentKey: EnvironmentKey {
   static let defaultValue = PoracodeThemePreset.resolve(PoracodeThemePreset.defaultID)
+}
+
+private struct PoracodeColorfulProjectBadgesKey: EnvironmentKey {
+  static let defaultValue = PoracodeAppearancePreferences.defaultColorfulProjectBadges
+}
+
+private struct PoracodeTranslucentSidebarKey: EnvironmentKey {
+  static let defaultValue = PoracodeAppearancePreferences.defaultTranslucentSidebar
 }
 
 extension EnvironmentValues {
@@ -237,6 +260,16 @@ extension EnvironmentValues {
   var poracodeTheme: PoracodeThemePreset {
     get { self[PoracodeThemeEnvironmentKey.self] }
     set { self[PoracodeThemeEnvironmentKey.self] = newValue }
+  }
+
+  var poracodeColorfulProjectBadges: Bool {
+    get { self[PoracodeColorfulProjectBadgesKey.self] }
+    set { self[PoracodeColorfulProjectBadgesKey.self] = newValue }
+  }
+
+  var poracodeTranslucentSidebar: Bool {
+    get { self[PoracodeTranslucentSidebarKey.self] }
+    set { self[PoracodeTranslucentSidebarKey.self] = newValue }
   }
 }
 
@@ -274,7 +307,12 @@ struct PoracodeThemeRoot<Content: View>: View {
     PoracodeThemePreset.defaultID
   @AppStorage(PoracodeAppearanceMode.storageKey) private var appearanceModeID =
     PoracodeAppearanceMode.defaultMode.rawValue
+  @AppStorage(PoracodeAppearancePreferences.colorfulProjectBadgesKey)
+  private var colorfulProjectBadges = PoracodeAppearancePreferences.defaultColorfulProjectBadges
+  @AppStorage(PoracodeAppearancePreferences.translucentSidebarKey)
+  private var translucentSidebar = PoracodeAppearancePreferences.defaultTranslucentSidebar
   @Environment(\.colorScheme) private var systemColorScheme
+  @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
   @ViewBuilder let content: () -> Content
 
@@ -284,7 +322,21 @@ struct PoracodeThemeRoot<Content: View>: View {
     let theme = authored?.nativePreset ?? PoracodeThemePreset.resolve(selectedThemeID)
     let resolvedColorScheme = mode.preferredColorScheme ?? systemColorScheme
     let palette = theme.variant(for: resolvedColorScheme)
-    let authoredMuted = authored.flatMap { _ in palette.mutedHex }.map { Color(poracodeHex: $0) }
+    let isDefaultTheme = authored == nil && theme.id == PoracodeThemePreset.defaultID
+    let secondaryForeground: Color = {
+      guard !isDefaultTheme, let mutedHex = palette.mutedHex else { return .poracodeSecondaryLabel }
+      if colorSchemeContrast == .increased {
+        return Color(poracodeHex: PoracodeThemeColorMix.mix(mutedHex, palette.foregroundHex, amount: 0.45))
+      }
+      return Color(poracodeHex: mutedHex)
+    }()
+    let tertiaryForeground: Color = {
+      guard !isDefaultTheme, let mutedHex = palette.mutedHex else { return .poracodeTertiaryLabel }
+      if colorSchemeContrast == .increased {
+        return Color(poracodeHex: PoracodeThemeColorMix.mix(mutedHex, palette.foregroundHex, amount: 0.25))
+      }
+      return Color(poracodeHex: mutedHex)
+    }()
 
     ZStack {
       theme.variant(for: resolvedColorScheme).background
@@ -294,13 +346,13 @@ struct PoracodeThemeRoot<Content: View>: View {
     .scrollContentBackground(.hidden)
     .environment(\.poracodeTheme, theme)
     .environment(\.poracodeAccent, theme.variant(for: resolvedColorScheme).accent)
-    .environment(\.poracodeAccentForeground, authored.flatMap { _ in
-      theme.variant(for: resolvedColorScheme).accentForegroundHex.map { Color(poracodeHex: $0) }
-    })
+    .environment(\.poracodeAccentForeground, palette.accentForeground)
+    .environment(\.poracodeColorfulProjectBadges, colorfulProjectBadges)
+    .environment(\.poracodeTranslucentSidebar, translucentSidebar)
     .foregroundStyle(
-      authored == nil ? Color.primary : palette.foreground,
-      authoredMuted ?? .poracodeSecondaryLabel,
-      authoredMuted ?? .poracodeTertiaryLabel
+      isDefaultTheme ? Color.primary : palette.foreground,
+      secondaryForeground,
+      tertiaryForeground
     )
     .tint(Color.primary)
     .preferredColorScheme(mode.preferredColorScheme)
@@ -415,7 +467,7 @@ extension Color {
   init(poracodeHex value: String) {
     let hex = value.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
     guard hex.count == 6, let rgb = UInt64(hex, radix: 16) else {
-      self = .accentColor
+      self = .primary
       return
     }
     self.init(

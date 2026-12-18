@@ -94,7 +94,16 @@ struct ProjectSearchSettingsView: View {
                   .accessibilityLabel(ProjectSettingsStrings.alwaysExcluded)
               }
             }
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+              if !row.locked {
+                Button(role: .destructive) {
+                  remove(row.pattern)
+                } label: {
+                  Label(ProjectManagementStrings.remove, systemImage: "trash")
+                }
+              }
+            }
+            .poracodeRowActions {
               if !row.locked {
                 Button(role: .destructive) {
                   remove(row.pattern)
@@ -131,6 +140,7 @@ struct ProjectSearchSettingsView: View {
         }
       }
     }
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(760)
     .scrollDismissesKeyboard(.interactively)
     .navigationTitle(ProjectSettingsStrings.search)

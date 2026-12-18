@@ -10,10 +10,10 @@ struct RichChatThreadView: View {
 
   @Environment(\.colorScheme) private var inheritedColorScheme
   @Environment(\.poracodeTheme) private var theme
-  @Environment(\.dismiss) private var dismiss
-  @Environment(\.poracodeCloseThreadDetail) private var closeThreadDetail
-  @State private var pageState: RichChatThreadPageState
-  @State private var isConfirmingClose = false
+  @Environment(\.dismiss) var dismiss
+  @Environment(\.poracodeCloseThreadDetail) var closeThreadDetail
+  @State var pageState: RichChatThreadPageState
+  @State var isConfirmingClose = false
   @State private var showsCompactThreadInfo = false
   @State private var compactControlDestination: RichChatCompactControlDestination?
   @State var composerExpanded = false
@@ -24,7 +24,10 @@ struct RichChatThreadView: View {
   @State var sideChatFailure: String?
   @State private var actionDestination: ThreadDetailDestination?
   @State private var sourceFileDestination: RichChatSourceFileDestination?
-  @State private var pullRequestDestination: GitHubPullRequestLinkMatch?
+  @State var pullRequestDestination: GitHubPullRequestLinkMatch?
+  @State private var showsPromptRail = false
+  @State private var showsAgentVision = false
+  @State private var promptJumpTarget: RichChatPromptJumpTarget?
   @State var fork = RichChatForkState()
   @State var resumeState = RichChatThreadResumeState()
 
@@ -75,38 +78,23 @@ struct RichChatThreadView: View {
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
           if inspectorCapability.supportsInspector {
-            PoracodeToolbarIconButton(
-              title: HomeStrings.toggleInspector,
-              systemImage: "sidebar.right",
-              color: isInspectorCurrentlyOpen ? .primary : .secondary,
-              sharesBackground: true
-            ) { toggleInspector() }
-            .accessibilityIdentifier("native-e2e.inspector-toggle")
+            PoracodeToolbarIconButton(title: HomeStrings.toggleInspector, systemImage: "sidebar.right",
+              color: isInspectorCurrentlyOpen ? .primary : .secondary, sharesBackground: true) { toggleInspector() }
+              .accessibilityIdentifier("native-e2e.inspector-toggle")
           } else if isTerminal {
-            PoracodeToolbarIconButton(
-              title: HomeStrings.threadInfo,
-              systemImage: "info.circle",
-              sharesBackground: true
-            ) { showsCompactThreadInfo = true }
+            PoracodeToolbarIconButton(title: HomeStrings.threadInfo, systemImage: "info.circle", sharesBackground: true) {
+              showsCompactThreadInfo = true
+            }
           }
           if let thread, let project = pageState.project, let projectLocation = pageState.projectLocation {
             ThreadDetailActionMenu(
-              session: session,
-              owningConnectionID: pageState.owningConnectionID,
-              thread: thread,
-              project: project,
-              workspaceLocation: projectLocation,
-              handoffItems: suite.transcript.state.transcript?.itemsInOrder ?? [],
-              terminalScrollback: isTerminal
-                ? suite.terminal.state.cursor?.transcript
-                : suite.transcript.state.terminalScrollback,
-              canRefresh: !isTerminal && suite.transcript.state.loadState != .loading,
-              canClose: pageState.canCloseThread,
-              selectDestination: { actionDestination = $0 },
-              externalHandoffRequest: crewHandoffBinding,
+              session: session, owningConnectionID: pageState.owningConnectionID, thread: thread, project: project,
+              workspaceLocation: projectLocation, handoffItems: suite.transcript.state.transcript?.itemsInOrder ?? [],
+              terminalScrollback: isTerminal ? suite.terminal.state.cursor?.transcript : suite.transcript.state.terminalScrollback,
+              canRefresh: !isTerminal && suite.transcript.state.loadState != .loading, canClose: pageState.canCloseThread,
+              selectDestination: { actionDestination = $0 }, externalHandoffRequest: crewHandoffBinding,
               refresh: { Task { await suite.refreshAuthoritativeHistory() } },
-              requestClose: { isConfirmingClose = true },
-              onThreadRemoved: closeAndDismiss
+              requestClose: { isConfirmingClose = true }, onThreadRemoved: closeAndDismiss
             ) {
               if let openWorkspaceTools {
                 Section {
@@ -119,7 +107,9 @@ struct RichChatThreadView: View {
                 showsResourceDetails: !isTerminal,
                 hasContext: suite.transcript.state.contextUsage != nil, find: pageState.canDisplayHistory ? pageState.find : nil,
                 showInfo: { showsCompactThreadInfo = true },
-                select: { compactControlDestination = $0 }
+                select: { compactControlDestination = $0 },
+                showPrompts: hasNavigablePrompts ? { showsPromptRail = true } : nil,
+                showAgentVision: session.currentRichChatAccess != nil ? { showsAgentVision = true } : nil
               )
             }
           }
@@ -127,18 +117,18 @@ struct RichChatThreadView: View {
       }
     }
     .modifier(RichChatSideChatPresentation(page: self))
-    .modifier(ComposerVoiceHost(session: session))
+    .modifier(RichChatThreadParityModifier(
+      session: session, owningConnectionID: pageState.owningConnectionID, threadID: threadID, suite: suite,
+      config: pageState.config, canOperate: canOperate,
+      showsPromptRail: $showsPromptRail, showsAgentVision: $showsAgentVision, promptJumpTarget: $promptJumpTarget
+    ))
     .environment(\.composerPreferences, session.composerPreferences)
     .modifier(ToolPresentationEnvironment(session: session, connectionID: pageState.owningConnectionID, threadID: threadID, headings: suite.runtimeItemHeadings))
     .modifier(CrewSessionRelaunchPresentation(state: pageState))
     .sheet(isPresented: $showsCompactThreadInfo) {
       RichChatInfoSheet(title: HomeStrings.threadInfo) {
-        RichChatThreadInfoCard(
-          thread: thread,
-          project: pageState.project,
-          projectLocation: pageState.projectLocation,
-          gitSummary: session.gitSummary(forThread: threadID)
-        )
+        RichChatThreadInfoCard(thread: thread, project: pageState.project, projectLocation: pageState.projectLocation,
+          gitSummary: session.gitSummary(forThread: threadID))
       }
     }
     .modifier(RichChatForkPresentation(page: self))
@@ -194,7 +184,8 @@ struct RichChatThreadView: View {
       RichChatResponsiveLayout(
         breakpoint: pageState.isAuxiliary ? .infinity : 960,
         isInspectorVisible: isInspectorVisible,
-        onCapabilityChange: { inspectorCapability = $0 }
+        onCapabilityChange: { inspectorCapability = $0 },
+        onDismissInspector: { toggleInspector() }
       ) {
         EmptyView()
       } transcript: {
@@ -216,10 +207,8 @@ struct RichChatThreadView: View {
           galleryImages: pageState.galleryImages,
           galleryVideos: pageState.galleryVideos,
           galleryIdentity: pageState.activationID,
-          openWideGit: {
-            rightPanelTab = .git
-            isInspectorVisible = true
-          }
+          openWideGit: { rightPanelTab = .git; isInspectorVisible = true },
+          editPendingSteer: editPendingSteerInComposer
         )
       } composer: {
         composerSurface
@@ -231,7 +220,8 @@ struct RichChatThreadView: View {
     RichChatResponsiveLayout(
       showsComposer: false,
       isInspectorVisible: isInspectorVisible,
-      onCapabilityChange: { inspectorCapability = $0 }
+      onCapabilityChange: { inspectorCapability = $0 },
+      onDismissInspector: { toggleInspector() }
     ) {
       EmptyView()
     } transcript: {
@@ -294,36 +284,8 @@ struct RichChatThreadView: View {
       openProjectFile: pageState.projectFileOpener { sourceFileDestination = $0 },
       resolveAttachmentBasename: pageState.attachmentBasenameResolver,
       isConnectingHost: session.phase == .connecting, openPullRequestLink: openPullRequestLink,
-      find: pageState.find,
+      find: pageState.find, promptJumpTarget: promptJumpTarget,
       showsHistory: pageState.canDisplayHistory, allowsThreadToolbar: !pageState.isAuxiliary
     )
-  }
-
-  private func openPullRequestLink(_ link: GitHubPullRequestLink) -> Bool {
-    guard GitHubPullRequestLinkPreference.isEnabled(),
-      pullRequestDestination == nil,
-      let connectionId = pageState.owningConnectionID,
-      connectionId == session.selectedConnectionId,
-      let match = link.match(
-        projects: session.activeWorkspaceProjects,
-        gitProjects: session.state.replay.gitState.projects,
-        connectionId: connectionId,
-        preferredProjectID: pageState.project?.id
-      )
-    else { return false }
-    pullRequestDestination = match
-    return true
-  }
-
-  private func confirmClose() {
-    isConfirmingClose = false
-    guard pageState.canCloseThread else { return }
-    Task { await suite.conversation.close() }
-  }
-
-  private func closeAndDismiss() {
-    pageState.draft.discard()
-    closeThreadDetail?()
-    dismiss()
   }
 }

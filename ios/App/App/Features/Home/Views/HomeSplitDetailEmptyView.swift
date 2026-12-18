@@ -21,6 +21,7 @@ struct HomeSplitDetailEmptyView: View {
 
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.poracodeTheme) private var theme
+  @Environment(\.poracodeColorfulProjectBadges) private var colorfulProjectBadges
 
   private var palette: PoracodeThemeVariant {
     theme.variant(for: colorScheme)
@@ -110,12 +111,11 @@ struct HomeSplitDetailEmptyView: View {
     Button(action: startNewTask) {
       Label(HomeStrings.newThread, systemImage: "square.and.pencil")
         .font(.subheadline.weight(.semibold))
-        .foregroundStyle(palette.background)
-        .padding(.horizontal, 18)
-        .frame(minHeight: 44)
-        .background(Color.primary, in: Capsule())
+        .padding(.horizontal, 6)
+        .frame(minHeight: 34)
     }
-    .buttonStyle(.plain)
+    .poracodeGlassButtonStyle()
+    .controlSize(.large)
     .disabled(!canStartTask)
     .opacity(canStartTask ? 1 : 0.45)
     .accessibilityLabel(HomeStrings.newThread)
@@ -138,7 +138,13 @@ struct HomeSplitDetailEmptyView: View {
               HStack(spacing: 10) {
                 Image(systemName: "folder")
                   .font(.subheadline)
-                  .foregroundStyle(.secondary)
+                  .foregroundStyle(
+                    HomeProjectBadgeColor.tint(
+                      for: option.project.id,
+                      enabled: colorfulProjectBadges,
+                      colorScheme: colorScheme
+                    )
+                  )
                   .frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                   Text(option.project.name)
@@ -172,16 +178,25 @@ struct HomeSplitDetailEmptyView: View {
             .buttonStyle(.plain)
             .disabled(!canStartTask)
             .opacity(canStartTask ? 1 : 0.4)
-            .accessibilityLabel(HomeStrings.newThread)
+            .accessibilityLabel(HomeStrings.newThreadInProject(option.project.name))
           }
           .padding(.leading, 12)
           .padding(.trailing, 6)
           .padding(.vertical, 4)
-          .background(palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+          .background(palette.contentSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
           .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
               .stroke(palette.border.opacity(0.35), lineWidth: 0.75)
           )
+          .poracodeRowActions {
+            Button(HomeStrings.project, systemImage: "folder") {
+              openProject(option)
+            }
+            Button(HomeStrings.newThread, systemImage: "square.and.pencil") {
+              startTaskInProject(option)
+            }
+            .disabled(!canStartTask)
+          }
         }
       }
     }
@@ -213,7 +228,7 @@ struct HomeSplitDetailEmptyView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
           }
-          .buttonStyle(HomeThreadButtonStyle(surface: palette.surface))
+          .buttonStyle(HomeThreadButtonStyle(surface: palette.contentSurface))
           .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
               .stroke(palette.border.opacity(0.35), lineWidth: 0.75)
@@ -240,16 +255,19 @@ struct HomeSplitComposeOverlay<ComposeContent: View>: View {
         VStack(spacing: 0) {
           Spacer(minLength: 0)
           composeContent()
-            .frame(maxWidth: 760, maxHeight: max(0, min(320, proxy.size.height - (isCompactHeight ? 8 : 48))))
+            .frame(
+              maxWidth: 760,
+              maxHeight: max(120, min(320, proxy.size.height - (isCompactHeight ? 12 : 48)))
+            )
             .contentShape(Rectangle())
             .padding(.horizontal, 16)
-            .padding(.vertical, isCompactHeight ? 4 : 24)
+            .padding(.top, isCompactHeight ? 6 : 24)
+            .padding(.bottom, isCompactHeight ? 6 : 24)
           if !isCompactHeight {
             Spacer(minLength: 0)
           }
         }
-        .frame(maxWidth: .infinity)
-        .frame(minHeight: proxy.size.height)
+        .frame(maxWidth: .infinity, maxHeight: proxy.size.height, alignment: isCompactHeight ? .bottom : .center)
       }
     }
     .transition(.opacity.combined(with: .scale(scale: 0.98)))

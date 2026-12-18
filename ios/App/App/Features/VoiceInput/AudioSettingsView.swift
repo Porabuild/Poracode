@@ -42,7 +42,6 @@ struct AudioSettingsView: View {
         }
       }
     }
-    .poracodeDrawerListStyle()
     .navigationTitle(VoiceStrings.audio).navigationBarTitleDisplayMode(.inline)
     .task(id: hexActivationID) {
       guard preferences.value.backend == .hex, let lease = session.currentRichChatAccess?.lease else { hex = nil; return }
@@ -102,11 +101,15 @@ struct AudioSettingsView: View {
           }
           if microphoneTest.active {
             TimelineView(.periodic(from: .now, by: 0.15)) { _ in
-              ProgressView(value: Double(microphoneTest.level)).accessibilityLabel(VoiceStrings.microphone)
+              ProgressView(value: Double(microphoneTest.level))
+                .tint(.primary)
+                .accessibilityLabel(VoiceStrings.microphone)
             }
             Button(VoiceStrings.stop) { microphoneTest.stop() }
+              .foregroundStyle(.primary)
           } else {
             Button(VoiceStrings.testMicrophone) { microphoneTest.start(preferences.value.microphoneID) }
+              .foregroundStyle(.primary)
               .disabled(microphoneTest.starting || dictationInProgress)
               .accessibilityIdentifier("native-e2e.audio.test")
           }
@@ -116,6 +119,7 @@ struct AudioSettingsView: View {
             Button(VoiceStrings.openSettings) {
               if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
             }
+            .foregroundStyle(.primary)
           }
         } header: { Text(VoiceStrings.microphone) }
         Section {
@@ -146,6 +150,9 @@ struct AudioSettingsView: View {
       }
       .disabled(preferences.incompatible)
     }
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(760)
+    .tint(Color.primary)
   }
 
   private struct DictationScope: Equatable {
@@ -261,7 +268,9 @@ struct AudioSettingsView: View {
           ProgressView(value: (hex.isInstalling ? hex.engine["progress"] : hex.preparation?["progress"])?.numberValue.map { $0 / 100 }) {
             Text(hex.isInstalling ? VoiceStrings.installing : VoiceStrings.preparing)
           }
+          .tint(.primary)
           Button(RichChatStrings.cancel) { perform(hex.isInstalling ? "cancel_install" : "cancel") }
+            .foregroundStyle(.primary)
         } else if hex.engine["state"]?.stringValue == "unsupported" {
           Text(VoiceStrings.failure(.hex("unsupported"))).foregroundStyle(.secondary)
         } else if hex.setup != nil, hex.engine["state"]?.stringValue != "installed" {

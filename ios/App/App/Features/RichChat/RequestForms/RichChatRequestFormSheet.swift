@@ -102,6 +102,9 @@ struct RichChatRequestFormSheet: View {
       .poracodeAvoidKeyboard { availableHeight in keyboardVisible = availableHeight > 0 }
       .ignoresSafeArea(.keyboard, edges: .bottom)
     }
+    .tint(Color.primary)
+    .poracodeFormSheetSizing()
+    .presentationDragIndicator(.visible)
     .interactiveDismissDisabled(isResolving)
     .modifier(PoracodeRetainNavigationWhilePresented())
   }
@@ -144,7 +147,7 @@ struct RichChatRequestFormSheet: View {
         .disabled(blocked)
         .accessibilityIdentifier("native-e2e.request.form-decline")
         if let failure = controller.state.failure {
-          Text(RichChatStrings.failure(failure)).foregroundStyle(.secondary)
+          Text(RichChatStrings.failure(failure)).foregroundStyle(.red)
         }
       }
       .padding(16)
@@ -253,25 +256,14 @@ private struct RichChatRequestFormFieldSection: View {
   private var options: some View {
     ForEach(field.options) { option in
       let selected = value == .string(option.id) || value?.arrayValue?.contains(.string(option.id)) == true
-      Button {
+      PoracodeSelectableRow(
+        title: option.label,
+        subtitle: option.description,
+        isSelected: selected
+      ) {
         if field.isQuestion { draft.custom.removeValue(forKey: field.id) }
         draft.choose(option.id, in: field)
-      } label: {
-        HStack {
-          VStack(alignment: .leading, spacing: 3) {
-            Text(option.label)
-            if let description = option.description {
-              Text(description).font(.caption).foregroundStyle(.secondary)
-            }
-          }
-          Spacer()
-          if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
-        }
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
-      .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityIdentifier("native-e2e.request.field.\(field.id).option.\(option.id)")
     }
   }
@@ -300,9 +292,12 @@ private struct RichChatRequestFormFieldSection: View {
           }
         } label: {
           Image(systemName: "minus.circle")
+            .foregroundStyle(.secondary)
+            .frame(width: 32, height: 28)
+            .contentShape(Rectangle())
         }
         .accessibilityLabel(AdvancedOperationsStrings.removeSegment)
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
       }
     }
     let pending = (draft.additionalItem[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -320,7 +315,8 @@ private struct RichChatRequestFormFieldSection: View {
         draft.values[field.id] = .array(current + [.string(pending)])
         draft.additionalItem[field.id] = ""
       }
-      .buttonStyle(.borderless)
+      .poracodeSurfaceButtonStyle()
+      .controlSize(.small)
       .disabled(pending.isEmpty || value?.arrayValue?.contains(.string(pending)) == true)
     }
   }

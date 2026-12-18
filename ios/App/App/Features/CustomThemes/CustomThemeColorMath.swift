@@ -21,11 +21,37 @@ enum CustomThemeColorMath {
     return String(format: "#%02x%02x%02x", components[0], components[1], components[2])
   }
 
-  static func muted(_ palette: CustomThemePalette, mode: String = "light") -> String? {
+  static func contentSurface(_ palette: CustomThemePalette, mode: String = "light") -> String {
     let isDark = mode == "dark"
     let tintedPanel = mix(palette.fg, palette.surface, fraction: isDark ? 0.06 : 0.085) ?? palette.surface
     let readablePanel = (contrast(palette.fg, tintedPanel) ?? 0) >= 9 ? tintedPanel : palette.surface
-    let panel = isDark ? (mix("#000000", readablePanel, fraction: 0.05) ?? readablePanel) : readablePanel
+    return isDark ? (mix("#000000", readablePanel, fraction: 0.05) ?? readablePanel) : readablePanel
+  }
+
+  static func fieldPlaceholder(_ palette: CustomThemePalette, mode: String = "light") -> String {
+    let isDark = mode == "dark"
+    let content = palette.content ?? palette.bg
+    let panel = contentSurface(palette, mode: mode)
+    let composer = palette.composer ?? panel
+    let overlayApprox = mix(palette.fg, palette.surface, fraction: isDark ? 0.02 : 0.07) ?? palette.surface
+    let fieldTint = isDark ? 0.065 : 0.075
+    let targets: [(String, Double)] = [
+      (mix(palette.fg, content, fraction: fieldTint) ?? content, 5.0),
+      (mix(palette.fg, panel, fraction: fieldTint) ?? panel, 5.0),
+      (mix(palette.fg, overlayApprox, fraction: fieldTint) ?? overlayApprox, 5.0),
+      (composer, 5.0),
+    ]
+    var fraction = 0.3
+    while fraction <= 1.0 + 1e-9 {
+      guard let color = mix(palette.fg, palette.bg, fraction: fraction) else { break }
+      if targets.allSatisfy({ (contrast(color, $0.0) ?? 0) >= $0.1 }) { return color }
+      fraction += 0.01
+    }
+    return mix(palette.fg, palette.bg, fraction: 1.0) ?? palette.fg
+  }
+
+  static func muted(_ palette: CustomThemePalette, mode: String = "light") -> String? {
+    let panel = contentSurface(palette, mode: mode)
     let targets: [(String, Double)] = [
       (palette.bg, 4.5),
       (palette.content ?? palette.bg, 4.5),

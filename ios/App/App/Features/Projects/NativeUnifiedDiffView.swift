@@ -44,33 +44,36 @@ struct NativeUnifiedDiffView: View {
   }
 
   var body: some View {
-    ScrollView([.horizontal, .vertical]) {
-      LazyVStack(alignment: .leading, spacing: 0) {
-        ForEach(files) { file in
-          let path = files.count == 1 ? filePath ?? file.path : file.path
-          let language = NativeDiffSyntaxLanguage.resolve(path: path)
-          let context = annotationContext.flatMap { context in
-            files.count == 1 || file.path == context.path ? context : nil
-          }
-          if files.count > 1, let path {
-            Text(path)
-              .font(.caption.weight(.semibold))
-              .lineLimit(1)
-              .fixedSize(horizontal: true, vertical: false)
-              .padding(.horizontal, 8)
-              .padding(.vertical, 6)
-              .accessibilityAddTraits(.isHeader)
-              .accessibilityIdentifier("native-e2e.diff-file.\(file.id)")
-          }
-          ForEach(file.lines) { line in
-            contextualizedLine(line, language: language, annotationContext: context)
+    GeometryReader { proxy in
+      ScrollView([.horizontal, .vertical]) {
+        LazyVStack(alignment: .leading, spacing: 0) {
+          ForEach(files) { file in
+            let path = files.count == 1 ? filePath ?? file.path : file.path
+            let language = NativeDiffSyntaxLanguage.resolve(path: path)
+            let context = annotationContext.flatMap { context in
+              files.count == 1 || file.path == context.path ? context : nil
+            }
+            if files.count > 1, let path {
+              Text(path)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("native-e2e.diff-file.\(file.id)")
+            }
+            ForEach(file.lines) { line in
+              contextualizedLine(line, language: language, annotationContext: context)
+            }
           }
         }
+        .frame(minWidth: proxy.size.width, alignment: .leading)
+        .padding(.vertical, 8)
+        .textSelection(.enabled)
       }
-      .padding(.vertical, 8)
-      .textSelection(.enabled)
+      .defaultScrollAnchor(.topLeading)
     }
-    .defaultScrollAnchor(.topLeading)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .sheet(item: $annotationTarget) { target in
       NativeDiffAnnotationEditor(target: target)
@@ -112,13 +115,13 @@ struct NativeUnifiedDiffView: View {
         .frame(width: 34, alignment: .trailing)
       highlightedText(line, language: language)
     }
+    .fixedSize(horizontal: true, vertical: false)
     .font(.caption.monospaced())
     .padding(.horizontal, 8)
     .padding(.vertical, 3)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(background(line.kind))
     .contentShape(Rectangle())
-    .fixedSize(horizontal: true, vertical: false)
   }
 
   private func selectAnnotation(
@@ -145,15 +148,15 @@ struct NativeUnifiedDiffView: View {
       Text(highlightedSource(codeContent(line.text), language: language))
     case .metadata:
       Text(line.text.isEmpty ? " " : line.text)
-        .foregroundColor(.secondary)
+        .foregroundStyle(.secondary)
     case .hunk:
       Text(line.text)
-        .foregroundColor(.primary)
+        .foregroundStyle(.primary)
     }
   }
 
   private func changeText(_ line: NativeUnifiedDiffLine, marker: String, color: Color, language: String?) -> Text {
-    Text(marker).foregroundColor(color) + Text(highlightedSource(codeContent(line.text), language: language))
+    Text(marker).foregroundStyle(color) + Text(highlightedSource(codeContent(line.text), language: language))
   }
 
   private func highlightedSource(_ source: String, language: String?) -> AttributedString {
@@ -218,6 +221,8 @@ private struct NativeDiffAnnotationEditor: View {
                 .foregroundStyle(.tertiary)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 8)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
             TextEditor(text: $commentText)
               .frame(minHeight: 130)
@@ -227,19 +232,23 @@ private struct NativeDiffAnnotationEditor: View {
           Text("\(target.path):\(target.lineNumber)")
         }
       }
+      .scrollDismissesKeyboard(.interactively)
       .navigationTitle(ProjectWorkspaceStrings.reviewComment)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button(RichChatStrings.cancel) { dismiss() }
+          Button(RichChatStrings.cancel, systemImage: "xmark") { dismiss() }
         }
         ToolbarItem(placement: .confirmationAction) {
-          Button(ProjectWorkspaceStrings.addReviewComment) { submit() }
+          Button(ProjectWorkspaceStrings.addReviewComment, systemImage: "checkmark") { submit() }
             .disabled(commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
       }
     }
-    .presentationDetents([.medium])
+    .tint(.primary)
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
+    .poracodeFormSheetSizing()
   }
 
   private func submit() {

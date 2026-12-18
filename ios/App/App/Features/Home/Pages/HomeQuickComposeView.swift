@@ -24,10 +24,13 @@ struct HomeQuickComposeView: View {
   var newsVisit: HomeNewsVisit { draft.newsVisit }
   var launchSeed: HomeThreadLaunchSeed? { draft.launchSeed }
 
+  enum PendingAttachmentPicker { case files, camera }
+
   @Bindable var draft: HomeQuickComposeState
   @State var presentationID = UUID()
   @State private var composerAvailableHeight: CGFloat = 0
   @State private var restorePromptAfterSelector = false
+  @State var pendingAttachmentPicker: PendingAttachmentPicker?
 
   init(session: AppSession, isExpanded: Binding<Bool>, draft: HomeQuickComposeState, showsContextHeader: Bool = true,
     newsPlacement: NewsPlacement = .composer, onNewsAction: ((HomeNewsCardAction) -> Void)?,
@@ -109,7 +112,6 @@ struct HomeQuickComposeView: View {
         enabled: ownsCurrentConnection && isCurrentPresentation && session.canOperate && selectedAgent != nil
           && !draft.lifecycle.isBusy && !draft.preparingWorktree,
         chooseModel: { restorePromptAfterSelector = true; draft.selector = .model }, stateOwnerID: ObjectIdentifier(draft)))
-      .modifier(ComposerVoiceHost(session: session))
       // Home already owns a bottom inset. Translate its editor without
       // growing that inset again when the keyboard covers it.
       .poracodeAvoidKeyboard(isActive: draft.promptFocused, reservesSpace: false) { composerAvailableHeight = $0 }
@@ -202,6 +204,14 @@ struct HomeQuickComposeView: View {
         .ignoresSafeArea()
       }
       .sheet(item: $draft.selector, onDismiss: {
+        if let pending = pendingAttachmentPicker {
+          pendingAttachmentPicker = nil
+          switch pending {
+          case .files: draft.showingImporter = true
+          case .camera: draft.showingCamera = true
+          }
+          return
+        }
         guard restorePromptAfterSelector else { return }
         restorePromptAfterSelector = false
         if isCurrentPresentation && ownsCurrentConnection && isExpanded && session.canOperate {
@@ -209,11 +219,11 @@ struct HomeQuickComposeView: View {
         }
       }) { destination in
         selectorSheet(destination)
+          .tint(Color.primary)
           .nativeCommands(identity: "home-composer-selector:\(destination)", blocksParentActions: true)
           .poracodeFormSheetSizing()
           .presentationDetents(destination.detents)
           .presentationDragIndicator(.visible)
-          .presentationCornerRadius(28)
       }
       .id(ObjectIdentifier(draft))
   }

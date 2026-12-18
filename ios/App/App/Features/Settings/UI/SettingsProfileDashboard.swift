@@ -120,11 +120,10 @@ struct SettingsProfileDashboard: View {
           .foregroundStyle(.secondary)
           .fixedSize()
       }
-      .frame(minWidth: 142, maxWidth: 142, minHeight: 36, alignment: .leading)
+      .frame(minWidth: 44, minHeight: 44, alignment: .leading)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .fixedSize(horizontal: true, vertical: false)
     .accessibilityLabel(SettingsUIStrings.scope)
   }
 
@@ -195,11 +194,10 @@ struct SettingsProfileDashboard: View {
           .foregroundStyle(.secondary)
           .fixedSize()
       }
-      .frame(minHeight: 36)
+      .frame(minWidth: 44, minHeight: 44)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .fixedSize(horizontal: true, vertical: false)
     .accessibilityLabel(SettingsUIStrings.account)
   }
 
@@ -246,7 +244,7 @@ struct SettingsProfileDashboard: View {
       }
       .pickerStyle(.segmented)
       .controlSize(.small)
-      .frame(width: 180)
+      .frame(maxWidth: 260)
 
       ProfileStatGrid(information: information, window: query.window)
 
@@ -285,7 +283,7 @@ struct SettingsProfileDashboard: View {
         }
         .pickerStyle(.segmented)
         .controlSize(.small)
-        .frame(width: 150)
+        .fixedSize(horizontal: true, vertical: false)
       }
 
       ProfileActivityHeatmap(

@@ -8,6 +8,8 @@ enum ProjectSettingsStrings {
   static var actions: String { text("projectSettings.actions", "Actions") }
   static var skills: String { text("projectSettings.skills", "Skills") }
   static var mcpServers: String { text("projectSettings.mcp", "MCP Servers") }
+  static var memory: String { text("projectSettings.memory", "Memory") }
+  static var plugins: String { text("projectSettings.plugins", "Plugins") }
   static var addMCPServer: String {
     text("projectSettings.mcp.add", "Add MCP Server")
   }

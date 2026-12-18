@@ -23,6 +23,7 @@ struct PullRequestReviewActionSheet: View {
   let location: GitHubProjectLocation?
   let pullRequestNumber: Int64
   var capabilities: [String: GitHubJSONValue]? = nil
+  var failure: GitHubOperationsFailure? = nil
   let submit: @MainActor (GitHubOperationRequest) async -> Bool
 
   @State private var decision = GitHubReviewDecision.comment
@@ -30,10 +31,20 @@ struct PullRequestReviewActionSheet: View {
   @State private var mergeMethod = GitHubMergeMethod.merge
   @State private var admin = false
   @State private var isSubmitting = false
+  @State private var submitFailed = false
 
   var body: some View {
     NavigationStack {
       Form {
+        if submitFailed {
+          Section {
+            Label(
+              GitHubOperationsStrings.failure(failure ?? .rejected(statusCode: 0, code: nil)),
+              systemImage: "exclamationmark.triangle"
+            )
+            .foregroundStyle(.red)
+          }
+        }
         switch sheet {
         case .review:
           Picker(GitHubOperationsStrings.reviewDecision, selection: $decision) {
@@ -58,26 +69,38 @@ struct PullRequestReviewActionSheet: View {
           }
         }
       }
+      .poracodeGroupedListTheme()
+      .poracodeReadableListMargins(760)
+      .scrollDismissesKeyboard(.interactively)
       .navigationTitle(sheet.title)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button(GitHubOperationsStrings.cancel) { dismiss() }
+          Button(GitHubOperationsStrings.cancel, systemImage: "xmark") { dismiss() }
+            .disabled(isSubmitting)
         }
         ToolbarItem(placement: .confirmationAction) {
-          Button(GitHubOperationsStrings.run) {
+          Button(GitHubOperationsStrings.run, systemImage: isSubmitting ? "hourglass" : "checkmark") {
             guard let request else { return }
             isSubmitting = true
+            submitFailed = false
             Task {
               let accepted = await submit(request)
               isSubmitting = false
-              if accepted { dismiss() }
+              if accepted {
+                dismiss()
+              } else {
+                submitFailed = true
+              }
             }
           }
           .disabled(request == nil || isSubmitting)
         }
       }
     }
+    .tint(.primary)
+    .poracodeFormSheetSizing()
+    .interactiveDismissDisabled(isSubmitting)
   }
 
   private var bodyEditor: some View {

@@ -118,14 +118,16 @@ struct RemoteIntegrationsPRWatchEditor: View {
           }
         }
       }
+      .poracodeGroupedListTheme()
+      .scrollDismissesKeyboard(.interactively)
       .navigationTitle(title)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button(RemoteIntegrationsStrings.cancel) { dismiss() }
+          Button(RemoteIntegrationsStrings.cancel, systemImage: "xmark") { dismiss() }
         }
         ToolbarItem(placement: .confirmationAction) {
-          Button(RemoteIntegrationsStrings.save) {
+          Button(RemoteIntegrationsStrings.save, systemImage: "checkmark") {
             showValidationError = !draft.isValid
             confirmingSave = draft.isValid
           }
@@ -142,6 +144,7 @@ struct RemoteIntegrationsPRWatchEditor: View {
         Button(RemoteIntegrationsStrings.cancel, role: .cancel) {}
       }
     }
+    .tint(Color.primary)
   }
 
   private var projectName: String {

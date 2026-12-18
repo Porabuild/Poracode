@@ -11,14 +11,28 @@ extension CustomThemePalette {
 
   func nativeVariant(mode: String) -> PoracodeThemeVariant {
     func hex(_ color: String) -> String { Self.normalizedHex(color) ?? "#000000" }
-    let background = hex(bg), panel = hex(surface), foreground = hex(fg)
-    let navigation = hex(sidebar ?? surface), main = hex(content ?? bg)
-    return PoracodeThemeVariant(backgroundHex: background, surfaceHex: panel, foregroundHex: foreground,
-      accentHex: hex(accent), borderHex: hex(border), sidebarHex: navigation, contentHex: main,
-      tertiarySurfaceHex: PoracodeThemeColorMix.mix(panel, foreground, amount: 0.15),
+    let background = hex(bg), surface = hex(self.surface), foreground = hex(fg)
+    let navigation = hex(sidebar ?? self.surface), main = hex(content ?? bg)
+    let derivedContentSurface = hex(CustomThemeColorMath.contentSurface(self, mode: mode))
+    let resolvedComposer = composer.map(hex) ?? derivedContentSurface
+    let derivedPlaceholder = hex(CustomThemeColorMath.fieldPlaceholder(self, mode: mode))
+    return PoracodeThemeVariant(
+      backgroundHex: background,
+      surfaceHex: surface,
+      foregroundHex: foreground,
+      accentHex: hex(accent),
+      borderHex: hex(border),
+      sidebarHex: navigation,
+      contentHex: main,
+      contentSurfaceHex: derivedContentSurface,
+      inputSurfaceHex: resolvedComposer,
+      fieldPlaceholderHex: derivedPlaceholder,
+      tertiarySurfaceHex: PoracodeThemeColorMix.mix(surface, foreground, amount: 0.15),
       accentForegroundHex: hex(accentFg),
-      composerHex: composer.map(hex) ?? PoracodeThemeColorMix.mix(panel, foreground, amount: 0.1),
+      composerHex: resolvedComposer,
       sidebarPanelHex: sidebarFill == true ? navigation : main,
-      sidebarRowActiveHex: sidebarRowActive.map(hex), mutedHex: CustomThemeColorMath.muted(self, mode: mode))
+      sidebarRowActiveHex: sidebarRowActive.map(hex),
+      mutedHex: CustomThemeColorMath.muted(self, mode: mode)
+    )
   }
 }

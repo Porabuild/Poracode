@@ -89,7 +89,13 @@ struct RichFollowUpQueueSheet: View {
   private var canManage: Bool { canOperate && conversation.state.activeMutation == nil }
 
   var body: some View {
-    NavigationStack {
+    PoracodeDismissibleSheet(
+      title: RichChatStrings.queueTitle(items.count),
+      dismissTitle: RichChatStrings.done,
+      dismissAccessibilityIdentifier: "native-e2e.follow-ups.close",
+      presentation: .form,
+      usesGroupedListTheme: true
+    ) {
       List {
         if queue?.paused == true {
           Section {
@@ -104,6 +110,7 @@ struct RichFollowUpQueueSheet: View {
               .disabled(!canManage)
               .accessibilityIdentifier("native-e2e.follow-ups.resume")
             }
+            .poracodeGroupedRowSurface()
           }
         }
         Section {
@@ -119,20 +126,14 @@ struct RichFollowUpQueueSheet: View {
               moveDown: { move(item.id, by: 1) },
               remove: { Task { await conversation.removeQueuedFollowUp(id: item.id) } }
             )
+            .poracodeGroupedRowSurface()
           }
         } footer: {
           if items.isEmpty { Text(RichChatStrings.queueEmpty) }
         }
       }
-      .poracodeDrawerListStyle()
-      .navigationTitle(RichChatStrings.queueTitle(items.count))
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button(RichChatStrings.cancel) { dismiss() }
-            .accessibilityIdentifier("native-e2e.follow-ups.close")
-        }
-      }
+      .poracodeGroupedListTheme()
+      .poracodeReadableListMargins(700)
       .navigationDestination(
         isPresented: Binding(
           get: { editing != nil },
@@ -150,6 +151,8 @@ struct RichFollowUpQueueSheet: View {
         }
       }
     }
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
   }
 
   private func beginEditing(_ item: RichPendingSteer) {
@@ -224,15 +227,17 @@ private struct RichFollowUpQueueRow: View {
       Button(action: steer) {
         Image(systemName: "arrow.up.circle")
           .font(.callout)
+          .foregroundStyle(.secondary)
           .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
       }
       .buttonStyle(.borderless)
+      .tint(.secondary)
       .accessibilityLabel(RichChatStrings.queueSteerNow)
       .accessibilityIdentifier("native-e2e.follow-ups.steer.\(item.id)")
     }
     .disabled(!canManage)
-    .contextMenu { managementActions }
-    .accessibilityActions { managementActions }
+    .poracodeRowActions { managementActions }
     .swipeActions(edge: .leading, allowsFullSwipe: false) { reorderActions }
     .swipeActions(edge: .trailing, allowsFullSwipe: false) { removeAction }
   }
@@ -264,144 +269,5 @@ private struct RichFollowUpQueueRow: View {
       Label(RichChatStrings.queueRemove, systemImage: "trash")
     }
     .disabled(!canManage)
-  }
-}
-
-private struct RichFollowUpQueueEditor: View {
-  let item: RichPendingSteer
-  let target: RichChatThreadTarget
-  let transcript: RichChatTranscriptController
-  let conversation: RichChatConversationController
-  let canOperate: Bool
-
-  @Environment(\.dismiss) private var dismiss
-  @FocusState private var focusedSegment: Int?
-  @State private var draft: RichQueuedFollowUpDraft
-  @State private var saving = false
-  @State private var failure: RichChatControllerFailure?
-
-  init(
-    item: RichPendingSteer, target: RichChatThreadTarget, transcript: RichChatTranscriptController,
-    conversation: RichChatConversationController, canOperate: Bool
-  ) {
-    self.item = item
-    self.target = target
-    self.transcript = transcript
-    self.conversation = conversation
-    self.canOperate = canOperate
-    _draft = State(initialValue: RichQueuedFollowUpDraft(item: item))
-  }
-
-  var body: some View {
-    VStack(spacing: 0) {
-      ScrollViewReader { scroll in
-        ScrollView {
-          VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 0) {
-              ForEach(draft.segments.indices, id: \.self) { index in
-                if index > draft.segments.startIndex { Divider() }
-                segmentRow(at: index)
-                  .padding(.horizontal, 14)
-                  .padding(.vertical, 10)
-                  .frame(maxWidth: .infinity, alignment: .leading)
-                  .id(index)
-              }
-            }
-            .poracodeContentCardBackground()
-            Text(editorStatus)
-              .font(.footnote)
-              .foregroundStyle(Color.poracodeSecondaryLabel)
-              .accessibilityIdentifier("native-e2e.follow-ups.edit-status")
-              .padding(.horizontal, 8)
-          }
-          .poracodeReadableWidth(680)
-          .padding(.horizontal, 16)
-          .padding(.vertical, 10)
-        }
-        .onGeometryChange(for: CGRect.self) {
-          $0.frame(in: .global)
-        } action: { _ in
-          if let focusedSegment { scroll.scrollTo(focusedSegment, anchor: .center) }
-        }
-      }
-      .clipped()
-    }
-    .navigationTitle(RichChatStrings.queueEditTitle)
-    .navigationBarTitleDisplayMode(.inline)
-    .navigationBarBackButtonHidden()
-    .toolbar {
-      ToolbarItem(placement: .topBarLeading) {
-        Button(RichChatStrings.cancel) { dismiss() }
-          .accessibilityIdentifier("native-e2e.follow-ups.cancel-edit")
-      }
-      ToolbarItem(placement: .confirmationAction) {
-        Button(RichChatStrings.save, action: save)
-          .disabled(!canSave)
-          .accessibilityIdentifier("native-e2e.follow-ups.save")
-      }
-    }
-  }
-
-  @ViewBuilder private func segmentRow(at index: Int) -> some View {
-    if draft.text(at: index) != nil {
-      TextField(RichChatStrings.steerMessage, text: textBinding(at: index), axis: .vertical)
-        .lineLimit(3...8)
-        .focused($focusedSegment, equals: index)
-        .disabled(saving)
-        .accessibilityIdentifier("native-e2e.follow-ups.edit-draft")
-    } else {
-      contextRow(draft.segments[index])
-    }
-  }
-
-  private var editorStatus: String {
-    if !canOperate { return RichChatStrings.readOnly }
-    if !matchesQueuedRevision { return RichChatStrings.queueEditChanged }
-    if let failure { return RichChatStrings.failure(failure) }
-    return RichChatStrings.queueEditFooter
-  }
-
-  private var matchesQueuedRevision: Bool {
-    guard let current = transcript.state.target, conversation.state.target == current,
-      current.threadID == target.threadID, current.lease.connectionID == target.lease.connectionID
-    else { return false }
-    return transcript.state.followUpQueue?.containsEditableRevision(item) == true
-  }
-
-  private var canSave: Bool {
-    canOperate && !saving && conversation.state.activeMutation == nil
-      && matchesQueuedRevision && draft.edit() != nil
-  }
-
-  private func textBinding(at index: Int) -> Binding<String> {
-    Binding(
-      get: { draft.text(at: index) ?? "" },
-      set: { draft.updateText(at: index, to: $0) })
-  }
-
-  @ViewBuilder private func contextRow(_ segment: RichPromptSegment) -> some View {
-    if case .attachment(let path, _) = segment {
-      Label(RichChatFilePolicy.basename(path), systemImage: "paperclip")
-        .foregroundStyle(Color.poracodeSecondaryLabel)
-    } else if let label = segment.composerChipLabel ?? segment.promptText {
-      Text(label)
-        .foregroundStyle(Color.poracodeSecondaryLabel)
-        .lineLimit(2)
-    }
-  }
-
-  private func save() {
-    guard canSave, let edit = draft.edit() else { return }
-    saving = true
-    failure = nil
-    Task {
-      let saved = await conversation.editQueuedFollowUp(edit)
-      if saved {
-        dismiss()
-      } else {
-        failure = conversation.state.failure
-        saving = false
-      }
-    }
   }
 }

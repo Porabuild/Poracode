@@ -102,6 +102,7 @@ struct RemoteIntegrationsUpdateView: View {
         }
       }
     }
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(760)
   }
 }

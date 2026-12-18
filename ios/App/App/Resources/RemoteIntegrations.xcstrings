@@ -4972,7 +4972,7 @@
             "value": "Thao tác này xóa lịch và tất cả kết quả chạy đã lưu của lịch."
           }
         },
-        "zh-CN": {
+        "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "此操作将删除计划及其所有已保存的运行结果。"
@@ -15595,7 +15595,7 @@
             "value": "Tác nhân này không thể kiểm tra hoàn tất. Chọn tác nhân khác hoặc xóa điều kiện dừng."
           }
         },
-        "zh-CN": {
+        "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "此代理无法执行完成检查。请选择其他代理或移除停止条件。"

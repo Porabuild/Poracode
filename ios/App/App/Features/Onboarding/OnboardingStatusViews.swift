@@ -4,26 +4,16 @@ import SwiftUI
 /// decides whether a banner shows stays owned by `OnboardingView`/`AppSession`.
 struct OnboardingStatusBanner: View {
   let systemImage: String
-  let tint: Color
+  let tone: PoracodeNoticeTone
   let message: String
   let accessibilityText: String
 
   var body: some View {
-    Label {
-      Text(message)
-        .font(.footnote)
-        .fixedSize(horizontal: false, vertical: true)
-    } icon: {
-      Image(systemName: systemImage)
-        .foregroundStyle(tint)
-    }
-    .padding(14)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .poracodeGlassBackground(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    .overlay {
-      RoundedRectangle(cornerRadius: 18, style: .continuous)
-        .strokeBorder(tint.opacity(0.28), lineWidth: 1)
-    }
+    PoracodeNoticeBanner(
+      message: message,
+      systemImage: systemImage,
+      tone: tone
+    )
     .accessibilityLabel(accessibilityText)
   }
 }
@@ -37,6 +27,7 @@ struct OnboardingPendingPairingCard: View {
   let onConfirm: () -> Void
 
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.poracodePalette) private var palette
   @ScaledMetric(relativeTo: .title) private var tileSize: CGFloat = 46
 
   private var accentTint: Color {
@@ -62,10 +53,10 @@ struct OnboardingPendingPairingCard: View {
               : OnboardingStrings.pendingConfirmTitle
           )
           .font(.headline)
-          .foregroundStyle(colorScheme == .dark ? .white : .primary)
+          .foregroundStyle(.primary)
           Text(pending.sanitizedDescription)
             .font(.subheadline.monospaced())
-            .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.68) : .secondary)
+            .foregroundStyle(.secondary)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -83,7 +74,7 @@ struct OnboardingPendingPairingCard: View {
           if pending.replacesExistingPair {
             Text(OnboardingStrings.pendingReplacesHint)
               .font(.footnote)
-              .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.6) : .secondary)
+              .foregroundStyle(.secondary)
               .fixedSize(horizontal: false, vertical: true)
           }
         }
@@ -135,17 +126,7 @@ struct OnboardingPendingPairingCard: View {
     .frame(width: resolvedTileSize, height: resolvedTileSize)
   }
 
-  @ViewBuilder
   private var cardSurface: some View {
-    if colorScheme == .dark {
-      cardShape
-        .fill(Color.white.opacity(0.075))
-        .background {
-          cardShape.fill(.ultraThinMaterial)
-            .opacity(0.45)
-        }
-    } else {
-      Color.clear.poracodeGlassBackground(in: cardShape)
-    }
+    cardShape.fill(palette.surface)
   }
 }

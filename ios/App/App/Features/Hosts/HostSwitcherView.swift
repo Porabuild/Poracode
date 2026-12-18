@@ -79,7 +79,7 @@ struct HostSwitcherView: View {
         let list = List {
             hostSection(showsEmptyAction: false)
         }
-        .listStyle(.insetGrouped)
+        .poracodeGroupedListTheme()
         .poracodeReadableListMargins(720)
         // A lone bottom-bar item centers on iOS 26; add/create belongs lower trailing.
         // The availability check stays at view level so ToolbarSpacer never reaches
@@ -109,24 +109,21 @@ struct HostSwitcherView: View {
             hostSection(showsEmptyAction: true)
             addSection
         }
-        .listStyle(.insetGrouped)
+        .poracodeGroupedListTheme()
         .poracodeReadableListMargins(720)
     }
 
     @ViewBuilder
     private func hostSection(showsEmptyAction: Bool) -> some View {
         if session.hosts.isEmpty {
-            ContentUnavailableView {
-                Label(HostStrings.emptyTitle, systemImage: "desktopcomputer")
-            } description: {
-                Text(HostStrings.emptyDescription)
-            } actions: {
-                if showsEmptyAction {
-                    Button(HostStrings.addHost) { showAddHost = true }
-                        .poracodeGlassButtonStyle()
-                }
-            }
-            .accessibilityElement(children: .combine)
+            EmptyStateView(
+                title: HostStrings.emptyTitle,
+                systemImage: "desktopcomputer",
+                description: HostStrings.emptyDescription,
+                actionTitle: showsEmptyAction ? HostStrings.addHost : nil,
+                action: showsEmptyAction ? { showAddHost = true } : nil
+            )
+            .listRowBackground(Color.clear)
         } else {
             Section {
                 ForEach(session.hosts) { host in
@@ -147,7 +144,9 @@ struct HostSwitcherView: View {
                 showAddHost = true
             } label: {
                 Label(HostStrings.addHost, systemImage: "plus")
+                    .foregroundStyle(.primary)
             }
+            .tint(.primary)
             .accessibilityLabel(HostStrings.addHostAccessibility)
             .accessibilityIdentifier("native-e2e.connections.add")
         }
@@ -191,70 +190,45 @@ struct HostSwitcherView: View {
             .accessibilityLabel(HostStrings.removeHost)
         }
         .contextMenu {
-            Button(ProjectManagementStrings.title, systemImage: "folder") {
-                destination = HostDestination(
-                    connectionID: host.connectionId,
-                    kind: .projects
-                )
-            }
-            Button(SettingsUIStrings.desktopSettingsTitle, systemImage: "desktopcomputer") {
-                destination = HostDestination(
-                    connectionID: host.connectionId,
-                    kind: .desktopSettings
-                )
-            }
-            if host.hostCapabilities?.offersHostOwnedEnvironments == true {
-                Button(EnvironmentStrings.hostRowEnvironments, systemImage: "server.rack") {
-                    destination = HostDestination(
-                        connectionID: host.connectionId,
-                        kind: .environments
-                    )
-                }
-            }
-            Button(ThreadLifecycleStrings.rename, systemImage: "pencil") {
-                beginRename(host)
-            }
-            if !selected {
-                Button(HostStrings.switchAction, systemImage: "arrow.left.arrow.right") {
-                    Task { await session.switchHost(host.connectionId) }
-                }
-            }
-            Button(HostStrings.removeHost, systemImage: "trash", role: .destructive) {
-                pendingRemoval = host
-            }
+            hostRowActions(host, selected: selected)
         }
         .accessibilityActions {
-            Button(ProjectManagementStrings.title) {
+            hostRowActions(host, selected: selected)
+        }
+    }
+
+    @ViewBuilder
+    private func hostRowActions(_ host: HostRecord, selected: Bool) -> some View {
+        Button(ProjectManagementStrings.title, systemImage: "folder") {
+            destination = HostDestination(
+                connectionID: host.connectionId,
+                kind: .projects
+            )
+        }
+        Button(SettingsUIStrings.desktopSettingsTitle, systemImage: "desktopcomputer") {
+            destination = HostDestination(
+                connectionID: host.connectionId,
+                kind: .desktopSettings
+            )
+        }
+        if host.hostCapabilities?.offersHostOwnedEnvironments == true {
+            Button(EnvironmentStrings.hostRowEnvironments, systemImage: "server.rack") {
                 destination = HostDestination(
                     connectionID: host.connectionId,
-                    kind: .projects
+                    kind: .environments
                 )
             }
-            Button(SettingsUIStrings.desktopSettingsTitle) {
-                destination = HostDestination(
-                    connectionID: host.connectionId,
-                    kind: .desktopSettings
-                )
+        }
+        Button(ThreadLifecycleStrings.rename, systemImage: "pencil") {
+            beginRename(host)
+        }
+        if !selected {
+            Button(HostStrings.switchAction, systemImage: "arrow.left.arrow.right") {
+                Task { await session.switchHost(host.connectionId) }
             }
-            if host.hostCapabilities?.offersHostOwnedEnvironments == true {
-                Button(EnvironmentStrings.hostRowEnvironments) {
-                    destination = HostDestination(
-                        connectionID: host.connectionId,
-                        kind: .environments
-                    )
-                }
-            }
-            Button(ThreadLifecycleStrings.rename) {
-                beginRename(host)
-            }
-            if !selected {
-                Button(HostStrings.switchAction) {
-                    Task { await session.switchHost(host.connectionId) }
-                }
-            }
-            Button(HostStrings.removeHost, role: .destructive) {
-                pendingRemoval = host
-            }
+        }
+        Button(HostStrings.removeHost, systemImage: "trash", role: .destructive) {
+            pendingRemoval = host
         }
     }
 
@@ -370,15 +344,9 @@ struct HostSwitcherEntry: View {
         .accessibilityLabel(HostStrings.switcherAccessibility)
         .accessibilityValue(session.profile?.label ?? HostStrings.switcherTitle)
         .sheet(isPresented: $showSwitcher) {
-            NavigationStack {
+            PoracodeDismissibleSheet(dismissTitle: HostStrings.cancel, onDismiss: { showSwitcher = false }) {
                 HostSwitcherView(session: session)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(HostStrings.cancel) { showSwitcher = false }
-                        }
-                    }
             }
-            .poracodeFormSheetSizing()
         }
     }
 }
@@ -386,6 +354,6 @@ struct HostSwitcherEntry: View {
 private struct HostGlyphBackground: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .poracodeGlassBackground(in: Circle())
+            .background(Color.primary.opacity(0.06), in: Circle())
     }
 }

@@ -20,7 +20,10 @@ struct RichChatSessionActionsControls<Content: View>: View {
     content(entries, open)
       .sheet(item: $openPanel) { panel in
         sheet(for: panel)
+          .tint(Color.primary)
+          .poracodeFormSheetSizing()
           .presentationDetents(panel == .reviseCommand ? [.large] : [.medium, .large])
+          .presentationDragIndicator(.visible)
       }
       .onChange(of: controller.state.target) { resetLocalState() }
       .onChange(of: controller.state.owner) { resetLocalState() }

@@ -95,8 +95,13 @@ struct PullRequestGuideView: View {
         }
       }
       if document?["status"]?.stringValue == "failed" {
-        Text(PullRequestsStrings.guideText("Could not write the guide. Try rewriting it."))
+        Section {
+          Label(
+            PullRequestsStrings.guideText("Could not write the guide. Try rewriting it."),
+            systemImage: "exclamationmark.triangle"
+          )
           .foregroundStyle(.red)
+        }
       }
       if let summary = guide?["summary"]?.stringValue {
         Section {
@@ -134,6 +139,8 @@ struct PullRequestGuideView: View {
       }
     }
     .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(760)
     .toolbar {
       if !stops.isEmpty {
         ToolbarItemGroup(placement: .bottomBar) {
@@ -142,6 +149,7 @@ struct PullRequestGuideView: View {
           }
           .disabled(index == 0)
           .accessibilityIdentifier("native-e2e.pull-requests.guide.back")
+          Spacer()
           if index < stops.count - 1 {
             Button(PullRequestsStrings.guideText("Next"), systemImage: "chevron.right") {
               draft.move(by: 1, count: stops.count)

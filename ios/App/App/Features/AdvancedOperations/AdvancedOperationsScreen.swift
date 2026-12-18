@@ -28,7 +28,10 @@ struct AdvancedOperationsScreen: View {
         if layout.showsSideBySideOutcome {
           HStack(alignment: .top, spacing: 20) {
             catalog(layout)
-            outcomeColumn.frame(maxWidth: proxy.size.width * 0.42)
+            ScrollView {
+              outcomeColumn
+            }
+            .frame(maxWidth: proxy.size.width * 0.42)
           }
         } else {
           catalog(layout)
@@ -186,15 +189,15 @@ struct AdvancedOperationNoticeView: View {
 
   var body: some View {
     AdvancedOperationsChrome.card {
-      HStack(alignment: .firstTextBaseline, spacing: 12) {
+      HStack(alignment: .center, spacing: 12) {
         Label(message, systemImage: "exclamationmark.triangle")
           .frame(maxWidth: .infinity, alignment: .leading)
         Button(actionTitle, action: action)
           .buttonStyle(.plain)
           .font(.callout)
+          .frame(minWidth: 44, minHeight: 44)
       }
-      .accessibilityElement(children: .combine)
-      .accessibilityLabel(message)
+      .accessibilityElement(children: .contain)
     }
   }
 }

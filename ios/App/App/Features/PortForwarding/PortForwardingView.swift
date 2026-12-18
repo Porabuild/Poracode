@@ -111,6 +111,7 @@ struct PortForwardingView: View {
         }
       }
     }
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(760)
     .poracodeNavigationTitle(PortForwardingStrings.title, suppressed: embeddedInInspector)
     .toolbar {
@@ -124,6 +125,7 @@ struct PortForwardingView: View {
           }
           .disabled(projection.isScanning || controller.operation != .none)
           .accessibilityIdentifier("port-forwarding.scan")
+          Spacer()
           Button(PortForwardingStrings.manualForward, systemImage: "plus", action: presentManualForward)
             .disabled(!canUse)
             .accessibilityIdentifier("port-forwarding.manual")
@@ -255,6 +257,7 @@ struct PortForwardingView: View {
           action()
         }
         .padding(.vertical, 12)
+        .listRowBackground(Color.clear)
       }
     }
   }
@@ -291,49 +294,33 @@ struct PortForwardingView: View {
   }
 
   private func activeRow(_ row: PortForwardingActiveRow) -> some View {
-    HStack(spacing: 12) {
-      Button {
-        run { await controller.open(forwardID: row.id) }
-      } label: {
-        HStack(spacing: 12) {
-          Image(systemName: "powerplug")
-            .foregroundStyle(.secondary)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(row.title)
-              .font(.body.weight(.medium))
-              .foregroundStyle(.primary)
-            Text(row.value)
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-          Spacer()
-          if row.isBusy {
-            ProgressView()
-          }
-        }
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .disabled(!row.canOpen || row.isBusy)
-      .accessibilityLabel(PortForwardingStrings.open)
-      .accessibilityValue(row.title)
-      .accessibilityIdentifier("port-forwarding.open.\(row.id)")
-      .contextMenu { portForwardActions(row) }
-      .accessibilityActions { portForwardActions(row) }
-
-      Menu {
-        portForwardActions(row)
-      } label: {
-        Label(PortForwardingStrings.actions, systemImage: "ellipsis")
-          .labelStyle(.iconOnly)
+    Button {
+      run { await controller.open(forwardID: row.id) }
+    } label: {
+      HStack(spacing: 12) {
+        Image(systemName: "powerplug")
           .foregroundStyle(.secondary)
-          .frame(minWidth: 44, minHeight: 44)
-          .contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: 2) {
+          Text(row.title)
+            .font(.body.weight(.medium))
+            .foregroundStyle(.primary)
+          Text(row.value)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+        if row.isBusy {
+          ProgressView()
+        }
       }
-      .buttonStyle(.borderless)
-      .accessibilityLabel(PortForwardingStrings.actions)
-      .accessibilityIdentifier("port-forwarding.actions.\(row.id)")
+      .contentShape(Rectangle())
     }
+    .buttonStyle(.plain)
+    .disabled(!row.canOpen || row.isBusy)
+    .accessibilityLabel(PortForwardingStrings.open)
+    .accessibilityValue(row.title)
+    .accessibilityIdentifier("port-forwarding.open.\(row.id)")
+    .poracodeRowActions { portForwardActions(row) }
   }
 
   @ViewBuilder

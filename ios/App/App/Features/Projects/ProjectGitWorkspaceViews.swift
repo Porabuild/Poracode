@@ -11,6 +11,7 @@ struct ProjectGitSidebarView: View {
   let onOpenDestination: (ProjectGitDestination) -> Void
   let creation: ProjectGitPullRequestCreation
   let usesCompactLayout: Bool
+  var showsBottomModeBar = false
 
   let selectedChange: ProjectGitFileChange?
   let onSelect: (ProjectGitFileChange) -> Void
@@ -31,7 +32,7 @@ struct ProjectGitSidebarView: View {
   }
 
   private var usesSystemCreateToolbar: Bool {
-    !embeddedInInspector && usesCompactLayout
+    !embeddedInInspector && usesCompactLayout && !showsBottomModeBar
   }
 
   @ViewBuilder
@@ -297,44 +298,12 @@ struct ProjectGitSidebarView: View {
             gitMenu {
               Image(systemName: "ellipsis.circle")
                 .foregroundStyle(.secondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
           }
         }
-        let fetchDetail = ProjectGitRemoteFetchProblem.detail(for: status)
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 5) {
-            if let fetchDetail, fetchDetail.replacesCounts {
-              Text(fetchDetail.problem.accessibilityLabel)
-            } else {
-              Text(
-                ProjectWorkspaceStrings.branchSummary(ahead: status.ahead, behind: status.behind)
-              )
-            }
-            if let fetchDetail {
-              Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-                .accessibilityLabel(fetchDetail.problem.accessibilityLabel)
-                .accessibilityHidden(fetchDetail.replacesCounts)
-            }
-          }
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          if let fetchDetail, !fetchDetail.problem.displayMessage.isEmpty {
-            Text(fetchDetail.problem.displayMessage)
-              .font(.caption2)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-        }
-        .accessibilityElement(children: .combine)
-        Text(
-          ProjectWorkspaceStrings.changeSummary(
-            insertions: status.totalInsertions,
-            deletions: status.totalDeletions
-          )
-        )
-        .font(.caption.monospacedDigit())
-        .foregroundStyle(.secondary)
+        ProjectGitBranchDetailsView(status: status)
         if !usesSystemCreateToolbar && shouldOfferCreatePullRequest { createPullRequestAction }
         if let failure = creation.failure, failure.lease == gitHubContext?.lease {
           Label(GitHubOperationsStrings.failure(failure.value), systemImage: "exclamationmark.triangle")
@@ -392,6 +361,9 @@ struct ProjectGitSidebarView: View {
           .contextMenu {
             fileActions(change)
           }
+          .accessibilityActions {
+            fileActions(change)
+          }
           .swipeActions(edge: .trailing, allowsFullSwipe: !change.staged) {
             if !change.staged {
               fileAction(.gitRevert, change: change)
@@ -411,7 +383,11 @@ struct ProjectGitSidebarView: View {
             }
           } label: {
             Image(systemName: "ellipsis")
+              .foregroundStyle(.secondary)
+              .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+              .contentShape(Rectangle())
           }
+          .tint(.primary)
           .disabled(isMutationUnavailable)
           .accessibilityLabel(GitOperationsStrings.quickActions)
         }

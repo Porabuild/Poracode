@@ -58,7 +58,7 @@ struct GitHubActionsPageView: View {
               isPinned: pinnedWorkflowIDs.contains(workflow.id)
             )
           }
-          .contextMenu {
+          .poracodeRowActions {
             Button {
               Task { await requestDispatch(workflow) }
             } label: {
@@ -82,6 +82,7 @@ struct GitHubActionsPageView: View {
           }
         }
         .listStyle(.insetGrouped)
+        .poracodeGroupedListTheme()
         .poracodeReadableListMargins(760)
         .refreshable { await load() }
       }
@@ -192,7 +193,7 @@ private struct GitHubWorkflowRow: View {
     } icon: {
       if isPinned {
         Image(systemName: "pin.fill")
-          .foregroundStyle(.tint)
+          .foregroundStyle(.primary)
       } else {
         Image(systemName: workflow.state == "active" ? "play.square.stack" : "pause.rectangle")
           .foregroundStyle(workflow.state == "active" ? Color.green : Color.secondary)

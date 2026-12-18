@@ -35,7 +35,9 @@ struct ComposerToolsView: View {
         }
       }
     }
-    .poracodeDrawerListStyle()
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(720)
+    .tint(Color.primary)
     .environment(\.defaultMinListRowHeight, 44)
     .navigationTitle(section == .plugins ? RichChatStrings.plugins : HomeStrings.mcpServers)
     .navigationBarTitleDisplayMode(.inline)
@@ -44,6 +46,7 @@ struct ComposerToolsView: View {
         Button(RichChatStrings.done) {
           if let close { close() } else { dismiss() }
         }
+        .foregroundStyle(.primary)
       }
     }
     .task(id: refreshIdentity) { await reload() }
@@ -69,6 +72,7 @@ struct ComposerToolsView: View {
               .foregroundStyle(.primary)
           }
           .poracodeSwitchStyle()
+          .poracodeGroupedRowSurface()
           .disabled(!row.editable || !controller.canEditPlugins || controller.isMutating)
           .accessibilityIdentifier("native-e2e.composer-plugin.\(row.id)")
         }
@@ -107,10 +111,13 @@ struct ComposerToolsView: View {
             Button(SettingsIntegrationsStrings.signIn, systemImage: "person.crop.circle.badge.checkmark") {
               Task { await operations.startOAuth(row.server) }
             }
+            .poracodeSurfaceButtonStyle()
+            .controlSize(.small)
             .disabled(controller.isCheckingAuthentication || controller.isAuthorizing || controller.isMutating)
             .accessibilityIdentifier("native-e2e.composer-mcp.sign-in.\(row.server.id)")
           }
         }
+        .poracodeGroupedRowSurface()
       }
     } footer: {
       Text(providerOwned ? ComposerToolsStrings.providerOwned : ComposerToolsStrings.standingServers)

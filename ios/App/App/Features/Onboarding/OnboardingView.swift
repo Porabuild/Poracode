@@ -165,16 +165,11 @@ struct OnboardingView: View {
           }
         }
         .poracodeFormSheetSizing()
-        .foregroundStyle(.white, .white.opacity(0.7))
-        .tint(.white)
-        .environment(\.colorScheme, .dark)
-        .preferredColorScheme(.dark)
+        .tint(Color.primary)
         .presentationDetents([.fraction(0.7), .large])
         .presentationDragIndicator(.visible)
       }
     }
-    .environment(\.colorScheme, .dark)
-    .preferredColorScheme(.dark)
   }
 
   private var navigationTitle: String {
@@ -224,7 +219,7 @@ struct OnboardingView: View {
   private var sessionExpiredBanner: some View {
     OnboardingStatusBanner(
       systemImage: "lock.rotation",
-      tint: OnboardingBrand.violet,
+      tone: .warning,
       message: OnboardingStrings.bannerSessionExpired,
       accessibilityText: OnboardingStrings.bannerSessionExpiredLabel
     )
@@ -233,7 +228,7 @@ struct OnboardingView: View {
   private var protocolIncompatibleBanner: some View {
     OnboardingStatusBanner(
       systemImage: "exclamationmark.triangle.fill",
-      tint: .orange,
+      tone: .warning,
       message: OnboardingStrings.bannerProtocolIncompatible,
       accessibilityText: OnboardingStrings.bannerProtocolIncompatibleLabel
     )
@@ -242,7 +237,7 @@ struct OnboardingView: View {
   private var localStoreInconsistentBanner: some View {
     OnboardingStatusBanner(
       systemImage: "externaldrive.badge.exclamationmark",
-      tint: .red,
+      tone: .error,
       message: OnboardingStrings.bannerStoreInconsistent,
       accessibilityText: OnboardingStrings.bannerStoreInconsistentLabel
     )
@@ -320,7 +315,7 @@ struct OnboardingView: View {
       Text(disconnectButtonTitle)
         .frame(maxWidth: .infinity)
     }
-    .poracodeGlassButtonStyle(tint: .red)
+    .poracodeSurfaceButtonStyle()
     .controlSize(.large)
     .disabled(isSubmitting || session.phase == .connecting)
     .accessibilityLabel(disconnectButtonAccessibilityLabel)

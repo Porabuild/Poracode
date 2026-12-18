@@ -250,18 +250,21 @@ extension CrashDiagnosticsStore: MXMetricManagerSubscriber {
 
 struct CrashDiagnosticsSettingsView: View {
   @State private var store = CrashDiagnosticsStore.shared
+  @State private var isConfirmingDeleteAll = false
 
   var body: some View {
     List {
       Section {
-        Toggle("Capture local crash diagnostics", isOn: $store.captureEnabled)
+        Toggle(SettingsUIStrings.diagnosticsCapture, isOn: $store.captureEnabled)
           .poracodeSwitchStyle()
       } footer: {
-        Text("Reports stay on this device (max 20 reports, 30 days) and are never sent automatically. Turning this off deletes stored reports.")
+        Text(SettingsUIStrings.diagnosticsCaptureFooter)
       }
-      Section("Stored reports (\(store.reports.count))") {
+      Section(SettingsUIStrings.diagnosticsStoredReports(store.reports.count)) {
         if store.reports.isEmpty {
-          Text("No crash diagnostics recorded.").font(.footnote).foregroundStyle(.secondary)
+          Text(SettingsUIStrings.diagnosticsEmpty)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
         } else {
           ForEach(store.reports) { report in
             VStack(alignment: .leading, spacing: 3) {
@@ -279,18 +282,34 @@ struct CrashDiagnosticsSettingsView: View {
       }
       if !store.reports.isEmpty {
         Section {
-          ShareLink(item: store.exportJSON(), subject: Text("Poracode iOS Diagnostics")) {
-            Label("Share diagnostics JSON", systemImage: "square.and.arrow.up")
+          ShareLink(
+            item: store.exportJSON(),
+            subject: Text(SettingsUIStrings.diagnosticsExportSubject)
+          ) {
+            Label(SettingsUIStrings.diagnosticsShare, systemImage: "square.and.arrow.up")
           }
-          Button("Delete all reports", role: .destructive) {
-            store.deleteAllReports()
+          Button(SettingsUIStrings.diagnosticsDeleteAll, role: .destructive) {
+            isConfirmingDeleteAll = true
           }
         }
       }
     }
-    .listStyle(.insetGrouped)
-    .navigationTitle("Diagnostics")
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(740)
+    .navigationTitle(SettingsUIStrings.diagnosticsTitle)
     .navigationBarTitleDisplayMode(.inline)
+    .confirmationDialog(
+      SettingsUIStrings.diagnosticsDeleteAllConfirmTitle,
+      isPresented: $isConfirmingDeleteAll,
+      titleVisibility: .visible
+    ) {
+      Button(SettingsUIStrings.diagnosticsDeleteAll, role: .destructive) {
+        store.deleteAllReports()
+      }
+      Button(SettingsUIStrings.cancel, role: .cancel) {}
+    } message: {
+      Text(SettingsUIStrings.diagnosticsDeleteAllConfirmMessage)
+    }
     .onAppear { store.reloadReports() }
   }
 }

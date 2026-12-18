@@ -55,6 +55,7 @@ struct ProjectManagementView: View {
           if let selectedProjectID {
             NavigationStack {
               projectDetail(selectedProjectID, insideProjectSplit: true)
+                .id(selectedProjectID)
             }
           } else {
             ContentUnavailableView(
@@ -126,17 +127,30 @@ struct ProjectManagementView: View {
       } else {
         List(visibleProjects) { project in
           Button {
-            actionProject = project
+            if !embeddedInNavigationStack, initialProjectID == nil, hasManageCapability,
+              canManageProjects
+            {
+              selectedProjectID = project.id
+              preferredCompactColumn = .detail
+            } else {
+              actionProject = project
+            }
           } label: {
             ProjectManagementRow(
               project: project,
-              isSynced: isSynced(project)
+              isSynced: isSynced(project),
+              isSelected: !embeddedInNavigationStack && initialProjectID == nil
+                && selectedProjectID == project.id
             )
           }
           .buttonStyle(.plain)
           .accessibilityLabel(project.name)
+          .poracodeRowActions {
+            projectRowActions(for: project)
+          }
         }
         .listStyle(.insetGrouped)
+        .poracodeGroupedListTheme()
         .poracodeReadableListMargins(760)
       }
     }
@@ -153,6 +167,13 @@ struct ProjectManagementView: View {
         HostSelectionMenu(session: session)
       }
       if hasManageCapability {
+        if #available(iOS 26.0, *) {
+          ToolbarSpacer(.flexible, placement: .bottomBar)
+        } else {
+          ToolbarItem(placement: .bottomBar) {
+            Spacer(minLength: 0)
+          }
+        }
         ToolbarItem(placement: .bottomBar) {
           Button(ProjectManagementStrings.add, systemImage: "plus") {
             if let lease = session.currentProjectControllerLease {
@@ -244,11 +265,42 @@ struct ProjectManagementView: View {
         ProjectFailureBanner(failure: failure)
           .padding()
       } else if let notice = availabilityNotice {
-        Text(notice)
-          .font(.footnote)
-          .foregroundStyle(.secondary)
+        PoracodeNoticeBanner(message: notice, systemImage: "info.circle", tone: .neutral)
           .padding()
       }
+    }
+  }
+
+  @ViewBuilder
+  private func projectRowActions(for project: RemoteProject) -> some View {
+    Button(
+      isSynced(project)
+        ? ProjectManagementStrings.excludeFromSync
+        : ProjectManagementStrings.includeInSync,
+      systemImage: isSynced(project) ? "arrow.triangle.2.circlepath.circle" : "checkmark.circle"
+    ) {
+      if let connectionId = session.selectedConnectionId {
+        session.projectSyncPreferences.setSynced(
+          !isSynced(project),
+          connectionID: connectionId,
+          projectID: project.id
+        )
+      }
+    }
+    if hasManageCapability {
+      Button(ProjectManagementStrings.edit, systemImage: "pencil") {
+        if !embeddedInNavigationStack, initialProjectID == nil {
+          selectedProjectID = project.id
+          preferredCompactColumn = .detail
+        } else {
+          editorProjectID = project.id
+        }
+      }
+      .disabled(!canManageProjects)
+      Button(ProjectManagementStrings.remove, systemImage: "trash", role: .destructive) {
+        removalProject = project
+      }
+      .disabled(!canManageProjects)
     }
   }
 
@@ -329,84 +381,5 @@ struct ProjectManagementView: View {
 
   private var managedProjects: [RemoteProject] {
     ProjectManagementPresentation.selectableProjects(session.state.snapshot?.projects ?? [])
-  }
-}
-
-private struct ProjectManagementRow: View {
-  let project: RemoteProject
-  let isSynced: Bool
-
-  var body: some View {
-    HStack(spacing: 12) {
-      Image(systemName: project.disabled == true ? "folder.badge.minus" : "folder")
-        .foregroundStyle(project.disabled == true ? Color.secondary : Color.primary)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 4) {
-        Text(project.name)
-          .font(.body.weight(.medium))
-        Text(project.location.displayPath)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-      }
-      Spacer()
-      if project.disabled == true {
-        Text(ProjectManagementStrings.disabled)
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-      }
-      if !isSynced {
-        Text(ProjectManagementStrings.notSynced)
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-      }
-    }
-    .padding(.vertical, 2)
-    .contentShape(Rectangle())
-  }
-}
-
-struct ProjectFailureBanner: View {
-  let failure: ProjectOperationFailure
-
-  var body: some View {
-    Label(ProjectFailureText.message(for: failure), systemImage: "exclamationmark.triangle")
-      .font(.footnote)
-      .padding(12)
-      .frame(maxWidth: .infinity)
-      .poracodeGlassBackground()
-      .accessibilityElement(children: .combine)
-  }
-}
-
-enum ProjectFailureText {
-  static func message(for failure: ProjectOperationFailure) -> String {
-    switch failure {
-    case .offline:
-      String(localized: "projects.error.offline", defaultValue: "This desktop is offline.")
-    case .notReady:
-      String(localized: "projects.error.notReady", defaultValue: "The desktop is still connecting.")
-    case .busy:
-      String(
-        localized: "projects.error.busy",
-        defaultValue: "Another project operation is running."
-      )
-    case .capabilityMissing, .authorizationMissingScope:
-      String(
-        localized: "projects.error.missingPermission",
-        defaultValue: "This connection does not have permission to manage projects."
-      )
-    case .authenticationExpired:
-      String(localized: "projects.error.expired", defaultValue: "Reconnect to this desktop.")
-    case .authorizationDenied:
-      String(localized: "projects.error.denied", defaultValue: "The desktop denied this operation.")
-    case .ambiguousOutcome:
-      String(
-        localized: "projects.error.ambiguous",
-        defaultValue: "The result is uncertain. Refresh before trying again."
-      )
-    case .invalidResponse, .transport, .rejected:
-      ProjectManagementStrings.unknownError
-    }
   }
 }

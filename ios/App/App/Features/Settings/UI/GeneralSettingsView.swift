@@ -57,7 +57,7 @@ struct GeneralSettingsView: View {
         }
       }
     }
-    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(740)
     .settingsSearchScroll()
     .navigationTitle(SettingsUIStrings.generalTitle)

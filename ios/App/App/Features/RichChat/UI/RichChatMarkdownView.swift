@@ -220,7 +220,7 @@ struct RichChatMarkdownCodeBlock: View {
             UIPasteboard.general.string = source
             UINotificationFeedbackGenerator().notificationOccurred(.success)
           } label: {
-            Image(systemName: "doc.on.doc")
+            RichChatIcon(.copy)
               .font(.callout)
               .frame(width: 44, height: 44)
               .contentShape(Rectangle())
@@ -256,7 +256,7 @@ struct RichChatMarkdownCodeBlock: View {
 
   private func formattedCode(_ text: AttributedString) -> some View {
     find.text(text, part: findPart)
-      .font(.system(size: 11.5, design: .monospaced))
+      .poracodeChatText(.command)
       .lineSpacing(1)
       .padding(.horizontal, 8)
       .padding(.vertical, 5)

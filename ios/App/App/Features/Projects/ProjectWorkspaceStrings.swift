@@ -66,6 +66,28 @@ enum ProjectWorkspaceStrings {
     "workspace.file.contents.label",
     "File contents"
   )
+  static let previewMarkdown = localized("workspace.file.previewMarkdown", "Preview Markdown")
+  static let editSource = localized("workspace.file.editSource", "Edit source")
+  static let findPlaceholder = localized("workspace.find.placeholder", "Find…")
+  static let replacePlaceholder = localized("workspace.replace.placeholder", "Replace…")
+  static let replaceAll = localized("workspace.replace.all", "Replace all")
+  static let findAndReplace = localized("workspace.find.action", "Find & Replace")
+  static let closeTab = localized("workspace.tab.close", "Close tab")
+  static let askAiAction = localized("workspace.askAi.action", "Ask")
+  static let askAiMenu = localized("workspace.askAi.menu", "Ask AI")
+  static let askAiUnavailable = localized(
+    "workspace.askAi.unavailable",
+    "Unable to answer right now."
+  )
+  static let aiCommitMessage = localized("workspace.git.aiCommitMessage", "AI Commit Msg")
+  static let commitAndPush = localized("workspace.git.commitAndPush", "Commit & Push")
+  static let commitPushPr = localized("workspace.git.commitPushPr", "Commit + PR")
+  static let fixConflictsInAgent = localized(
+    "workspace.git.fixConflicts",
+    "Fix conflicts in Agent"
+  )
+  static let terminalRaw = localized("workspace.terminal.raw", "Raw")
+  static let newTerminalTab = localized("workspace.terminal.newTab", "New terminal tab")
   static let gitSummary = localized("workspace.git.summary", "Repository")
   static let branch = localized("workspace.git.branch", "Branch")
   static let staged = localized("workspace.git.staged", "Staged")
@@ -153,6 +175,14 @@ enum ProjectWorkspaceStrings {
 
   static func openEntry(_ name: String) -> String {
     format("workspace.files.open.format", "Open %@", name)
+  }
+
+  static func askAiTitle(_ prNumber: Int) -> String {
+    format("workspace.askAi.title", "Ask AI · #%1$lld", Int64(prNumber))
+  }
+
+  static func askAiPlaceholder(_ prNumber: Int) -> String {
+    format("workspace.askAi.placeholder", "Ask about PR #%1$lld…", Int64(prNumber))
   }
 
   static func searchSummary(matches: Int, indexed: Int) -> String {

@@ -24,6 +24,7 @@ struct RichChatCompactControlDock: View {
   var galleryVideos: [RichVideoPresentation] = []
   var galleryIdentity = ""
   var openWideGit: (() -> Void)? = nil
+  var editPendingSteer: ((RichPendingSteer) -> Void)? = nil
 
   @Environment(\.richChatInspectorVisible) private var showsWideInspector
   @Environment(\.workflowViewerPresentation) private var workflowPresenter
@@ -31,7 +32,7 @@ struct RichChatCompactControlDock: View {
 
   var body: some View {
     VStack(spacing: 7) {
-      if !requests.isEmpty {
+      if !showsWideInspector, !requests.isEmpty {
         RichChatRequestsView(
           requests: requests,
           controller: suite.requests,
@@ -41,7 +42,7 @@ struct RichChatCompactControlDock: View {
         .padding(.horizontal, 12)
       }
 
-      if let pendingSteer { pendingSteerStrip(pendingSteer) }
+      if !showsWideInspector, let pendingSteer { pendingSteerStrip(pendingSteer) }
 
       if let followUpQueue, !followUpQueue.items.isEmpty || followUpQueue.paused {
         RichFollowUpQueueStrip(
@@ -52,19 +53,21 @@ struct RichChatCompactControlDock: View {
         )
       }
 
-      if !infoControls.isEmpty || liveStartedAt != nil {
+      if !infoControls.isEmpty || liveStartedAt != nil || compactUsageBubble != nil {
         ViewThatFits(in: .horizontal) {
           RichChatWideInfoControls(
             controls: infoControls,
             thread: thread,
             liveStartedAt: liveStartedAt, isPaused: !requests.isEmpty, turnClock: turnClock,
             glassNamespace: glassNamespace,
+            usageBubble: compactUsageBubble,
             select: selectControl
           )
           RichChatCompactInfoControls(
             controls: infoControls,
             liveStartedAt: liveStartedAt, isPaused: !requests.isEmpty, turnClock: turnClock,
             glassNamespace: glassNamespace,
+            usageBubble: compactUsageBubble,
             select: selectControl
           )
         }
@@ -137,10 +140,18 @@ struct RichChatCompactControlDock: View {
     )
   }
 
+  private var compactUsageBubble: RichChatUsageBubbleSummary? {
+    guard !showsWideInspector else { return nil }
+    return RichChatUsageBubbleSummary(
+      contextUsage: suite.transcript.state.contextUsage,
+      providerUsage: providerUsage
+    )
+  }
+
   private var showsAnyContent: Bool {
-    !requests.isEmpty || pendingSteer != nil
+    (!showsWideInspector && (!requests.isEmpty || pendingSteer != nil))
       || (followUpQueue.map { !$0.items.isEmpty || $0.paused } == true)
-      || !infoControls.isEmpty || liveStartedAt != nil
+      || !infoControls.isEmpty || liveStartedAt != nil || compactUsageBubble != nil
   }
 
   private var infoControls: [RichChatCompactInfoControl] {
@@ -263,12 +274,17 @@ struct RichChatCompactControlDock: View {
       }
       Spacer(minLength: 4)
       Button {
-        destination = .goal
+        if let editPendingSteer {
+          editPendingSteer(pending)
+        } else {
+          destination = .goal
+        }
       } label: {
         Image(systemName: "pencil")
       }
       .poracodeSurfaceButtonStyle()
       .controlSize(.small)
+      .disabled(!canOperate)
       .accessibilityLabel(RichChatStrings.editSteer)
       Button(role: .destructive) {
         Task { await suite.conversation.clearPendingSteer() }
@@ -346,13 +362,20 @@ struct RichChatCompactControlDock: View {
       .modifier(PoracodeRetainNavigationWhilePresented())
     case .git(let location):
       if let thread, let project {
-        ThreadDetailDestinationView(
-          session: session,
-          thread: thread,
-          project: project,
-          workspaceLocation: location,
-          destination: .git
-        )
+        PoracodeDismissibleSheet(
+          title: ProjectWorkspaceStrings.git,
+          dismissTitle: RichChatStrings.done,
+          presentation: .page,
+          usesGroupedListTheme: false
+        ) {
+          ThreadDetailDestinationView(
+            session: session,
+            thread: thread,
+            project: project,
+            workspaceLocation: location,
+            destination: .git
+          )
+        }
       }
     case .checkpoints(let location):
       RichChatCheckpointSheet(

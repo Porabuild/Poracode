@@ -79,6 +79,7 @@ struct SavedCrewEditorSheet: View {
         .disabled(operationLease == nil || isSaving)
       }
       .poracodeDrawerListStyle()
+      .scrollDismissesKeyboard(.interactively)
       .navigationTitle(CrewStrings.edit)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -102,6 +103,7 @@ struct SavedCrewEditorSheet: View {
         }
       }
     }
+    .tint(Color.primary)
     .interactiveDismissDisabled(isSaving)
   }
 }

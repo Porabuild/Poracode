@@ -169,11 +169,19 @@ struct RichChatComposerSkillPicker: View {
   var body: some View {
     if embeddedInNavigationStack {
       pickerContent
+        .navigationTitle(SettingsIntegrationsStrings.skills)
+        .navigationBarTitleDisplayMode(.inline)
     } else {
-      NavigationStack {
+      PoracodeDismissibleSheet(
+        title: SettingsIntegrationsStrings.skills,
+        dismissTitle: SettingsUIStrings.done,
+        dismissSystemImage: "checkmark",
+        presentation: .form
+      ) {
         pickerContent
       }
       .presentationDetents([.medium, .large])
+      .presentationDragIndicator(.visible)
     }
   }
 
@@ -202,19 +210,13 @@ struct RichChatComposerSkillPicker: View {
       case .loaded:
         ForEach(availableSkills) { skill in
           skillButton(skill)
+            .poracodeGroupedRowSurface()
         }
       }
     }
-    .listStyle(.insetGrouped)
-    .navigationTitle(SettingsIntegrationsStrings.skills)
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar {
-      if !embeddedInNavigationStack {
-        ToolbarItem(placement: .confirmationAction) {
-          Button(SettingsUIStrings.done) { dismiss() }
-        }
-      }
-    }
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(700)
+    .tint(Color.primary)
     .task(id: activationIdentity) {
       let access = currentSelection?.access
       accessSource.access = access
@@ -271,12 +273,13 @@ struct RichChatComposerSkillPicker: View {
         Spacer(minLength: 8)
         if selected {
           Image(systemName: "checkmark.circle.fill")
-            .foregroundStyle(.tint)
+            .foregroundStyle(.primary)
         }
       }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
   private func toggle(_ skill: SettingsSkillEntry) {

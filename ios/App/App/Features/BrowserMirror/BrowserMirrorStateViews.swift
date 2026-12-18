@@ -62,20 +62,14 @@
     let onDismiss: () -> Void
 
     var body: some View {
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Image(systemName: "exclamationmark.triangle")
-          .foregroundStyle(.orange)
-        Text(message)
-          .font(.footnote)
-          .multilineTextAlignment(.leading)
-        Spacer(minLength: 0)
-        Button(BrowserMirrorStrings.dismiss, action: onDismiss)
-          .font(.footnote)
-      }
-      .padding(10)
-      .poracodeGlassBackground(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      PoracodeNoticeBanner(
+        message: message,
+        systemImage: "exclamationmark.triangle",
+        tone: .warning,
+        dismissLabel: BrowserMirrorStrings.dismiss,
+        onDismiss: onDismiss
+      )
       .padding(.horizontal)
-      .accessibilityElement(children: .combine)
     }
   }
 
@@ -98,13 +92,13 @@
             .foregroundStyle(.white.opacity(0.8))
           message
           Button(retryTitle, action: projection.phase == .empty ? onCreateTab : onRetry)
-            .poracodeGlassButtonStyle()
+            .poracodeGlassButtonStyle(tint: .white)
         case .streaming:
           EmptyView()
         }
       }
       .padding()
-      .accessibilityElement(children: .combine)
+      .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder

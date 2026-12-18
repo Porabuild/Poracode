@@ -33,6 +33,7 @@ struct ThreadDetailTitleView: View {
   var showsProviderBadge = false
 
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+  @Environment(\.poracodePalette) private var palette
   @State private var showsStatus = false
 
   private var isRegularWidth: Bool {
@@ -53,7 +54,7 @@ struct ThreadDetailTitleView: View {
           HStack(spacing: 4) {
             Text(project.name).lineLimit(1)
             if !hostLabel.isEmpty {
-              HomeServerStatusGlyph(online: session.socketState == .online)
+              PoracodeHostStatusGlyph(online: session.socketState == .online)
                 .accessibilityHidden(true)
               Text(hostLabel).lineLimit(1)
             }
@@ -65,6 +66,7 @@ struct ThreadDetailTitleView: View {
       }
       .frame(
         maxWidth: isRegularWidth ? 540 : nil,
+        minHeight: 44,
         alignment: .leading
       )
       .padding(.horizontal, isRegularWidth ? 4 : 0)
@@ -94,13 +96,18 @@ struct ThreadDetailTitleView: View {
         Circle()
           .fill(statusTint)
           .frame(width: 6, height: 6)
-          .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 1))
+          .overlay(Circle().stroke(palette.surface, lineWidth: 1))
       }
     }
   }
 
   private var statusDetail: some View {
-    NavigationStack {
+    PoracodeDismissibleSheet(
+      title: thread.title,
+      dismissTitle: SettingsUIStrings.done,
+      presentation: .form,
+      onDismiss: { showsStatus = false }
+    ) {
       List {
         Section {
           LabeledContent(RemoteIntegrationsStrings.status, value: statusLabel)
@@ -116,6 +123,7 @@ struct ThreadDetailTitleView: View {
         } footer: {
           Text(ThreadLifecycleStrings.supportDescription(thread.threadStatusSource))
         }
+        .poracodeGroupedRowSurface()
         if let error = thread.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
           !error.isEmpty
         {
@@ -124,18 +132,14 @@ struct ThreadDetailTitleView: View {
               .foregroundStyle(.red)
               .textSelection(.enabled)
           }
+          .poracodeGroupedRowSurface()
         }
       }
+      .poracodeGroupedListTheme()
       .poracodeDrawerListStyle()
-      .navigationTitle(thread.title)
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button(SettingsUIStrings.done) { showsStatus = false }
-        }
-      }
     }
-    .presentationDetents([.medium])
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
   }
 
   private var statusLabel: String {
@@ -172,8 +176,7 @@ struct ThreadDetailTitleView: View {
     if thread.isDone { return .secondary }
     switch resolvedStatus {
     case "working", "launching": return .green
-    case "needs_approval": return .orange
-    case "needs_reply": return .blue
+    case "needs_approval", "needs_reply": return .orange
     case "error": return .red
     case "finished": return .indigo
     case "inactive": return .secondary

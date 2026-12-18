@@ -142,7 +142,7 @@ struct RichChatHtmlFilePreviewCard: View {
       }
     }
     .padding(10)
-    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+    .poracodeContentCardBackground()
   }
 
   private func loadHTML() {

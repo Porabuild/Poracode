@@ -5,7 +5,7 @@ import SwiftUI
 /// thread lifecycle mutations reachable without crowding the navigation bar.
 struct ThreadDetailActionMenu<InformationControls: View>: View {
   @Bindable var session: AppSession
-  @Environment(HomeThreadLifecycleCoordinator.self) private var homeLifecycle: HomeThreadLifecycleCoordinator?
+  @Environment(HomeThreadLifecycleCoordinator.self) var homeLifecycle: HomeThreadLifecycleCoordinator?
   let owningConnectionID: ClientConnectionID?
   let thread: RemoteThread
   let project: RemoteProject
@@ -21,16 +21,16 @@ struct ThreadDetailActionMenu<InformationControls: View>: View {
   let onThreadRemoved: () -> Void
   let informationControls: InformationControls
 
-  @State private var lifecycle: ThreadLifecycleController
-  @State private var worktreeMover = ThreadWorktreeMoveController()
-  @State private var renameIntent: ThreadRenameIntent?
-  @State private var relaunchIntent: ThreadRelaunchIntent?
-  @State private var worktreeComposeIntent: ThreadWorktreeComposeIntent?
-  @State private var worktreeMoveIntent: ThreadWorktreeMoveMode?
-  @State private var isChoosingHandoffMode = false
-  @State private var handoffIntent: ThreadProviderHandoffIntent?
-  @State private var openedThreadID: String?
-  @State private var failureMessage: String?
+  @State var lifecycle: ThreadLifecycleController
+  @State var worktreeMover = ThreadWorktreeMoveController()
+  @State var renameIntent: ThreadRenameIntent?
+  @State var relaunchIntent: ThreadRelaunchIntent?
+  @State var worktreeComposeIntent: ThreadWorktreeComposeIntent?
+  @State var worktreeMoveIntent: ThreadWorktreeMoveMode?
+  @State var isChoosingHandoffMode = false
+  @State var handoffIntent: ThreadProviderHandoffIntent?
+  @State var openedThreadID: String?
+  @State var failureMessage: String?
 
   init(
     session: AppSession,
@@ -201,207 +201,5 @@ struct ThreadDetailActionMenu<InformationControls: View>: View {
       if handoffIntent?.owns(target) == false { handoffIntent = nil }
     }
     .onDisappear { lifecycle.deactivate() }
-  }
-
-  /// Rename, Mark Done and Pin are rendered inline in the shared PWA order by
-  /// `ThreadDetailActionMenuContent`; this supplies only the remaining
-  /// lifecycle extras (Relaunch, Acknowledge, Remove from group).
-  private var lifecycleButtons: some View {
-    ThreadLifecyclePrimaryActionsContent(
-      thread: thread,
-      perform: perform,
-      actions: [.relaunch, .acknowledge, .removeFromGroup]
-    )
-  }
-
-  private var canUseMenu: Bool {
-    ownedTarget != nil
-  }
-
-  private var ownedTarget: ThreadLifecycleTarget? {
-    guard let owningConnectionID, session.selectedConnectionId == owningConnectionID else { return nil }
-    return session.threadLifecycleTarget(threadID: thread.id)
-  }
-
-  private var canOperateLifecycle: Bool {
-    canUseMenu
-      && session.currentThreadSessionAccess?.isReady == true
-      && session.currentThreadSessionAccess?.isOnline == true
-      && session.currentThreadSessionAccess?.isForeground == true
-      && session.currentThreadSessionAccess?.scopes.contains("session:operate") == true
-  }
-
-  private var canMoveToWorktree: Bool {
-    canOperateLifecycle
-      && thread.status != "launching"
-      && !lifecycle.isBusy
-      && !worktreeMover.isMoving
-  }
-
-  private var handoffTarget: ThreadProviderHandoffTarget? {
-    ThreadProviderHandoffPresentation.initialTarget(
-      agents: session.state.replay.agentStatuses.ordered,
-      sourceAgentKind: thread.agentKind,
-      sourceMode: ThreadPresentationFilter.isTerminalPresentation(thread.presentationMode)
-        ? .terminal : .gui,
-      sourceRuntime: ThreadProviderHandoffPresentation.runtime(of: thread)
-    )
-  }
-
-  private var handoffSummary: String? {
-    let sourceLabel =
-      session.state.replay.agentStatuses.ordered.first {
-        $0.kind == thread.agentKind
-      }?.label ?? thread.agentKind
-    return ThreadProviderHandoffPresentation.transcriptSummary(
-      items: handoffItems,
-      terminalScrollback: terminalScrollback,
-      sourceLabel: sourceLabel
-    )
-  }
-
-  private var failureBinding: Binding<String?> {
-    Binding(
-      get: { failureMessage ?? worktreeMover.failureMessage },
-      set: { if $0 == nil { clearFailure() } }
-    )
-  }
-
-  private var worktreeContext: ThreadDetailWorktreeContext? {
-    guard let path = thread.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-      !path.isEmpty,
-      let branch = (thread.worktreeBranch ?? session.gitSummary(forThread: thread.id)?.branch)?
-        .trimmingCharacters(in: .whitespacesAndNewlines),
-      !branch.isEmpty
-    else { return nil }
-    return ThreadDetailWorktreeContext(path: path, branch: branch)
-  }
-
-  private func activate() -> ThreadLifecycleTarget? {
-    guard canOperateLifecycle, let target = ownedTarget else { return nil }
-    lifecycle.activate(target)
-    return target
-  }
-
-  private func perform(_ action: ThreadLifecycleMenuAction) {
-    guard let target = activate() else { return }
-    switch action {
-    case .rename:
-      if let homeLifecycle {
-        homeLifecycle.requestRename(thread, target: target)
-        return
-      }
-      renameIntent = ThreadRenameIntent(
-        id: thread.id,
-        thread: thread,
-        target: target,
-        title: thread.title
-      )
-    case .relaunch:
-      relaunchIntent = ThreadRelaunchIntent(id: thread.id, thread: thread, target: target)
-    case .setPinned(let pinned):
-      Task { await lifecycle.setPinned(pinned, target: target) }
-    case .setDone(let done):
-      Task { await lifecycle.setDone(done, target: target) }
-    case .acknowledge:
-      Task { await lifecycle.acknowledge(target: target) }
-    case .removeFromGroup:
-      Task { await lifecycle.clearGroup(target: target) }
-    case .archive:
-      lifecycle.archive()
-    case .unarchive:
-      Task { await lifecycle.unarchive(target: target) }
-    case .delete:
-      lifecycle.delete()
-    }
-  }
-
-  private func submitRename() {
-    guard let intent = renameIntent, ownedTarget == intent.target else { return }
-    let title = intent.title.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !title.isEmpty else { return }
-    lifecycle.activate(intent.target)
-    renameIntent = nil
-    Task { await lifecycle.rename(to: title, target: intent.target) }
-  }
-
-  private func submitRelaunch(intent: ThreadRelaunchIntent, prompt: String) {
-    guard ownedTarget == intent.target,
-      let request = session.threadStartExistingRequest(
-        threadID: intent.thread.id,
-        prompt: prompt
-      )
-    else { return }
-    lifecycle.activate(intent.target)
-    Task { await lifecycle.start(request, target: intent.target) }
-  }
-
-  private func prepareHandoff(_ mode: ThreadProviderHandoffMode) {
-    guard handoffTarget != nil, canOperateLifecycle, let source = ownedTarget else { return }
-    let forksConversation = mode == .fork
-    handoffIntent = ThreadProviderHandoffIntent(
-      mode: mode,
-      source: source,
-      groupID: forksConversation ? thread.groupId ?? UUID().uuidString.lowercased() : nil,
-      groupName: forksConversation ? thread.groupName ?? thread.title : nil
-    )
-  }
-
-  private func finishHandoff(threadID: String, intent: ThreadProviderHandoffIntent) {
-    handoffIntent = nil
-    guard intent.owns(ownedTarget) else { return }
-    if threadID == intent.source.threadID {
-      refresh()
-      return
-    }
-    openedThreadID = threadID
-    let target = intent.source
-    lifecycle.activate(target)
-    Task {
-      switch intent.mode {
-      case .fork:
-        if thread.groupId == nil, let groupID = intent.groupID, let groupName = intent.groupName {
-          await lifecycle.setGroup(id: groupID, name: groupName, target: target)
-        }
-      case .move:
-        await lifecycle.setDone(true, target: target)
-      }
-      if intent.owns(ownedTarget) { await session.refreshSnapshot() }
-    }
-  }
-
-  private func confirmMoveToWorktree(_ mode: ThreadWorktreeMoveMode) {
-    worktreeMoveIntent = nil
-    guard canMoveToWorktree else { return }
-    Task {
-      _ = await worktreeMover.move(
-        session: session,
-        thread: thread,
-        project: project,
-        mode: mode
-      )
-    }
-  }
-
-  private func consume(_ outcome: ThreadLifecycleOutcome?) {
-    switch outcome {
-    case .succeeded(let action):
-      guard let target = ownedTarget else { return }
-      Task {
-        guard ownedTarget == target else { return }
-        await session.refreshSnapshot()
-        if ownedTarget == target, action == .archive || action == .delete { onThreadRemoved() }
-      }
-    case .failed(_, let failure):
-      failureMessage = ThreadLifecycleStrings.failureMessage(failure)
-    case nil:
-      break
-    }
-  }
-
-  private func clearFailure() {
-    failureMessage = nil
-    worktreeMover.clearFailure()
-    lifecycle.clearLastOutcome()
   }
 }

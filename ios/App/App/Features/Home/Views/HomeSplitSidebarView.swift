@@ -12,6 +12,7 @@ struct HomeSplitSidebarView<ThreadContent: View, FilterControl: View, MoreContro
   let isSearchDisabled: Bool
   let canStartThread: Bool
   let isProjectsAvailable: Bool
+  var closeSidebar: (() -> Void)? = nil
   let openSearch: () -> Void
   let startNewThread: () -> Void
   let openMore: () -> Void
@@ -40,7 +41,9 @@ struct HomeSplitSidebarView<ThreadContent: View, FilterControl: View, MoreContro
         .refreshable {
           await refresh()
         }
-      if !isCompactHeight {
+      if isCompactHeight {
+        compactFooter
+      } else {
         usageRail()
         footer
       }
@@ -50,16 +53,27 @@ struct HomeSplitSidebarView<ThreadContent: View, FilterControl: View, MoreContro
   }
 
   private var header: some View {
-    HStack(spacing: isCompactHeight ? 4 : 8) {
+    HStack(spacing: isCompactHeight ? 6 : 8) {
       BrandWordmark(textStyle: isCompactHeight ? .subheadline : .headline)
         .fixedSize(horizontal: true, vertical: false)
         .layoutPriority(1)
       Spacer(minLength: isCompactHeight ? 4 : 8)
-      PoracodeGlassGroup(spacing: isCompactHeight ? 4 : 6) {
-        HStack(spacing: isCompactHeight ? 4 : 6) {
+      PoracodeGlassGroup(spacing: isCompactHeight ? 2 : 4) {
+        HStack(spacing: isCompactHeight ? 6 : 8) {
           filterControl()
             .frame(width: headerControlHeight, height: headerControlHeight)
-          if isCompactHeight { moreControl().frame(width: headerControlHeight, height: headerControlHeight) }
+          if let closeSidebar {
+            PoracodeCircleButton(
+              size: HomeSidebarHeaderControls.iconContentSize(compact: isCompactHeight),
+              action: closeSidebar
+            ) {
+              Image(systemName: "sidebar.left")
+                .font(.subheadline)
+            }
+            .frame(width: headerControlHeight, height: headerControlHeight)
+            .accessibilityLabel(HomeStrings.hideSidebar)
+            .accessibilityIdentifier("native-e2e.sidebar.close")
+          }
         }
       }
     }
@@ -82,7 +96,7 @@ struct HomeSplitSidebarView<ThreadContent: View, FilterControl: View, MoreContro
           Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
-        .frame(minHeight: isCompactHeight ? 36 : headerControlHeight)
+        .frame(minHeight: headerControlHeight)
         .poracodeGlassBackground(in: Capsule(), interactive: true)
         .contentShape(Capsule())
       }
@@ -104,6 +118,15 @@ struct HomeSplitSidebarView<ThreadContent: View, FilterControl: View, MoreContro
     }
     .padding(.horizontal, 12)
     .padding(.bottom, 8)
+  }
+
+  private var compactFooter: some View {
+    PoracodeGlassGroup(spacing: 4) {
+      footerStrip(shortcuts: [])
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
+    }
   }
 
   private var footer: some View {

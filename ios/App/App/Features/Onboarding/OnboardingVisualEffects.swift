@@ -37,25 +37,29 @@ export class SupervisorRuntime {
 }
 """
 
-/// Near-black code wall with a softly breathing brand light behind the hero.
+/// Themed code wall with a softly breathing brand light behind the hero.
 struct OnboardingBackdrop: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.poracodePalette) private var palette
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var illuminated = false
 
+  private var isDark: Bool { colorScheme == .dark }
+
   var body: some View {
     ZStack {
-      Color(red: 0.018, green: 0.018, blue: 0.024)
+      palette.background
 
       Text(onboardingCodeWall + onboardingCodeWall)
         .font(.system(size: 10, weight: .regular, design: .monospaced))
-        .foregroundStyle(.white.opacity(0.065))
+        .foregroundStyle(palette.foreground.opacity(isDark ? 0.065 : 0.045))
         .lineSpacing(5)
         .frame(maxWidth: 680, maxHeight: .infinity, alignment: .topLeading)
         .padding(.horizontal, 34)
         .padding(.top, 40)
         .mask {
           RadialGradient(
-            colors: [.white, .white.opacity(0.72), .clear],
+            colors: [.primary, .primary.opacity(0.72), .clear],
             center: UnitPoint(x: 0.5, y: 0.42),
             startRadius: 24,
             endRadius: 320
@@ -64,8 +68,8 @@ struct OnboardingBackdrop: View {
 
       RadialGradient(
         colors: [
-          Color.white.opacity(illuminated ? 0.095 : 0.055),
-          OnboardingBrand.violet.opacity(illuminated ? 0.045 : 0.022),
+          (isDark ? Color.white : OnboardingBrand.violet).opacity(illuminated ? (isDark ? 0.095 : 0.08) : (isDark ? 0.055 : 0.04)),
+          OnboardingBrand.violet.opacity(illuminated ? (isDark ? 0.045 : 0.04) : (isDark ? 0.022 : 0.018)),
           .clear,
         ],
         center: UnitPoint(x: 0.5, y: 0.42),
@@ -73,7 +77,7 @@ struct OnboardingBackdrop: View {
         endRadius: 280
       )
       .scaleEffect(illuminated ? 1.08 : 0.86)
-      .blendMode(.screen)
+      .blendMode(isDark ? .screen : .normal)
     }
     .ignoresSafeArea()
     .allowsHitTesting(false)
@@ -94,12 +98,16 @@ struct OnboardingBackdrop: View {
 struct OnboardingAnimatedBrandMark: View {
   let size: CGFloat
 
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var landed = false
   @State private var splashExpanded = false
   @State private var clockwiseAngle = 0.0
   @State private var counterclockwiseAngle = 360.0
   @State private var glowBright = false
+
+  private var isDark: Bool { colorScheme == .dark }
+  private var highlight: Color { isDark ? .white : OnboardingBrand.indigo }
 
   private var markShape: RoundedRectangle {
     RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
@@ -115,7 +123,7 @@ struct OnboardingAnimatedBrandMark: View {
         .fill(
           RadialGradient(
             colors: [
-              Color.white.opacity(glowBright ? 0.18 : 0.08),
+              highlight.opacity(glowBright ? (isDark ? 0.18 : 0.14) : (isDark ? 0.08 : 0.06)),
               OnboardingBrand.violet.opacity(glowBright ? 0.075 : 0.035),
               .clear,
             ],
@@ -129,7 +137,7 @@ struct OnboardingAnimatedBrandMark: View {
         .scaleEffect(glowBright ? 1.08 : 0.82)
 
       Circle()
-        .stroke(Color.white.opacity(0.34), lineWidth: 1)
+        .stroke(highlight.opacity(isDark ? 0.34 : 0.24), lineWidth: 1)
         .frame(width: size * 1.15, height: size * 1.15)
         .scaleEffect(splashExpanded ? 4.8 : 0.08)
         .opacity(splashExpanded ? 0 : 0.65)
@@ -142,7 +150,7 @@ struct OnboardingAnimatedBrandMark: View {
               .init(color: .clear, location: 0.50),
               .init(color: OnboardingBrand.violet.opacity(0.15), location: 0.61),
               .init(color: OnboardingBrand.violet, location: 0.75),
-              .init(color: .white, location: 0.82),
+              .init(color: highlight, location: 0.82),
               .init(color: OnboardingBrand.violet, location: 0.89),
               .init(color: OnboardingBrand.violet.opacity(0.15), location: 0.97),
               .init(color: .clear, location: 1),
@@ -164,7 +172,7 @@ struct OnboardingAnimatedBrandMark: View {
               .init(color: .clear, location: 0.33),
               .init(color: OnboardingBrand.violet.opacity(0.15), location: 0.44),
               .init(color: OnboardingBrand.violet, location: 0.61),
-              .init(color: .white.opacity(0.85), location: 0.69),
+              .init(color: highlight.opacity(0.85), location: 0.69),
               .init(color: OnboardingBrand.violet, location: 0.78),
               .init(color: OnboardingBrand.violet.opacity(0.15), location: 0.89),
               .init(color: .clear, location: 1),
@@ -179,7 +187,7 @@ struct OnboardingAnimatedBrandMark: View {
         .blur(radius: 0.5)
 
       markShape
-        .fill(Color.white.opacity(0.035))
+        .fill(Color.primary.opacity(0.035))
         .frame(width: size + 4, height: size + 4)
 
       Image("BrandMark")
@@ -188,7 +196,7 @@ struct OnboardingAnimatedBrandMark: View {
         .frame(width: size, height: size)
         .clipShape(markShape)
         .overlay { markShape.strokeBorder(OnboardingBrand.hairline, lineWidth: 1) }
-        .shadow(color: .white.opacity(0.08), radius: 14)
+        .shadow(color: Color.primary.opacity(isDark ? 0.08 : 0.12), radius: 14)
         .shadow(color: OnboardingBrand.violet.opacity(0.16), radius: 18)
         .scaleEffect(landed ? 1 : 0.78)
         .offset(y: landed ? 0 : 18)

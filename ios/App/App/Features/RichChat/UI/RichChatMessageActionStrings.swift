@@ -80,6 +80,26 @@ enum RichChatMessageActionStrings {
     String(format: workedForFormat, locale: .current, duration)
   }
 
+  static let visualMode = localized("rich.visual.modeVisual", "Visual")
+  static let jsonMode = localized("rich.visual.modeJSON", "JSON")
+  static let visualTabsLabel = localized("rich.visual.tabsLabel", "View")
+  static let asyncReplyPlaceholder = localized("rich.asyncReply.placeholder", "Additional reply…")
+  static let asyncReplySend = localized("rich.asyncReply.send", "Send reply")
+  static let promptsTitle = localized("rich.prompts.title", "Prompts")
+  static let agentVisionTitle = localized("rich.agentVision.title", "Agent Vision")
+  static let agentVisionWaiting = localized(
+    "rich.agentVision.waiting",
+    "Waiting for live agent screen or browser frames."
+  )
+  static let agentVisionPause = localized("rich.agentVision.pause", "Pause")
+  static let agentVisionResume = localized("rich.agentVision.resume", "Resume")
+  static let dismissInspector = localized("rich.inspector.dismiss", "Close inspector")
+  private static let toolExitCodeFormat = localized("rich.tool.exitCode", "exit %lld")
+
+  static func toolExitCode(_ code: Int) -> String {
+    String(format: toolExitCodeFormat, locale: .current, Int64(code))
+  }
+
   private static func localized(_ key: String, _ fallback: String) -> String {
     Bundle.main.localizedString(forKey: key, value: fallback, table: "RichChatMessageActions")
   }

@@ -3,11 +3,14 @@ import SwiftUI
 struct RichChatAuthenticationSheet: View {
   let agentStatus: AgentStatusRecord
   let refresh: @MainActor () async -> Void
-  @Environment(\.dismiss) private var dismiss
   @State private var isRefreshing = false
 
   var body: some View {
-    NavigationStack {
+    PoracodeDismissibleSheet(
+      title: SettingsUIStrings.authenticationMissing,
+      dismissTitle: RichChatStrings.done,
+      presentation: .form
+    ) {
       List {
         RichChatAuthenticationRequiredView(
           agentStatus: agentStatus,
@@ -15,17 +18,11 @@ struct RichChatAuthenticationSheet: View {
           refresh: refreshStatus
         )
       }
-      .listStyle(.insetGrouped)
-      .navigationTitle(SettingsUIStrings.authenticationMissing)
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button(RichChatStrings.cancel) { dismiss() }
-        }
-      }
+      .poracodeGroupedListTheme()
+      .poracodeReadableListMargins(700)
     }
-    .poracodeFormSheetSizing()
-    .presentationDetents([.medium])
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
   }
 
   private func refreshStatus() {
@@ -41,7 +38,6 @@ struct RichChatAuthenticationSheet: View {
 struct RichChatInfoSheet<Content: View>: View {
   let title: String
   let content: Content
-  @Environment(\.dismiss) private var dismiss
 
   init(title: String, @ViewBuilder content: () -> Content) {
     self.title = title
@@ -49,44 +45,43 @@ struct RichChatInfoSheet<Content: View>: View {
   }
 
   var body: some View {
-    NavigationStack {
-      ScrollView { content.padding() }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          ToolbarItem(placement: .confirmationAction) {
-            Button(RichChatStrings.done) { dismiss() }
-          }
-        }
+    PoracodeDismissibleSheet(
+      title: title,
+      dismissTitle: RichChatStrings.done,
+      presentation: .form
+    ) {
+      ScrollView {
+        content
+          .padding()
+          .poracodeReadableWidth(700)
+      }
     }
-    .poracodeFormSheetSizing()
     .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
   }
 }
 
 struct RichChatContextControlSheet: View {
   let usage: RichContextUsage?
-  @Environment(\.dismiss) private var dismiss
 
   var body: some View {
-    NavigationStack {
+    PoracodeDismissibleSheet(
+      title: RichChatStrings.contextWindow,
+      dismissTitle: RichChatStrings.done,
+      presentation: .form
+    ) {
       List {
         Section {
           RichChatContextIndicator(usage: usage)
             .padding(.vertical, 8)
+            .poracodeGroupedRowSurface()
         }
       }
-      .listStyle(.insetGrouped)
-      .navigationTitle(RichChatStrings.contextWindow)
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button(RichChatStrings.cancel) { dismiss() }
-        }
-      }
+      .poracodeGroupedListTheme()
+      .poracodeReadableListMargins(700)
     }
-    .poracodeFormSheetSizing()
-    .presentationDetents([.medium])
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
   }
 }
 
@@ -115,7 +110,11 @@ struct RichChatBackgroundTasksSheet: View {
   }
 
   var body: some View {
-    NavigationStack {
+    PoracodeDismissibleSheet(
+      title: RichChatStrings.backgroundTasks,
+      dismissTitle: RichChatStrings.done,
+      presentation: .form
+    ) {
       VStack(spacing: 0) {
         if tasks.isEmpty {
           Color.clear
@@ -128,11 +127,10 @@ struct RichChatBackgroundTasksSheet: View {
               .listRowBackground(Color.clear)
             }
           }
-          .listStyle(.insetGrouped)
+          .poracodeGroupedListTheme()
+          .poracodeReadableListMargins(700)
         }
       }
-      .navigationTitle(RichChatStrings.backgroundTasks)
-      .navigationBarTitleDisplayMode(.inline)
       .sheet(item: $selection) { selection in
         RichChatBackgroundTaskDetailsView(
           suite: suite,
@@ -142,11 +140,6 @@ struct RichChatBackgroundTasksSheet: View {
         )
         .poracodeFormSheetSizing()
       }
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button(RichChatStrings.done) { dismiss() }
-        }
-      }
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("background-tasks-panel")
       .onChange(of: tasks.map(\.id)) { _, ids in
@@ -154,8 +147,8 @@ struct RichChatBackgroundTasksSheet: View {
         if let selected = selection, !ids.contains(selected.taskID) { selection = nil }
       }
     }
-    .poracodeFormSheetSizing()
     .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
   }
 }
 
@@ -165,10 +158,13 @@ struct RichChatGoalControlSheet: View {
   let config: [String: RichJSON]
   let conversation: RichChatConversationController
   let canOperate: Bool
-  @Environment(\.dismiss) private var dismiss
 
   var body: some View {
-    NavigationStack {
+    PoracodeDismissibleSheet(
+      title: RichChatStrings.goal,
+      dismissTitle: RichChatStrings.done,
+      presentation: .form
+    ) {
       ScrollView {
         RichChatGoalSteerView(
           items: transcript?.itemsInOrder ?? [],
@@ -178,16 +174,10 @@ struct RichChatGoalControlSheet: View {
           canOperate: canOperate
         )
         .padding()
-      }
-      .navigationTitle(RichChatStrings.goal)
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button(RichChatStrings.cancel) { dismiss() }
-        }
+        .poracodeReadableWidth(700)
       }
     }
-    .poracodeFormSheetSizing()
     .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
   }
 }

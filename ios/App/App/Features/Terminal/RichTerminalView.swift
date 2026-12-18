@@ -5,10 +5,12 @@ struct RichTerminalView: View {
   let controller: RichChatTerminalController
   let terminalID: String
   let canOperate: Bool
-  @Environment(\.poracodeEmbeddedInInspector) private var embeddedInInspector
   @Environment(\.poracodeTheme) private var theme
   @Environment(\.colorScheme) private var colorScheme
-  private var terminalBackground: Color { theme.variant(for: colorScheme).background }
+  @Environment(\.poracodeAccent) private var accent
+
+  private var palette: PoracodeThemeVariant { theme.variant(for: colorScheme) }
+  private var terminalBackground: Color { palette.background }
 
   @State private var input = ""
   @State private var inputFocused = false
@@ -39,6 +41,7 @@ struct RichTerminalView: View {
     let font = TerminalFontPreference.font(named: storedFontName, pointSize: terminalPointSize)
     VStack(spacing: 0) {
       statusBar
+      Divider()
       ZStack {
         terminalBackground
         TerminalTextSurface(
@@ -54,7 +57,8 @@ struct RichTerminalView: View {
           }
         )
         if controller.state.cursor?.transcript.isEmpty != false &&
-          controller.state.cursor?.generationBoundaries.isEmpty != false {
+          controller.state.cursor?.generationBoundaries.isEmpty != false
+        {
           Text(TerminalStrings.empty)
             .font(Font(font))
             .foregroundStyle(Color.poracodeSecondaryLabel)
@@ -68,7 +72,9 @@ struct RichTerminalView: View {
       Divider()
       inputBar(font: font)
     }
-    .poracodeAvoidKeyboard(isActive: embeddedInInspector && inputFocused)
+    // Standalone terminal threads live inside RichChatResponsiveLayout/HomeView
+    // which ignore the bottom keyboard safe area; always lift when focused.
+    .poracodeAvoidKeyboard(isActive: inputFocused)
     .onChange(of: font) { scheduleResize(for: outputBounds, font: font) }
     .onChange(of: controller.state.lifecycle) { _, lifecycle in
       if lifecycle == .watching { scheduleResize(for: outputBounds, font: font, force: true) }
@@ -116,25 +122,41 @@ struct RichTerminalView: View {
       if controller.state.exit == nil,
         case .watchFailed(let retryable) = controller.state.lifecycle, retryable
       {
-        Button(TerminalStrings.reconnect, systemImage: "arrow.clockwise") {
+        Button {
           Task { await controller.watch(terminalID: terminalID) }
+        } label: {
+          Image(systemName: "arrow.clockwise")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
+        .tint(.secondary)
+        .accessibilityLabel(TerminalStrings.reconnect)
       }
-      Button(TerminalStrings.close, systemImage: "xmark.circle") {
+      Button {
         showsCloseConfirmation = true
+      } label: {
+        Image(systemName: "xmark.circle")
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+          .frame(minWidth: 44, minHeight: 44)
+          .contentShape(Rectangle())
       }
-      .labelStyle(.iconOnly)
+      .buttonStyle(.plain)
+      .tint(.secondary)
       .disabled(!canOperate || controller.state.operation != nil)
+      .accessibilityLabel(TerminalStrings.close)
     }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 8)
+    .padding(.leading, 12)
+    .padding(.trailing, 4)
     .foregroundStyle(.primary)
-    .poracodeGlassBackground(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .background(palette.surface)
   }
 
   private func inputBar(font: UIFont) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: 6) {
       // "Read-only" names an access problem, so it is claimed only while the
       // transport is live. A lost host connection is an availability problem
       // the status line already reports ("Reconnecting…"), and the operate
@@ -157,16 +179,25 @@ struct RichTerminalView: View {
           if input.isEmpty {
             Text(TerminalStrings.inputPlaceholder)
               .font(Font(font))
-              .foregroundStyle(Color.poracodeSecondaryLabel)
+              .foregroundStyle(palette.fieldPlaceholder)
               .padding(.top, TerminalCommandFieldLayout.verticalInset)
               .allowsHitTesting(false)
           }
         }
-        Button(TerminalStrings.send, systemImage: "arrow.up.circle.fill") {
-          sendCommand()
+        Button(action: sendCommand) {
+          Image(systemName: "arrow.up")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(canSend ? Color.primary : Color.poracodeSecondaryLabel)
+            .frame(width: 32, height: 32)
+            .background(
+              canSend ? accent.opacity(0.2) : Color.secondary.opacity(0.12),
+              in: Circle()
+            )
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
         }
-        .labelStyle(.iconOnly)
-        .font(.title2)
+        .buttonStyle(.plain)
+        .accessibilityLabel(TerminalStrings.send)
         .accessibilityHint(TerminalStrings.sendHint)
         .accessibilityIdentifier("native-e2e.terminal.send")
         .disabled(!canSend)
@@ -176,8 +207,10 @@ struct RichTerminalView: View {
         send: sendControl
       )
     }
-    .padding(12)
-    .poracodeBarBackground()
+    .padding(.horizontal, 12)
+    .padding(.top, 8)
+    .padding(.bottom, 6)
+    .background(palette.surface)
   }
 
   /// Absolute UTF-16 cursor offset where the retained transcript tail begins;
@@ -259,184 +292,6 @@ struct RichTerminalView: View {
       controller.resize(
         RichChatTerminalSize(columns: next.columns, rows: next.rows)
       )
-    }
-  }
-}
-
-enum TerminalVirtualModifier: String, CaseIterable, Identifiable, Sendable {
-  case shift
-  case control
-  case command
-
-  var id: Self { self }
-
-  var label: String {
-    switch self {
-    case .shift: "⇧"
-    case .control: "⌃"
-    case .command: "⌘"
-    }
-  }
-}
-
-enum TerminalVirtualKey: String, CaseIterable, Identifiable, Sendable {
-  case escape
-  case tab
-  case enter
-  case backspace
-  case up
-  case down
-  case left
-  case right
-  case t
-  case c
-  case d
-  case l
-
-  var id: Self { self }
-
-  var label: String {
-    switch self {
-    case .escape: "Esc"
-    case .tab: TerminalStrings.tab
-    case .enter: "↵"
-    case .backspace: "⌫"
-    case .up: "↑"
-    case .down: "↓"
-    case .left: "←"
-    case .right: "→"
-    case .t: "T"
-    case .c: "C"
-    case .d: "D"
-    case .l: "L"
-    }
-  }
-}
-
-enum TerminalVirtualKeyEncoder {
-  static func encode(
-    _ key: TerminalVirtualKey,
-    modifiers: Set<TerminalVirtualModifier> = []
-  ) -> String {
-    if modifiers.isEmpty { return unmodified(key) }
-
-    if modifiers == [.control] {
-      if key == .tab { return "\u{1B}[9;5u" }
-      if let ascii = letter(key)?.asciiValue,
-        let scalar = UnicodeScalar(Int(ascii) - 64)
-      {
-        return String(scalar)
-      }
-    }
-    if modifiers == [.shift], key == .tab { return "\u{1B}[Z" }
-
-    let modifier =
-      1
-      + (modifiers.contains(.shift) ? 1 : 0)
-      + (modifiers.contains(.control) ? 4 : 0)
-      + (modifiers.contains(.command) ? 8 : 0)
-    if let suffix = arrowSuffix(key) { return "\u{1B}[1;\(modifier)\(suffix)" }
-    guard let codePoint = codePoint(key) else { return "" }
-    return "\u{1B}[\(codePoint);\(modifier)u"
-  }
-
-  private static func unmodified(_ key: TerminalVirtualKey) -> String {
-    switch key {
-    case .escape: "\u{1B}"
-    case .tab: "\t"
-    case .enter: "\r"
-    case .backspace: "\u{7F}"
-    case .up: "\u{1B}[A"
-    case .down: "\u{1B}[B"
-    case .left: "\u{1B}[D"
-    case .right: "\u{1B}[C"
-    case .t: "t"
-    case .c: "c"
-    case .d: "d"
-    case .l: "l"
-    }
-  }
-
-  private static func letter(_ key: TerminalVirtualKey) -> Character? {
-    switch key {
-    case .t: "T"
-    case .c: "C"
-    case .d: "D"
-    case .l: "L"
-    default: nil
-    }
-  }
-
-  private static func arrowSuffix(_ key: TerminalVirtualKey) -> String? {
-    switch key {
-    case .up: "A"
-    case .down: "B"
-    case .right: "C"
-    case .left: "D"
-    default: nil
-    }
-  }
-
-  private static func codePoint(_ key: TerminalVirtualKey) -> Int? {
-    switch key {
-    case .enter: 13
-    case .backspace: 127
-    case .escape: 27
-    case .tab: 9
-    case .t: 84
-    case .c: 67
-    case .d: 68
-    case .l: 76
-    case .up, .down, .left, .right: nil
-    }
-  }
-}
-
-private struct TerminalKeyAccessory: View {
-  let isEnabled: Bool
-  let send: (String) -> Void
-
-  @Environment(\.poracodeAccent) private var accent
-  @State private var modifiers = Set<TerminalVirtualModifier>()
-
-  var body: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      PoracodeGlassGroup(spacing: 4) {
-        HStack(spacing: 6) {
-          ForEach(TerminalVirtualModifier.allCases) { modifier in
-            Button {
-              if modifiers.contains(modifier) {
-                modifiers.remove(modifier)
-              } else {
-                modifiers.insert(modifier)
-              }
-            } label: {
-              Text(verbatim: modifier.label)
-                .frame(minWidth: 18)
-            }
-            .tint(modifiers.contains(modifier) ? accent : .secondary)
-            .accessibilityAddTraits(modifiers.contains(modifier) ? .isSelected : [])
-          }
-
-          Divider().frame(height: 22)
-
-          ForEach(TerminalVirtualKey.allCases) { key in
-            Button {
-              send(TerminalVirtualKeyEncoder.encode(key, modifiers: modifiers))
-              modifiers.removeAll()
-            } label: {
-              Text(verbatim: key.label)
-                .frame(minWidth: 18)
-            }
-          }
-        }
-      }
-    }
-    .poracodeGlassButtonStyle()
-    .controlSize(.small)
-    .disabled(!isEnabled)
-    .onChange(of: isEnabled) { _, enabled in
-      if !enabled { modifiers.removeAll() }
     }
   }
 }

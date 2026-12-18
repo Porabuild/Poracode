@@ -77,6 +77,7 @@ private struct RichChatRequestCard: View {
           optionLabel(option)
         }
         .toggleStyle(.button)
+        .tint(.primary)
         .disabled(!canResolve)
       }
       Button(RichChatStrings.value("rich_chat_submit", "Submit")) {

@@ -33,6 +33,7 @@ struct SideChatContentView: View {
               ToolbarItem(placement: .topBarTrailing) { doneButton }
             }
         }
+        .tint(Color.primary)
       }
     }
     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
@@ -67,16 +68,14 @@ struct SideChatContentView: View {
         Text(entry.source.title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
       }
       Spacer(minLength: 0)
-      PoracodeGlassGroup(spacing: 4) {
-        HStack(spacing: 8) {
-          moreMenu.frame(minWidth: 44, minHeight: 44)
-          doneButton.frame(minWidth: 44, minHeight: 44)
-        }
-        .font(.body)
-        .poracodeGlassButtonStyle()
-        .buttonBorderShape(.circle)
-        .controlSize(.regular)
+      HStack(spacing: 8) {
+        moreMenu.frame(minWidth: 44, minHeight: 44)
+        doneButton.frame(minWidth: 44, minHeight: 44)
       }
+      .font(.body)
+      .poracodeSurfaceButtonStyle()
+      .buttonBorderShape(.circle)
+      .controlSize(.regular)
     }
     .padding(.horizontal, 12)
     .padding(.top, 4)
@@ -103,6 +102,7 @@ struct SideChatContentView: View {
           VStack(alignment: .leading, spacing: 8) {
             Text(SideChatStrings.uncertain).font(.callout)
             Button(SideChatStrings.retry) { Task { await session.sideChats.retryInitial(entry, session: session) } }
+              .poracodeGlassButtonStyle()
               .disabled(entry.retrying || !ownsHost || !session.canOperate)
               .accessibilityIdentifier("native-e2e.side-chat.retry-original")
           }
@@ -119,6 +119,8 @@ struct SideChatContentView: View {
 
   private var doneButton: some View {
     Button(action: hide) { headerIcon(RichChatStrings.done, symbol: "xmark") }
+      .foregroundStyle(.secondary)
+      .tint(.secondary)
       .accessibilityIdentifier("native-e2e.side-chat.hide")
   }
 

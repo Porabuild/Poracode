@@ -56,7 +56,7 @@ struct RichChatInspectorSection<Icon: View, Content: View>: View {
         Image(systemName: "line.3.horizontal")
           .font(.caption)
           .foregroundStyle(.tertiary)
-          .frame(width: 28, height: 44)
+          .frame(width: 44, height: 44)
           .contentShape(Rectangle())
           .draggable("poracode.inspector.\(id.rawValue)")
           .accessibilityLabel(RichChatStrings.reorderSection(title))

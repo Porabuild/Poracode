@@ -35,7 +35,6 @@ struct ThreadDetailActionMenuContent<InformationControls: View, LifecycleButtons
             systemImage: "arrow.trianglehead.2.clockwise"
           )
         }
-        .buttonStyle(.plain)
         .disabled(!canOperateLifecycle)
         .accessibilityIdentifier("native-e2e.thread.handoff")
       }
@@ -74,60 +73,28 @@ struct ThreadDetailActionMenuContent<InformationControls: View, LifecycleButtons
           systemImage: "slider.horizontal.3",
           .advanced
         )
-        Button(action: refresh) {
-          PoracodeActionLabel(
-            RichChatStrings.refreshTranscript,
-            systemImage: "arrow.clockwise"
-          )
-        }
-        .buttonStyle(.plain)
-        .disabled(!canRefresh)
+        Button(RichChatStrings.refreshTranscript, systemImage: "arrow.clockwise", action: refresh)
+          .disabled(!canRefresh)
         lifecycleButtons().disabled(!canOperateLifecycle)
-        Button(role: .destructive) {
-          requestClose()
-        } label: {
-          PoracodeActionLabel(
-            RichChatStrings.closeThread,
-            systemImage: "xmark.circle",
-            tone: .destructive
-          )
-        }
-        .buttonStyle(.plain)
-        .disabled(!canClose)
+        Button(RichChatStrings.closeThread, systemImage: "xmark.circle", role: .destructive, action: requestClose)
+          .disabled(!canClose)
       }
 
       Section {
         if thread.isArchived {
-          Button {
+          Button(ThreadLifecycleStrings.unarchive, systemImage: "archivebox") {
             perform(.unarchive)
-          } label: {
-            PoracodeActionLabel(ThreadLifecycleStrings.unarchive, systemImage: "archivebox")
           }
-          .buttonStyle(.plain)
           .disabled(!canOperateLifecycle)
         } else {
-          Button(role: .destructive) {
+          Button(ThreadLifecycleStrings.archive, systemImage: "archivebox", role: .destructive) {
             perform(.archive)
-          } label: {
-            PoracodeActionLabel(
-              ThreadLifecycleStrings.archive,
-              systemImage: "archivebox",
-              tone: .destructive
-            )
           }
-          .buttonStyle(.plain)
           .disabled(!canOperateLifecycle)
         }
-        Button(role: .destructive) {
+        Button(ThreadLifecycleStrings.delete, systemImage: "trash", role: .destructive) {
           perform(.delete)
-        } label: {
-          PoracodeActionLabel(
-            ThreadLifecycleStrings.delete,
-            systemImage: "trash",
-            tone: .destructive
-          )
         }
-        .buttonStyle(.plain)
         .disabled(!canOperateLifecycle)
       }
     } label: {
@@ -146,32 +113,17 @@ struct ThreadDetailActionMenuContent<InformationControls: View, LifecycleButtons
   @ViewBuilder
   private var worktreeButtons: some View {
     if let worktree {
-      Button {
+      Button(ThreadLifecycleStrings.newInWorktree, systemImage: "plus.bubble") {
         composeInWorktree(worktree)
-      } label: {
-        PoracodeActionLabel(ThreadLifecycleStrings.newInWorktree, systemImage: "plus.bubble")
       }
-      .buttonStyle(.plain)
     } else {
-      Button {
+      Button(ThreadLifecycleStrings.moveToWorktreeWithChanges, systemImage: "arrow.triangle.merge") {
         moveToWorktree(.withChanges)
-      } label: {
-        PoracodeActionLabel(
-          ThreadLifecycleStrings.moveToWorktreeWithChanges,
-          systemImage: "arrow.triangle.merge"
-        )
       }
-      .buttonStyle(.plain)
       .disabled(!canMoveToWorktree)
-      Button {
+      Button(ThreadLifecycleStrings.moveToCleanWorktree, systemImage: "arrow.triangle.branch") {
         moveToWorktree(.clean)
-      } label: {
-        PoracodeActionLabel(
-          ThreadLifecycleStrings.moveToCleanWorktree,
-          systemImage: "arrow.triangle.branch"
-        )
       }
-      .buttonStyle(.plain)
       .disabled(!canMoveToWorktree)
     }
   }
@@ -179,12 +131,9 @@ struct ThreadDetailActionMenuContent<InformationControls: View, LifecycleButtons
   private func lifecycleButton(
     _ title: String, systemImage: String, action: ThreadLifecycleMenuAction
   ) -> some View {
-    Button {
+    Button(title, systemImage: systemImage) {
       perform(action)
-    } label: {
-      PoracodeActionLabel(title, systemImage: systemImage)
     }
-    .buttonStyle(.plain)
     .disabled(!canOperateLifecycle)
   }
 
@@ -193,11 +142,8 @@ struct ThreadDetailActionMenuContent<InformationControls: View, LifecycleButtons
     systemImage: String,
     _ destination: ThreadDetailDestination
   ) -> some View {
-    Button {
+    Button(title, systemImage: systemImage) {
       selectDestination(destination)
-    } label: {
-      PoracodeActionLabel(title, systemImage: systemImage)
     }
-    .buttonStyle(.plain)
   }
 }

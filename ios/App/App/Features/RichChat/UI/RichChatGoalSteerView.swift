@@ -123,7 +123,7 @@ struct RichChatGoalSteerView: View {
     _ title: String, systemImage: String, color: Color = .secondary,
     action: @escaping () -> Void
   ) -> some View {
-    PoracodeCircleButton(color: color, size: 30, action: action) {
+    PoracodeCircleButton(color: color, size: 30, onSurface: true, action: action) {
       Image(systemName: systemImage).font(.callout)
     }
     .accessibilityLabel(title)
@@ -205,6 +205,8 @@ private struct RichChatGoalEditorSheet: View {
           Text(RichChatStrings.failure(failure)).foregroundStyle(.red)
         }
       }
+      .poracodeGroupedListTheme()
+      .poracodeReadableListMargins(700)
       .navigationTitle(editor.isGoal ? RichChatStrings.editGoal : RichChatStrings.editSteer)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -218,8 +220,10 @@ private struct RichChatGoalEditorSheet: View {
         }
       }
     }
+    .tint(Color.primary)
     .poracodeFormSheetSizing()
     .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
     .interactiveDismissDisabled(controller.state.activeMutation != nil)
   }
 

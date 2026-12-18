@@ -48,7 +48,7 @@ struct RichChatComposerView: View {
   @State private var attachmentError: String?
   @State var localControlsPresented: RichChatComposerControlsPresentation?
   @State private var showsSkillPicker = false
-  @State private var draftSelection: NSRange?
+  @State var draftSelection: NSRange?
   @State private var keyboardOwnerID = UUID()
   @State var restorePromptAfterControls = false
   @State private var keyboardFocusRequest: UInt64 = 0
@@ -87,8 +87,7 @@ struct RichChatComposerView: View {
         }
       }
     }
-    .padding(.leading, 16)
-    .padding(.trailing, 8)
+    .padding(.horizontal, 12)
     .padding(.bottom, 8)
     .modifier(NativeComposerCommands(ownerID: keyboardOwnerID, configuration: $configuration, catalog: slashCommandCatalog,
       enabled: canOperate && canConfigure && agentStatus != nil,
@@ -162,20 +161,6 @@ struct RichChatComposerView: View {
     }
   }
 
-  private var voiceOwner: VoiceInputOwner? {
-    controller.state.target.map { .init(lease: $0.lease, conversationID: $0.threadID) }
-  }
-
-  private func composerSelectors(expandsComposer: Bool = false) -> some View {
-    RichChatComposerSelectors(
-      configuration: $configuration, agentKind: agentKind, catalog: slashCommandCatalog,
-      canConfigure: agentStatus != nil && canConfigure, hasStartedSession: hasStartedSession,
-      openAll: { if ThreadCrewBinding(wire: configuration.crew) != nil { openCrewEditor() } else { controlsPresented = .controls } },
-      expandComposer: expandsComposer ? { composerExpanded = true } : nil,
-      openCrew: ThreadCrewBinding(wire: configuration.crew) == nil ? nil : { openCrewEditor() }
-    )
-  }
-
   private func attachmentButton(
     entries: [RichChatSessionActionEntryTarget] = [],
     open: @escaping (RichChatSessionActionPanelKind) -> Void = { _ in }
@@ -205,23 +190,18 @@ struct RichChatComposerView: View {
     .frame(width: 44, height: 44)
   }
 
-  var slashCommandCatalog: RichChatComposerControlCatalog {
-    RichChatComposerControlCatalog(
-      agentStatus: agentStatus,
-      presentationMode: .gui,
-      configuration: configuration,
-      threadSlashCommands: threadSlashCommands,
-      sessionConfigOptions: sessionConfigOptions, hiddenModels: hiddenModels, agentInstanceID: agentInstanceID,
-      modelPreferences: preferences?.modelPreferences(for: .init(agentKind: agentKind,
-        agentInstanceID: agentInstanceID, presentationMode: .gui), runtimeVariant: configuration.runtimeVariant) ?? [:],
-      showAllPermissionModes: showAllPermissionModes)
-  }
-
-  private var slashSuggestions: [RichChatSlashCommandOption] {
-    Array(slashCommandCatalog.slashSuggestions(for: draft, selection: draftSelection).prefix(6))
-  }
-
   private var slashCommandPanel: some View {
+    ViewThatFits(in: .vertical) {
+      slashCommandRows
+      ScrollView {
+        slashCommandRows
+      }
+    }
+    .frame(maxHeight: 220)
+    .poracodeGlassBackground(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+  }
+
+  private var slashCommandRows: some View {
     VStack(spacing: 0) {
       ForEach(slashSuggestions) { command in
         Button {
@@ -246,7 +226,6 @@ struct RichChatComposerView: View {
         if command.id != slashSuggestions.last?.id { Divider() }
       }
     }
-    .poracodeGlassBackground(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
   }
 
   private func send(queueInsteadOfSteer: Bool = false) {

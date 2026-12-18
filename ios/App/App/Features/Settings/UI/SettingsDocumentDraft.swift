@@ -166,6 +166,8 @@ struct SettingsDocumentDraft: Equatable, Sendable {
   var prAutomationDefault: SettingsPRAutomationDefault
   var prMergeMethod: SettingsPRMergeMethod
   var memory: SettingsMemoryPreferences?
+  var searchUseIgnoreFiles: Bool
+  var searchExclude: [String: Bool]
 
   init(_ document: SettingsDocument) {
     title = .init(
@@ -218,6 +220,8 @@ struct SettingsDocumentDraft: Equatable, Sendable {
     prAutomationDefault = document.prAutomationDefault
     prMergeMethod = document.prMergeMethod
     memory = document.memory
+    searchUseIgnoreFiles = document.searchUseIgnoreFiles ?? true
+    searchExclude = document.searchExclude ?? [:]
   }
 
   func generationPatch(comparedTo document: SettingsDocument) -> SettingsPatch {
@@ -274,6 +278,19 @@ struct SettingsDocumentDraft: Equatable, Sendable {
       let json = try? JSONDecoder().decode(SettingsJSON.self, from: encoded)
     else { return patch }
     patch[.memory] = json
+    return patch
+  }
+
+  func searchPatch(comparedTo document: SettingsDocument) -> SettingsPatch {
+    var patch = SettingsPatch()
+    let baselineIgnore = document.searchUseIgnoreFiles ?? true
+    if searchUseIgnoreFiles != baselineIgnore {
+      patch[.searchUseIgnoreFiles] = .bool(searchUseIgnoreFiles)
+    }
+    let baselineExclude = document.searchExclude ?? [:]
+    if searchExclude != baselineExclude {
+      patch[.searchExclude] = .object(searchExclude.mapValues(SettingsJSON.bool))
+    }
     return patch
   }
 }

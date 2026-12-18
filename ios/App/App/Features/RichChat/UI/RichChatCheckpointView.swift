@@ -35,11 +35,8 @@ struct RichChatCheckpointView: View {
       }
       .padding(12)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .poracodeGlassBackground(
-        in: RoundedRectangle(cornerRadius: 14, style: .continuous),
-        interactive: true
-      )
-      .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .poracodeContentCardBackground()
+      .contentShape(PoracodeShapes.content)
     }
     .buttonStyle(.plain)
     .accessibilityLabel(RichChatStrings.checkpoints)
@@ -79,22 +76,27 @@ struct RichChatCheckpointSheet: View {
   }
 
   var body: some View {
-    NavigationStack {
+    PoracodeDismissibleSheet(
+      title: RichChatStrings.checkpoints,
+      dismissTitle: RichChatStrings.done,
+      presentation: .form,
+      usesGroupedListTheme: false,
+      onDismiss: { dismiss() }
+    ) {
       content
-        .navigationTitle(RichChatStrings.checkpoints)
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-          ToolbarItem(placement: .cancellationAction) {
-            Button(RichChatStrings.cancel) { dismiss() }
-          }
           ToolbarItem(placement: .topBarTrailing) {
-            Button(RichChatStrings.refreshCheckpoints, systemImage: "arrow.clockwise") {
+            PoracodeToolbarIconButton(
+              title: RichChatStrings.refreshCheckpoints,
+              systemImage: "arrow.clockwise"
+            ) {
               Task { await controller.load(projectLocation: projectLocation) }
             }
-            .labelStyle(.iconOnly)
           }
         }
     }
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
     .task { await controller.load(projectLocation: projectLocation) }
     .confirmationDialog(
       confirmationTitle,
@@ -153,12 +155,20 @@ struct RichChatCheckpointSheet: View {
         VStack(alignment: .leading, spacing: 4) {
           Text(checkpoint.isTurn ? RichChatStrings.turnCheckpoint : RichChatStrings.fileCheckpoint)
             .font(.body.weight(.medium))
-          Text(checkpoint.capturedAt).font(.caption).foregroundStyle(.secondary)
+          Text(formattedCapturedAt(checkpoint.capturedAt)).font(.caption).foregroundStyle(.secondary)
           if let count = checkpoint.changedFiles?.count {
             Text(changedFilesText(count)).font(.caption2).foregroundStyle(.secondary)
           }
         }
-        .swipeActions {
+        .poracodeGroupedRowSurface()
+        .poracodeRowActions {
+          if canOperate {
+            Button(RichChatStrings.restoreFiles, systemImage: "arrow.uturn.backward", role: .destructive) {
+              confirmation = .restore(checkpoint)
+            }
+          }
+        }
+        .swipeActions(allowsFullSwipe: false) {
           Button(RichChatStrings.restoreFiles, role: .destructive) {
             confirmation = .restore(checkpoint)
           }
@@ -170,9 +180,15 @@ struct RichChatCheckpointSheet: View {
           confirmation = .rollback
         }
         .disabled(!canOperate)
+        .poracodeGroupedRowSurface()
       }
     }
-    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(700)
+  }
+
+  private func formattedCapturedAt(_ raw: String) -> String {
+    PoracodeThreadRelativeDate.parse(raw)?.formatted(date: .abbreviated, time: .shortened) ?? raw
   }
 
   private var checkpoints: [RichCheckpoint] {

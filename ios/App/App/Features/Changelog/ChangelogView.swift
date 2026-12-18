@@ -13,6 +13,9 @@ struct ChangelogView: View {
       if store.releases.isEmpty {
         if store.state == .idle || store.isLoading {
           ProgressView(ChangelogStrings.loading)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 20)
+            .listRowBackground(Color.clear)
             .accessibilityIdentifier("native-e2e.changelog.loading")
         } else {
           ContentUnavailableView {
@@ -20,6 +23,7 @@ struct ChangelogView: View {
           } description: {
             Text(ChangelogStrings.emptyBody)
           }
+          .listRowBackground(Color.clear)
           .accessibilityIdentifier("native-e2e.changelog.empty")
         }
       } else {
@@ -44,13 +48,13 @@ struct ChangelogView: View {
         .accessibilityIdentifier("native-e2e.changelog.releases")
       }
     }
-    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(740)
     .accessibilityIdentifier("native-e2e.changelog.list")
     .navigationTitle(ChangelogStrings.title)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      ToolbarItem(placement: .bottomBar) {
+      PoracodeTrailingBottomBarItem {
         Button(
           store.isLoading ? ChangelogStrings.loading : HomeStrings.refresh,
           systemImage: store.isLoading ? "hourglass" : "arrow.clockwise"

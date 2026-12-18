@@ -85,6 +85,7 @@ struct AcpRegistryManagementView: View {
   @State private var entries: [AcpRegistryEntry] = []
   @State private var loading = false
   @State private var statusMessage: String?
+  @State private var pendingRemoval: AcpRegistryEntry?
 
   init(api: RemoteAPIClient? = nil, loadClient: (@MainActor () async -> RemoteAPIClient?)? = nil) {
     self.loadClient = loadClient ?? { api }
@@ -92,33 +93,102 @@ struct AcpRegistryManagementView: View {
 
   var body: some View {
     List {
-      if loading { ProgressView() }
-      if let statusMessage {
-        Text(statusMessage).font(.footnote).foregroundStyle(.secondary)
+      if loading {
+        ProgressView()
+          .frame(maxWidth: .infinity)
+          .listRowBackground(Color.clear)
+      }
+      if entries.isEmpty && !loading {
+        ContentUnavailableView(
+          SettingsUIStrings.acpRegistryEmpty,
+          systemImage: "cpu"
+        )
+        .listRowBackground(Color.clear)
       }
       ForEach(entries) { entry in
-        HStack {
+        HStack(spacing: 12) {
           VStack(alignment: .leading, spacing: 2) {
             Text(entry.name).font(.body)
             if let version = entry.version {
               Text(version).font(.caption).foregroundStyle(.secondary)
             }
           }
-          Spacer()
+          Spacer(minLength: 8)
           if entry.installed {
-            Button("Update") { perform { try await HostAgentRegistryWire.updateAcpRegistryAgent(agentId: entry.id, api: $0) } }
-              .poracodeSurfaceButtonStyle()
-            Button("Remove", role: .destructive) { perform { try await HostAgentRegistryWire.removeAcpRegistryAgent(agentId: entry.id, api: $0) } }
-              .poracodeSurfaceButtonStyle()
+            Button(SettingsUIStrings.acpRegistryUpdate) {
+              perform { try await HostAgentRegistryWire.updateAcpRegistryAgent(agentId: entry.id, api: $0) }
+            }
+            .buttonStyle(.borderless)
+            .contentShape(Rectangle())
+            Button(SettingsUIStrings.acpRegistryRemove, role: .destructive) {
+              pendingRemoval = entry
+            }
+            .buttonStyle(.borderless)
+            .contentShape(Rectangle())
           } else {
-            Button("Install") { perform { try await HostAgentRegistryWire.installAcpRegistryAgent(agentId: entry.id, api: $0) } }
-              .poracodeSurfaceButtonStyle()
+            Button(SettingsUIStrings.acpRegistryInstall) {
+              perform { try await HostAgentRegistryWire.installAcpRegistryAgent(agentId: entry.id, api: $0) }
+            }
+            .buttonStyle(.borderless)
+            .contentShape(Rectangle())
+          }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+          if entry.installed {
+            Button(SettingsUIStrings.acpRegistryRemove, systemImage: "trash", role: .destructive) {
+              pendingRemoval = entry
+            }
+          }
+        }
+        .poracodeRowActions {
+          if entry.installed {
+            Button(SettingsUIStrings.acpRegistryUpdate, systemImage: "arrow.clockwise") {
+              perform { try await HostAgentRegistryWire.updateAcpRegistryAgent(agentId: entry.id, api: $0) }
+            }
+            Button(SettingsUIStrings.acpRegistryRemove, systemImage: "trash", role: .destructive) {
+              pendingRemoval = entry
+            }
+          } else {
+            Button(SettingsUIStrings.acpRegistryInstall, systemImage: "arrow.down.circle") {
+              perform { try await HostAgentRegistryWire.installAcpRegistryAgent(agentId: entry.id, api: $0) }
+            }
           }
         }
       }
     }
-    .navigationTitle("ACP Registry")
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(760)
+    .navigationTitle(SettingsUIStrings.acpRegistry)
+    .navigationBarTitleDisplayMode(.inline)
+    .refreshable { await refresh() }
     .task { await refresh() }
+    .overlay(alignment: .bottom) {
+      if let statusMessage {
+        PoracodeNoticeBanner(
+          message: statusMessage,
+          tone: .warning,
+          dismissLabel: StateViewStrings.dismiss,
+          onDismiss: { self.statusMessage = nil }
+        )
+        .padding()
+      }
+    }
+    .confirmationDialog(
+      SettingsUIStrings.acpRegistryRemoveTitle,
+      isPresented: Binding(
+        get: { pendingRemoval != nil },
+        set: { if !$0 { pendingRemoval = nil } }
+      ),
+      titleVisibility: .visible,
+      presenting: pendingRemoval
+    ) { entry in
+      Button(SettingsUIStrings.acpRegistryRemove, role: .destructive) {
+        perform { try await HostAgentRegistryWire.removeAcpRegistryAgent(agentId: entry.id, api: $0) }
+      }
+      Button(SettingsUIStrings.cancel, role: .cancel) {}
+    } message: { _ in
+      Text(SettingsUIStrings.acpRegistryRemoveMessage)
+    }
   }
 
   private func refresh() async {
@@ -204,21 +274,33 @@ struct HostPluginsManagementView: View {
 
   var body: some View {
     List {
-      if loading { ProgressView() }
+      if loading {
+        ProgressView()
+          .frame(maxWidth: .infinity)
+          .listRowBackground(Color.clear)
+      }
       if plugins.isEmpty && !loading {
-        ContentUnavailableView("No plugins installed", systemImage: "puzzlepiece.extension")
+        ContentUnavailableView(
+          SettingsUIStrings.pluginsEmpty,
+          systemImage: "puzzlepiece.extension"
+        )
+        .listRowBackground(Color.clear)
       }
       ForEach(plugins, id: \.id) { plugin in
         HStack {
           Text(plugin.name)
           Spacer()
-          Text(plugin.enabled ? "Enabled" : "Disabled")
+          Text(plugin.enabled ? SettingsUIStrings.pluginsEnabled : SettingsUIStrings.pluginsDisabled)
             .font(.caption)
             .foregroundStyle(.secondary)
         }
       }
     }
-    .navigationTitle("Plugins")
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(760)
+    .navigationTitle(SettingsUIStrings.pluginsTitle)
+    .navigationBarTitleDisplayMode(.inline)
+    .refreshable { await load() }
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         Button {
@@ -234,7 +316,9 @@ struct HostPluginsManagementView: View {
             _ = try? await HostPluginManagementWire.refreshPlugins(api: api)
             await load()
           }
-        } label: { Image(systemName: "arrow.clockwise") }
+        } label: {
+          Label(SettingsUIStrings.refresh, systemImage: "arrow.clockwise")
+        }
       }
     }
     .task { await load() }
@@ -336,9 +420,13 @@ struct HostMemoryCatalogView: View {
 
   var body: some View {
     List {
-      if loading { ProgressView() }
+      if loading {
+        ProgressView()
+          .frame(maxWidth: .infinity)
+          .listRowBackground(Color.clear)
+      }
       Section {
-        Button(syncing ? "Syncing…" : "Sync across environments") {
+        Button(syncing ? SettingsUIStrings.memorySyncing : SettingsUIStrings.memorySyncAcrossEnvironments) {
           guard !syncing else { return }
           syncing = true
           Task {
@@ -357,16 +445,20 @@ struct HostMemoryCatalogView: View {
         }
         .disabled(syncing)
       }
-      Section("Learned memories") {
+      Section(SettingsUIStrings.memoryLearnedSection) {
         if entries.isEmpty && !loading {
-          Text("No learned memories yet.").foregroundStyle(.secondary).font(.footnote)
+          Text(SettingsUIStrings.memoryEmpty).foregroundStyle(.secondary).font(.footnote)
         }
         ForEach(entries, id: \.id) { entry in
           Text(entry.summary).font(.footnote)
         }
       }
     }
-    .navigationTitle("Memory")
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(760)
+    .navigationTitle(SettingsUIStrings.routeTitle(.memory))
+    .navigationBarTitleDisplayMode(.inline)
+    .refreshable { await load() }
     .task { await load() }
   }
 

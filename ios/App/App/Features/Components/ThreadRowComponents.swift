@@ -134,6 +134,7 @@ struct PoracodeThreadRow: View {
 }
 
 struct HomeProviderIcon: View {
+  @Environment(\.poracodePalette) private var palette
   let kind: String
   var agentLabel: String? = nil
 
@@ -158,7 +159,7 @@ struct HomeProviderIcon: View {
         Text(profileBadge)
           .font(.system(size: 5, weight: .bold, design: .rounded))
           .frame(width: 8, height: 8)
-          .background(Color(.systemBackground), in: Circle())
+          .background(palette.surface, in: Circle())
           .overlay(Circle().stroke(Color.secondary.opacity(0.35), lineWidth: 0.5))
           .offset(x: 2, y: 2)
       }
@@ -286,25 +287,29 @@ private struct HomeProviderStatusIcon: View {
   }
 }
 
-private struct PoracodeHostStatusGlyph: View {
+struct PoracodeHostStatusGlyph: View {
+  @Environment(\.poracodePalette) private var palette
   let online: Bool?
+  var size: CGFloat = 10
 
   var body: some View {
+    let badgeSize = max(4, (size * 0.4).rounded())
+    let containerSize = size + max(2, (badgeSize * 0.5).rounded())
     ZStack(alignment: .topLeading) {
       Image("HomeServer")
         .resizable()
         .renderingMode(.template)
         .scaledToFit()
-        .frame(width: 10, height: 10)
+        .frame(width: size, height: size)
       if let online {
         Circle()
           .fill(online ? Color.green : Color.secondary)
-          .frame(width: 4, height: 4)
-          .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 0.75))
-          .offset(x: 8, y: 8)
+          .frame(width: badgeSize, height: badgeSize)
+          .overlay(Circle().stroke(palette.background, lineWidth: 0.75))
+          .offset(x: containerSize - badgeSize, y: containerSize - badgeSize)
       }
     }
-    .frame(width: 12, height: 12, alignment: .topLeading)
+    .frame(width: containerSize, height: containerSize, alignment: .topLeading)
   }
 }
 

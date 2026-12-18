@@ -58,7 +58,22 @@ struct ProviderOrderSettingsSection: View {
         .accessibilityIdentifier("native-e2e.settings.provider-order.machine")
       }
       ForEach(agents, id: \.kind) { agent in
+        let index = agents.firstIndex { $0.kind == agent.kind } ?? 0
         Label(agent.label, systemImage: "line.3.horizontal")
+          .poracodeRowActions {
+            if canReorder {
+              if index > 0 {
+                Button(RichChatStrings.moveSectionUp, systemImage: "arrow.up") {
+                  moveAgents(from: IndexSet(integer: index), to: index - 1)
+                }
+              }
+              if index + 1 < agents.count {
+                Button(RichChatStrings.moveSectionDown, systemImage: "arrow.down") {
+                  moveAgents(from: IndexSet(integer: index), to: index + 2)
+                }
+              }
+            }
+          }
           .accessibilityIdentifier("native-e2e.settings.provider-order.row.\(agent.kind)")
       }
       .onMove { moveAgents(from: $0, to: $1) }
@@ -68,6 +83,7 @@ struct ProviderOrderSettingsSection: View {
           guard canReorder else { return }
           saveFailed = !store.updateMachineProviderOrder { $0.setOrder([], for: machine) }
         }
+        .foregroundStyle(.primary)
         .disabled(!canReorder)
         .accessibilityIdentifier("native-e2e.settings.provider-order.reset")
       }

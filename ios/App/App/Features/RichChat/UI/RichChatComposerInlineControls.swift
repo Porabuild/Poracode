@@ -74,7 +74,7 @@ struct RichChatComposerTrailingAction: View {
       // long-press menu offers queueing the same draft as a follow-up — one
       // control, two explicit choices, no accidental double submission.
       if isTurnActive && hasPrompt, let queue {
-        sendButton.contextMenu {
+        sendButton.poracodeRowActions {
           Button {
             queue()
           } label: {
@@ -133,7 +133,6 @@ struct RichChatAdaptiveComposer<Summary: View, Leading: View, Configuration: Vie
   /// SwiftUI view is bound to a focus state. The text view owns first responder.
   @State private var focused = false
   @Environment(\.poracodePalette) private var palette
-  @State private var expandedHasFocused = false
   @AppStorage(PoracodeChatTextSize.storageKey) private var storedTextSize = PoracodeChatTextSize.defaultValue
 
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -280,7 +279,7 @@ struct RichChatComposerTextInput: UIViewRepresentable {
       label.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor),
     ])
     context.coordinator.placeholder = label
-    Self.applyPalette(theme.variant(for: colorScheme), to: view, placeholder: label)
+    Self.applyPalette(context.environment.poracodePalette, to: view, placeholder: label)
     return view
   }
 
@@ -298,16 +297,14 @@ struct RichChatComposerTextInput: UIViewRepresentable {
     let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: pointSize))
     if view.font != font { view.font = font }
     context.coordinator.placeholder?.font = font
-    view.textColor = UIColor(context.environment.poracodePalette.foreground)
-    context.coordinator.placeholder?.textColor = UIColor(context.environment.poracodePalette.fieldPlaceholder)
     context.coordinator.placeholder?.text = placeholder
-    Self.applyPalette(theme.variant(for: colorScheme), to: view, placeholder: context.coordinator.placeholder)
+    Self.applyPalette(context.environment.poracodePalette, to: view, placeholder: context.coordinator.placeholder)
     context.coordinator.scheduleViewUpdate(view)
   }
 
   static func applyPalette(_ palette: PoracodeThemeVariant, to view: RichChatComposerTextView, placeholder: UILabel?) {
     view.textColor = UIColor(palette.foreground)
-    placeholder?.textColor = palette.mutedHex.map { UIColor(Color(poracodeHex: $0)) } ?? .placeholderText
+    placeholder?.textColor = palette.mutedHex.map { UIColor(Color(poracodeHex: $0)) } ?? UIColor(palette.fieldPlaceholder)
   }
 
   static func dismantleUIView(_ view: RichChatComposerTextView, coordinator: Coordinator) {

@@ -65,7 +65,7 @@ struct NotificationSettingsView: View {
       }
       .disabled(!delivery.isEnabled)
     }
-    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(740)
     .settingsSearchScroll()
     .navigationTitle(SettingsUIStrings.notificationsTitle)

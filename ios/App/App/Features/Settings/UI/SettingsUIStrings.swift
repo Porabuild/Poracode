@@ -549,6 +549,117 @@ enum SettingsUIStrings {
     text("settings.memory.syncAcrossEnvironments", "Sync across environments")
   }
 
+  static var diagnosticsTitle: String { text("settings.diagnostics.title", "Diagnostics") }
+  static var diagnosticsCapture: String {
+    text("settings.diagnostics.capture", "Capture local crash diagnostics")
+  }
+  static var diagnosticsCaptureFooter: String {
+    text(
+      "settings.diagnostics.captureFooter",
+      "Reports stay on this device (max 20 reports, 30 days) and are never sent automatically. Turning this off deletes stored reports."
+    )
+  }
+  static func diagnosticsStoredReports(_ count: Int) -> String {
+    String(
+      format: String(
+        localized: "settings.diagnostics.storedReports",
+        defaultValue: "Stored reports (%lld)",
+        table: table
+      ),
+      Int64(count)
+    )
+  }
+  static var diagnosticsEmpty: String {
+    text("settings.diagnostics.empty", "No crash diagnostics recorded.")
+  }
+  static var diagnosticsExportSubject: String {
+    text("settings.diagnostics.exportSubject", "Poracode iOS Diagnostics")
+  }
+  static var diagnosticsShare: String {
+    text("settings.diagnostics.share", "Share diagnostics JSON")
+  }
+  static var diagnosticsDeleteAll: String {
+    text("settings.diagnostics.deleteAll", "Delete all reports")
+  }
+  static var diagnosticsDeleteAllConfirmTitle: String {
+    text("settings.diagnostics.deleteAllConfirmTitle", "Delete all diagnostics reports?")
+  }
+  static var diagnosticsDeleteAllConfirmMessage: String {
+    text(
+      "settings.diagnostics.deleteAllConfirmMessage",
+      "All locally stored crash diagnostics will be permanently removed from this device."
+    )
+  }
+
+  static var acpRegistry: String { text("settings.agents.acpRegistry", "ACP Registry") }
+  static var pluginsTitle: String { text("settings.plugins.title", "Plugins") }
+  static var pluginsDescription: String {
+    text("settings.plugins.description", "Skill and MCP bundles")
+  }
+  static var pluginsEmpty: String { text("settings.plugins.empty", "No plugins installed") }
+  static var pluginsEnabled: String { text("settings.plugins.enabled", "Enabled") }
+  static var pluginsDisabled: String { text("settings.plugins.disabled", "Disabled") }
+
+  static var colorfulProjectBadges: String {
+    text("settings.appearance.colorfulProjectBadges", "Colorful project badges")
+  }
+  static var colorfulProjectBadgesDescription: String {
+    text(
+      "settings.appearance.colorfulProjectBadgesDescription",
+      "Use distinct colors for default project letter badges instead of neutral tiles."
+    )
+  }
+  static var translucentSidebar: String {
+    text("settings.appearance.translucentSidebar", "Translucent sidebar")
+  }
+  static var translucentSidebarDescription: String {
+    text(
+      "settings.appearance.translucentSidebarDescription",
+      "Apply a translucent material tint to the split sidebar."
+    )
+  }
+
+  static var searchTitle: String { text("settings.search.title", "Search") }
+  static var searchDescription: String {
+    text("settings.search.description", "File search exclusions")
+  }
+  static var searchUseIgnoreFiles: String {
+    text("settings.search.useIgnoreFiles", "Respect .gitignore and ignore files")
+  }
+  static var searchExcludePatterns: String {
+    text("settings.search.excludePatterns", "Excluded patterns")
+  }
+  static var searchAddPatternPlaceholder: String {
+    text("settings.search.addPatternPlaceholder", "Add glob pattern (e.g. **/dist/**)")
+  }
+  static var searchAddPattern: String { text("settings.search.addPattern", "Add pattern") }
+  static var searchUnavailable: String {
+    text("settings.search.unavailable", "Search settings are unavailable on this desktop.")
+  }
+
+  static var acpRegistryInstall: String { text("settings.acpRegistry.install", "Install") }
+  static var acpRegistryUpdate: String { text("settings.acpRegistry.update", "Update") }
+  static var acpRegistryRemove: String { text("settings.acpRegistry.remove", "Remove") }
+  static var acpRegistryEmpty: String {
+    text("settings.acpRegistry.empty", "No registry agents available")
+  }
+  static var acpRegistryRemoveTitle: String {
+    text("settings.acpRegistry.removeTitle", "Remove Agent?")
+  }
+  static var acpRegistryRemoveMessage: String {
+    text(
+      "settings.acpRegistry.removeMessage",
+      "This removes the installed ACP registry agent from the desktop host."
+    )
+  }
+  static var memorySyncing: String { text("settings.memory.syncing", "Syncing…") }
+  static var memoryLearnedSection: String {
+    text("settings.memory.learnedSection", "Learned memories")
+  }
+  static var memoryEmpty: String {
+    text("settings.memory.empty", "No learned memories yet.")
+  }
+
   static func routeTitle(_ route: SettingsScreenRoute) -> String {
     switch route {
     case .agents: agentsTitle

@@ -1,8 +1,8 @@
 import SwiftUI
-import UIKit
 
 struct SettingsModelVisibilityView: View {
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   let catalog: ModelVisibilityCatalog
   @State var controller: SettingsModelVisibilityController
   @State private var search = ""
@@ -10,7 +10,7 @@ struct SettingsModelVisibilityView: View {
   @State private var selectedSurfaces: [String: String] = [:]
 
   private var showsSearchActionsInset: Bool {
-    searchFocused && UIDevice.current.userInterfaceIdiom == .phone
+    searchFocused && horizontalSizeClass == .compact
   }
 
   private var actionsTitle: String {
@@ -52,6 +52,7 @@ struct SettingsModelVisibilityView: View {
         }
       }
       .accessibilityIdentifier("native-e2e.settings.models.list")
+      .poracodeGroupedListTheme()
       .poracodeDrawerListStyle()
       .poracodeReadableListMargins(740)
       .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
@@ -79,8 +80,8 @@ struct SettingsModelVisibilityView: View {
             .accessibilityIdentifier("native-e2e.settings.models.done")
         }
         if !showsSearchActionsInset {
-          // The centered iPad sheet's bottom bar can be covered by the keyboard.
-          ToolbarItem(placement: searchFocused && UIDevice.current.userInterfaceIdiom == .pad
+          // The centered wide sheet's bottom bar can be covered by the keyboard.
+          ToolbarItem(placement: searchFocused && horizontalSizeClass == .regular
             ? .topBarLeading : .bottomBar) {
             PoracodeToolbarMenu(title: actionsTitle, systemImage: actionsSymbol) { visibilityActions }
               .disabled(!controller.canEdit)
@@ -98,6 +99,7 @@ struct SettingsModelVisibilityView: View {
       }
       .onChange(of: controller.isCurrent) { _, current in if !current { dismiss() } }
     }
+    .tint(Color.primary)
   }
 
   @ViewBuilder private var visibilityActions: some View {
