@@ -7601,30 +7601,29 @@ fn relative_watch_name(base: &Path, path: &Path) -> Option<String> {
 }
 
 fn path_starts_with_norm(path: &Path, parent: &Path) -> bool {
-    if path.starts_with(parent) {
-        return true;
-    }
-    let p_clean = strip_windows_verbatim(path);
-    let par_clean = strip_windows_verbatim(parent);
-    if p_clean.starts_with(&par_clean) {
-        return true;
+    #[cfg(not(windows))]
+    {
+        path.starts_with(parent)
+            || strip_windows_verbatim(path).starts_with(strip_windows_verbatim(parent))
     }
     #[cfg(windows)]
     {
+        if path.starts_with(parent) {
+            return true;
+        }
+        let p_clean = strip_windows_verbatim(path);
+        let par_clean = strip_windows_verbatim(parent);
+        if p_clean.starts_with(&par_clean) {
+            return true;
+        }
         let p_str = to_forward_slash(&p_clean.to_string_lossy());
         let par_str = to_forward_slash(&par_clean.to_string_lossy());
         let par_trim = par_str.trim_end_matches('/');
-        if p_str.eq_ignore_ascii_case(par_trim) {
-            return true;
-        }
-        if p_str.len() > par_trim.len()
-            && p_str[..par_trim.len()].eq_ignore_ascii_case(par_trim)
-            && p_str.as_bytes()[par_trim.len()] == b'/'
-        {
-            return true;
-        }
+        p_str.eq_ignore_ascii_case(par_trim)
+            || (p_str.len() > par_trim.len()
+                && p_str[..par_trim.len()].eq_ignore_ascii_case(par_trim)
+                && p_str.as_bytes()[par_trim.len()] == b'/')
     }
-    false
 }
 
 fn resolve_git_dirs_for_watch(root: &Path) -> Vec<PathBuf> {
