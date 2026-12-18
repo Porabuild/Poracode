@@ -1103,6 +1103,47 @@ struct StatusCacheFile {
     wsl: Vec<Value>,
 }
 
+#[derive(Default)]
+struct StartupDiscoveryState {
+    native_started: bool,
+    wsl_distros: BTreeSet<String>,
+}
+
+struct RefreshScopeSelection {
+    is_scoped: bool,
+    agent_kinds: Option<BTreeSet<String>>,
+    include_native: bool,
+    scope_envs_explicit: bool,
+    wsl_distros: Option<Vec<String>>,
+}
+
+fn status_wsl_distro(status: &Value) -> Option<&str> {
+    status["envDistro"]
+        .as_str()
+        .or_else(|| status["wslDistro"].as_str())
+}
+
+fn normalize_cached_wsl_status(mut item: Value) -> Value {
+    if let Some(obj) = item.as_object_mut()
+        && let Some(distro) = obj.remove("wslDistro")
+        && matches!(obj.get("envDistro"), None | Some(Value::Null))
+    {
+        obj.insert("envDistro".into(), distro);
+    }
+    item
+}
+
+fn filter_wsl_statuses(statuses: &[Value], allowed: Option<&[String]>) -> Vec<Value> {
+    match allowed {
+        Some(distros) => statuses
+            .iter()
+            .filter(|s| status_wsl_distro(s).is_some_and(|d| distros.iter().any(|want| want == d)))
+            .cloned()
+            .collect(),
+        None => statuses.to_vec(),
+    }
+}
+
 pub struct DetectionUsageService {
     base_dir: PathBuf,
     db: Arc<EmbeddedDb>,
@@ -1112,7 +1153,7 @@ pub struct DetectionUsageService {
     acp_registry_url: String,
     discovery_cancelled: Arc<AtomicBool>,
     discovery_epoch: Arc<AtomicU64>,
-    startup_discovery_started: Arc<AtomicBool>,
+    startup_state: Arc<Mutex<StartupDiscoveryState>>,
     accepted_statuses: Arc<Mutex<(Vec<Value>, Vec<Value>)>>,
     usage: UsageService,
     acp_auth_ops: Mutex<HashMap<String, (u128, Arc<AtomicBool>)>>,
@@ -1149,7 +1190,7 @@ impl DetectionUsageService {
             acp_registry_url: ACP_REGISTRY_URL.to_owned(),
             discovery_cancelled: Arc::new(AtomicBool::new(false)),
             discovery_epoch: Arc::new(AtomicU64::new(0)),
-            startup_discovery_started: Arc::new(AtomicBool::new(false)),
+            startup_state: Arc::new(Mutex::new(StartupDiscoveryState::default())),
             accepted_statuses: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
             usage,
             acp_auth_ops: Mutex::new(HashMap::new()),
@@ -1263,7 +1304,12 @@ impl DetectionUsageService {
         if cache.version < MIN_COMPAT_STATUS_CACHE_VERSION || cache.version > STATUS_CACHE_VERSION {
             return None;
         }
-        Some((cache.windows, cache.wsl))
+        let wsl = cache
+            .wsl
+            .into_iter()
+            .map(normalize_cached_wsl_status)
+            .collect();
+        Some((cache.windows, wsl))
     }
 
     fn parse_wsl_distros(params: &Value) -> Option<Vec<String>> {
@@ -1271,13 +1317,82 @@ impl DetectionUsageService {
             .get("wslDistros")
             .and_then(|v| v.as_array())
             .map(|arr| {
+                let mut seen = BTreeSet::new();
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && super::wsl::is_valid_distro_name(s))
+                    .filter(|s| seen.insert((*s).to_owned()))
+                    .map(str::to_owned)
+                    .collect()
+            })
+    }
+
+    fn parse_refresh_scope(params: &Value) -> (RefreshScopeSelection, Option<Vec<String>>) {
+        let param_wsl = Self::parse_wsl_distros(params);
+        let Some(scope_obj) = params.get("scope").and_then(Value::as_object) else {
+            return (
+                RefreshScopeSelection {
+                    is_scoped: false,
+                    agent_kinds: None,
+                    include_native: true,
+                    scope_envs_explicit: false,
+                    wsl_distros: param_wsl.clone(),
+                },
+                param_wsl,
+            );
+        };
+
+        let agent_kinds = scope_obj
+            .get("agentKinds")
+            .and_then(Value::as_array)
+            .map(|arr| {
                 arr.iter()
                     .filter_map(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
                     .collect()
-            })
+            });
+
+        let envs_arr = scope_obj
+            .get("envs")
+            .and_then(Value::as_array)
+            .filter(|arr| !arr.is_empty());
+
+        let selection = if let Some(envs) = envs_arr {
+            let include_native = envs.iter().any(|e| e["kind"].as_str() == Some("native"));
+            let mut seen = BTreeSet::new();
+            let scope_wsl: Vec<String> = envs
+                .iter()
+                .filter(|e| e["kind"].as_str() == Some("wsl"))
+                .filter_map(|e| e["distro"].as_str())
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && super::wsl::is_valid_distro_name(d))
+                .filter(|d| seen.insert((*d).to_owned()))
+                .map(str::to_owned)
+                .collect();
+            RefreshScopeSelection {
+                is_scoped: true,
+                agent_kinds,
+                include_native,
+                scope_envs_explicit: true,
+                wsl_distros: if scope_wsl.is_empty() {
+                    None
+                } else {
+                    Some(scope_wsl)
+                },
+            }
+        } else {
+            RefreshScopeSelection {
+                is_scoped: true,
+                agent_kinds,
+                include_native: true,
+                scope_envs_explicit: false,
+                wsl_distros: param_wsl.clone(),
+            }
+        };
+        (selection, param_wsl)
     }
 
     fn get_agent_statuses(&self, params: &Value) -> Result<Value, String> {
@@ -1286,9 +1401,10 @@ impl DetectionUsageService {
             if let Ok(mut guard) = self.accepted_statuses.lock() {
                 *guard = (w.clone(), l.clone());
             }
+            let filtered_wsl = filter_wsl_statuses(&l, wsl_distros.as_deref());
             json!({
                 "windows": w,
-                "wsl": l,
+                "wsl": filtered_wsl,
                 "fromCache": true,
             })
         } else {
@@ -1296,17 +1412,57 @@ impl DetectionUsageService {
                 .accepted_statuses
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            let filtered_wsl = filter_wsl_statuses(&guard.1, wsl_distros.as_deref());
             json!({
                 "windows": guard.0,
-                "wsl": guard.1,
-                "fromCache": !guard.0.is_empty() || !guard.1.is_empty(),
+                "wsl": filtered_wsl,
+                "fromCache": !guard.0.is_empty() || !filtered_wsl.is_empty(),
             })
         };
 
-        if !self.discovery_cancelled.load(Ordering::Acquire)
-            && !self.startup_discovery_started.swap(true, Ordering::AcqRel)
-        {
-            let epoch = self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let pending_sweep = if !self.discovery_cancelled.load(Ordering::Acquire) {
+            let mut startup = self.startup_state.lock().unwrap_or_else(|p| p.into_inner());
+            if self.discovery_cancelled.load(Ordering::Acquire) {
+                None
+            } else {
+                let start_native = !startup.native_started;
+                if start_native {
+                    startup.native_started = true;
+                }
+                let new_wsl_distros: Vec<String> = if let Some(ref distros) = wsl_distros {
+                    distros
+                        .iter()
+                        .filter(|d| startup.wsl_distros.insert((*d).clone()))
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+
+                if start_native || !new_wsl_distros.is_empty() {
+                    // Read or bump discovery_epoch under startup_state so concurrent
+                    // getAgentStatuses calls cannot race and abort each other.
+                    let epoch = if start_native {
+                        self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1
+                    } else {
+                        self.discovery_epoch.load(Ordering::Acquire)
+                    };
+                    let sweep_wsl =
+                        if start_native && new_wsl_distros.is_empty() && wsl_distros.is_none() {
+                            None
+                        } else {
+                            Some(new_wsl_distros)
+                        };
+                    Some((start_native, sweep_wsl, epoch))
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        if let Some((start_native, sweep_wsl, epoch)) = pending_sweep {
             let base_dir = self.base_dir.clone();
             let db = Arc::clone(&self.db);
             let settings = self.settings.clone();
@@ -1325,8 +1481,10 @@ impl DetectionUsageService {
                         &discovery_cancelled,
                         &discovery_epoch,
                         &accepted_statuses,
+                        start_native,
+                        true,
                         None,
-                        wsl_distros,
+                        sweep_wsl,
                         epoch,
                         "agent-detected",
                     );
@@ -1355,9 +1513,12 @@ impl DetectionUsageService {
 
     fn cancel_agent_discovery(&self) -> Result<Value, String> {
         self.discovery_cancelled.store(true, Ordering::Release);
-        self.startup_discovery_started
-            .store(false, Ordering::Release);
-        self.discovery_epoch.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut startup = self.startup_state.lock().unwrap_or_else(|p| p.into_inner());
+            startup.native_started = false;
+            startup.wsl_distros.clear();
+            self.discovery_epoch.fetch_add(1, Ordering::SeqCst);
+        }
         let guard = self
             .accepted_statuses
             .lock()
@@ -1370,16 +1531,40 @@ impl DetectionUsageService {
     }
 
     fn refresh_agent_statuses(&self, params: &Value) -> Result<Value, String> {
+        let (scope, param_wsl) = Self::parse_refresh_scope(params);
         self.discovery_cancelled.store(false, Ordering::Release);
-        let epoch = self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let epoch = if scope.is_scoped {
+            // Keep in-flight startup discovery sweeps alive across targeted single-card refreshes.
+            self.discovery_epoch.load(Ordering::Acquire)
+        } else {
+            let mut startup = self.startup_state.lock().unwrap_or_else(|p| p.into_inner());
+            if scope.include_native {
+                startup.native_started = true;
+            }
+            if let Some(ref distros) = scope.wsl_distros {
+                for distro in distros {
+                    startup.wsl_distros.insert(distro.clone());
+                }
+            }
+            self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1
+        };
 
-        let scope_kinds: Option<BTreeSet<String>> =
-            params["scope"]["agentKinds"].as_array().map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            });
-        let wsl_distros = Self::parse_wsl_distros(params);
+        let incremental_event_type = if scope.is_scoped {
+            "agent-status-updated"
+        } else {
+            "agent-detected"
+        };
+        let publish_wsl_bulk = !scope.scope_envs_explicit
+            || scope
+                .wsl_distros
+                .as_ref()
+                .is_some_and(|distros| !distros.is_empty());
+
+        let response_wsl_filter = if scope.scope_envs_explicit && scope.wsl_distros.is_some() {
+            scope.wsl_distros.clone()
+        } else {
+            param_wsl
+        };
 
         let (windows_out, wsl_out) = run_native_discovery_sweep(
             &self.base_dir,
@@ -1389,15 +1574,19 @@ impl DetectionUsageService {
             &self.discovery_cancelled,
             &self.discovery_epoch,
             &self.accepted_statuses,
-            scope_kinds,
-            wsl_distros,
+            scope.include_native,
+            publish_wsl_bulk,
+            scope.agent_kinds,
+            scope.wsl_distros,
             epoch,
-            "agent-status-updated",
+            incremental_event_type,
         );
+
+        let filtered_wsl = filter_wsl_statuses(&wsl_out, response_wsl_filter.as_deref());
 
         Ok(json!({
             "windows": windows_out,
-            "wsl": wsl_out,
+            "wsl": filtered_wsl,
             "fromCache": false,
         }))
     }
@@ -1563,7 +1752,7 @@ impl DetectionUsageService {
                 entry["kind"].as_str() == Some(agent_kind)
                     && (env_kind != "wsl"
                         || wsl_distro.is_none()
-                        || entry["wslDistro"].as_str() == wsl_distro)
+                        || status_wsl_distro(entry) == wsl_distro)
             })
             .cloned()
     }
@@ -1751,7 +1940,7 @@ impl DetectionUsageService {
             if env_kind == "wsl" {
                 guard.1.retain(|s| {
                     !(s["kind"].as_str() == Some(spec.kind)
-                        && (wsl_distro.is_none() || s["wslDistro"].as_str() == wsl_distro))
+                        && (wsl_distro.is_none() || status_wsl_distro(s) == wsl_distro))
                 });
                 guard.1.push(status.clone());
             } else {
@@ -3565,7 +3754,7 @@ fn probe_wsl_distro_batch(
     specs: &[&'static AgentDetectionSpec],
     disabled_agents: &BTreeSet<String>,
 ) -> Vec<Value> {
-    if specs.is_empty() {
+    if specs.is_empty() || super::wsl::validate_distro_name(distro).is_err() {
         return Vec::new();
     }
     let mut script = String::from(
@@ -3583,7 +3772,7 @@ fn probe_wsl_distro_batch(
             obj.insert("authState".into(), json!("unknown"));
             obj.insert("capabilities".into(), build_spec_capabilities(spec));
             obj.insert("envKind".into(), json!("wsl"));
-            obj.insert("wslDistro".into(), json!(distro));
+            obj.insert("envDistro".into(), json!(distro));
             out.push((idx, Value::Object(obj)));
             continue;
         }
@@ -3626,6 +3815,7 @@ fn probe_wsl_distro_batch(
             "  printf '__PORA_{idx}|1|%s|%s|%s\\n' \"$p\" \"$v\" \"$a\"\nelse\n  printf '__PORA_{idx}|0|||unknown\\n'\nfi\n"
         ));
     }
+    script.push_str("exit 0\n");
 
     let mut parsed_rows: HashMap<usize, (bool, Option<String>, Option<String>, String)> =
         HashMap::new();
@@ -3693,7 +3883,7 @@ fn probe_wsl_distro_batch(
         }
         obj.insert("capabilities".into(), caps);
         obj.insert("envKind".into(), json!("wsl"));
-        obj.insert("wslDistro".into(), json!(distro));
+        obj.insert("envDistro".into(), json!(distro));
         out.push((idx, Value::Object(obj)));
     }
 
@@ -3710,6 +3900,8 @@ fn run_native_discovery_sweep(
     discovery_cancelled: &AtomicBool,
     discovery_epoch: &AtomicU64,
     accepted_statuses: &Mutex<(Vec<Value>, Vec<Value>)>,
+    include_native: bool,
+    publish_wsl_bulk: bool,
     scope_kinds: Option<BTreeSet<String>>,
     wsl_distros: Option<Vec<String>>,
     epoch: u64,
@@ -3735,55 +3927,59 @@ fn run_native_discovery_sweep(
         })
         .collect();
 
-    let worker_count = filtered_specs.len().clamp(1, 6);
-    let next_idx = AtomicUsize::new(0);
-    let results: Mutex<Vec<Option<Value>>> = Mutex::new(vec![None; filtered_specs.len()]);
+    let mut windows_probed: Vec<Value> = Vec::new();
+    if include_native && !filtered_specs.is_empty() {
+        let worker_count = filtered_specs.len().clamp(1, 6);
+        let next_idx = AtomicUsize::new(0);
+        let results: Mutex<Vec<Option<Value>>> = Mutex::new(vec![None; filtered_specs.len()]);
 
-    thread::scope(|s| {
-        for _ in 0..worker_count {
-            s.spawn(|| {
-                loop {
-                    if discovery_cancelled.load(Ordering::Acquire)
-                        || discovery_epoch.load(Ordering::Acquire) != epoch
-                    {
-                        break;
+        thread::scope(|s| {
+            for _ in 0..worker_count {
+                s.spawn(|| {
+                    loop {
+                        if discovery_cancelled.load(Ordering::Acquire)
+                            || discovery_epoch.load(Ordering::Acquire) != epoch
+                        {
+                            break;
+                        }
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        let Some(&spec) = filtered_specs.get(idx) else {
+                            break;
+                        };
+                        let status = if disabled_agents.contains(spec.kind) {
+                            json!({
+                                "kind": spec.kind,
+                                "label": spec.label,
+                                "installed": true,
+                                "authState": "unknown",
+                                "capabilities": build_spec_capabilities(spec),
+                                "envKind": if cfg!(windows) { "windows" } else { "posix" },
+                            })
+                        } else {
+                            probe_spec_native(spec, None)
+                        };
+                        events.publish(json!({
+                            "type": incremental_event_type,
+                            "status": status,
+                        }));
+                        if let Ok(mut guard) = results.lock() {
+                            guard[idx] = Some(status);
+                        }
                     }
-                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                    let Some(&spec) = filtered_specs.get(idx) else {
-                        break;
-                    };
-                    let status = if disabled_agents.contains(spec.kind) {
-                        json!({
-                            "kind": spec.kind,
-                            "label": spec.label,
-                            "installed": true,
-                            "authState": "unknown",
-                            "capabilities": build_spec_capabilities(spec),
-                            "envKind": if cfg!(windows) { "windows" } else { "posix" },
-                        })
-                    } else {
-                        probe_spec_native(spec, None)
-                    };
-                    events.publish(json!({
-                        "type": incremental_event_type,
-                        "status": status,
-                    }));
-                    if let Ok(mut guard) = results.lock() {
-                        guard[idx] = Some(status);
-                    }
-                }
-            });
-        }
-    });
+                });
+            }
+        });
 
-    let mut windows_out: Vec<Value> = results
-        .into_inner()
-        .unwrap_or_else(|p| p.into_inner())
-        .into_iter()
-        .flatten()
-        .collect();
+        windows_probed = results
+            .into_inner()
+            .unwrap_or_else(|p| p.into_inner())
+            .into_iter()
+            .flatten()
+            .collect();
+    }
 
     let mut wsl_probed: Vec<Value> = Vec::new();
+    let mut probed_distros: BTreeSet<String> = BTreeSet::new();
     #[cfg(windows)]
     if !DetectionUsageService::is_mock_agents_mode()
         && let Some(distros) = &wsl_distros
@@ -3794,6 +3990,10 @@ fn run_native_discovery_sweep(
             {
                 break;
             }
+            if super::wsl::validate_distro_name(distro).is_err() {
+                continue;
+            }
+            probed_distros.insert(distro.clone());
             let batch = probe_wsl_distro_batch(distro, &filtered_specs, &disabled_agents);
             for status in batch {
                 events.publish(json!({
@@ -3805,42 +4005,58 @@ fn run_native_discovery_sweep(
         }
     }
     #[cfg(not(windows))]
-    let _ = (&wsl_distros, &mut wsl_probed);
+    let _ = (&wsl_distros, &mut wsl_probed, &mut probed_distros);
 
-    let wsl_out = {
+    let aborted = discovery_cancelled.load(Ordering::Acquire)
+        || discovery_epoch.load(Ordering::Acquire) != epoch;
+
+    let (windows_out, wsl_out) = {
         let mut guard = accepted_statuses.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(filter) = &scope_kinds {
-            guard
-                .0
-                .retain(|s| s["kind"].as_str().is_none_or(|k| !filter.contains(k)));
-            guard.0.extend(windows_out);
-            windows_out = guard.0.clone();
+        if !aborted {
+            if include_native {
+                if let Some(filter) = &scope_kinds {
+                    guard
+                        .0
+                        .retain(|s| s["kind"].as_str().is_none_or(|k| !filter.contains(k)));
+                    guard.0.extend(windows_probed);
+                } else {
+                    guard.0 = windows_probed;
+                }
+            }
 
-            if !wsl_probed.is_empty() {
-                guard
-                    .1
-                    .retain(|s| s["kind"].as_str().is_none_or(|k| !filter.contains(k)));
+            if !probed_distros.is_empty() {
+                guard.1.retain(|s| {
+                    let same_distro =
+                        status_wsl_distro(s).is_some_and(|d| probed_distros.contains(d));
+                    let same_kind = scope_kinds.as_ref().is_none_or(|filter| {
+                        s["kind"].as_str().is_some_and(|k| filter.contains(k))
+                    });
+                    !(same_distro && same_kind)
+                });
                 guard.1.extend(wsl_probed);
             }
-            guard.1.clone()
-        } else {
-            guard.0 = windows_out.clone();
-            if wsl_distros.is_some() {
-                guard.1 = wsl_probed;
+
+            if include_native || !guard.0.is_empty() {
+                write_status_cache_to_disk_at(base_dir, &guard.0, &guard.1);
             }
-            guard.1.clone()
         }
+        (guard.0.clone(), guard.1.clone())
     };
 
-    write_status_cache_to_disk_at(base_dir, &windows_out, &wsl_out);
-    events.publish(json!({
-        "type": "windows-agent-statuses",
-        "statuses": windows_out,
-    }));
-    events.publish(json!({
-        "type": "wsl-agent-statuses",
-        "statuses": wsl_out,
-    }));
+    if !aborted {
+        if include_native {
+            events.publish(json!({
+                "type": "windows-agent-statuses",
+                "statuses": windows_out,
+            }));
+        }
+        if publish_wsl_bulk {
+            events.publish(json!({
+                "type": "wsl-agent-statuses",
+                "statuses": wsl_out,
+            }));
+        }
+    }
 
     (windows_out, wsl_out)
 }
@@ -5513,5 +5729,233 @@ mod tests {
             assert_eq!(ops.len(), 1);
             assert!(ops.contains_key("op-fresh"));
         }
+    }
+
+    #[test]
+    fn get_agent_statuses_filters_cached_wsl_distros_and_normalizes_legacy_field() {
+        let (dir, svc) = test_service();
+        let ubuntu_status = json!({
+            "kind": "claude",
+            "label": "Claude Code",
+            "installed": true,
+            "authState": "unknown",
+            "capabilities": { "models": [{ "id": "default", "label": "Default" }] },
+            "envKind": "wsl",
+            "envDistro": "Ubuntu",
+        });
+        let legacy_debian_status = json!({
+            "kind": "codex",
+            "label": "Codex",
+            "installed": true,
+            "authState": "unknown",
+            "capabilities": { "models": [{ "id": "default", "label": "Default" }] },
+            "envKind": "wsl",
+            "wslDistro": "Debian",
+        });
+        write_status_cache_to_disk_at(dir.path(), &[], &[ubuntu_status, legacy_debian_status]);
+
+        let ubuntu_only = svc
+            .dispatch("getAgentStatuses", &json!({ "wslDistros": ["Ubuntu"] }))
+            .expect("getAgentStatuses Ubuntu");
+        let wsl_ubuntu = ubuntu_only["wsl"].as_array().expect("wsl array");
+        assert_eq!(wsl_ubuntu.len(), 1);
+        assert_eq!(wsl_ubuntu[0]["envDistro"], json!("Ubuntu"));
+
+        let empty_wsl = svc
+            .dispatch("getAgentStatuses", &json!({ "wslDistros": [] }))
+            .expect("getAgentStatuses empty");
+        assert_eq!(empty_wsl["wsl"].as_array().expect("wsl array").len(), 0);
+
+        let cached_debian = svc
+            .find_cached_status("codex", "wsl", Some("Debian"))
+            .expect("legacy normalized debian entry");
+        assert_eq!(cached_debian["envDistro"], json!("Debian"));
+    }
+
+    #[test]
+    fn refresh_agent_statuses_emits_agent_detected_for_full_and_updated_for_scoped() {
+        let (_dir, svc) = test_service();
+        {
+            let mut guard = svc.accepted_statuses.lock().unwrap();
+            guard.1.push(json!({
+                "kind": "claude",
+                "label": "Claude Code",
+                "installed": true,
+                "authState": "unknown",
+                "capabilities": { "models": [{ "id": "default", "label": "Default" }] },
+                "envKind": "wsl",
+                "envDistro": "Ubuntu",
+            }));
+        }
+
+        let (_sub_id, rx) = svc.events.subscribe_v3(true);
+
+        // Full (unscoped) refresh must emit "agent-detected" and preserve cached WSL statuses
+        // when wslDistros is empty.
+        let full_resp = svc
+            .dispatch("refreshAgentStatuses", &json!({ "wslDistros": [] }))
+            .expect("unscoped refreshAgentStatuses");
+        assert_eq!(full_resp["wsl"].as_array().expect("wsl").len(), 0);
+        assert_eq!(
+            svc.accepted_statuses.lock().unwrap().1.len(),
+            1,
+            "unscoped windows-only refresh must not wipe cached WSL distros"
+        );
+
+        let mut saw_detected = false;
+        let mut saw_unexpected_updated = false;
+        let mut saw_windows_bulk = false;
+        let mut saw_wsl_bulk = false;
+        while let Ok(msg) = rx.try_recv() {
+            let val = match msg {
+                crate::events::BusMessage::Shared(_, v)
+                | crate::events::BusMessage::Desktop(_, v) => v,
+                crate::events::BusMessage::TerminalOutput(_) => continue,
+            };
+            match val["type"].as_str() {
+                Some("agent-detected") => saw_detected = true,
+                Some("agent-status-updated") => saw_unexpected_updated = true,
+                Some("windows-agent-statuses") => saw_windows_bulk = true,
+                Some("wsl-agent-statuses") => saw_wsl_bulk = true,
+                _ => {}
+            }
+        }
+        assert!(saw_detected, "expected agent-detected events");
+        assert!(
+            !saw_unexpected_updated,
+            "unscoped refreshAgentStatuses must not emit agent-status-updated"
+        );
+        assert!(saw_windows_bulk, "expected windows-agent-statuses");
+        assert!(saw_wsl_bulk, "expected wsl-agent-statuses");
+
+        // Scoped native-only refresh must emit "agent-status-updated" and omit "wsl-agent-statuses".
+        let scoped_resp = svc
+            .dispatch(
+                "refreshAgentStatuses",
+                &json!({
+                    "wslDistros": [],
+                    "scope": {
+                        "agentKinds": ["claude"],
+                        "envs": [{ "kind": "native" }],
+                    },
+                }),
+            )
+            .expect("scoped refreshAgentStatuses");
+        assert!(scoped_resp["windows"].is_array());
+
+        let mut saw_updated = false;
+        let mut saw_unexpected_detected = false;
+        let mut saw_scoped_windows = false;
+        let mut saw_unexpected_wsl = false;
+        while let Ok(msg) = rx.try_recv() {
+            let val = match msg {
+                crate::events::BusMessage::Shared(_, v)
+                | crate::events::BusMessage::Desktop(_, v) => v,
+                crate::events::BusMessage::TerminalOutput(_) => continue,
+            };
+            match val["type"].as_str() {
+                Some("agent-status-updated") => {
+                    assert_eq!(val["status"]["kind"], json!("claude"));
+                    saw_updated = true;
+                }
+                Some("agent-detected") => saw_unexpected_detected = true,
+                Some("windows-agent-statuses") => saw_scoped_windows = true,
+                Some("wsl-agent-statuses") => saw_unexpected_wsl = true,
+                _ => {}
+            }
+        }
+        assert!(saw_updated, "expected agent-status-updated event");
+        assert!(
+            !saw_unexpected_detected,
+            "scoped refreshAgentStatuses must not emit agent-detected"
+        );
+        assert!(saw_scoped_windows, "expected windows-agent-statuses");
+        assert!(
+            !saw_unexpected_wsl,
+            "native-only scoped refresh must not emit wsl-agent-statuses"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn probe_wsl_distro_batch_emits_env_distro_and_rejects_invalid_distro() {
+        let claude = find_detection_spec("claude").expect("claude spec");
+        let disabled: BTreeSet<String> = ["claude".to_owned()].into_iter().collect();
+
+        let invalid = probe_wsl_distro_batch("-invalid", &[claude], &disabled);
+        assert!(invalid.is_empty());
+
+        let valid = probe_wsl_distro_batch("Ubuntu", &[claude], &disabled);
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0]["envKind"], json!("wsl"));
+        assert_eq!(valid[0]["envDistro"], json!("Ubuntu"));
+        assert!(valid[0].get("wslDistro").is_none());
+    }
+
+    #[test]
+    fn scoped_refresh_does_not_bump_epoch_or_poison_startup_wsl_state() {
+        let (_dir, svc) = test_service();
+        let initial_epoch = svc.discovery_epoch.load(Ordering::Acquire);
+        let _ = svc
+            .dispatch(
+                "refreshAgentStatuses",
+                &json!({
+                    "wslDistros": [],
+                    "scope": {
+                        "agentKinds": ["claude"],
+                        "envs": [{ "kind": "native" }, { "kind": "wsl", "distro": "Ubuntu" }],
+                    },
+                }),
+            )
+            .expect("scoped refreshAgentStatuses");
+
+        assert_eq!(svc.discovery_epoch.load(Ordering::Acquire), initial_epoch);
+        let startup = svc.startup_state.lock().unwrap();
+        assert!(!startup.native_started);
+        assert!(!startup.wsl_distros.contains("Ubuntu"));
+    }
+
+    #[test]
+    fn wsl_only_sweep_skips_writing_empty_windows_disk_cache() {
+        let (dir, svc) = test_service();
+        let cache_path = dir.path().join("cache").join("agent-status-cache.json");
+        assert!(!cache_path.exists());
+
+        let (windows_out, wsl_out) = run_native_discovery_sweep(
+            &svc.base_dir,
+            &svc.db,
+            svc.settings.as_deref(),
+            &svc.events,
+            &svc.discovery_cancelled,
+            &svc.discovery_epoch,
+            &svc.accepted_statuses,
+            false,
+            true,
+            None,
+            Some(Vec::new()),
+            0,
+            "agent-detected",
+        );
+        assert!(windows_out.is_empty());
+        assert!(wsl_out.is_empty());
+        assert!(!cache_path.exists());
+    }
+
+    #[test]
+    fn normalize_cached_wsl_status_migrates_legacy_key_and_removes_it() {
+        let legacy = json!({ "kind": "claude", "envKind": "wsl", "wslDistro": "Ubuntu" });
+        let norm = normalize_cached_wsl_status(legacy);
+        assert_eq!(norm["envDistro"], json!("Ubuntu"));
+        assert!(norm.get("wslDistro").is_none());
+
+        let null_env = json!({
+            "kind": "codex",
+            "envKind": "wsl",
+            "envDistro": null,
+            "wslDistro": "Debian",
+        });
+        let norm_null = normalize_cached_wsl_status(null_env);
+        assert_eq!(norm_null["envDistro"], json!("Debian"));
+        assert!(norm_null.get("wslDistro").is_none());
     }
 }
