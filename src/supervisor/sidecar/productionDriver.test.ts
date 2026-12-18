@@ -385,4 +385,163 @@ describe("createProductionSidecarDriver", () => {
     expect(await harness.loop).toEqual({ reason: "shutdown" });
     expect(fake.dispose).toHaveBeenCalledTimes(1);
   });
+
+  it("forwards request_opened/resolved, session_status, and interactive control RPCs", async () => {
+    const resolveServerRequest = vi.fn<
+      NonNullable<StructuredSessionHandle["resolveServerRequest"]>
+    >(async () => {});
+    const steerTurn = vi.fn<NonNullable<StructuredSessionHandle["steerTurn"]>>(async () => {});
+    const createRevertAnchor = vi.fn<NonNullable<StructuredSessionHandle["createRevertAnchor"]>>(
+      async (numTurns) => ({ version: 1, data: { numTurns } }),
+    );
+    const restoreToRevertAnchor = vi.fn<
+      NonNullable<StructuredSessionHandle["restoreToRevertAnchor"]>
+    >(async () => ({ providerSessionId: "claude-1", messages: [] }));
+    const rollbackThread = vi.fn<NonNullable<StructuredSessionHandle["rollbackThread"]>>(
+      async () => ({ providerSessionId: "claude-1", messages: [] }),
+    );
+
+    const fake = makeFakeHandle({
+      resolveServerRequest,
+      steerTurn,
+      createRevertAnchor,
+      restoreToRevertAnchor,
+      rollbackThread,
+      getSessionRef: () => ({
+        providerSessionId: "claude-1",
+        discoveredAt: "2026-01-01T00:00:00Z",
+      }),
+    });
+    claudeCreateStructuredSession.mockResolvedValue(fake.handle);
+
+    const driver = createProductionSidecarDriver();
+    const harness = createHarness(driver);
+    expect(await harness.nextEvent()).toMatchObject({ type: "hello" });
+
+    harness.send({
+      type: "start_session",
+      sessionId: "s-ctrl",
+      threadId: "t-ctrl",
+      providerId: "claude",
+      cwd: "/tmp/project",
+    });
+    expect(await harness.nextEvent()).toEqual({
+      type: "session_started",
+      sessionId: "s-ctrl",
+    });
+
+    const listener = fake.getListener();
+    listener?.onUpdate({ status: "working", attention: "needs_approval" });
+    expect(await harness.nextEvent()).toEqual({
+      type: "session_status",
+      sessionId: "s-ctrl",
+      status: "working",
+      attention: "needs_approval",
+      providerSessionId: "claude-1",
+    });
+
+    listener?.onRuntimeEvent?.({
+      type: "request.opened",
+      threadId: "t-ctrl",
+      requestId: "req-9",
+      requestType: "tool_user_input",
+      payload: { summary: "Name?", details: { question: "Name?" } },
+    });
+    expect(await harness.nextEvent()).toEqual({
+      type: "request_opened",
+      sessionId: "s-ctrl",
+      requestId: "req-9",
+      method: "tool_user_input",
+      params: { summary: "Name?", details: { question: "Name?" } },
+    });
+
+    harness.send({
+      type: "resolve_server_request",
+      rpcId: "rpc-a",
+      sessionId: "s-ctrl",
+      requestId: "req-9",
+      response: { answers: { q1: "alice" } },
+    });
+    expect(await harness.nextEvent()).toEqual({
+      type: "rpc_result",
+      rpcId: "rpc-a",
+      sessionId: "s-ctrl",
+      ok: true,
+    });
+    expect(resolveServerRequest).toHaveBeenCalledWith("req-9", { answers: { q1: "alice" } });
+
+    listener?.onRuntimeEvent?.({
+      type: "request.resolved",
+      threadId: "t-ctrl",
+      requestId: "req-9" as never,
+      method: "item/tool/requestUserInput",
+    } as never);
+    expect(await harness.nextEvent()).toEqual({
+      type: "request_resolved",
+      sessionId: "s-ctrl",
+      requestId: "req-9",
+    });
+
+    harness.send({
+      type: "steer_turn",
+      rpcId: "rpc-b",
+      sessionId: "s-ctrl",
+      turnId: "turn-9",
+      prompt: "pivot",
+    });
+    expect(await harness.nextEvent()).toMatchObject({
+      type: "rpc_result",
+      rpcId: "rpc-b",
+      ok: true,
+    });
+    expect(steerTurn).toHaveBeenCalledWith("pivot", { model: "auto" }, undefined, {
+      userMessageItemId: "turn-9",
+    });
+
+    harness.send({
+      type: "create_revert_anchor",
+      rpcId: "rpc-c",
+      sessionId: "s-ctrl",
+      numTurns: 2,
+    });
+    expect(await harness.nextEvent()).toEqual({
+      type: "rpc_result",
+      rpcId: "rpc-c",
+      sessionId: "s-ctrl",
+      ok: true,
+      result: { version: 1, data: { numTurns: 2 } },
+    });
+
+    harness.send({
+      type: "restore_revert_anchor",
+      rpcId: "rpc-d",
+      sessionId: "s-ctrl",
+      anchor: { version: 1, data: { numTurns: 2 } },
+    });
+    expect(await harness.nextEvent()).toMatchObject({
+      type: "rpc_result",
+      rpcId: "rpc-d",
+      ok: true,
+    });
+    expect(restoreToRevertAnchor).toHaveBeenCalledWith(
+      { version: 1, data: { numTurns: 2 } },
+      { model: "auto" },
+    );
+
+    harness.send({
+      type: "rollback",
+      rpcId: "rpc-e",
+      sessionId: "s-ctrl",
+      numTurns: 1,
+    });
+    expect(await harness.nextEvent()).toMatchObject({
+      type: "rpc_result",
+      rpcId: "rpc-e",
+      ok: true,
+    });
+    expect(rollbackThread).toHaveBeenCalledWith(1, { model: "auto" });
+
+    harness.send({ type: "shutdown" });
+    expect(await harness.loop).toEqual({ reason: "shutdown" });
+  });
 });

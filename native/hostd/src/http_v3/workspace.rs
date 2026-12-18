@@ -1982,7 +1982,7 @@ fn handle_ports_read(ctx: &V3DispatchContext<'_>) -> V3Response {
     if let Some(Ok(val)) = ctx.call_supervisor_opt("listPorts", json!({})) {
         return V3Response::json(200, val);
     }
-    V3Response::json(200, json!({ "detected": [], "forwards": [] }))
+    crate::environment_proxy::handle_port_mutation("listPorts", &json!({}), ctx.base_dir)
 }
 
 fn handle_port_forward(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -1990,9 +1990,10 @@ fn handle_port_forward(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Re
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match ctx.call_supervisor("forwardPort", body) {
-        Ok(val) => V3Response::json(200, val),
-        Err(resp) => resp,
+    match ctx.call_supervisor_opt("forwardPort", body.clone()) {
+        Some(Ok(val)) => V3Response::json(200, val),
+        Some(Err(resp)) => resp,
+        None => crate::environment_proxy::handle_port_mutation("forwardPort", &body, ctx.base_dir),
     }
 }
 
@@ -2001,9 +2002,12 @@ fn handle_port_enter(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Resp
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match ctx.call_supervisor("enterPortForward", body) {
-        Ok(val) => V3Response::json(200, val),
-        Err(resp) => resp,
+    match ctx.call_supervisor_opt("enterPortForward", body.clone()) {
+        Some(Ok(val)) => V3Response::json(200, val),
+        Some(Err(resp)) => resp,
+        None => {
+            crate::environment_proxy::handle_port_mutation("enterPortForward", &body, ctx.base_dir)
+        }
     }
 }
 
@@ -2012,9 +2016,12 @@ fn handle_port_unforward(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match ctx.call_supervisor("unforwardPort", body) {
-        Ok(_) => V3Response::json(200, json!({ "ok": true })),
-        Err(resp) => resp,
+    match ctx.call_supervisor_opt("unforwardPort", body.clone()) {
+        Some(Ok(_)) => V3Response::json(200, json!({ "ok": true })),
+        Some(Err(resp)) => resp,
+        None => {
+            crate::environment_proxy::handle_port_mutation("unforwardPort", &body, ctx.base_dir)
+        }
     }
 }
 
@@ -3313,15 +3320,16 @@ fn handle_project_settings(
 }
 
 fn handle_push_config(ctx: &V3DispatchContext<'_>) -> V3Response {
-    let db = match ctx.require_db() {
-        Ok(d) => d,
-        Err(resp) => return resp,
+    let public_key = if let Some(base_dir) = ctx.base_dir {
+        crate::web_push::ensure_vapid_public_key(base_dir).unwrap_or_default()
+    } else if let Some(db) = ctx.db {
+        db.execute_op("get_state", &json!({ "key": "web-push-public-key" }))
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    } else {
+        String::new()
     };
-    let public_key = db
-        .execute_op("get_state", &json!({ "key": "web-push-public-key" }))
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default();
     V3Response::json(200, json!({ "publicKey": public_key }))
 }
 
@@ -3343,16 +3351,26 @@ fn handle_push_register(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3R
             "Push registration targets a different desktop.",
         );
     }
-    let _ = db.execute_op(
-        "set_state",
-        &json!({
-            "key": format!(
-                "push-reg:{}",
-                body.get("deviceId").and_then(Value::as_str).unwrap_or("default")
-            ),
-            "value": body.to_string(),
-        }),
-    );
+    if let Some(base_dir) = ctx.base_dir {
+        if let Err(err) = crate::managed_push::dispatch(
+            base_dir,
+            "host.push.upsert",
+            &json!({ "registration": body }),
+        ) {
+            return V3Response::error(400, "invalid_push_registration", &err);
+        }
+    } else {
+        let _ = db.execute_op(
+            "set_state",
+            &json!({
+                "key": format!(
+                    "push-reg:{}",
+                    body.get("deviceId").and_then(Value::as_str).unwrap_or("default")
+                ),
+                "value": body.to_string(),
+            }),
+        );
+    }
     if let Some(ver) = body.pointer("/routing/version").cloned() {
         V3Response::json(200, json!({ "ok": true, "routing": { "version": ver } }))
     } else {
@@ -3382,10 +3400,25 @@ fn handle_push_unregister(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
         .get("deviceId")
         .and_then(Value::as_str)
         .unwrap_or("default");
-    let _ = db.execute_op(
-        "set_state",
-        &json!({ "key": format!("push-reg:{device_id}"), "value": Value::Null }),
-    );
+    if let Some(base_dir) = ctx.base_dir {
+        let mut params = serde_json::Map::new();
+        params.insert("deviceId".to_owned(), json!(device_id));
+        if let Some(routing) = body.get("routing")
+            && !routing.is_null()
+        {
+            params.insert("routing".to_owned(), routing.clone());
+        }
+        if let Err(err) =
+            crate::managed_push::dispatch(base_dir, "host.push.remove", &Value::Object(params))
+        {
+            return V3Response::error(400, "invalid_push_unregister", &err);
+        }
+    } else {
+        let _ = db.execute_op(
+            "set_state",
+            &json!({ "key": format!("push-reg:{device_id}"), "value": Value::Null }),
+        );
+    }
     V3Response::json(200, json!({ "ok": true }))
 }
 
@@ -4348,5 +4381,158 @@ mod tests {
             let link_resp = read_local_image_fallback(&link_png);
             assert_eq!(link_resp.status, 403);
         }
+    }
+
+    #[test]
+    fn push_config_register_and_unregister_use_vapid_and_managed_push() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&dir.path().join("auth.json"));
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: vec!["session:operate".to_owned()],
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .expect("mint");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+        let events = EventBus::new();
+        let headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                crate::http_v3::REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Test",
+            host_mode: "desktop",
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            db: Some(&db),
+            auth: Some(&auth),
+            events: &events,
+            native_supervisor: None,
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            settings: None,
+            base_dir: Some(dir.path()),
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
+            computer_use: None,
+        };
+
+        let cfg = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/push/config",
+                query: &[],
+                headers: &headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("push-config");
+        assert_eq!(cfg.status, 200);
+        let cfg_json: Value = serde_json::from_slice(&cfg.body).expect("json");
+        assert!(!cfg_json["publicKey"].as_str().unwrap_or("").is_empty());
+
+        let reg_body = serde_json::to_vec(&json!({
+            "deviceId": "web-device-1234",
+            "platform": "web",
+            "webPushSubscription": {
+                "endpoint": "https://push.example/send/1",
+                "expirationTime": Value::Null,
+                "keys": {
+                    "p256dh": "BTestKey",
+                    "auth": "TestAuth",
+                }
+            },
+            "webAppBasePath": "/",
+        }))
+        .expect("body");
+        let reg_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/push/register",
+                query: &[],
+                headers: &headers,
+                body: &reg_body,
+            },
+            &ctx,
+        )
+        .expect("register");
+        assert_eq!(reg_resp.status, 200);
+        let list =
+            crate::managed_push::dispatch(dir.path(), "host.push.list", &json!({})).expect("list");
+        assert_eq!(list.as_array().expect("arr").len(), 1);
+
+        let wrong_body = serde_json::to_vec(&json!({
+            "deviceId": "ios-device-1234",
+            "platform": "ios",
+            "deviceToken": "tok-1",
+            "activityTokens": {},
+            "routing": {
+                "version": 1,
+                "clientConnectionId": "abcdefab-1234-4123-8123-123456789abc",
+                "desktopId": "wrong-desktop",
+            }
+        }))
+        .expect("wrong body");
+        let wrong_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/push/register",
+                query: &[],
+                headers: &headers,
+                body: &wrong_body,
+            },
+            &ctx,
+        )
+        .expect("mismatch");
+        assert_eq!(wrong_resp.status, 409);
+
+        let unreg_body =
+            serde_json::to_vec(&json!({ "deviceId": "web-device-1234" })).expect("unreg");
+        let unreg_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/push/unregister",
+                query: &[],
+                headers: &headers,
+                body: &unreg_body,
+            },
+            &ctx,
+        )
+        .expect("unregister");
+        assert_eq!(unreg_resp.status, 200);
+        let list_after = crate::managed_push::dispatch(dir.path(), "host.push.list", &json!({}))
+            .expect("list after");
+        assert_eq!(list_after.as_array().expect("arr").len(), 0);
     }
 }

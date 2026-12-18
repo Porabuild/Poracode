@@ -15,14 +15,17 @@
 //! - `poracode_supervisor` shared core (`SupervisorSessionRegistry`,
 //!   `RuntimeEventBuffer`, `HookCoordinator`, `ProviderRuntimeDispatcher`)
 
+pub mod acp_registry;
 pub mod binary_exec;
 pub mod detection;
 pub mod detection_usage;
 pub mod execd_client;
 pub mod forges;
+mod forges_bitbucket_azure;
 pub mod generation;
 pub mod git_admission;
 pub mod git_workspace;
+mod hex_voice;
 pub mod mcp;
 pub mod providers;
 pub mod sessions;

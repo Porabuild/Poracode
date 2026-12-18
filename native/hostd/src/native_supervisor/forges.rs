@@ -303,18 +303,18 @@ pub struct ForgeAccountRef {
 }
 
 #[derive(Clone, Debug)]
-struct ResolvedRepo {
-    forge: ForgeKind,
-    host: String,
-    repository: String,
-    remote: String,
-    account: Option<ForgeAccountRef>,
-    capabilities: Value,
-    cwd: PathBuf,
+pub(super) struct ResolvedRepo {
+    pub(super) forge: ForgeKind,
+    pub(super) host: String,
+    pub(super) repository: String,
+    pub(super) remote: String,
+    pub(super) account: Option<ForgeAccountRef>,
+    pub(super) capabilities: Value,
+    pub(super) cwd: PathBuf,
 }
 
 impl ResolvedRepo {
-    fn to_repository_json(&self) -> Value {
+    pub(super) fn to_repository_json(&self) -> Value {
         let mut obj = Map::new();
         obj.insert("forge".into(), json!(self.forge.as_str()));
         obj.insert("host".into(), json!(self.host));
@@ -349,6 +349,10 @@ pub struct ForgeService {
     polling_problems: Mutex<HashMap<String, PollingProblemEntry>>,
     viewed_files_lock: Mutex<()>,
     review_guides_lock: Mutex<()>,
+    #[cfg(test)]
+    api_root_override: Option<String>,
+    #[cfg(test)]
+    api_auth_override: Option<String>,
 }
 
 impl ForgeService {
@@ -376,7 +380,24 @@ impl ForgeService {
             polling_problems: Mutex::new(HashMap::new()),
             viewed_files_lock: Mutex::new(()),
             review_guides_lock: Mutex::new(()),
+            #[cfg(test)]
+            api_root_override: None,
+            #[cfg(test)]
+            api_auth_override: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_with_api_override(
+        base_dir: PathBuf,
+        events: Arc<EventBus>,
+        api_root_override: String,
+        api_auth_override: String,
+    ) -> Self {
+        let mut svc = Self::new(base_dir, events);
+        svc.api_root_override = Some(api_root_override);
+        svc.api_auth_override = Some(api_auth_override);
+        svc
     }
 
     pub fn handles_method(&self, method: &str) -> bool {
@@ -1258,7 +1279,7 @@ impl ForgeService {
         let expected_head = params["expectedHeadSha"].as_str();
 
         if repo.forge != ForgeKind::GitHub {
-            return self.api_merge_pr(&repo, pr_number, method, expected_head);
+            return self.api_merge_pr(&repo, pr_number, method, expected_head, admin);
         }
 
         let num_str = pr_number.to_string();
@@ -1329,6 +1350,9 @@ impl ForgeService {
         let branch = params["branch"]
             .as_str()
             .ok_or_else(|| "branch is required".to_owned())?;
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            return super::forges_bitbucket_azure::get_pr_checks(self, &repo, branch);
+        }
         if repo.forge != ForgeKind::GitHub {
             return Ok(json!({ "checks": [] }));
         }
@@ -1665,6 +1689,20 @@ impl ForgeService {
             .as_str()
             .filter(|b| !b.trim().is_empty())
             .ok_or_else(|| "body is required".to_owned())?;
+        if repo.forge == ForgeKind::Bitbucket {
+            let pr_number = params["prNumber"]
+                .as_u64()
+                .ok_or_else(|| "prNumber is required".to_owned())?;
+            let expected_body = params["expectedBody"].as_str();
+            return super::forges_bitbucket_azure::edit_pr_comment(
+                self,
+                &repo,
+                pr_number,
+                comment_id,
+                body,
+                expected_body,
+            );
+        }
         if repo.forge != ForgeKind::GitHub {
             return Err("Comment editing is not implemented for this forge".to_owned());
         }
@@ -1785,6 +1823,12 @@ impl ForgeService {
 
     fn list_pr_label_candidates(&self, params: &Value) -> Result<Value, String> {
         let repo = self.require_repo(params)?;
+        if repo.forge == ForgeKind::AzureDevOps {
+            return super::forges_bitbucket_azure::list_pr_label_candidates(self, &repo);
+        }
+        if repo.forge == ForgeKind::Bitbucket {
+            return Err("Labels are not supported for bitbucket".to_owned());
+        }
         if repo.forge != ForgeKind::GitHub {
             return Ok(json!({ "labels": [], "truncated": false }));
         }
@@ -1857,6 +1901,18 @@ impl ForgeService {
         if net_add.is_empty() && net_remove.is_empty() {
             return Ok(Value::Null);
         }
+        if repo.forge == ForgeKind::AzureDevOps {
+            return super::forges_bitbucket_azure::set_pr_labels(
+                self,
+                &repo,
+                pr_number,
+                &net_add,
+                &net_remove,
+            );
+        }
+        if repo.forge == ForgeKind::Bitbucket {
+            return Err("Labels are not supported for bitbucket".to_owned());
+        }
         if repo.forge != ForgeKind::GitHub {
             return Ok(Value::Null);
         }
@@ -1877,6 +1933,13 @@ impl ForgeService {
 
     fn list_pr_reviewer_candidates(&self, params: &Value) -> Result<Value, String> {
         let repo = self.require_repo(params)?;
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            let pr_number = params["prNumber"].as_u64().unwrap_or(0);
+            let query = params["query"].as_str().unwrap_or("");
+            return super::forges_bitbucket_azure::list_pr_reviewer_candidates(
+                self, &repo, pr_number, query,
+            );
+        }
         if repo.forge != ForgeKind::GitHub {
             return Ok(json!({ "reviewers": [], "truncated": false }));
         }
@@ -1920,6 +1983,11 @@ impl ForgeService {
         let pr_number = params["prNumber"]
             .as_u64()
             .ok_or_else(|| "prNumber is required".to_owned())?;
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            return super::forges_bitbucket_azure::request_pr_reviewers(
+                self, &repo, pr_number, params,
+            );
+        }
         let add: Vec<String> = params["add"]
             .as_array()
             .map(|a| {
@@ -1965,6 +2033,14 @@ impl ForgeService {
         if !commit.chars().all(|c| c.is_ascii_hexdigit()) || commit.len() < 7 || commit.len() > 64 {
             return Err("Invalid commit SHA".to_owned());
         }
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            let pr_number = params["prNumber"]
+                .as_u64()
+                .ok_or_else(|| "prNumber is required".to_owned())?;
+            return super::forges_bitbucket_azure::get_pr_commit_diff(
+                self, &repo, pr_number, commit,
+            );
+        }
         if repo.forge != ForgeKind::GitHub {
             return Err("Commit diff is only implemented for GitHub".to_owned());
         }
@@ -1982,6 +2058,12 @@ impl ForgeService {
 
     fn set_pr_reaction(&self, params: &Value) -> Result<Value, String> {
         let repo = self.require_repo(params)?;
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            return Err(format!(
+                "Reactions are not supported for {}",
+                repo.forge.as_str()
+            ));
+        }
         if repo.forge != ForgeKind::GitHub {
             return Ok(Value::Null);
         }
@@ -2025,6 +2107,21 @@ impl ForgeService {
             .ok_or_else(|| "expectedHeadSha is required".to_owned())?;
         if decision == "request-changes" && body.trim().is_empty() {
             return Err("Body is required for request-changes".to_owned());
+        }
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            let comments = params["comments"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            return super::forges_bitbucket_azure::submit_pr_review_draft(
+                self,
+                &repo,
+                pr_number,
+                decision,
+                body,
+                expected_head,
+                comments,
+            );
         }
         if repo.forge != ForgeKind::GitHub {
             return self.api_submit_pr_review(&repo, pr_number, decision, body);
@@ -2083,7 +2180,11 @@ impl ForgeService {
 
     // ── Non-GitHub REST Forge API helpers ──────────────────────────────
 
-    fn api_root(&self, repo: &ResolvedRepo) -> String {
+    pub(super) fn api_root(&self, repo: &ResolvedRepo) -> String {
+        #[cfg(test)]
+        if let Some(override_root) = &self.api_root_override {
+            return override_root.trim_end_matches('/').to_owned();
+        }
         match repo.forge {
             ForgeKind::GitLab => format!("{}/api/v4", repo.host),
             ForgeKind::Gitea | ForgeKind::Forgejo => format!("{}/api/v1", repo.host),
@@ -2094,7 +2195,11 @@ impl ForgeService {
         }
     }
 
-    fn api_auth_header(&self, repo: &ResolvedRepo) -> Result<Option<String>, String> {
+    pub(super) fn api_auth_header(&self, repo: &ResolvedRepo) -> Result<Option<String>, String> {
+        #[cfg(test)]
+        if let Some(override_auth) = &self.api_auth_override {
+            return Ok(Some(override_auth.clone()));
+        }
         let token = match repo.forge {
             ForgeKind::GitLab => env::var("GITLAB_TOKEN")
                 .ok()
@@ -2122,11 +2227,20 @@ impl ForgeService {
                 if let Ok(pat) = env::var("AZURE_DEVOPS_EXT_PAT")
                     && !pat.is_empty()
                 {
-                    let encoded =
-                        base64::engine::general_purpose::STANDARD.encode(format!(":{pat}"));
-                    return Ok(Some(format!("Basic {encoded}")));
+                    let org_ok = env::var("AZURE_DEVOPS_ORG_SERVICE_URL")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                        .is_none_or(|org_url| {
+                            normalize_forge_host(&org_url).ok().as_deref()
+                                == Some(repo.host.as_str())
+                        });
+                    if org_ok {
+                        let encoded =
+                            base64::engine::general_purpose::STANDARD.encode(format!(":{pat}"));
+                        return Ok(Some(format!("Basic {encoded}")));
+                    }
                 }
-                None
+                return super::forges_bitbucket_azure::azure_cli_access_token().map(Some);
             }
             ForgeKind::GitHub => env::var("GH_TOKEN")
                 .ok()
@@ -2141,7 +2255,7 @@ impl ForgeService {
         }))
     }
 
-    fn http_json(
+    pub(super) fn http_json(
         &self,
         repo: &ResolvedRepo,
         method: &str,
@@ -2180,7 +2294,7 @@ impl ForgeService {
         serde_json::from_slice(&raw).map_err(|e| format!("Invalid forge JSON: {e}"))
     }
 
-    fn http_text(&self, repo: &ResolvedRepo, url: &str) -> Result<String, String> {
+    pub(super) fn http_text(&self, repo: &ResolvedRepo, url: &str) -> Result<String, String> {
         let auth = self.api_auth_header(repo)?;
         let mut req = ureq::http::Request::builder().method("GET").uri(url);
         if let Some(auth_val) = auth {
@@ -2208,6 +2322,9 @@ impl ForgeService {
         state: &str,
         branch: Option<&str>,
     ) -> Result<Vec<Value>, String> {
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            return super::forges_bitbucket_azure::list_prs(self, repo, state, branch);
+        }
         let root = self.api_root(repo);
         let url = match repo.forge {
             ForgeKind::GitLab => {
@@ -2326,6 +2443,17 @@ impl ForgeService {
         body: &str,
         is_draft: bool,
     ) -> Result<Value, String> {
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            return super::forges_bitbucket_azure::create_pr(
+                self,
+                repo,
+                branch,
+                base_branch,
+                title,
+                body,
+                is_draft,
+            );
+        }
         let root = self.api_root(repo);
         let (url, payload) = match repo.forge {
             ForgeKind::GitLab => (
@@ -2372,8 +2500,19 @@ impl ForgeService {
         repo: &ResolvedRepo,
         pr_number: u64,
         method: &str,
-        _expected_head: Option<&str>,
+        expected_head: Option<&str>,
+        admin: bool,
     ) -> Result<Value, String> {
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            return super::forges_bitbucket_azure::merge_pr(
+                self,
+                repo,
+                pr_number,
+                method,
+                expected_head,
+                admin,
+            );
+        }
         let root = self.api_root(repo);
         match repo.forge {
             ForgeKind::GitLab => {
@@ -2403,6 +2542,9 @@ impl ForgeService {
         pr_number: u64,
         state: &str,
     ) -> Result<Value, String> {
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            return super::forges_bitbucket_azure::set_pr_state(self, repo, pr_number, state);
+        }
         let root = self.api_root(repo);
         match repo.forge {
             ForgeKind::GitLab => {
@@ -2447,11 +2589,19 @@ impl ForgeService {
                 repo.repository
             );
             self.http_json(repo, "POST", &url, None)?;
+        } else {
+            return Err(format!(
+                "Updating pull request branch is not supported for {}",
+                repo.forge.as_str()
+            ));
         }
         Ok(Value::Null)
     }
 
     fn api_get_pr_files(&self, repo: &ResolvedRepo, pr_number: u64) -> Result<Value, String> {
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            return super::forges_bitbucket_azure::get_pr_files(self, repo, pr_number);
+        }
         let root = self.api_root(repo);
         if matches!(repo.forge, ForgeKind::Gitea | ForgeKind::Forgejo) {
             let url = format!("{root}/repos/{}/pulls/{pr_number}/files", repo.repository);
@@ -2476,6 +2626,9 @@ impl ForgeService {
     }
 
     fn api_get_pr_diff(&self, repo: &ResolvedRepo, pr_number: u64) -> Result<Value, String> {
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            return super::forges_bitbucket_azure::get_pr_diff(self, repo, pr_number);
+        }
         let root = self.api_root(repo);
         let diff = match repo.forge {
             ForgeKind::Gitea | ForgeKind::Forgejo => {
@@ -2488,6 +2641,9 @@ impl ForgeService {
     }
 
     fn api_get_pr_details(&self, repo: &ResolvedRepo, pr_number: u64) -> Result<Value, String> {
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            return super::forges_bitbucket_azure::get_pr_details(self, repo, pr_number);
+        }
         let root = self.api_root(repo);
         let url = match repo.forge {
             ForgeKind::GitLab => format!(
@@ -2531,9 +2687,12 @@ impl ForgeService {
 
     fn api_get_pr_review_threads(
         &self,
-        _repo: &ResolvedRepo,
-        _pr_number: u64,
+        repo: &ResolvedRepo,
+        pr_number: u64,
     ) -> Result<Value, String> {
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            return super::forges_bitbucket_azure::get_pr_review_threads(self, repo, pr_number);
+        }
         Ok(json!({ "comments": [], "threads": [] }))
     }
 
@@ -2543,6 +2702,9 @@ impl ForgeService {
         pr_number: u64,
         body: &str,
     ) -> Result<Value, String> {
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            return super::forges_bitbucket_azure::post_pr_comment(self, repo, pr_number, body);
+        }
         let root = self.api_root(repo);
         let url = match repo.forge {
             ForgeKind::GitLab => format!(
@@ -2570,6 +2732,11 @@ impl ForgeService {
         decision: &str,
         body: &str,
     ) -> Result<Value, String> {
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            return super::forges_bitbucket_azure::submit_pr_review(
+                self, repo, pr_number, decision, body,
+            );
+        }
         if repo.forge == ForgeKind::GitLab && decision == "approve" {
             let root = self.api_root(repo);
             let url = format!(
@@ -2591,6 +2758,9 @@ impl ForgeService {
         pr_number: u64,
         params: &Value,
     ) -> Result<Value, String> {
+        if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
+            return super::forges_bitbucket_azure::edit_pr(self, repo, pr_number, params);
+        }
         let root = self.api_root(repo);
         let url = match repo.forge {
             ForgeKind::GitLab => format!(
@@ -3193,8 +3363,16 @@ fn is_no_repo_error(msg: &str) -> bool {
         || lower.contains("no git remotes")
 }
 
-fn url_encode(value: &str) -> String {
-    form_urlencoded::byte_serialize(value.as_bytes()).collect()
+pub(super) fn url_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 fn percent_decode(value: &str) -> Option<String> {

@@ -243,6 +243,89 @@ impl OpenCodeClient {
         Ok(())
     }
 
+    /// Steer / enqueue an async prompt onto an active session (`POST /api/session/{id}/prompt_async`).
+    pub fn send_prompt_async(
+        &self,
+        session_id: &str,
+        text: &str,
+    ) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() {
+            return Err(invalid("session id must not be empty"));
+        }
+        if text.trim().is_empty() {
+            return Err(invalid("prompt text must not be empty"));
+        }
+        let path = format!(
+            "/api/session/{}/prompt_async",
+            encode_path_segment(session_id)
+        );
+        let body = json!({ "parts": [{ "type": "text", "text": text }] });
+        self.request_json("POST", &path, Some(&body))?;
+        Ok(())
+    }
+
+    /// Reply to a pending permission request (`POST /api/session/{sid}/permissions/{rid}`).
+    pub fn reply_permission(
+        &self,
+        session_id: &str,
+        permission_id: &str,
+        response: &Value,
+    ) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() || permission_id.trim().is_empty() {
+            return Err(invalid("session id and permission id must not be empty"));
+        }
+        let path = format!(
+            "/api/session/{}/permissions/{}",
+            encode_path_segment(session_id),
+            encode_path_segment(permission_id)
+        );
+        self.request_json("POST", &path, Some(response))?;
+        Ok(())
+    }
+
+    /// Reply to or reject a pending question prompt (`POST /api/question/{id}/reply` or `/reject`).
+    pub fn reply_question(
+        &self,
+        question_id: &str,
+        response: &Value,
+        reject: bool,
+    ) -> Result<(), OpenCodeClientError> {
+        if question_id.trim().is_empty() {
+            return Err(invalid("question id must not be empty"));
+        }
+        let suffix = if reject { "reject" } else { "reply" };
+        let path = format!(
+            "/api/question/{}/{suffix}",
+            encode_path_segment(question_id)
+        );
+        self.request_json("POST", &path, Some(response))?;
+        Ok(())
+    }
+
+    /// List messages in a session (`GET /api/session/{id}/message`).
+    pub fn list_messages(&self, session_id: &str) -> Result<Vec<Value>, OpenCodeClientError> {
+        if session_id.trim().is_empty() {
+            return Err(invalid("session id must not be empty"));
+        }
+        let path = format!("/api/session/{}/message", encode_path_segment(session_id));
+        let raw = self.request_json("GET", &path, None)?;
+        Ok(raw.and_then(|v| v.as_array().cloned()).unwrap_or_default())
+    }
+
+    /// Revert conversation messages back to `message_id` (`POST /api/session/{id}/revert`).
+    pub fn revert_session(
+        &self,
+        session_id: &str,
+        message_id: &str,
+    ) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() || message_id.trim().is_empty() {
+            return Err(invalid("session id and message id must not be empty"));
+        }
+        let path = format!("/api/session/{}/revert", encode_path_segment(session_id));
+        self.request_json("POST", &path, Some(&json!({ "messageID": message_id })))?;
+        Ok(())
+    }
+
     /// Open the server-wide SSE event stream.
     pub fn subscribe_events(&self) -> Result<OpenCodeEventStream, OpenCodeClientError> {
         let mut reader =

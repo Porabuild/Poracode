@@ -14,7 +14,7 @@
 //! - `ClaudeStreamJson` -> [`ClaudeStreamClient`] over [`ExecdPipeIo`] (Decision 9 spike)
 //! - `NodeSidecar` -> [`SidecarManager`]
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -57,7 +57,7 @@ use poracode_supervisor::muse_client::{
 use poracode_supervisor::opencode_client::{OpenCodeClient, OpenCodeCreateSession};
 use poracode_supervisor::pi_client::{PiAssistantMessageEvent, PiClient, PiEvent};
 use poracode_supervisor::sidecar::SidecarToolCallStatus;
-use poracode_supervisor::{ThreadAttention, ThreadStatus};
+use poracode_supervisor::{OobResponseWaiters, ThreadAttention, ThreadStatus};
 use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
@@ -1995,6 +1995,13 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         .map_err(|(_closed, msg)| msg)
     }
 
+    fn oob_waiters(&self) -> Option<OobResponseWaiters> {
+        match self {
+            Self::Generic(c) => Some(c.oob_waiters()),
+            Self::Antigravity(_) | Self::Grok(_) => None,
+        }
+    }
+
     fn close_session(&mut self, session_id: &str) {
         match self {
             Self::Generic(c) => {
@@ -2011,12 +2018,51 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
 }
 
 enum WorkerCommand {
-    Prompt { turn_id: String, prompt: String },
+    Prompt {
+        turn_id: String,
+        prompt: String,
+    },
+    Rollback {
+        num_turns: u64,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
     Close,
 }
 
 type CancelSessionFn =
     Box<dyn Fn(&ExecdPipeWriter, Option<&str>, Option<&str>) -> Result<(), String> + Send + Sync>;
+type SteerSessionFn =
+    Box<dyn Fn(&ExecdPipeWriter, Option<&str>, &str, &str) -> Result<(), String> + Send + Sync>;
+type RollbackSessionFn = Box<dyn Fn(u64) -> Result<(), String> + Send + Sync>;
+type CreateAnchorFn = Box<dyn Fn(u64) -> Result<Option<Value>, String> + Send + Sync>;
+type RestoreAnchorFn = Box<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
+
+fn send_oob_steer_line(
+    writer: &ExecdPipeWriter,
+    waiters: &OobResponseWaiters,
+    steer_id: &str,
+    line: &str,
+) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel();
+    lock_unpoisoned(waiters).insert(steer_id.to_owned(), tx);
+    if let Err(err) = writer.write_line(line) {
+        lock_unpoisoned(waiters).remove(steer_id);
+        return Err(err);
+    }
+    match rx.recv_timeout(Duration::from_secs(15)) {
+        Ok(res) => res.map(|_| ()),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            lock_unpoisoned(waiters).remove(steer_id);
+            Err(format!(
+                "timed out waiting for steer acknowledgement ({steer_id})"
+            ))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            lock_unpoisoned(waiters).remove(steer_id);
+            Err("provider session closed before acknowledging steer".to_owned())
+        }
+    }
+}
 
 struct StdioSessionHandle {
     provider_id: String,
@@ -2028,6 +2074,10 @@ struct StdioSessionHandle {
     broker: Arc<PendingRequestBroker>,
     pipe_writer: ExecdPipeWriter,
     cancel_fn: CancelSessionFn,
+    steer_fn: Option<SteerSessionFn>,
+    rollback_fn: Option<RollbackSessionFn>,
+    create_anchor_fn: Option<CreateAnchorFn>,
+    restore_anchor_fn: Option<RestoreAnchorFn>,
     active_turn_id: Mutex<Option<String>>,
     cancel_requested: Arc<AtomicBool>,
     closed: AtomicBool,
@@ -2071,6 +2121,50 @@ impl ProviderSessionHandle for StdioSessionHandle {
             prompt: prompt.to_owned(),
         })
         .map_err(|_| "provider session worker exited".to_owned())
+    }
+
+    fn steer_turn(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("provider session is closed".to_owned());
+        }
+        if turn_id.trim().is_empty() || prompt.trim().is_empty() {
+            return Err("turn_id and prompt must not be empty".to_owned());
+        }
+        let Some(steer_fn) = &self.steer_fn else {
+            return Err("Native mid-turn steer is unsupported.".to_owned());
+        };
+        let session_id = lock_unpoisoned(&self.session_id).clone();
+        steer_fn(&self.pipe_writer, session_id.as_deref(), turn_id, prompt)
+    }
+
+    fn create_revert_anchor(&self, num_turns: u64) -> Result<Option<Value>, String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("provider session is closed".to_owned());
+        }
+        match &self.create_anchor_fn {
+            Some(f) => f(num_turns),
+            None => Ok(None),
+        }
+    }
+
+    fn restore_revert_anchor(&self, anchor: &Value) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("provider session is closed".to_owned());
+        }
+        match &self.restore_anchor_fn {
+            Some(f) => f(anchor),
+            None => Err("This provider does not support revert anchors.".to_owned()),
+        }
+    }
+
+    fn rollback(&self, num_turns: u64) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("provider session is closed".to_owned());
+        }
+        match &self.rollback_fn {
+            Some(f) => f(num_turns),
+            None => Err("This provider does not support conversation rollback.".to_owned()),
+        }
     }
 
     fn cancel(&self) -> Result<(), String> {
@@ -2262,6 +2356,8 @@ fn open_acp_session(
             let _ = writer_for_handle.close();
         })?;
 
+    let acp_oob_waiters = backend.oob_waiters();
+    let supports_steering = manifest.is_some_and(|m| m.supports_steering);
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     mapper.emit_session_started(sink.as_ref());
 
@@ -2305,6 +2401,9 @@ fn open_acp_session(
                             }
                         }
                     }
+                    WorkerCommand::Rollback { reply, .. } => {
+                        let _ = reply.send(Err("ACP rollback is unsupported.".to_owned()));
+                    }
                     WorkerCommand::Close => {
                         backend.close_session(&worker_sid);
                         break;
@@ -2323,6 +2422,29 @@ fn open_acp_session(
             let _ = writer_for_handle.close();
             format!("failed to spawn ACP worker thread: {err}")
         })?;
+
+    let steer_fn: Option<SteerSessionFn> =
+        if supports_steering && let Some(waiters) = acp_oob_waiters {
+            Some(Box::new(move |writer, session_id, _, prompt| {
+                let Some(sid) = session_id else {
+                    return Err("no active ACP session id".to_owned());
+                };
+                let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
+                let line = json!({
+                    "jsonrpc": "2.0",
+                    "id": steer_id,
+                    "method": "session/prompt",
+                    "params": {
+                        "sessionId": sid,
+                        "prompt": [{ "type": "text", "text": prompt }]
+                    }
+                })
+                .to_string();
+                send_oob_steer_line(writer, &waiters, &steer_id, &line)
+            }))
+        } else {
+            None
+        };
 
     Ok(Arc::new(StdioSessionHandle {
         provider_id: config.provider_id.clone(),
@@ -2345,6 +2467,10 @@ fn open_acp_session(
             .to_string();
             writer.write_line(&line)
         }),
+        steer_fn,
+        rollback_fn: None,
+        create_anchor_fn: None,
+        restore_anchor_fn: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
         closed: AtomicBool::new(false),
@@ -2476,6 +2602,9 @@ fn open_devin_session(
                             }
                         }
                     }
+                    WorkerCommand::Rollback { reply, .. } => {
+                        let _ = reply.send(Err("Devin rollback is unsupported.".to_owned()));
+                    }
                     WorkerCommand::Close => {
                         let _ = client.close_session(&worker_sid);
                         break;
@@ -2515,6 +2644,10 @@ fn open_devin_session(
             .to_string();
             writer.write_line(&line)
         }),
+        steer_fn: None,
+        rollback_fn: None,
+        create_anchor_fn: None,
+        restore_anchor_fn: None,
         active_turn_id: Mutex::new(None),
         cancel_requested: Arc::new(AtomicBool::new(false)),
         closed: AtomicBool::new(false),
@@ -2773,6 +2906,7 @@ fn open_codex_session(
     let mut handler = HostCodexHandler {
         broker: Arc::clone(&broker),
     };
+    let codex_oob_waiters = client.oob_waiters();
 
     let (tx, rx) = mpsc::channel::<WorkerCommand>();
     let exited_emitted = Arc::new(AtomicBool::new(false));
@@ -2876,6 +3010,16 @@ fn open_codex_session(
                             }
                         }
                     }
+                    WorkerCommand::Rollback { num_turns, reply } => {
+                        let res = client
+                            .thread_rollback(&worker_codex_tid, num_turns)
+                            .map(|_| ())
+                            .map_err(|err| err.to_string());
+                        if res.is_ok() {
+                            *lock_unpoisoned(&worker_turn_slot) = None;
+                        }
+                        let _ = reply.send(res);
+                    }
                     WorkerCommand::Close => break,
                 }
             }
@@ -2892,7 +3036,103 @@ fn open_codex_session(
         })?;
 
     let cancel_turn_slot = Arc::clone(&active_codex_turn_id);
+    let steer_turn_slot = Arc::clone(&active_codex_turn_id);
     let cancel_seq = AtomicU64::new(900_000);
+    let rollback_tx = tx.clone();
+    let rollback_fn: RollbackSessionFn = Box::new(move |num_turns| {
+        if num_turns == 0 {
+            return Ok(());
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        rollback_tx
+            .send(WorkerCommand::Rollback {
+                num_turns,
+                reply: reply_tx,
+            })
+            .map_err(|_| "Codex session worker exited".to_owned())?;
+        reply_rx
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|_| "Codex rollback timed out or worker disconnected".to_owned())?
+    });
+
+    let anchor_source_tid = codex_thread_id.clone();
+    let create_anchor_fn: CreateAnchorFn = Box::new(move |num_turns| {
+        if num_turns == 0 {
+            return Err("numTurns must be >= 1".to_owned());
+        }
+        Ok(Some(json!({
+            "version": 1,
+            "data": {
+                "variant": "rollback",
+                "anchorId": Uuid::new_v4().to_string(),
+                "sourceThreadId": anchor_source_tid,
+                "numTurns": num_turns,
+            }
+        })))
+    });
+
+    let applied_anchors: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
+    let restore_tx = tx.clone();
+    let restore_source_tid = codex_thread_id.clone();
+    let restore_anchor_fn: RestoreAnchorFn = Box::new(move |anchor| {
+        if anchor["version"].as_u64() != Some(1) {
+            return Err("Unsupported Codex revert anchor version".to_owned());
+        }
+        let data = &anchor["data"];
+        if let Some(tid) = data["sourceThreadId"].as_str()
+            && tid != restore_source_tid
+        {
+            return Err("Revert anchor belongs to a different Codex thread".to_owned());
+        }
+        let num_turns = data["numTurns"]
+            .as_u64()
+            .filter(|n| *n >= 1)
+            .ok_or_else(|| "Codex revert anchor missing valid numTurns".to_owned())?;
+        let anchor_id = data["anchorId"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_default();
+        if !anchor_id.is_empty() && lock_unpoisoned(&applied_anchors).contains(&anchor_id) {
+            return Ok(());
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        restore_tx
+            .send(WorkerCommand::Rollback {
+                num_turns,
+                reply: reply_tx,
+            })
+            .map_err(|_| "Codex session worker exited".to_owned())?;
+        reply_rx
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|_| "Codex restore timed out or worker disconnected".to_owned())??;
+        if !anchor_id.is_empty() {
+            lock_unpoisoned(&applied_anchors).insert(anchor_id);
+        }
+        Ok(())
+    });
+
+    let steer_fn: SteerSessionFn = Box::new(move |writer, session_id, _, prompt| {
+        let Some(tid) = session_id else {
+            return Err("no active Codex thread id".to_owned());
+        };
+        let expected_turn_id = lock_unpoisoned(&steer_turn_slot)
+            .clone()
+            .ok_or_else(|| "Codex has no active turn to steer".to_owned())?;
+        let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
+        let line = json!({
+            "jsonrpc": "2.0",
+            "id": steer_id,
+            "method": "turn/steer",
+            "params": {
+                "threadId": tid,
+                "expectedTurnId": expected_turn_id,
+                "input": [{ "type": "text", "text": prompt }],
+            }
+        })
+        .to_string();
+        send_oob_steer_line(writer, &codex_oob_waiters, &steer_id, &line)
+    });
+
     Ok(Arc::new(StdioSessionHandle {
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
@@ -2920,6 +3160,10 @@ fn open_codex_session(
             .to_string();
             writer.write_line(&line)
         }),
+        steer_fn: Some(steer_fn),
+        rollback_fn: Some(rollback_fn),
+        create_anchor_fn: Some(create_anchor_fn),
+        restore_anchor_fn: Some(restore_anchor_fn),
         active_turn_id: Mutex::new(None),
         cancel_requested,
         closed: AtomicBool::new(false),
@@ -2998,6 +3242,8 @@ fn open_muse_session(
     })?;
 
     let muse_session_id = session.session_id.clone();
+    let muse_oob_waiters = client.oob_waiters();
+    let active_muse_turn_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     mapper.emit_session_started(sink.as_ref());
 
@@ -3009,6 +3255,7 @@ fn open_muse_session(
     let worker_sid = muse_session_id.clone();
     let worker_exited = Arc::clone(&exited_emitted);
     let worker_cancel = Arc::clone(&cancel_requested);
+    let worker_muse_turn = Arc::clone(&active_muse_turn_id);
     let effort = config.reasoning_effort.clone();
 
     let worker = thread::Builder::new()
@@ -3019,6 +3266,9 @@ fn open_muse_session(
                     WorkerCommand::Prompt { turn_id, prompt } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
                         let mut on_event = |event: &MuseEvent| {
+                            if let MuseEvent::TurnStarted { turn_id: m_tid, .. } = event {
+                                *lock_unpoisoned(&worker_muse_turn) = Some(m_tid.clone());
+                            }
                             map_muse_event(event, &mut mapper, worker_sink.as_ref());
                         };
                         match client.send_prompt_with_effort(
@@ -3028,6 +3278,7 @@ fn open_muse_session(
                             &mut on_event,
                         ) {
                             Ok(completion) => {
+                                *lock_unpoisoned(&worker_muse_turn) = None;
                                 if let Some(err) = &completion.error {
                                     mapper.emit_error(worker_sink.as_ref(), &err.message);
                                 }
@@ -3055,9 +3306,11 @@ fn open_muse_session(
                                         break;
                                     }
                                 }
+                                *lock_unpoisoned(&worker_muse_turn) = None;
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, settled);
                             }
                             Err(err) => {
+                                *lock_unpoisoned(&worker_muse_turn) = None;
                                 mapper.emit_error(worker_sink.as_ref(), &err.to_string());
                                 mapper.emit_turn_completed(
                                     worker_sink.as_ref(),
@@ -3067,6 +3320,9 @@ fn open_muse_session(
                                 break;
                             }
                         }
+                    }
+                    WorkerCommand::Rollback { reply, .. } => {
+                        let _ = reply.send(Err("Muse rollback is unsupported.".to_owned()));
                     }
                     WorkerCommand::Close => break,
                 }
@@ -3082,6 +3338,35 @@ fn open_muse_session(
             let _ = writer_for_handle.close();
             format!("failed to spawn Muse worker thread: {err}")
         })?;
+
+    let steer_muse_turn = Arc::clone(&active_muse_turn_id);
+    let muse_steer_effort = config.reasoning_effort.clone();
+    let steer_fn: SteerSessionFn = Box::new(move |writer, session_id, _, prompt| {
+        let Some(sid) = session_id else {
+            return Err("no active Muse session id".to_owned());
+        };
+        let expected_turn_id = lock_unpoisoned(&steer_muse_turn)
+            .clone()
+            .ok_or_else(|| "Muse has no active turn to steer".to_owned())?;
+        let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
+        let mut params = json!({
+            "commandId": format!("cmd-{}", Uuid::new_v4()),
+            "sessionId": sid,
+            "expectedTurnId": expected_turn_id,
+            "input": [{ "type": "text", "text": prompt }],
+        });
+        if let Some(eff) = &muse_steer_effort {
+            params["reasoningEffort"] = json!(eff);
+        }
+        let line = json!({
+            "jsonrpc": "2.0",
+            "id": steer_id,
+            "method": "turn/steer",
+            "params": params,
+        })
+        .to_string();
+        send_oob_steer_line(writer, &muse_oob_waiters, &steer_id, &line)
+    });
 
     let cancel_seq = AtomicU64::new(900_000);
     Ok(Arc::new(StdioSessionHandle {
@@ -3111,6 +3396,10 @@ fn open_muse_session(
             .to_string();
             writer.write_line(&line)
         }),
+        steer_fn: Some(steer_fn),
+        rollback_fn: None,
+        create_anchor_fn: None,
+        restore_anchor_fn: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
         closed: AtomicBool::new(false),
@@ -3201,6 +3490,7 @@ fn open_pi_session(
     let writer_for_handle = writer.clone();
 
     let mut client = PiClient::new(reader, writer);
+    let pi_oob_waiters = client.oob_waiters();
     if let Some(session_path) = &config.resume_session_id {
         client.switch_session(session_path).map_err(|err| {
             let _ = writer_for_handle.close();
@@ -3290,6 +3580,9 @@ fn open_pi_session(
                             }
                         }
                     }
+                    WorkerCommand::Rollback { reply, .. } => {
+                        let _ = reply.send(Err("Pi rollback is unsupported.".to_owned()));
+                    }
                     WorkerCommand::Close => break,
                 }
             }
@@ -3305,6 +3598,17 @@ fn open_pi_session(
             format!("failed to spawn Pi worker thread: {err}")
         })?;
 
+    let steer_fn: SteerSessionFn = Box::new(move |writer, _, _, prompt| {
+        let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
+        let line = json!({
+            "id": steer_id,
+            "type": "steer",
+            "message": prompt,
+        })
+        .to_string();
+        send_oob_steer_line(writer, &pi_oob_waiters, &steer_id, &line)
+    });
+
     Ok(Arc::new(StdioSessionHandle {
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
@@ -3315,6 +3619,10 @@ fn open_pi_session(
         broker: PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink)),
         pipe_writer: writer_for_handle,
         cancel_fn: Box::new(|writer, _, _| writer.write_line(r#"{"type":"abort"}"#)),
+        steer_fn: Some(steer_fn),
+        rollback_fn: None,
+        create_anchor_fn: None,
+        restore_anchor_fn: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
         closed: AtomicBool::new(false),
@@ -3508,6 +3816,12 @@ fn open_claude_stream_session(
                             }
                         }
                     }
+                    WorkerCommand::Rollback { reply, .. } => {
+                        let _ = reply.send(Err(
+                            "Claude stream rollback is unsupported; use the sidecar session."
+                                .to_owned(),
+                        ));
+                    }
                     WorkerCommand::Close => break,
                 }
             }
@@ -3541,6 +3855,10 @@ fn open_claude_stream_session(
             .to_string();
             writer.write_line(&line)
         }),
+        steer_fn: None,
+        rollback_fn: None,
+        create_anchor_fn: None,
+        restore_anchor_fn: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
         closed: AtomicBool::new(false),
@@ -3560,6 +3878,19 @@ enum OpenCodeReadyLine {
     Eof(String),
 }
 
+#[derive(Clone, Debug)]
+enum OpenCodePendingRequestKind {
+    Permission,
+    Question,
+}
+
+#[derive(Clone, Debug)]
+struct OpenCodePendingRequest {
+    kind: OpenCodePendingRequestKind,
+    raw_id: String,
+    session_id: String,
+}
+
 struct OpenCodeSessionHandle {
     provider_id: String,
     thread_id: String,
@@ -3567,6 +3898,7 @@ struct OpenCodeSessionHandle {
     client: Arc<OpenCodeClient>,
     pipe_writer: ExecdPipeWriter,
     active_turn_id: Arc<Mutex<Option<String>>>,
+    pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>>,
     sse_thread: Mutex<Option<JoinHandle<()>>>,
     stdout_thread: Mutex<Option<JoinHandle<()>>>,
     closed: AtomicBool,
@@ -3601,16 +3933,74 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             .map_err(|err| err.to_string())
     }
 
+    fn steer_turn(&self, _turn_id: &str, prompt: &str) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("OpenCode session is closed".to_owned());
+        }
+        if prompt.trim().is_empty() {
+            return Err("prompt must not be empty".to_owned());
+        }
+        self.client
+            .send_prompt_async(&self.opencode_session_id, prompt)
+            .map_err(|err| err.to_string())
+    }
+
     fn cancel(&self) -> Result<(), String> {
         self.client
             .interrupt_session(&self.opencode_session_id)
             .map_err(|err| err.to_string())
     }
 
-    fn respond_server_request(&self, request_id: &str, _response: Value) -> Result<(), String> {
-        Err(format!(
-            "OpenCodeClient does not support interactive server request reply ({request_id})"
-        ))
+    fn respond_server_request(&self, request_id: &str, response: Value) -> Result<(), String> {
+        let entry = lock_unpoisoned(&self.pending_requests)
+            .get(request_id)
+            .cloned()
+            .ok_or_else(|| format!("Unknown or already resolved OpenCode request: {request_id}"))?;
+        let res = match entry.kind {
+            OpenCodePendingRequestKind::Permission => {
+                self.client
+                    .reply_permission(&entry.session_id, &entry.raw_id, &response)
+            }
+            OpenCodePendingRequestKind::Question => {
+                let reject = matches!(
+                    response.get("action").and_then(Value::as_str),
+                    Some("cancel" | "decline")
+                );
+                self.client.reply_question(&entry.raw_id, &response, reject)
+            }
+        };
+        res.map_err(|err| err.to_string())
+    }
+
+    fn rollback(&self, num_turns: u64) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("OpenCode session is closed".to_owned());
+        }
+        if num_turns == 0 {
+            return Ok(());
+        }
+        let messages = self
+            .client
+            .list_messages(&self.opencode_session_id)
+            .map_err(|err| err.to_string())?;
+        let prompts: Vec<&str> = messages
+            .iter()
+            .filter(|m| {
+                m["info"]["role"].as_str() == Some("user")
+                    || m["type"].as_str() == Some("user")
+                    || m["role"].as_str() == Some("user")
+            })
+            .filter_map(|m| m["info"]["id"].as_str().or_else(|| m["id"].as_str()))
+            .collect();
+        let wanted = usize::try_from(num_turns).unwrap_or(usize::MAX);
+        let boundary = prompts
+            .len()
+            .checked_sub(wanted)
+            .and_then(|idx| prompts.get(idx).copied())
+            .ok_or_else(|| "The rollback count exceeds the conversation history.".to_owned())?;
+        self.client
+            .revert_session(&self.opencode_session_id, boundary)
+            .map_err(|err| err.to_string())
     }
 
     fn close(&self) -> Result<(), String> {
@@ -3806,6 +4196,8 @@ fn open_opencode_session(
 
     let opencode_session_id = session.id;
     let active_turn_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>> =
+        Arc::new(Mutex::new(HashMap::new()));
     let exited_emitted = Arc::new(AtomicBool::new(false));
 
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
@@ -3815,6 +4207,7 @@ fn open_opencode_session(
     let sse_thread_id = config.thread_id.clone();
     let sse_sid = opencode_session_id.clone();
     let sse_turn_slot = Arc::clone(&active_turn_id);
+    let sse_requests = Arc::clone(&pending_requests);
     let sse_exited = Arc::clone(&exited_emitted);
 
     let sse_thread = thread::Builder::new()
@@ -3922,6 +4315,86 @@ fn open_opencode_session(
                             .unwrap_or_else(|| format!("opencode-{}", Uuid::new_v4()));
                         mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "interrupted");
                     }
+                    "permission.asked" => {
+                        if let Some(raw_id) = data.get("id").and_then(Value::as_str) {
+                            let req_id = format!("opencode-perm:{raw_id}");
+                            let sid = data
+                                .get("sessionID")
+                                .and_then(Value::as_str)
+                                .unwrap_or(&sse_sid)
+                                .to_owned();
+                            lock_unpoisoned(&sse_requests).insert(
+                                req_id.clone(),
+                                OpenCodePendingRequest {
+                                    kind: OpenCodePendingRequestKind::Permission,
+                                    raw_id: raw_id.to_owned(),
+                                    session_id: sid,
+                                },
+                            );
+                            sse_sink.on_runtime_event(json!({
+                                "type": "request.opened",
+                                "threadId": sse_thread_id,
+                                "requestId": req_id,
+                                "method": "opencode/permission",
+                                "params": data,
+                            }));
+                        }
+                    }
+                    "permission.replied" => {
+                        if let Some(raw_id) = data
+                            .get("requestID")
+                            .or_else(|| data.get("id"))
+                            .and_then(Value::as_str)
+                        {
+                            let req_id = format!("opencode-perm:{raw_id}");
+                            lock_unpoisoned(&sse_requests).remove(&req_id);
+                            sse_sink.on_runtime_event(json!({
+                                "type": "request.resolved",
+                                "threadId": sse_thread_id,
+                                "requestId": req_id,
+                            }));
+                        }
+                    }
+                    "question.asked" => {
+                        if let Some(raw_id) = data.get("id").and_then(Value::as_str) {
+                            let req_id = format!("opencode-question:{raw_id}");
+                            let sid = data
+                                .get("sessionID")
+                                .and_then(Value::as_str)
+                                .unwrap_or(&sse_sid)
+                                .to_owned();
+                            lock_unpoisoned(&sse_requests).insert(
+                                req_id.clone(),
+                                OpenCodePendingRequest {
+                                    kind: OpenCodePendingRequestKind::Question,
+                                    raw_id: raw_id.to_owned(),
+                                    session_id: sid,
+                                },
+                            );
+                            sse_sink.on_runtime_event(json!({
+                                "type": "request.opened",
+                                "threadId": sse_thread_id,
+                                "requestId": req_id,
+                                "method": "item/tool/requestUserInput",
+                                "params": data,
+                            }));
+                        }
+                    }
+                    "question.replied" | "question.rejected" => {
+                        if let Some(raw_id) = data
+                            .get("requestID")
+                            .or_else(|| data.get("id"))
+                            .and_then(Value::as_str)
+                        {
+                            let req_id = format!("opencode-question:{raw_id}");
+                            lock_unpoisoned(&sse_requests).remove(&req_id);
+                            sse_sink.on_runtime_event(json!({
+                                "type": "request.resolved",
+                                "threadId": sse_thread_id,
+                                "requestId": req_id,
+                            }));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -3939,6 +4412,7 @@ fn open_opencode_session(
         client: Arc::new(client),
         pipe_writer: writer,
         active_turn_id,
+        pending_requests,
         sse_thread: Mutex::new(Some(sse_thread)),
         stdout_thread: Mutex::new(Some(stdout_thread)),
         closed: AtomicBool::new(false),
@@ -3952,6 +4426,7 @@ fn open_opencode_session(
 // ---------------------------------------------------------------------------
 
 struct SidecarBridgeSink {
+    thread_id: String,
     mapper: Mutex<CanonicalTurnMapper>,
     sink: Arc<dyn ProviderEventSink>,
 }
@@ -3959,9 +4434,48 @@ struct SidecarBridgeSink {
 impl SidecarBridgeSink {
     fn new(thread_id: &str, sink: Arc<dyn ProviderEventSink>) -> Arc<Self> {
         Arc::new(Self {
+            thread_id: thread_id.to_owned(),
             mapper: Mutex::new(CanonicalTurnMapper::new(thread_id)),
             sink,
         })
+    }
+}
+
+fn parse_sidecar_thread_status(raw: &str) -> ThreadStatus {
+    match raw {
+        "working" => ThreadStatus::Working,
+        "launching" => ThreadStatus::Launching,
+        "needs_approval" | "needs-approval" | "needsApproval" => ThreadStatus::NeedsApproval,
+        "needs_reply" | "needs-reply" | "needsReply" | "needs-input" | "needsInput" => {
+            ThreadStatus::NeedsReply
+        }
+        "finished" | "completed" => ThreadStatus::Finished,
+        "error" => ThreadStatus::Error,
+        "inactive" => ThreadStatus::Inactive,
+        _ => ThreadStatus::Idle,
+    }
+}
+
+fn parse_sidecar_thread_attention(raw: Option<&str>, status: ThreadStatus) -> ThreadAttention {
+    match raw {
+        Some("needs-approval" | "needs_approval" | "needsApproval") => {
+            ThreadAttention::NeedsApproval
+        }
+        Some("needs-reply" | "needs_reply" | "needsReply" | "needs-input" | "needsInput") => {
+            ThreadAttention::NeedsReply
+        }
+        Some("working") => ThreadAttention::Working,
+        Some("error") => ThreadAttention::Error,
+        Some("none" | "completed") => ThreadAttention::None,
+        _ => match status {
+            ThreadStatus::Working | ThreadStatus::Launching => ThreadAttention::Working,
+            ThreadStatus::NeedsApproval => ThreadAttention::NeedsApproval,
+            ThreadStatus::NeedsReply => ThreadAttention::NeedsReply,
+            ThreadStatus::Error => ThreadAttention::Error,
+            ThreadStatus::Inactive | ThreadStatus::Idle | ThreadStatus::Finished => {
+                ThreadAttention::None
+            }
+        },
     }
 }
 
@@ -4010,6 +4524,39 @@ impl SidecarSessionSink for SidecarBridgeSink {
         };
         let mut mapper = lock_unpoisoned(&self.mapper);
         mapper.emit_turn_completed(self.sink.as_ref(), turn_id, state);
+    }
+
+    fn on_request_opened(&self, _session_id: &str, request_id: &str, method: &str, params: &Value) {
+        self.sink.on_runtime_event(json!({
+            "type": "request.opened",
+            "threadId": self.thread_id,
+            "requestId": request_id,
+            "requestType": method,
+            "payload": params,
+        }));
+    }
+
+    fn on_request_resolved(&self, _session_id: &str, request_id: &str) {
+        self.sink.on_runtime_event(json!({
+            "type": "request.resolved",
+            "threadId": self.thread_id,
+            "requestId": request_id,
+        }));
+    }
+
+    fn on_session_status(
+        &self,
+        _session_id: &str,
+        status: &str,
+        attention: Option<&str>,
+        provider_session_id: Option<&str>,
+    ) {
+        if let Some(ref_id) = provider_session_id.filter(|s| !s.is_empty()) {
+            self.sink.on_session_ref(ref_id);
+        }
+        let parsed_status = parse_sidecar_thread_status(status);
+        let parsed_attention = parse_sidecar_thread_attention(attention, parsed_status);
+        self.sink.on_status_change(parsed_status, parsed_attention);
     }
 
     fn on_error(&self, _session_id: Option<&str>, code: &str, message: &str, fatal: bool) {
@@ -4066,16 +4613,51 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
         self.sidecar.send_prompt(&self.session_id, turn_id, prompt)
     }
 
+    fn steer_turn(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("sidecar session is closed".to_owned());
+        }
+        self.sidecar.steer_turn(&self.session_id, turn_id, prompt)
+    }
+
     fn cancel(&self) -> Result<(), String> {
         let active_turn = lock_unpoisoned(&self.active_turn_id).clone();
         self.sidecar
             .cancel(&self.session_id, active_turn.as_deref())
     }
 
-    fn respond_server_request(&self, request_id: &str, _response: Value) -> Result<(), String> {
-        Err(format!(
-            "Node sidecar does not support interactive server request reply ({request_id})"
-        ))
+    fn respond_server_request(&self, request_id: &str, response: Value) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("sidecar session is closed".to_owned());
+        }
+        self.sidecar
+            .resolve_server_request(&self.session_id, request_id, response)
+    }
+
+    fn create_revert_anchor(&self, num_turns: u64) -> Result<Option<Value>, String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("sidecar session is closed".to_owned());
+        }
+        self.sidecar
+            .create_revert_anchor(&self.session_id, num_turns)
+    }
+
+    fn restore_revert_anchor(&self, anchor: &Value) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("sidecar session is closed".to_owned());
+        }
+        self.sidecar
+            .restore_revert_anchor(&self.session_id, anchor.clone())
+            .map(|_| ())
+    }
+
+    fn rollback(&self, num_turns: u64) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("sidecar session is closed".to_owned());
+        }
+        self.sidecar
+            .rollback(&self.session_id, num_turns)
+            .map(|_| ())
     }
 
     fn close(&self) -> Result<(), String> {
@@ -4537,5 +5119,52 @@ done
         );
         session.close().expect("close");
         executor.clean_shutdown();
+    }
+
+    #[test]
+    fn sidecar_bridge_sink_forwards_requests_status_and_session_ref() {
+        struct BridgeCaptureSink {
+            events: Mutex<Vec<Value>>,
+            session_refs: Mutex<Vec<String>>,
+            statuses: Mutex<Vec<(ThreadStatus, ThreadAttention)>>,
+        }
+        impl ProviderEventSink for BridgeCaptureSink {
+            fn on_runtime_event(&self, event: Value) {
+                lock_unpoisoned(&self.events).push(event);
+            }
+            fn on_session_ref(&self, session_ref: &str) {
+                lock_unpoisoned(&self.session_refs).push(session_ref.to_owned());
+            }
+            fn on_status_change(&self, status: ThreadStatus, attention: ThreadAttention) {
+                lock_unpoisoned(&self.statuses).push((status, attention));
+            }
+        }
+
+        let capture = Arc::new(BridgeCaptureSink {
+            events: Mutex::new(Vec::new()),
+            session_refs: Mutex::new(Vec::new()),
+            statuses: Mutex::new(Vec::new()),
+        });
+        let bridge = SidecarBridgeSink::new("thread-sc", capture.clone());
+        bridge.on_request_opened("s-1", "req-1", "tool_user_input", &json!({ "k": 1 }));
+        bridge.on_request_resolved("s-1", "req-1");
+        bridge.on_session_status("s-1", "working", Some("needs_approval"), Some("sdk-ref-1"));
+
+        let events = lock_unpoisoned(&capture.events);
+        assert_eq!(events[0]["type"], "request.opened");
+        assert_eq!(events[0]["threadId"], "thread-sc");
+        assert_eq!(events[0]["requestId"], "req-1");
+        assert_eq!(events[0]["requestType"], "tool_user_input");
+        assert_eq!(events[0]["payload"], json!({ "k": 1 }));
+        assert_eq!(events[1]["type"], "request.resolved");
+        assert_eq!(events[1]["requestId"], "req-1");
+        assert_eq!(
+            *lock_unpoisoned(&capture.session_refs),
+            vec!["sdk-ref-1".to_owned()]
+        );
+        assert_eq!(
+            *lock_unpoisoned(&capture.statuses),
+            vec![(ThreadStatus::Working, ThreadAttention::NeedsApproval)]
+        );
     }
 }

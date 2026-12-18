@@ -23,9 +23,11 @@
 //! [`SessionUpdateKind::Other`], and an unknown content-block type becomes
 //! [`ContentBlock::Unknown`], so a newer agent payload cannot abort a turn.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -565,6 +567,7 @@ pub struct AcpClient<R, W> {
     reader: BufReader<R>,
     writer: W,
     next_id: u64,
+    oob_waiters: crate::json_lines::OobResponseWaiters,
 }
 
 impl<R: Read, W: Write> AcpClient<R, W> {
@@ -574,7 +577,13 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             reader: BufReader::new(reader),
             writer,
             next_id: 1,
+            oob_waiters: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Borrow the out-of-band response waiter map for mid-turn ACP prompt steering.
+    pub fn oob_waiters(&self) -> crate::json_lines::OobResponseWaiters {
+        Arc::clone(&self.oob_waiters)
     }
 
     /// The writer side, for tests and diagnostics.
@@ -882,6 +891,18 @@ impl<R: Read, W: Write> AcpClient<R, W> {
                 AcpClientError::InvalidMessage("JSON-RPC response is missing an id".to_owned())
             })?;
             if response_id.as_u64() != Some(id) {
+                let oob_outcome = if let Some(error) = object.get("error") {
+                    Err(parse_rpc_error(error).to_string())
+                } else {
+                    Ok(object.get("result").cloned().unwrap_or(Value::Null))
+                };
+                if crate::json_lines::try_deliver_oob_response(
+                    &self.oob_waiters,
+                    response_id,
+                    oob_outcome,
+                ) {
+                    continue;
+                }
                 return Err(AcpClientError::InvalidMessage(format!(
                     "unexpected JSON-RPC response id {response_id}, expected {id}"
                 )));

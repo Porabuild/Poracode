@@ -84,6 +84,48 @@ export interface SidecarCancelRequest {
   readonly turnId?: string;
 }
 
+/** Deliver an interactive reply for a pending server request. */
+export interface SidecarResolveServerRequest {
+  readonly type: "resolve_server_request";
+  readonly rpcId: string;
+  readonly sessionId: string;
+  readonly requestId: string;
+  readonly response: unknown;
+}
+
+/** Enqueue a native mid-turn steer onto a live session. */
+export interface SidecarSteerTurnRequest {
+  readonly type: "steer_turn";
+  readonly rpcId: string;
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly prompt: string;
+}
+
+/** Roll back conversation history by `numTurns` completed turns. */
+export interface SidecarRollbackRequest {
+  readonly type: "rollback";
+  readonly rpcId: string;
+  readonly sessionId: string;
+  readonly numTurns: number;
+}
+
+/** Capture an opaque provider-native revert anchor covering `numTurns` turns. */
+export interface SidecarCreateRevertAnchorRequest {
+  readonly type: "create_revert_anchor";
+  readonly rpcId: string;
+  readonly sessionId: string;
+  readonly numTurns: number;
+}
+
+/** Restore conversation state to a previously captured revert anchor. */
+export interface SidecarRestoreRevertAnchorRequest {
+  readonly type: "restore_revert_anchor";
+  readonly rpcId: string;
+  readonly sessionId: string;
+  readonly anchor: unknown;
+}
+
 /** Ask the sidecar to exit after it settles its sessions. */
 export interface SidecarShutdownRequest {
   readonly type: "shutdown";
@@ -95,6 +137,11 @@ export type SidecarRequest =
   | SidecarStartSessionRequest
   | SidecarSendPromptRequest
   | SidecarCancelRequest
+  | SidecarResolveServerRequest
+  | SidecarSteerTurnRequest
+  | SidecarRollbackRequest
+  | SidecarCreateRevertAnchorRequest
+  | SidecarRestoreRevertAnchorRequest
   | SidecarShutdownRequest;
 
 /** First frame after the sidecar is ready to serve sessions. */
@@ -140,6 +187,41 @@ export interface SidecarTurnCompletedEvent {
   readonly stopReason?: string;
 }
 
+/** An interactive request (approval, question, elicitation) opened on a session. */
+export interface SidecarRequestOpenedEvent {
+  readonly type: "request_opened";
+  readonly sessionId: string;
+  readonly requestId: string;
+  readonly method: string;
+  readonly params: unknown;
+}
+
+/** A previously opened interactive request resolved on a session. */
+export interface SidecarRequestResolvedEvent {
+  readonly type: "request_resolved";
+  readonly sessionId: string;
+  readonly requestId: string;
+}
+
+/** Session-level status, attention, or resume-reference update. */
+export interface SidecarSessionStatusEvent {
+  readonly type: "session_status";
+  readonly sessionId: string;
+  readonly status: string;
+  readonly attention?: string;
+  readonly providerSessionId?: string;
+}
+
+/** Correlated response to an interactive or control RPC request. */
+export interface SidecarRpcResultEvent {
+  readonly type: "rpc_result";
+  readonly rpcId: string;
+  readonly sessionId?: string;
+  readonly ok: boolean;
+  readonly result?: unknown;
+  readonly error?: string;
+}
+
 /** A session or sidecar-level failure. */
 export interface SidecarErrorEvent {
   readonly type: "error";
@@ -156,6 +238,10 @@ export type SidecarEvent =
   | SidecarTextDeltaEvent
   | SidecarToolCallEvent
   | SidecarTurnCompletedEvent
+  | SidecarRequestOpenedEvent
+  | SidecarRequestResolvedEvent
+  | SidecarSessionStatusEvent
+  | SidecarRpcResultEvent
   | SidecarErrorEvent;
 
 /** Stop reason the loop reports for a cancelled turn. */
@@ -187,6 +273,8 @@ export interface SidecarTurnResult {
  * name.
  */
 export interface SidecarSessionDriver {
+  /** Register an out-of-band emitter for session-scoped events (`request_opened`, `session_status`, ...). */
+  setEmitter?(emit: (event: SidecarEvent) => void): void;
   /** Start one session and resolve once it accepts prompts. */
   startSession(request: SidecarStartSessionRequest): void | Promise<void>;
   /**
@@ -201,6 +289,16 @@ export interface SidecarSessionDriver {
   ): SidecarTurnResult | void | Promise<SidecarTurnResult | void>;
   /** Release the provider state for a cancelled turn. */
   cancel(request: SidecarCancelRequest): void | Promise<void>;
+  /** Deliver an interactive reply for a pending server request. */
+  resolveServerRequest?(request: SidecarResolveServerRequest): void | Promise<void>;
+  /** Deliver a mid-turn steer onto an active session without cancelling it. */
+  steerTurn?(request: SidecarSteerTurnRequest): void | Promise<void>;
+  /** Roll back conversation history by `numTurns` turns. */
+  rollback?(request: SidecarRollbackRequest): unknown | Promise<unknown>;
+  /** Capture a provider revert anchor covering `numTurns` turns. */
+  createRevertAnchor?(request: SidecarCreateRevertAnchorRequest): unknown | Promise<unknown>;
+  /** Restore conversation state to a previously captured revert anchor. */
+  restoreRevertAnchor?(request: SidecarRestoreRevertAnchorRequest): unknown | Promise<unknown>;
   /** Release every session before the process exits. */
   shutdown?(): void | Promise<void>;
 }
@@ -356,6 +454,7 @@ export async function runSidecarLoop(
   const emit = (event: SidecarEvent): void => {
     writer.write(event);
   };
+  driver.setEmitter?.(emit);
 
   const emitError = ({ sessionId, code, message, fatal = false }: SidecarErrorInput): void => {
     emit({
@@ -629,6 +728,188 @@ export async function runSidecarLoop(
     settleTurn(session, activeTurn, SIDECAR_CANCELLED_STOP_REASON);
   };
 
+  const emitRpcResult = (
+    rpcId: string,
+    sessionId: string | undefined,
+    ok: boolean,
+    extras?: { readonly result?: unknown; readonly error?: string },
+  ): void => {
+    emit({
+      type: "rpc_result",
+      rpcId,
+      ...(sessionId !== undefined ? { sessionId } : {}),
+      ok,
+      ...(extras?.result !== undefined ? { result: extras.result } : {}),
+      ...(extras?.error !== undefined ? { error: extras.error } : {}),
+    });
+  };
+
+  const runSessionRpc = (
+    frame: FrameRecord,
+    methodName: string,
+    run: (session: LiveSession, sessionId: string) => Promise<unknown>,
+  ): void => {
+    const rpcId = requiredString(frame, "rpcId");
+    const sessionId = requiredString(frame, "sessionId");
+    if (!rpcId || !sessionId) {
+      failInvalidFrame(frame, `${methodName} requires rpcId and sessionId`);
+      if (rpcId) {
+        emitRpcResult(rpcId, sessionId ?? undefined, false, {
+          error: `invalid ${methodName} frame`,
+        });
+      }
+      return;
+    }
+    const session = sessions.get(sessionId);
+    if (!session) {
+      emitRpcResult(rpcId, sessionId, false, {
+        error: `no live sidecar session ${sessionId}`,
+      });
+      return;
+    }
+    const task = (async (): Promise<void> => {
+      try {
+        await session.start;
+        if (sessions.get(sessionId) !== session) {
+          throw new Error(`sidecar session ${sessionId} ended`);
+        }
+        const result = await run(session, sessionId);
+        emitRpcResult(rpcId, sessionId, true, result !== undefined ? { result } : undefined);
+      } catch (error: unknown) {
+        emitRpcResult(rpcId, sessionId, false, { error: errorMessage(error) });
+      }
+    })();
+    track(task);
+  };
+
+  const handleResolveServerRequest = (frame: FrameRecord): void => {
+    const requestId = requiredString(frame, "requestId");
+    if (!requestId) {
+      const rpcId = requiredString(frame, "rpcId");
+      failInvalidFrame(frame, "resolve_server_request requires requestId");
+      if (rpcId) {
+        emitRpcResult(rpcId, requiredString(frame, "sessionId") ?? undefined, false, {
+          error: "resolve_server_request requires requestId",
+        });
+      }
+      return;
+    }
+    runSessionRpc(frame, "resolve_server_request", async (_session, sessionId) => {
+      if (!driver.resolveServerRequest) {
+        throw new Error("Sidecar driver does not support resolve_server_request");
+      }
+      await driver.resolveServerRequest({
+        type: "resolve_server_request",
+        rpcId: String(frame.rpcId),
+        sessionId,
+        requestId,
+        response: frame.response ?? null,
+      });
+      return undefined;
+    });
+  };
+
+  const handleSteerTurn = (frame: FrameRecord): void => {
+    const turnId = requiredString(frame, "turnId");
+    if (!turnId || typeof frame.prompt !== "string") {
+      const rpcId = requiredString(frame, "rpcId");
+      failInvalidFrame(frame, "steer_turn requires turnId and prompt");
+      if (rpcId) {
+        emitRpcResult(rpcId, requiredString(frame, "sessionId") ?? undefined, false, {
+          error: "steer_turn requires turnId and prompt",
+        });
+      }
+      return;
+    }
+    runSessionRpc(frame, "steer_turn", async (_session, sessionId) => {
+      if (!driver.steerTurn) {
+        throw new Error("Sidecar driver does not support steer_turn");
+      }
+      await driver.steerTurn({
+        type: "steer_turn",
+        rpcId: String(frame.rpcId),
+        sessionId,
+        turnId,
+        prompt: String(frame.prompt),
+      });
+      return undefined;
+    });
+  };
+
+  const handleRollback = (frame: FrameRecord): void => {
+    const numTurns = frame.numTurns;
+    if (typeof numTurns !== "number" || !Number.isInteger(numTurns) || numTurns < 0) {
+      const rpcId = requiredString(frame, "rpcId");
+      failInvalidFrame(frame, "rollback requires non-negative integer numTurns");
+      if (rpcId) {
+        emitRpcResult(rpcId, requiredString(frame, "sessionId") ?? undefined, false, {
+          error: "rollback requires non-negative integer numTurns",
+        });
+      }
+      return;
+    }
+    runSessionRpc(frame, "rollback", async (_session, sessionId) => {
+      if (!driver.rollback) {
+        throw new Error("Sidecar driver does not support rollback");
+      }
+      return driver.rollback({
+        type: "rollback",
+        rpcId: String(frame.rpcId),
+        sessionId,
+        numTurns,
+      });
+    });
+  };
+
+  const handleCreateRevertAnchor = (frame: FrameRecord): void => {
+    const numTurns = frame.numTurns;
+    if (typeof numTurns !== "number" || !Number.isInteger(numTurns) || numTurns < 1) {
+      const rpcId = requiredString(frame, "rpcId");
+      failInvalidFrame(frame, "create_revert_anchor requires positive integer numTurns");
+      if (rpcId) {
+        emitRpcResult(rpcId, requiredString(frame, "sessionId") ?? undefined, false, {
+          error: "create_revert_anchor requires positive integer numTurns",
+        });
+      }
+      return;
+    }
+    runSessionRpc(frame, "create_revert_anchor", async (_session, sessionId) => {
+      if (!driver.createRevertAnchor) {
+        throw new Error("Sidecar driver does not support create_revert_anchor");
+      }
+      return driver.createRevertAnchor({
+        type: "create_revert_anchor",
+        rpcId: String(frame.rpcId),
+        sessionId,
+        numTurns,
+      });
+    });
+  };
+
+  const handleRestoreRevertAnchor = (frame: FrameRecord): void => {
+    if (!isRecord(frame.anchor)) {
+      const rpcId = requiredString(frame, "rpcId");
+      failInvalidFrame(frame, "restore_revert_anchor requires an anchor object");
+      if (rpcId) {
+        emitRpcResult(rpcId, requiredString(frame, "sessionId") ?? undefined, false, {
+          error: "restore_revert_anchor requires an anchor object",
+        });
+      }
+      return;
+    }
+    runSessionRpc(frame, "restore_revert_anchor", async (_session, sessionId) => {
+      if (!driver.restoreRevertAnchor) {
+        throw new Error("Sidecar driver does not support restore_revert_anchor");
+      }
+      return driver.restoreRevertAnchor({
+        type: "restore_revert_anchor",
+        rpcId: String(frame.rpcId),
+        sessionId,
+        anchor: frame.anchor,
+      });
+    });
+  };
+
   const handleFrame = (line: string): void => {
     let parsed: unknown;
     try {
@@ -662,6 +943,21 @@ export async function runSidecarLoop(
         return;
       case "cancel":
         handleCancel(parsed);
+        return;
+      case "resolve_server_request":
+        handleResolveServerRequest(parsed);
+        return;
+      case "steer_turn":
+        handleSteerTurn(parsed);
+        return;
+      case "rollback":
+        handleRollback(parsed);
+        return;
+      case "create_revert_anchor":
+        handleCreateRevertAnchor(parsed);
+        return;
+      case "restore_revert_anchor":
+        handleRestoreRevertAnchor(parsed);
         return;
       case "shutdown":
         stopReason = "shutdown";

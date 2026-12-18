@@ -1,5 +1,36 @@
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::{self, BufRead};
+use std::sync::{Arc, Mutex, mpsc};
+
+/// Out-of-band response waiter map keyed by JSON-RPC / command response id.
+pub type OobResponseWaiters = Arc<Mutex<HashMap<String, mpsc::Sender<Result<Value, String>>>>>;
+
+/// Route a response matching a registered out-of-band waiter id without aborting
+/// an in-flight turn or command reader.
+pub(crate) fn try_deliver_oob_response(
+    waiters: &OobResponseWaiters,
+    id: &Value,
+    outcome: Result<Value, String>,
+) -> bool {
+    let key = match id {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    let Some(key) = key else {
+        return false;
+    };
+    let sender = waiters
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&key);
+    if let Some(tx) = sender {
+        let _ = tx.send(outcome);
+        return true;
+    }
+    false
+}
 
 pub(super) const MAX_JSON_LINE_BYTES: usize = 64 * 1024 * 1024 + 64 * 1024;
 

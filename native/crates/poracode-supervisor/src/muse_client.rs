@@ -25,6 +25,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -545,6 +546,7 @@ pub struct MuseClient<R, W> {
     item_kinds: HashMap<String, String>,
     reasoning_fields: HashMap<String, String>,
     selected_model: Option<String>,
+    oob_waiters: crate::json_lines::OobResponseWaiters,
 }
 
 impl<R: Read, W: Write> MuseClient<R, W> {
@@ -560,7 +562,13 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             item_kinds: HashMap::new(),
             reasoning_fields: HashMap::new(),
             selected_model: None,
+            oob_waiters: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Borrow the out-of-band response waiter map for async `turn/steer` delivery.
+    pub fn oob_waiters(&self) -> crate::json_lines::OobResponseWaiters {
+        Arc::clone(&self.oob_waiters)
     }
 
     /// The writer side, for tests and diagnostics.
@@ -735,6 +743,17 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             match classify_frame(&raw)? {
                 MuseFrame::Response { id, result, error } => {
                     if !response_matches(id, request_id) {
+                        let oob_outcome = match error {
+                            Some(err) => Err(parse_rpc_error("turn/steer", err).to_string()),
+                            None => Ok(result.cloned().unwrap_or(Value::Null)),
+                        };
+                        if crate::json_lines::try_deliver_oob_response(
+                            &self.oob_waiters,
+                            id,
+                            oob_outcome,
+                        ) {
+                            continue;
+                        }
                         return Err(invalid(format!(
                             "unexpected Muse response id {id} while awaiting turn/start"
                         )));

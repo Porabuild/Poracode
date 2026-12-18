@@ -10,8 +10,10 @@ use aws_lc_rs::digest::{Context, SHA256};
 use serde::Deserialize;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use url::Url;
+use uuid::Uuid;
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024;
@@ -76,7 +78,51 @@ impl DownloadError {
     }
 }
 
+pub(crate) fn download_verified(
+    url: &str,
+    dest_path: &Path,
+    sha256: Option<&str>,
+    max_bytes: u64,
+    mut on_progress: impl FnMut(u64, u64),
+    cancel: Option<&AtomicBool>,
+) -> Result<(u64, String), String> {
+    let parent = dest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| "destination-unavailable".to_owned())?;
+    let temp_path = parent.join(format!(".poracode-download-{}.tmp", Uuid::new_v4()));
+    let request = Request {
+        url: url.to_owned(),
+        dest_path: dest_path.to_path_buf(),
+        temp_path,
+        max_bytes: max_bytes.min(MAX_DOWNLOAD_BYTES),
+        sha256: sha256.map(str::to_owned),
+    };
+    download_with_hooks(request, cancel, &mut |ev| {
+        if ev.get("kind").and_then(serde_json::Value::as_str) == Some("progress") {
+            let rx = ev["bytesReceived"].as_u64().unwrap_or(0);
+            let total = ev["bytesTotal"].as_u64().unwrap_or(0);
+            on_progress(rx, total);
+        }
+        Ok(())
+    })
+    .map_err(|err| match err.status {
+        Some(status) => format!("{}:{status}", err.code),
+        None => err.code.to_owned(),
+    })
+}
+
 fn download(request: Request) -> Result<(u64, String), DownloadError> {
+    download_with_hooks(request, None, &mut |value| {
+        emit(&value).map_err(|_| DownloadError::new("output-failed"))
+    })
+}
+
+fn download_with_hooks(
+    request: Request,
+    cancel: Option<&AtomicBool>,
+    on_event: &mut dyn FnMut(serde_json::Value) -> Result<(), DownloadError>,
+) -> Result<(u64, String), DownloadError> {
     validate_request(&request)?;
     let mut current = Url::parse(&request.url).map_err(|_| DownloadError::new("invalid-url"))?;
     let deadline = Instant::now() + REQUEST_TIMEOUT;
@@ -99,6 +145,9 @@ fn download(request: Request) -> Result<(u64, String), DownloadError> {
         .map_err(|_| DownloadError::new("destination-unavailable"))?;
     let mut last_progress = 0u64;
     for redirects in 0..=MAX_REDIRECTS {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err(DownloadError::new("cancelled"));
+        }
         validate_url(&current)?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -150,6 +199,9 @@ fn download(request: Request) -> Result<(u64, String), DownloadError> {
         let mut bytes_received = 0u64;
         let mut hash = Context::new(&SHA256);
         loop {
+            if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                return Err(DownloadError::new("cancelled"));
+            }
             let count = reader
                 .read(&mut buffer)
                 .map_err(|_| DownloadError::new("download-failed"))?;
@@ -165,19 +217,17 @@ fn download(request: Request) -> Result<(u64, String), DownloadError> {
                 .map_err(|_| DownloadError::new("destination-unavailable"))?;
             hash.update(&buffer[..count]);
             if bytes_received.saturating_sub(last_progress) >= PROGRESS_INTERVAL {
-                emit(&serde_json::json!({
+                on_event(serde_json::json!({
                     "kind":"progress", "bytesReceived":bytes_received,
                     "bytesTotal":bytes_total
-                }))
-                .map_err(|_| DownloadError::new("output-failed"))?;
+                }))?;
                 last_progress = bytes_received;
             }
         }
         if bytes_received == 0 {
             return Err(DownloadError::new("empty-body"));
         }
-        emit(&serde_json::json!({"kind":"verify-start"}))
-            .map_err(|_| DownloadError::new("output-failed"))?;
+        on_event(serde_json::json!({"kind":"verify-start"}))?;
         let digest = hex_digest(hash.finish().as_ref());
         if request
             .sha256
@@ -191,11 +241,10 @@ fn download(request: Request) -> Result<(u64, String), DownloadError> {
         output
             .commit(&request.dest_path)
             .map_err(|_| DownloadError::new("destination-unavailable"))?;
-        emit(&serde_json::json!({
+        on_event(serde_json::json!({
             "kind":"progress", "bytesReceived":bytes_received,
             "bytesTotal":if bytes_total == 0 { bytes_received } else { bytes_total }
-        }))
-        .map_err(|_| DownloadError::new("output-failed"))?;
+        }))?;
         return Ok((bytes_received, digest));
     }
     Err(DownloadError::new("too-many-redirects"))
