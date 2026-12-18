@@ -1,5 +1,9 @@
-import type { ComputerUseActivityEvent, ComputerUseTargetBounds } from "./ComputerUseMcpIngress";
-import { isKeyChordToolName } from "./mcp/toolRegistry";
+import type {
+  ComputerUseActivityEvent,
+  ComputerUseTargetBounds,
+} from "@/shared/contracts/computerUse";
+
+export type { ComputerUseActivityEvent, ComputerUseTargetBounds };
 
 export type OverlayLevel = "hidden" | "badge" | "takeover";
 
@@ -19,6 +23,10 @@ export interface ComputerUseActivityTrackerOptions {
 interface ThreadCalls {
   background: number;
   foreground: number;
+}
+
+function isKeyChordToolName(toolName: string): boolean {
+  return toolName === "press_key" || toolName === "key";
 }
 
 function releaseKey(threadId: string, delivery: "background" | "foreground"): string {

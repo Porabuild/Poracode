@@ -339,6 +339,7 @@ pub struct V3DispatchContext<'a> {
     pub requests_total: u64,
     pub ws_active: u64,
     pub helpers: Option<&'a Value>,
+    pub computer_use: Option<&'a crate::computer_use::ComputerUseService>,
 }
 
 impl<'a> V3DispatchContext<'a> {
@@ -1954,6 +1955,7 @@ mod tests {
             requests_total: 1,
             ws_active: 0,
             helpers: None,
+            computer_use: None,
         }
     }
 

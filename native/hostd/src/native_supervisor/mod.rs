@@ -420,6 +420,27 @@ impl NativeSupervisor {
         &self.sessions_service
     }
 
+    /// Attach or replace the host [`crate::computer_use::ComputerUseService`].
+    pub fn set_computer_use(&self, service: Option<Arc<crate::computer_use::ComputerUseService>>) {
+        self.sessions_service.set_computer_use(service);
+    }
+
+    /// Borrow the attached [`crate::computer_use::ComputerUseService`].
+    pub fn computer_use(&self) -> Option<Arc<crate::computer_use::ComputerUseService>> {
+        self.sessions_service.computer_use()
+    }
+
+    /// Merge host-level extra environment variables (e.g. MCP URLs/tokens) for
+    /// spawned provider/terminal sessions.
+    pub fn set_extra_env(&self, extra_env: &std::collections::BTreeMap<String, String>) {
+        self.sessions_service.set_extra_env(extra_env);
+    }
+
+    /// Reset Computer Use turn/vision tracking across all threads.
+    pub fn reset_computer_use_turns(&self) {
+        self.sessions_service.reset_computer_use_turns();
+    }
+
     /// Borrow the terminal & core service.
     pub fn terminal(&self) -> &TerminalAndCoreService {
         &self.terminal

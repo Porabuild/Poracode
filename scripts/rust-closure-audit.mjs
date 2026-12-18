@@ -157,7 +157,12 @@ export const MIGRATION_SURFACE_MODULES = Object.freeze([]);
 const ENDGAME_DOC = ".agents/docs/rust-migration-endgame.md";
 const IMPORT_SPECIFIER_RE =
   /(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s+)(["'])([^"'\n]+)\1/gu;
-const RETIRED_SUBTREES = ["src/supervisor/agents/acp", "src/main/ssh-host", "src/main/ssh"];
+const RETIRED_SUBTREES = [
+  "src/supervisor/agents/acp",
+  "src/main/ssh-host",
+  "src/main/ssh",
+  "src/main/computer-use-host",
+];
 const RETIRED_PACKAGE_DEPENDENCY = "@agentclientprotocol/sdk";
 
 function escapeRegExp(value) {

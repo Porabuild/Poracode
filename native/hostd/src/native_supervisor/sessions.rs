@@ -34,6 +34,7 @@ use super::execd_client::{
 use super::providers::{
     ProviderEventSink, ProviderExecutor, ProviderSessionConfig, ProviderSessionHandle,
 };
+use crate::computer_use::ComputerUseService;
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 use crate::scrollback::{
@@ -921,6 +922,8 @@ struct ThreadSessionInner {
     hook_coordinator: Arc<HookCoordinator>,
     event_buffer: RuntimeEventBuffer,
     backend: Arc<dyn ProviderBackend>,
+    computer_use: Mutex<Option<Arc<ComputerUseService>>>,
+    extra_env: Mutex<BTreeMap<String, String>>,
     state: Mutex<SessionsState>,
     disposed: AtomicBool,
 }
@@ -1057,9 +1060,38 @@ impl ThreadSessionService {
                 hook_coordinator,
                 event_buffer: RuntimeEventBuffer::default(),
                 backend,
+                computer_use: Mutex::new(None),
+                extra_env: Mutex::new(BTreeMap::new()),
                 state: Mutex::new(SessionsState::default()),
                 disposed: AtomicBool::new(false),
             }),
+        }
+    }
+
+    /// Attach or replace the host's [`ComputerUseService`].
+    pub fn set_computer_use(&self, service: Option<Arc<ComputerUseService>>) {
+        *lock_unpoisoned(&self.inner.computer_use) = service;
+    }
+
+    /// Borrow the attached [`ComputerUseService`], if configured.
+    pub fn computer_use(&self) -> Option<Arc<ComputerUseService>> {
+        lock_unpoisoned(&self.inner.computer_use).clone()
+    }
+
+    /// Merge host-provided supervisor environment variables (MCP URLs/tokens)
+    /// into subsequent provider/terminal launches.
+    pub fn set_extra_env(&self, extra: &BTreeMap<String, String>) {
+        let mut guard = lock_unpoisoned(&self.inner.extra_env);
+        for (k, v) in extra {
+            guard.insert(k.clone(), v.clone());
+        }
+    }
+
+    /// Notify Computer Use of a supervisor reset/restart.
+    pub fn reset_computer_use_turns(&self) {
+        if let Some(cu) = lock_unpoisoned(&self.inner.computer_use).clone() {
+            cu.stop_all_vision();
+            cu.reset_thread_turns();
         }
     }
 
@@ -1343,6 +1375,10 @@ impl ThreadSessionService {
                 let _ = handle.close();
             }
             let _ = self.inner.scrollback.flush_thread(&tid);
+        }
+        if let Some(cu) = lock_unpoisoned(&self.inner.computer_use).clone() {
+            cu.stop_all_vision();
+            cu.reset_thread_turns();
         }
         let _ = self.inner.scrollback.flush_all();
     }
@@ -1754,7 +1790,7 @@ impl ThreadSessionService {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         let mut args_override = parse_string_array(payload.get("argsOverride"));
-        let mut env = BTreeMap::new();
+        let mut env = self.inner.collect_mcp_env();
         if let Some(inst_id) = launch_plan.instance_id.as_deref()
             && let Some(inst) = self.resolve_agent_instance_launch(inst_id)?
         {
@@ -1986,7 +2022,8 @@ impl ThreadSessionService {
             .unwrap_or_else(|| provider_id.clone());
         let args = parse_string_array(payload.get("argsOverride"));
 
-        let mut env = parse_env_map(payload.get("env"));
+        let mut env = self.inner.collect_mcp_env();
+        env.extend(parse_env_map(payload.get("env")));
         env.insert("PORACODE_THREAD_ID".to_owned(), thread_id.clone());
         env.entry("TERM".to_owned())
             .or_insert_with(|| "xterm-256color".to_owned());
@@ -4335,7 +4372,31 @@ impl Drop for ThreadSessionService {
 // ---------------------------------------------------------------------------
 
 impl ThreadSessionInner {
+    fn collect_mcp_env(&self) -> BTreeMap<String, String> {
+        let mut env = lock_unpoisoned(&self.extra_env).clone();
+        if let Some(cu) = lock_unpoisoned(&self.computer_use).clone()
+            && let Some(info) = cu.mcp_info()
+        {
+            env.insert("PORACODE_COMPUTER_USE_MCP_URL".to_owned(), info.url);
+            env.insert("PORACODE_COMPUTER_USE_MCP_TOKEN".to_owned(), info.token);
+        }
+        env
+    }
+
     fn publish_thread_state(&self, event: &Value) {
+        if let Some(cu) = lock_unpoisoned(&self.computer_use).clone()
+            && let Some(thread_id) = event
+                .get("threadId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            let status = event.get("status").and_then(Value::as_str).unwrap_or("");
+            let active = matches!(status, "working" | "launching");
+            if !active {
+                cu.stop_vision(thread_id);
+            }
+            cu.set_thread_turn_active(thread_id, active);
+        }
         let _ = self.db.persist_thread_state_event(event);
         self.events.publish(event.clone());
     }

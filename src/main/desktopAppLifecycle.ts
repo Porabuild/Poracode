@@ -138,7 +138,7 @@ function registerBeforeQuitJoin(deps: DesktopLifecycleDeps): void {
     const hostServicesToClose = desktopApp.hostServices;
     desktopApp.hostServices = null;
     desktopApp.browserMcpIngress = null;
-    desktopApp.computerUseMcpIngress = null;
+    desktopApp.lockedComputerUseAdmin = null;
     desktopApp.chromeMcpIngress = null;
     desktopApp.chromeBridgeServer = null;
     // Backend disposal joins control, admitted administration and provider

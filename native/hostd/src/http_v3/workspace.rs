@@ -3505,6 +3505,7 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            computer_use: None,
         };
 
         let (_, rx) = events.subscribe();
@@ -3633,6 +3634,7 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            computer_use: None,
         };
 
         let headers = vec![
@@ -3814,6 +3816,7 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            computer_use: None,
         };
 
         let auth_headers = vec![("authorization".to_owned(), format!("Bearer {token}"))];
@@ -4087,6 +4090,7 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            computer_use: None,
         };
 
         let headers = vec![
@@ -4222,6 +4226,7 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            computer_use: None,
         };
         let headers = vec![("authorization".to_owned(), format!("Bearer {read_token}"))];
 

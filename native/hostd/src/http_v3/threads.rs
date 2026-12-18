@@ -276,9 +276,17 @@ fn handle_agent_vision(
         return V3Response::error(404, "not_found", "Thread not found.");
     }
     let preview = req.query_param("preview") != Some("0");
+    let streaming = req.query_param("streaming") == Some("1");
+    let attached_cu = ctx.native_supervisor.and_then(|sup| sup.computer_use());
+    let cu = ctx.computer_use.or(attached_cu.as_deref());
+    if let Some(service) = cu
+        && let Some(val) = service.read_vision(thread_id, preview, streaming)
+    {
+        return V3Response::json(200, val);
+    }
     if let Some(Ok(val)) = ctx.call_supervisor_opt(
         "readAgentVision",
-        json!({ "threadId": thread_id, "preview": preview }),
+        json!({ "threadId": thread_id, "preview": preview, "streaming": streaming }),
     ) {
         return V3Response::json(200, val);
     }
@@ -3245,6 +3253,7 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            computer_use: None,
         };
 
         let headers = vec![
@@ -3493,6 +3502,7 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            computer_use: None,
         };
 
         let headers = vec![
@@ -3772,6 +3782,7 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            computer_use: None,
         };
 
         // 1. Persisted metadata is hydrated including worktreePath location & sessionRef.
@@ -3859,5 +3870,182 @@ mod tests {
         }
 
         supervisor.clean_shutdown();
+    }
+
+    #[test]
+    fn handle_agent_vision_serves_computer_use_vision_when_active() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db");
+        let events = EventBus::new();
+        db.upsert_project(
+            &json!({
+                "id": "p-vision",
+                "name": "Vision Project",
+                "path": dir.path(),
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("project");
+        db.upsert_thread(
+            &json!({
+                "id": "cu-vision-thread",
+                "projectId": "p-vision",
+                "title": "Vision thread",
+                "agentKind": "claude",
+                "status": "working",
+                "attention": "none",
+                "archived": false,
+                "done": false,
+                "starred": false,
+                "presentationMode": "gui",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &events,
+        )
+        .expect("create thread");
+
+        let auth = AuthStore::open(&dir.path().join("auth.json"));
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: vec!["session:read".to_owned()],
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .expect("mint");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        let service = std::sync::Arc::new(crate::computer_use::ComputerUseService::new());
+        let driver = std::sync::Arc::new(
+            crate::computer_use::dispatch::test_support::MockComputerUseDriver::default(),
+        );
+        *driver.window_state.lock().expect("window_state") =
+            Some(crate::computer_use::ComputerUseWindowState {
+                accessibility: Value::Null,
+                mode: Some("passive".to_owned()),
+                notes: None,
+                screenshots: vec![crate::computer_use::ComputerUseScreenshot {
+                    data: "AQID".to_owned(),
+                    mime_type: "image/jpeg".to_owned(),
+                    extra: Map::new(),
+                }],
+                window: crate::computer_use::ComputerUseWindow {
+                    app: "TextEdit".to_owned(),
+                    id: 7.0,
+                    title: Some("Notes".to_owned()),
+                    x: None,
+                    y: None,
+                    width: None,
+                    height: None,
+                    minimized: None,
+                    extra: Map::new(),
+                },
+                extra: Map::new(),
+            });
+        let cfg = crate::computer_use::ComputerUseConfig {
+            helper_root_dir: dir.path().join("helper"),
+            state_dir: dir.path().join("cu-state"),
+            locked_use_resources_dir: None,
+            observation_settle_ms: Some(0),
+        };
+        let info = service
+            .start_with_driver(driver, &cfg, false, false)
+            .expect("start computer use");
+
+        // Trigger one get_window_state call via MCP so vision store records the thread.
+        let mcp_body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "get_window_state",
+                "arguments": {
+                    "window": { "app": "TextEdit", "id": 7 }
+                }
+            }
+        });
+        let call_url = format!("{}/mcp?thread=cu-vision-thread", info.url);
+        let addr = call_url
+            .trim_start_matches("http://")
+            .split('/')
+            .next()
+            .expect("addr");
+        let mut stream = std::net::TcpStream::connect(addr).expect("connect mcp");
+        let body_bytes = serde_json::to_vec(&mcp_body).expect("json");
+        let req_bytes = format!(
+            "POST /mcp?thread=cu-vision-thread HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            info.token,
+            body_bytes.len()
+        );
+        use std::io::{Read as _, Write as _};
+        stream.write_all(req_bytes.as_bytes()).expect("write head");
+        stream.write_all(&body_bytes).expect("write body");
+        let mut raw_reply = Vec::new();
+        stream.read_to_end(&mut raw_reply).expect("read reply");
+        assert!(String::from_utf8_lossy(&raw_reply).contains("200 OK"));
+
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Host",
+            host_mode: "desktop",
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            db: Some(&db),
+            auth: Some(&auth),
+            events: &events,
+            native_supervisor: None,
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            settings: None,
+            base_dir: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+            computer_use: Some(&service),
+        };
+        let headers = vec![("authorization".to_owned(), format!("Bearer {token}"))];
+        let resp = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/threads/cu-vision-thread/agent-vision",
+                query: &[],
+                headers: &headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("vision route matched");
+        assert_eq!(resp.status, 200);
+        let parsed: Value = serde_json::from_slice(&resp.body).expect("vision json");
+        assert_eq!(parsed["source"], json!("computer"));
+        assert_eq!(parsed["toolName"], json!("get_window_state"));
+        assert_eq!(parsed["target"], json!("Notes"));
+        assert_eq!(parsed["image"], json!("data:image/jpeg;base64,AQID"));
+
+        service.dispose();
     }
 }

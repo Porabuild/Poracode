@@ -27,7 +27,6 @@ import {
   ADVERTISED_CHROME_TOOLS as advertisedChromeTools,
   CHROME_TOOLS as chromeTools,
 } from "@/main/browser-host/external/chromeTools";
-import { TOOLS as computerUseTools } from "@/main/computer-use-host/mcp/toolRegistry";
 
 const CROSSAGENT_TOOL_NAMES = [
   "run_workflow",
@@ -52,6 +51,10 @@ const rustAdvertisedAppControlsTools = [
 ]
   .map((match) => match[1]!)
   .filter((name) => !RUST_NATIVE_MEMORY_ALIAS_TOOLS.has(name));
+const rustComputerUseSource = readFileSync("native/hostd/src/computer_use/tools.rs", "utf8");
+const rustComputerUseToolNames = [
+  ...rustComputerUseSource.matchAll(/tool\(\s*\n\s*"([^"]+)"/g),
+].map((match) => match[1]!);
 
 function server(id: string, name: string, enabled = true): McpServer {
   return {
@@ -274,14 +277,14 @@ describe("mcpServerSchema", () => {
       browser: browserTools.map((tool) => tool.name),
       crossagents: [...CROSSAGENT_TOOL_NAMES],
       chrome: chromeTools.map((tool) => tool.name),
-      "computer-use": computerUseTools.map((tool) => tool.name),
+      "computer-use": rustComputerUseToolNames,
       "app-controls": appControlNames,
     });
     expect(BUILT_IN_MCP_SERVER_TOOL_COUNTS).toEqual({
       browser: browserTools.length,
       crossagents: CROSSAGENT_TOOL_NAMES.length,
       chrome: chromeTools.length,
-      "computer-use": computerUseTools.length,
+      "computer-use": rustComputerUseToolNames.length,
       "app-controls": appControlNames.length,
     });
     expect(BUILT_IN_MCP_SERVER_TOOL_NAMES.browser).toEqual(
