@@ -225,7 +225,6 @@ pub fn is_windows_app_execution_alias(_path: &Path) -> bool {
     false
 }
 
-#[cfg(windows)]
 fn has_windows_exec_ext(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     [".exe", ".com", ".cmd", ".bat", ".ps1"]
