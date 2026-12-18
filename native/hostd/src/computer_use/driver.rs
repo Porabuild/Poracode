@@ -1,12 +1,5 @@
 //! Computer Use helper binary resolution, persistent NDJSON driver, and
 //! graceful-degradation composite driver.
-//!
-//! Mirrors `src/shared/host/computer-use/drivers/`:
-//! - `helperBinary.ts`
-//! - `jsonLineHost.ts`
-//! - `nativeActionLifetime.ts`
-//! - `helper.ts`
-//! - `composite.ts`
 
 use std::borrow::Cow;
 use std::collections::HashMap;

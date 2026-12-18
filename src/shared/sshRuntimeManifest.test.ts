@@ -8,8 +8,9 @@ import {
 
 describe("SSH runtime build manifest", () => {
   it("invalidates predecessors without declared code/source/resource identity", () => {
-    expect(SSH_RUNTIME_MANIFEST_VERSION).toBe(5);
+    expect(SSH_RUNTIME_MANIFEST_VERSION).toBe(6);
     expect(SSH_RUNTIME_ENTRY_CONFIG.sidecarEntry).toContain("@sentry/node");
+    expect("claudeSdkProbeWorker" in SSH_RUNTIME_ENTRY_CONFIG).toBe(false);
   });
   it("retains old two-resource declarations while prior closed readers refuse the new discriminator", () => {
     const resource = (kind: string) => ({ kind, sha256: "a".repeat(64) });
@@ -31,7 +32,7 @@ describe("SSH runtime build manifest", () => {
       )
       .max(3);
     const manifest = {
-      version: 5,
+      version: 6,
       entry: "sidecarEntry",
       sourceHash: "a".repeat(64),
       captureProtocolVersion: 1,
@@ -44,7 +45,21 @@ describe("SSH runtime build manifest", () => {
     expect(
       sshRuntimeBuildManifestSchema.safeParse({
         ...manifest,
-        version: 4,
+        version: 5,
+      }).success,
+    ).toBe(false);
+    expect(
+      sshRuntimeBuildManifestSchema.safeParse({
+        ...manifest,
+        entry: "claudeSdkProbeWorker",
+        files: [
+          {
+            path: "claudeSdkProbeWorker.mjs",
+            format: "esm",
+            bytes: 1,
+            sha256: "b".repeat(64),
+          },
+        ],
       }).success,
     ).toBe(false);
     expect(

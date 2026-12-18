@@ -12,7 +12,7 @@
 import { join } from "node:path";
 import { app, globalShortcut, Menu } from "electron";
 import { DESKTOP_HOST_CONTROL_VERSION } from "@/shared/desktopHostControl";
-import { isComputerUseBackendAvailable } from "@/shared/host/computer-use/drivers/helperBinary";
+import { isComputerUseBackendAvailable } from "@/shared/computerUseHelperBinary";
 import { IPC_EVENT_CHANNELS } from "@/shared/ipc";
 import { productNameFor } from "@/shared/channel";
 import type { RemoteHostUpdateStatus } from "@/shared/remote";

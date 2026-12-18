@@ -718,7 +718,7 @@ export function buildElectronBuilderConfig(
     '\n  - from: resources/hostdb-writer\n    to: hostdb-writer\n    filter:\n      - "**/*"';
   const hostdResources = '\n  - from: resources/hostd\n    to: hostd\n    filter:\n      - "**/*"';
   const desktopCliUnpack = includeDesktopCli
-    ? ["claudeSdkProbeWorker.mjs", "cursorSdkWorker.mjs", "sidecarEntry.cjs"]
+    ? ["cursorSdkWorker.mjs", "sidecarEntry.cjs"]
         .map((file) => `\n  - dist/cli-runtime/lib/${file}`)
         .join("")
     : "";
@@ -828,7 +828,6 @@ asar: true
 asarUnpack:
   # Electron resolves these through app.asar, hostd needs their physical paths.
   - dist/renderer/**/*
-  - dist/main/claudeSdkProbeWorker.mjs
   - dist/main/cursorSdkWorker.mjs
   - dist/main/sidecarEntry.cjs
   - node_modules/@anthropic-ai/claude-agent-sdk/**/*${desktopCliUnpack}

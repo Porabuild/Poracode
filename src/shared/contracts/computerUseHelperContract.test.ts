@@ -4,9 +4,12 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import {
+  COMPUTER_USE_ELEMENT_ACTIONS,
   COMPUTER_USE_HELPER_PROTOCOL_VERSION,
+  COMPUTER_USE_INVOKABLE_ELEMENT_ACTIONS,
   COMPUTER_USE_LOCKED_USE_BEGIN_OUTCOMES,
   COMPUTER_USE_LOCKED_USE_END_REASONS,
+  COMPUTER_USE_REFUSAL_CODES,
   computerUseLockedUseEndResultSchema,
   computerUseHelperHelloSchema,
   computerUseLockedUseBeginResultSchema,
@@ -15,12 +18,7 @@ import {
 import {
   isComputerUseBackendAvailable,
   resolveComputerUseHelperBinaryPath,
-} from "@/shared/host/computer-use/drivers/helperBinary";
-import {
-  COMPUTER_USE_ELEMENT_ACTIONS,
-  COMPUTER_USE_INVOKABLE_ELEMENT_ACTIONS,
-  COMPUTER_USE_REFUSAL_CODES,
-} from "@/shared/host/computer-use/mcp/types";
+} from "@/shared/computerUseHelperBinary";
 
 const crateRoot = join(process.cwd(), "native", "computer-use-helper");
 const binaryName =

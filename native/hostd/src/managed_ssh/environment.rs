@@ -45,7 +45,7 @@ const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 const MAX_CODE_FILES: usize = 128;
 const MAX_CODE_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_CODE_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
-const SSH_RUNTIME_MANIFEST_VERSION: u64 = 5;
+const SSH_RUNTIME_MANIFEST_VERSION: u64 = 6;
 const RUNTIME_CAPTURE_PROTOCOL_VERSION: u64 = 1;
 const RUNTIME_BUILD_SOURCE_HASH_UNBUILT: &str =
     "PORACODE_RUNTIME_SOURCE_HASH_UNBUILT____________________________";
@@ -1180,7 +1180,6 @@ fn read_runtime_build_manifests(main_bundle_dir: &Path) -> Result<RuntimeBuildMa
     const ENTRIES: &[(&str, &str)] = &[
         ("server", "server.cjs"),
         ("sidecarEntry", "sidecarEntry.cjs"),
-        ("claudeSdkProbeWorker", "claudeSdkProbeWorker.mjs"),
         ("cursorSdkWorker", "cursorSdkWorker.mjs"),
     ];
 
@@ -2762,6 +2761,93 @@ mod tests {
         };
         assert!(err.contains("shutting down"), "unexpected error: {err}");
         service.clean_shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn read_runtime_build_manifests_accepts_v6_and_rejects_v5_or_retired_claude_probe()
+    -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let main_bundle_dir = dir.path();
+        let source_hash = "d".repeat(64);
+        let file_hash = "b".repeat(64);
+        let write_entry = |file_name: &str, version: u64, entry: &str, code_file: &str| {
+            let format = if code_file.ends_with(".mjs") {
+                "module"
+            } else {
+                "commonjs"
+            };
+            fs::write(
+                main_bundle_dir.join(file_name),
+                json!({
+                    "version": version,
+                    "entry": entry,
+                    "sourceHash": source_hash,
+                    "captureProtocolVersion": 1,
+                    "settingsServiceVersion": 0,
+                    "files": [{
+                        "path": code_file,
+                        "format": format,
+                        "bytes": 1,
+                        "sha256": file_hash,
+                    }],
+                    "dependencies": [],
+                    "resources": [],
+                })
+                .to_string(),
+            )
+            .map_err(|e| e.to_string())
+        };
+
+        write_entry(
+            "server.ssh-runtime-manifest.json",
+            6,
+            "server",
+            "server.cjs",
+        )?;
+        write_entry(
+            "sidecarEntry.ssh-runtime-manifest.json",
+            6,
+            "sidecarEntry",
+            "sidecarEntry.cjs",
+        )?;
+        write_entry(
+            "cursorSdkWorker.ssh-runtime-manifest.json",
+            6,
+            "cursorSdkWorker",
+            "cursorSdkWorker.mjs",
+        )?;
+        let parsed = read_runtime_build_manifests(main_bundle_dir)?;
+        assert_eq!(parsed.source_hash, source_hash);
+
+        // Pre-upgrade v5 manifests must be rejected before cache/staging effects.
+        write_entry(
+            "server.ssh-runtime-manifest.json",
+            5,
+            "server",
+            "server.cjs",
+        )?;
+        let err = match read_runtime_build_manifests(main_bundle_dir) {
+            Ok(_) => return Err("v5 manifest must be rejected".to_owned()),
+            Err(err) => err,
+        };
+        assert!(err.contains("differs"), "unexpected error: {err}");
+
+        // Retired claudeSdkProbeWorker entry declared inside a required manifest must be rejected.
+        write_entry(
+            "server.ssh-runtime-manifest.json",
+            6,
+            "claudeSdkProbeWorker",
+            "claudeSdkProbeWorker.mjs",
+        )?;
+        let retired_err = match read_runtime_build_manifests(main_bundle_dir) {
+            Ok(_) => return Err("claudeSdkProbeWorker entry must be rejected".to_owned()),
+            Err(err) => err,
+        };
+        assert!(
+            retired_err.contains("differs"),
+            "unexpected error: {retired_err}"
+        );
         Ok(())
     }
 }

@@ -17,6 +17,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { prepareDesktopCli } from "./prepare-desktop-cli.mjs";
+import { SSH_RUNTIME_MANIFEST_VERSION } from "../src/shared/sshRuntimeManifest.ts";
 import { transformRuntimeClosure } from "./runtime-closure.mjs";
 import { resolveBundledWebClientDir } from "../src/shared/host/remote/bundledWebClient.ts";
 import { buildElectronBuilderConfig, verifyDesktopPtyTargets } from "./build-desktop-artifact.mjs";
@@ -125,7 +126,7 @@ function fixture(platform = "win32", channel = "stable") {
   writeFileSync(
     join(main, "server.ssh-runtime-manifest.json"),
     JSON.stringify({
-      version: 5,
+      version: SSH_RUNTIME_MANIFEST_VERSION,
       entry: "server",
       sourceHash: "a".repeat(64),
       captureProtocolVersion: 1,

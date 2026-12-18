@@ -9,6 +9,7 @@ import {
   pinInstalledVersions,
   readRuntimeClosure,
 } from "./runtime-closure.mjs";
+import { SSH_RUNTIME_MANIFEST_VERSION } from "../src/shared/sshRuntimeManifest.ts";
 
 const tempDirs = [];
 after(() => {
@@ -24,7 +25,7 @@ function tempDir(prefix) {
 void test("resource identities survive the closure and unknown or inconsistent resources refuse", () => {
   const root = tempDir("poracode-native-closure-");
   const manifest = (kind, sha256 = "a".repeat(64)) => ({
-    version: 5,
+    version: SSH_RUNTIME_MANIFEST_VERSION,
     entry: "server",
     sourceHash: "c".repeat(64),
     captureProtocolVersion: 1,
@@ -52,7 +53,7 @@ void test("readRuntimeClosure unions the build manifests and rejects an empty cl
   writeFileSync(
     join(mainBundleDir, "server.ssh-runtime-manifest.json"),
     `${JSON.stringify({
-      version: 5,
+      version: SSH_RUNTIME_MANIFEST_VERSION,
       entry: "server",
       sourceHash: "c".repeat(64),
       captureProtocolVersion: 1,
@@ -65,7 +66,7 @@ void test("readRuntimeClosure unions the build manifests and rejects an empty cl
   writeFileSync(
     join(mainBundleDir, "sidecarEntry.ssh-runtime-manifest.json"),
     `${JSON.stringify({
-      version: 5,
+      version: SSH_RUNTIME_MANIFEST_VERSION,
       entry: "sidecarEntry",
       sourceHash: "c".repeat(64),
       captureProtocolVersion: 1,
@@ -116,7 +117,7 @@ void test("readRuntimeClosure refuses a future manifest version before packaging
 void test("readRuntimeClosure refuses an invalid second manifest or conflicting shared code", () => {
   const root = tempDir("poracode-closure-invalid-");
   const manifest = {
-    version: 5,
+    version: SSH_RUNTIME_MANIFEST_VERSION,
     entry: "server",
     sourceHash: "c".repeat(64),
     captureProtocolVersion: 1,
@@ -127,7 +128,7 @@ void test("readRuntimeClosure refuses an invalid second manifest or conflicting 
   };
   writeFileSync(join(root, "server.ssh-runtime-manifest.json"), JSON.stringify(manifest));
   const other = join(root, "sidecarEntry.ssh-runtime-manifest.json");
-  writeFileSync(other, JSON.stringify({ ...manifest, version: 4 }));
+  writeFileSync(other, JSON.stringify({ ...manifest, version: SSH_RUNTIME_MANIFEST_VERSION - 1 }));
   assert.throws(() => readRuntimeClosure(root));
   writeFileSync(
     other,

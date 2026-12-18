@@ -21,6 +21,7 @@ import {
   hashRuntimeDirectory,
   runtimeDirectoryFiles,
 } from "./build-ssh-runtime-archive.mjs";
+import { SSH_RUNTIME_MANIFEST_VERSION } from "../src/shared/sshRuntimeManifest.ts";
 import {
   execdResource,
   ptyJobOwnerResource,
@@ -137,7 +138,7 @@ function writeFixture() {
   writeFileSync(
     join(mainBundleDir, "server.ssh-runtime-manifest.json"),
     `${JSON.stringify({
-      version: 5,
+      version: SSH_RUNTIME_MANIFEST_VERSION,
       entry: "server",
       sourceHash,
       captureProtocolVersion: 1,
