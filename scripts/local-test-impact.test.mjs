@@ -765,22 +765,7 @@ await test("unknown workers, process fixtures, and unowned fixtures fall back to
   }
 });
 
-await test("worker dependency closures propagate to the consumers that bundle them", () => {
-  const workerService = planReal("src/main/ssh-host/sshEnvironmentWorkerService.ts");
-  assert.equal(workerService.mode, "related");
-  for (const path of [
-    "src/main/ssh-host/sshEnvironmentWorkerService.ts",
-    "src/main/ssh-host/runtimeBundleColdWork.process.test.ts",
-    "src/main/ssh/sshEnvironmentSupervisor.test.ts",
-    "src/main/ssh-host/sshEnvironmentWorkerService.test.ts",
-  ]) {
-    assert.ok(workerService.paths.includes(path), path);
-  }
-
-  const protocol = planReal("src/main/ssh-host/sshEnvironmentProtocol.ts");
-  assert.equal(protocol.mode, "related");
-  assert.ok(protocol.paths.includes("src/main/ssh-host/runtimeBundleColdWork.process.test.ts"));
-
+await test("shared processTree helper classifies related impact", () => {
   const shared = planReal("src/shared/processTree.ts");
   assert.equal(shared.mode, "related");
 });
@@ -922,14 +907,14 @@ await test("generated contract artifacts keep every raw-read consumer group", ()
 await test("native helper protocol and fixture edits run the computer-use contract", () => {
   const version = planReal("native/computer-use-helper/src/protocol/version.rs");
   assert.equal(version.mode, "files");
-  assert.ok(version.paths.includes("src/main/computer-use-host/helper/contract.test.ts"));
+  assert.ok(version.paths.includes("src/shared/contracts/computerUseHelperContract.test.ts"));
   assert.deepEqual(version.separateCommands, [
     "cargo test --manifest-path native/computer-use-helper/Cargo.toml",
   ]);
 
   const enums = planReal("native/computer-use-helper/fixtures/protocol-v1.enums.json");
   assert.equal(enums.mode, "files");
-  assert.ok(enums.paths.includes("src/main/computer-use-host/helper/contract.test.ts"));
+  assert.ok(enums.paths.includes("src/shared/contracts/computerUseHelperContract.test.ts"));
 });
 
 await test("Android and iOS roots run their actual root consumers plus the platform command", () => {
@@ -964,7 +949,7 @@ await test("multiple simultaneous implicit edits union consumers instead of mask
   for (const path of [
     "protocol/remote/v3/replay-git-state-parity.test.ts",
     "protocol/remote/v3/conformance.test.ts",
-    "src/main/computer-use-host/helper/contract.test.ts",
+    "src/shared/contracts/computerUseHelperContract.test.ts",
     "protocol/remote/v3/project-fixtures.test.ts",
     "src/shared/remote/contract/generate.test.ts",
     "protocol/remote/v3/native-protocol-version.test.ts",
@@ -1023,7 +1008,7 @@ await test("node metadata readers are dispatched through nodeTests", () => {
 
   const helper = planReal("scripts/lib/native-helper-prepare.mjs");
   assert.equal(helper.mode, "files");
-  assert.ok(helper.paths.includes("src/main/computer-use-host/helper/contract.test.ts"));
+  assert.ok(helper.paths.includes("src/shared/contracts/computerUseHelperContract.test.ts"));
   assert.ok(helper.nodeTests.includes("scripts/native-helper-prepare.test.mjs"));
 
   const overlay = planReal("scripts/server-native-overlay.mjs");

@@ -670,6 +670,7 @@ pub(crate) fn serve_connection_v3(
     let closed_for_delivery = Arc::clone(&closed_flag);
     let delivery_handle = std::thread::Builder::new()
         .name("poracode-ws-out".to_owned())
+        .stack_size(512 * 1024)
         .spawn(move || {
             'delivery: while let Ok(first) = delivery_rx.recv() {
                 if closed_for_delivery.load(Ordering::Acquire) {

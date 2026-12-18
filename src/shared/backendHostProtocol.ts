@@ -44,6 +44,12 @@ import type {
 } from "./remote";
 import type { SharedSettings } from "./settings";
 import type {
+  SshConnectPayload,
+  SshConnectResult,
+  SshDisconnectPayload,
+  SshDiscoveredHost,
+} from "./ssh";
+import type {
   IpcProcedurePayload,
   IpcProcedureResult,
   PrWatchStatusEvent,
@@ -53,6 +59,8 @@ import type {
   SupervisorRequest,
 } from "./ipc";
 import type { ManagedLoopbackBootstrap } from "./managedLoopback";
+import type { ComputerUseActivityEvent } from "./contracts/computerUse";
+import type { LockedComputerUseStatus } from "./contracts/lockedComputerUse";
 
 /** Increment whenever the desktop/backend-host IPC envelope becomes incompatible. */
 // Version 3 carried renderer stream sequence numbers through the Electron IPC fallback.
@@ -237,17 +245,35 @@ export interface BackendHostInitializePayload {
      * main and the backend child ship in one bundle, so no protocol bump.
      */
     dataFencePath?: string;
-    /** Additive asset declaration. Older senders omit it and do not compose
-     * host-owned SSH environments; device-local SSH remains separate. */
+    /** Additive asset declaration. Older senders omit it and do not configure
+     * desktop host-owned SSH environments. */
     environmentAssets?: {
       agentPluginsDir: string;
       preassembledArchiveDir?: string;
+      mainBundleDir?: string;
+      sshConfigFile?: string;
+      scripts?: {
+        probeScript: string;
+        prepareScript: string;
+        installScript: string;
+        launchScript: string;
+        pairScript: string;
+      };
     };
     /**
      * V6 C.2: host-declared service capabilities snapshot for GET
      * `/api/host/describe`. Additive same-build field.
      */
     hostCapabilities?: import("./hostControlProtocol").HostServiceCapabilities;
+    /**
+     * Computer Use helper & state directories for hostd-owned MCP ingress
+     * and Locked Computer Use runtime. Additive same-build field.
+     */
+    computerUse?: {
+      readonly helperRootDir: string;
+      readonly stateDir: string;
+      readonly lockedUseResourcesDir?: string;
+    };
   };
 }
 
@@ -325,6 +351,22 @@ export interface BackendServiceProcedureMap extends BackendSettingsProcedureMap 
   setProfileIdentity: { payload: ProfileIdentity; result: ProfileIdentityResponse };
   updateStatusChanged: { payload: { status: RemoteHostUpdateStatus | null }; result: void };
   setRendererWindowPresent: { payload: { present: boolean }; result: void };
+  sshDiscoverHosts: { payload: Record<string, never>; result: SshDiscoveredHost[] };
+  sshConnect: { payload: SshConnectPayload; result: SshConnectResult };
+  sshDisconnect: { payload: SshDisconnectPayload; result: void };
+  interruptComputerUse: { payload: { readonly threadIds: readonly string[] }; result: null };
+  getLockedComputerUseStatus: {
+    payload: Record<string, never>;
+    result: LockedComputerUseStatus;
+  };
+  prepareLockedComputerUseUninstall: {
+    payload: Record<string, never>;
+    result: LockedComputerUseStatus;
+  };
+  refreshLockedComputerUseStatus: {
+    payload: Record<string, never>;
+    result: LockedComputerUseStatus;
+  };
 }
 
 export const BACKEND_SERVICE_PROCEDURE_NAMES = [
@@ -362,6 +404,13 @@ export const BACKEND_SERVICE_PROCEDURE_NAMES = [
   "setProfileIdentity",
   "updateStatusChanged",
   "setRendererWindowPresent",
+  "sshDiscoverHosts",
+  "sshConnect",
+  "sshDisconnect",
+  "interruptComputerUse",
+  "getLockedComputerUseStatus",
+  "prepareLockedComputerUseUninstall",
+  "refreshLockedComputerUseStatus",
 ] as const satisfies readonly (keyof BackendServiceProcedureMap)[];
 
 export type BackendServiceProcedureName = keyof BackendServiceProcedureMap;
@@ -440,7 +489,8 @@ export type BackendNativeEvent =
       event: { projectId: string; prNumber: number; worktreePath?: string };
     }
   | { type: "git-state-changed"; patch: GitStatePatch }
-  | { type: "user-notification"; notification: UserNotification };
+  | { type: "user-notification"; notification: UserNotification }
+  | { type: "computer-use-activity"; event: ComputerUseActivityEvent };
 
 interface BackendHostRequestBase {
   version: typeof BACKEND_HOST_PROTOCOL_VERSION;
@@ -754,6 +804,7 @@ export function isBackendHostOutboundMessage(
           "pr-watch-merged",
           "git-state-changed",
           "user-notification",
+          "computer-use-activity",
         ].includes(message.event.type)
       );
     case "error":

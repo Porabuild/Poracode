@@ -569,8 +569,8 @@ The PWA's separate localStorage cache and the publisher's feed shape are unchang
   - Mirrored copies / consumers: Source declaration, resource inventory, archive builders and packaging
   - Old artifacts: V4 adds a closed `pty-job-owner` resource kind. V5 retires the `supervisor` entry (`supervisor.cjs`) in favor of the Class 3 `sidecarEntry` (`sidecarEntry.cjs`). Prior closed readers refuse newer versions; legacy v4 manifests are refused before cache/staging effects. Native source, helper bytes and staged resource hashes must agree. Future declarations refuse before cache/staging effects.
 - **Preassembled SSH runtime archive**
-  - Version constant: `src/host/ssh/runtimeArchive.ts` `SSH_RUNTIME_ARCHIVE_MANIFEST_VERSION`
-  - Mirrored copies / consumers: `scripts/build-ssh-runtime-archive.mjs`
+  - Version constant: `native/hostd/src/managed_ssh/bundle.rs` (`ArchiveManifest.format_version`) and `scripts/build-ssh-runtime-archive.mjs` `SSH_RUNTIME_ARCHIVE_FORMAT_VERSION`
+  - Mirrored copies / consumers: `native/hostd/src/managed_ssh/bundle.rs`, `scripts/build-ssh-runtime-archive.mjs`
   - Old artifacts: Unknown generations fail loudly; a stale `sourceHash` falls back to staging.
 - **Server native overlay**
   - Version constant: `scripts/prepare-server-native.mjs` `OVERLAY_FORMAT_VERSION` (`overlay.json`)
@@ -705,10 +705,10 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Version constant: `src/shared/remote/httpBridgeProtocol.ts` `REMOTE_HTTP_BRIDGE_VERSION`
   - Mirrored copies / consumers: `src/shared/remote/httpBridgeValidation.ts`, `src/main/preload.ts`
   - Old artifacts: Exact handshake; mismatch fails closed.
-- **SSH environment utility**
-  - Version constant: `src/host/ssh/sshEnvironmentProtocol.ts` `SSH_ENVIRONMENT_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: `src/main/ssh/sshEnvironmentSupervisor.ts`
-  - Old artifacts: Exact `ready` handshake.
+- **SSH environment runtime**
+  - Version constant: `BackendHostProtocol` v5 (`DesktopInitConfig.environmentAssets`) and `native/hostd/src/managed_ssh/environment.rs` `SSH_ENVIRONMENT_PROTOCOL_VERSION` (standalone `--ssh-environment-v1` mode)
+  - Mirrored copies / consumers: `src/shared/backendHostProtocol.ts`, `native/hostd/src/desktop_ipc/`, `native/hostd/src/managed_ssh/environment.rs`
+  - Old artifacts: Desktop SSH runs natively inside `poracode-hostd` (`ManagedSshService`) over `BackendHostProtocol`; additive optional fields in `environmentAssets` keep older desktop callers working without a protocol bump.
 - **Local host control**
   - Version constant: `src/shared/hostControlProtocol.ts` `HOST_CONTROL_PROTOCOL_VERSION`, `HOST_CONTROL_DISCOVERY_VERSION`, `hostServiceCapabilitiesSchema`
   - Mirrored copies / consumers: Desktop and headless describe builders; native describe decoders

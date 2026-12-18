@@ -15,7 +15,7 @@ import { captureMainException } from "./diagnostics/sentry";
 import { refreshMacDockIcon } from "./macDockIcon";
 import { repairLegacyMacAppPath } from "./macAppPathMigration";
 import { installLocalFileProtocolHandler } from "./attachments/localFiles";
-import { installPickerProtocolHandler } from "./browser";
+import { installPickerProtocolHandler } from "./browser/picker/pickerProtocol";
 import { RemoteHttpBridgeSupervisor } from "./remoteHttp/RemoteHttpBridgeSupervisor";
 import { registerRemoteHttpBridgeIpc } from "./remoteHttp/registerRemoteHttpBridgeIpc";
 import { registerSmokeNativeControls } from "./testing/smokeNativeControls";

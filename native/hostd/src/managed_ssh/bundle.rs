@@ -838,4 +838,152 @@ mod tests {
         assert!(!archive.exists());
         Ok(())
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_fifo_runtime_inputs_without_opening_or_blocking() -> Result<(), String> {
+        use std::process::Command;
+        use std::sync::atomic::AtomicBool;
+
+        static LIVE: AtomicBool = AtomicBool::new(false);
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let main_dir = dir.path().join("main");
+        let cache_dir = dir.path().join("cache");
+        let archive_dir = dir.path().join("archive");
+        fs::create_dir_all(&main_dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&archive_dir).map_err(|e| e.to_string())?;
+
+        let make_fifo = |path: &Path| -> Result<(), String> {
+            let status = Command::new("mkfifo")
+                .arg(path)
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err(format!("mkfifo failed for {}: {status}", path.display()));
+            }
+            Ok(())
+        };
+
+        // 1. FIFO in place of server.cjs is rejected by symlink_metadata before opening.
+        let server_fifo = main_dir.join("server.cjs");
+        make_fifo(&server_fifo)?;
+        let empty_digest = sha256(b"");
+        let build_err = build(
+            &json!({
+                "cacheDir": cache_dir,
+                "packageJson": "{\"version\":\"1.0.0\"}",
+                "key": "k1",
+                "signature": empty_digest,
+                "manifestDigest": empty_digest,
+                "manifestFiles": [],
+                "codeFiles": [{
+                    "source": server_fifo,
+                    "path": "server.cjs",
+                    "bytes": 0,
+                    "sha256": empty_digest,
+                }],
+                "resources": [],
+                "directories": [],
+            }),
+            &super::super::Cancellation(&LIVE),
+        );
+        assert!(
+            matches!(&build_err, Err(err) if err.contains("regular file")),
+            "expected regular-file rejection for server FIFO, got {build_err:?}"
+        );
+
+        // 2. FIFO in place of cached archive is rejected by symlink_metadata before hashing.
+        let server_regular = main_dir.join("server-regular.cjs");
+        let manifest_file = main_dir.join("server-regular.ssh-runtime-manifest.json");
+        fs::write(&server_regular, b"module.exports = {};\n").map_err(|e| e.to_string())?;
+        fs::write(&manifest_file, b"{}\n").map_err(|e| e.to_string())?;
+        let manifest_bytes = fs::read(&manifest_file).map_err(|e| e.to_string())?;
+        let server_bytes = fs::read(&server_regular).map_err(|e| e.to_string())?;
+        let cached_hash = "a".repeat(64);
+        fs::write(
+            cache_dir.join("bundle-manifest.json"),
+            serde_json::to_vec(&json!({
+                "key": "k2",
+                "signature": empty_digest,
+                "hash": cached_hash,
+                "archiveSha256": empty_digest,
+            }))
+            .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        let cached_fifo = cache_dir.join(format!("{cached_hash}.tar.gz"));
+        make_fifo(&cached_fifo)?;
+        let mut manifest_hasher = Sha256::new();
+        manifest_hasher.update(b"server-regular.ssh-runtime-manifest.json\0");
+        manifest_hasher.update(&manifest_bytes);
+        manifest_hasher.update(b"\0");
+        let manifest_digest = hex_bytes(manifest_hasher.finalize().as_ref());
+        let cached_err = build(
+            &json!({
+                "cacheDir": cache_dir,
+                "packageJson": "{\"version\":\"1.0.0\"}",
+                "key": "k2",
+                "signature": empty_digest,
+                "manifestDigest": manifest_digest,
+                "manifestFiles": ["server-regular.ssh-runtime-manifest.json"],
+                "codeFiles": [{
+                    "source": server_regular,
+                    "path": "server.cjs",
+                    "bytes": server_bytes.len(),
+                    "sha256": sha256(&server_bytes),
+                }],
+                "resources": [],
+                "directories": [],
+            }),
+            &super::super::Cancellation(&LIVE),
+        );
+        assert!(
+            matches!(&cached_err, Err(err) if err.contains("regular file")),
+            "expected regular-file rejection for cached archive FIFO, got {cached_err:?}"
+        );
+
+        // 3. FIFO in place of preassembled manifest.json is rejected immediately.
+        let preassembled_fifo = archive_dir.join("manifest.json");
+        make_fifo(&preassembled_fifo)?;
+        let read_err = read_archive(&json!({
+            "archiveDir": archive_dir,
+            "sourceHash": empty_digest,
+            "version": "1.0.0",
+        }));
+        assert!(
+            matches!(&read_err, Err(err) if err.contains("regular file")),
+            "expected regular-file rejection for preassembled manifest FIFO, got {read_err:?}"
+        );
+
+        // 4. FIFO in place of cache_dir/bundle-manifest.json is safely ignored and replaced with a regular file.
+        let marker_cache = dir.path().join("marker-cache");
+        fs::create_dir_all(&marker_cache).map_err(|e| e.to_string())?;
+        let marker_manifest = marker_cache.join("bundle-manifest.json");
+        make_fifo(&marker_manifest)?;
+        let rebuilt = build(
+            &json!({
+                "cacheDir": marker_cache,
+                "packageJson": "{\"version\":\"1.0.0\"}",
+                "key": "k3",
+                "signature": empty_digest,
+                "manifestDigest": manifest_digest,
+                "manifestFiles": ["server-regular.ssh-runtime-manifest.json"],
+                "codeFiles": [{
+                    "source": server_regular,
+                    "path": "server.cjs",
+                    "bytes": server_bytes.len(),
+                    "sha256": sha256(&server_bytes),
+                }],
+                "resources": [],
+                "directories": [],
+            }),
+            &super::super::Cancellation(&LIVE),
+        )
+        .map_err(|e| format!("rebuild over FIFO manifest failed: {e}"))?;
+        assert!(rebuilt.get("hash").and_then(Value::as_str).is_some());
+        let meta = fs::symlink_metadata(&marker_manifest).map_err(|e| e.to_string())?;
+        assert!(meta.is_file() && !meta.file_type().is_symlink());
+        Ok(())
+    }
 }

@@ -1,5 +1,3 @@
-import type { NativeMcpConfigFile } from "../../mcp/nativeSetup/configFile";
-import type { SessionImportSource } from "./sessionImport";
 import type {
   ManageAgentCredentialsPayload,
   ManageAgentCredentialsResult,
@@ -424,29 +422,11 @@ export interface CreateStructuredSessionInput {
   mayReceiveContextSteers?: boolean;
   loadSessionErrorRewriter?: (error: unknown, sessionId: string) => Error;
   /**
-   * Provider-boundary guard for ACP agents that can incorrectly return a
-   * successful `end_turn` without emitting any agent activity.
-   */
-  acpEmptyResponseErrorResolver?: AcpEmptyResponseErrorResolver;
-  /**
-   * Per-adapter hook to normalize a provider's ACP `session/update` wire
-   * payload before the shared generic mapper consumes it. Use only to bridge
-   * provider-specific quirks (e.g. Cursor's near-empty tool_call payloads) —
-   * the shared mapper must remain provider-agnostic.
-   */
-  acpSessionUpdateTransform?: AcpSessionUpdateTransform;
-  /**
    * Enable canonical goal lifecycle events for providers whose ACP server
    * implements the `/goal` command family. Kept opt-in so unsupported ACP
    * providers do not paint an optimistic goal dock for an unknown command.
    */
   acpGoalCommands?: boolean;
-  /**
-   * Translate a vendor ACP extension notification into a standard
-   * `session/update` before canonical mapping. This is for providers that put
-   * lifecycle boundaries on an extension method instead of the ACP stream.
-   */
-  acpExtensionSessionUpdateTransform?: AcpExtensionSessionUpdateTransform;
   /** Vendor metadata added to the ACP `initialize` request. */
   acpInitializeMeta?: Record<string, unknown>;
   /**
@@ -533,14 +513,6 @@ export interface CreateStructuredSessionInput {
    */
   acpLocalResourceResolution?: boolean;
   /**
-   * Optional presentation copy of an elicitation request. The shared session
-   * shows this copy and keeps the original request for reply normalization.
-   * The default is the request unchanged.
-   */
-  acpElicitationPresentation?: (
-    request: import("@agentclientprotocol/sdk/unstable").CreateElicitationRequest,
-  ) => import("@agentclientprotocol/sdk/unstable").CreateElicitationRequest;
-  /**
    * MCP transports relayed optimistically: included in the first
    * `session/new` / `session/load` attempt and dropped from the retry set if
    * opening fails with a protocol compatibility error. Use for agents that
@@ -551,31 +523,6 @@ export interface CreateStructuredSessionInput {
    */
   acpOptimisticMcpTransports?: readonly McpTransportKind[];
 }
-
-export type AcpEmptyResponseErrorResolver = (input: {
-  stopReason: string;
-  stderr: readonly string[];
-}) => Error | undefined;
-
-export type AcpSessionUpdateTransform = (
-  notification: import("@agentclientprotocol/sdk/unstable").SessionNotification,
-) => import("@agentclientprotocol/sdk/unstable").SessionNotification;
-
-export type AcpExtensionSessionUpdateTransform = (
-  method: string,
-  params: Record<string, unknown>,
-  ctx?: {
-    request: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
-  },
-) =>
-  | import("@agentclientprotocol/sdk/unstable").SessionNotification
-  | readonly import("@agentclientprotocol/sdk/unstable").SessionNotification[]
-  | undefined
-  | Promise<
-      | import("@agentclientprotocol/sdk/unstable").SessionNotification
-      | readonly import("@agentclientprotocol/sdk/unstable").SessionNotification[]
-      | undefined
-    >;
 
 export type AcpExtensionNotificationHandler = (
   method: string,
@@ -1362,15 +1309,6 @@ export interface AgentAdapter
    * do not consume the OAuth refresh budget.
    */
   readonly supportsDeferredMcpAuthorization?: boolean;
-
-  /** Read-only native configuration location. Writes require an explicit settings action. */
-  nativeMcpConfig?(ctx: AgentEnvContext): NativeMcpConfigFile | undefined;
-
-  /**
-   * Existing CLI transcripts the user can import as threads. Discovery is
-   * user-initiated and read-only; it never becomes a second thread index.
-   */
-  readonly sessionImport?: SessionImportSource;
 }
 
 export interface TerminalStatusHint {

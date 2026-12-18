@@ -55,15 +55,13 @@ function createHandlers(
   getBrowserPanelManager: Parameters<
     typeof createLocalIpcHandlers
   >[0]["getBrowserPanelManager"] = () => null,
+  callService: (...args: unknown[]) => Promise<unknown> = vi.fn<
+    (...args: unknown[]) => Promise<unknown>
+  >(async () => undefined),
 ): ReturnType<typeof createLocalIpcHandlers> {
   return createLocalIpcHandlers({
     getMainWindow: () => ({}) as never,
     getBrowserPanelManager,
-    sshConnectionManager: {
-      discoverHosts: vi.fn<() => never[]>(() => []),
-      connect: vi.fn<() => Promise<never>>(),
-      disconnect: vi.fn<() => Promise<void>>(),
-    } as never,
     requirePoracodePaths: () => resolvePoracodePaths(tempDir ?? "/tmp"),
     updatePowerSaveBlocker: vi.fn<() => void>(),
     autoUpdater: {
@@ -80,7 +78,7 @@ function createHandlers(
       callDatabase: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
     } as never,
     backendServices: {
-      callService: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
+      callService,
     } as never,
     revertCheckpoint: vi.fn<() => Promise<never>>(),
   });
@@ -240,11 +238,6 @@ describe("setWindowChrome", () => {
           setBackgroundColor,
         }) as never,
       getBrowserPanelManager: () => null,
-      sshConnectionManager: {
-        discoverHosts: vi.fn<() => never[]>(() => []),
-        connect: vi.fn<() => Promise<never>>(),
-        disconnect: vi.fn<() => Promise<void>>(),
-      } as never,
       requirePoracodePaths: () => resolvePoracodePaths(tempDir ?? "/tmp"),
       updatePowerSaveBlocker: vi.fn<() => void>(),
       autoUpdater: {
@@ -283,5 +276,85 @@ describe("setWindowChrome", () => {
       symbolColor: "#fafafa",
       height: 36,
     });
+  });
+
+  it("delegates SSH discovery, connect, and disconnect to backendHost callService", async () => {
+    const callService = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => []);
+    const local = createHandlers(() => null, callService);
+    const connectPayload = {
+      connection: {
+        id: "1a2f655a-e274-4213-9a2b-029f29062fd7",
+        label: "devbox",
+        target: "dev@example.com",
+      },
+    };
+    const disconnectPayload = { connectionId: "1a2f655a-e274-4213-9a2b-029f29062fd7" };
+
+    await local.sshDiscoverHosts({});
+    await local.sshConnect(connectPayload);
+    await local.sshDisconnect(disconnectPayload);
+
+    expect(callService).toHaveBeenNthCalledWith(1, "sshDiscoverHosts", {});
+    expect(callService).toHaveBeenNthCalledWith(2, "sshConnect", connectPayload);
+    expect(callService).toHaveBeenNthCalledWith(3, "sshDisconnect", disconnectPayload);
+  });
+
+  it("routes Locked Computer Use handlers through the main-local controller", async () => {
+    const statusValue = {
+      platformSupported: true,
+      installed: true,
+      needsRepair: false,
+      signed: true,
+      paused: false,
+      active: false,
+    };
+    const controller = {
+      status: vi.fn<() => Promise<typeof statusValue>>(async () => statusValue),
+      install: vi.fn<() => Promise<{ ok: true; status: typeof statusValue }>>(async () => ({
+        ok: true as const,
+        status: statusValue,
+      })),
+      uninstall: vi.fn<() => Promise<{ ok: true; status: typeof statusValue }>>(async () => ({
+        ok: true as const,
+        status: statusValue,
+      })),
+    };
+    const local = createLocalIpcHandlers({
+      getMainWindow: () => ({}) as never,
+      getBrowserPanelManager: () => null,
+      requirePoracodePaths: () => resolvePoracodePaths(tempDir ?? "/tmp"),
+      updatePowerSaveBlocker: vi.fn<() => void>(),
+      autoUpdater: {
+        initialize: vi.fn<() => void>(),
+        getStatus: vi.fn<() => null>(() => null),
+        checkForUpdate: vi.fn<() => Promise<void>>(),
+        startUpdateDownload: vi.fn<() => Promise<void>>(),
+        installUpdate: vi.fn<() => void>(),
+      },
+      extractBrowserToWindow: vi.fn<() => void>(),
+      injectBrowserToMain: vi.fn<() => void>(),
+      requestRelaunch: vi.fn<() => void>(),
+      database: {
+        callDatabase: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
+      } as never,
+      backendServices: {
+        callService: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
+      } as never,
+      revertCheckpoint: vi.fn<() => Promise<never>>(),
+      lockedComputerUse: () => controller,
+    });
+
+    await expect(local.getLockedComputerUseStatus({})).resolves.toEqual(statusValue);
+    await expect(local.installLockedComputerUse({})).resolves.toEqual({
+      ok: true,
+      status: statusValue,
+    });
+    await expect(local.uninstallLockedComputerUse({})).resolves.toEqual({
+      ok: true,
+      status: statusValue,
+    });
+    expect(controller.status).toHaveBeenCalledOnce();
+    expect(controller.install).toHaveBeenCalledOnce();
+    expect(controller.uninstall).toHaveBeenCalledOnce();
   });
 });

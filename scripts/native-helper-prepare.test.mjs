@@ -418,7 +418,7 @@ void describe("entry-point detection", () => {
     const dir = tempDir();
     const real = join(dir, "real");
     mkdirSync(join(real, "scripts", "lib"), { recursive: true });
-    mkdirSync(join(real, "src", "supervisor", "mcp"), { recursive: true });
+    mkdirSync(join(real, "native", "mcp-relay", "src"), { recursive: true });
     copyFileSync(
       new URL("./prepare-mcp-relay.mjs", import.meta.url),
       join(real, "scripts", "prepare-mcp-relay.mjs"),
@@ -428,8 +428,8 @@ void describe("entry-point detection", () => {
       join(real, "scripts", "lib", "native-helper-prepare.mjs"),
     );
     copyFileSync(
-      new URL("../src/supervisor/mcp/mcpToolFilterConfig.ts", import.meta.url),
-      join(real, "src", "supervisor", "mcp", "mcpToolFilterConfig.ts"),
+      new URL("../native/mcp-relay/src/main.rs", import.meta.url),
+      join(real, "native", "mcp-relay", "src", "main.rs"),
     );
     const link = join(dir, "link");
     symlinkSync(real, link, "dir");

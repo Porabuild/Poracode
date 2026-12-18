@@ -713,6 +713,7 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            computer_use: None,
         };
 
         // Without supervisor bridge, experiment-command returns 501 experiments_unavailable.
@@ -789,6 +790,7 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            computer_use: None,
         };
 
         let env = super::super::session::build_environment_descriptor(&ctx);

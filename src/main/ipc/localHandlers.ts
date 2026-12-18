@@ -46,13 +46,12 @@ import { supportsNativeWindowMaterial, syncNativeThemeForMaterial } from "../win
 import type { CheckpointRevertResult } from "@/shared/contracts";
 import type { PoracodePaths } from "@/shared/poracodePaths";
 import { UsageLoginManager } from "../usageLogin/UsageLoginManager";
-import type { SshEnvironmentController } from "@/main/ssh-host/sshEnvironmentController";
 import { homeScopeLocation } from "@/shared/homeScopeLocation";
 import { probeTlsCertificateFingerprint } from "@/shared/host/remote/certFingerprintProbe";
 import { installManagedLoopbackCertificatePin } from "../remote/managedLoopbackCertificatePin";
 import { consumeManagedLoopbackBootstrap } from "../backend/managedLoopbackBootstrapPrewarm";
 import { setManagedMcpAppSandboxEndpoint } from "../window/windowHardening";
-import type { LockedComputerUseService } from "@/main/computer-use-host/lockedUse/LockedComputerUseService";
+import type { LockedComputerUseController } from "../computer-use/lockedUseAdmin";
 import {
   UNSUPPORTED_LOCKED_COMPUTER_USE_STATUS,
   type LockedComputerUseActionResult,
@@ -61,7 +60,6 @@ import {
 interface CreateLocalIpcHandlersOptions {
   getMainWindow(): BrowserWindow | null;
   getBrowserPanelManager(): BrowserPanelManager | null;
-  sshConnectionManager: SshEnvironmentController;
   requirePoracodePaths(): PoracodePaths;
   updatePowerSaveBlocker(): void;
   autoUpdater: AutoUpdaterController;
@@ -84,8 +82,8 @@ interface CreateLocalIpcHandlersOptions {
   hostOffersAutoUpdate?(): boolean;
   /** V6 C.3: host-declared OS notification surface. Omitted means offered. */
   hostOffersOsNotifications?(): boolean;
-  /** Composed Locked Computer Use service; null when this host has none. */
-  lockedComputerUse?(): LockedComputerUseService | null;
+  /** Main-local Locked Computer Use administrator prompt controller; null when unavailable. */
+  lockedComputerUse?(): LockedComputerUseController | null;
   /** Title bar height (px) passed to setTitleBarOverlay on Windows and Linux. */
   windowChromeHeight?: number;
 }
@@ -274,9 +272,9 @@ export function createLocalIpcHandlers(
       callService("refreshRemoteAccessPairing", payload?.preset ? { preset: payload.preset } : {}),
     setRemoteAccessEnabled: (payload) => callService("setRemoteAccessEnabled", payload),
     setRemoteAccessLanEnabled: (payload) => callService("setRemoteAccessLanEnabled", payload),
-    sshDiscoverHosts: () => options.sshConnectionManager.discoverHosts(),
-    sshConnect: (payload) => options.sshConnectionManager.connect(payload),
-    sshDisconnect: ({ connectionId }) => options.sshConnectionManager.disconnect(connectionId),
+    sshDiscoverHosts: () => callService("sshDiscoverHosts", {}),
+    sshConnect: (payload) => callService("sshConnect", payload),
+    sshDisconnect: (payload) => callService("sshDisconnect", payload),
     getRemoteAccessTailscaleStatus: () => callService("getRemoteAccessTailscaleStatus", {}),
     setRemoteAccessTailscaleHttps: (payload) =>
       callService("setRemoteAccessTailscaleHttps", payload),

@@ -688,7 +688,9 @@ export function buildElectronBuilderConfig(
   const appId = channelTable.appIdFor(channel);
   const productName = channelTable.productNameFor(channel);
   const updaterChannel = channelTable.updaterChannelFor(channel);
-  const prefix = channelTable.artifactPrefixFor(channel);
+  // Versioned desktop artifacts already encode the channel in `${version}`;
+  // unversioned AppImage filenames keep the channel prefix to avoid collisions.
+  const unversionedPrefix = channelTable.artifactPrefixFor(channel);
   const iconSuffix = channel === "nightly" ? "-nightly" : "";
   const runtimeIconSuffix = channel === "nightly" ? "-nightly-mac" : "-mac";
   const macExecutableName = channelTable.macExecutableNameFor(channel, macArtifactKind);
@@ -862,11 +864,11 @@ nsis:
   perMachine: false
   allowToChangeInstallationDirectory: true
   buildUniversalInstaller: false
-  artifactName: ${prefix}-Setup-\${version}-\${arch}.\${ext}
+  artifactName: Poracode-\${version}-\${arch}.\${ext}
 
 appImage:
   # A stable outer filename keeps the installed CLI binding valid through updates.
-  artifactName: ${prefix}-Linux-\${arch}.\${ext}
+  artifactName: ${unversionedPrefix}-Linux-\${arch}.\${ext}
 
 linux:
   executableName: ${linuxExecutableName}
@@ -884,7 +886,7 @@ ${archListYaml("linux")}
   icon: build/icon${iconSuffix}.png
   category: Development
   maintainer: Porabuild <${supportEmail}>
-  artifactName: ${prefix}-\${version}-\${arch}.\${ext}
+  artifactName: Poracode-\${version}-\${arch}.\${ext}
 
 pacman:
   compression: zstd
@@ -903,7 +905,7 @@ ${archListYaml("mac")}
 ${archListYaml("mac")}
   icon: build/icon${iconSuffix}.icns
   category: public.app-category.developer-tools
-  artifactName: ${prefix}-\${version}-\${arch}.\${ext}
+  artifactName: Poracode-\${version}-\${arch}.\${ext}
   hardenedRuntime: true${process.env.PORACODE_PRESIGNED_EXECD === "1" && platform === "mac" ? '\n  signIgnore: ["Contents/Resources/execd/darwin-(arm64|x64)/execd-v1$"]' : ""}
   gatekeeperAssess: false
   extendInfo:

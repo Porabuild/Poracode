@@ -5,7 +5,6 @@ import { resolvePoracodePaths } from "@/shared/poracodePaths";
 
 const hoisted = vi.hoisted(() => ({
   overlayOptions: null as ComputerUseDesktopOverlayOptions | null,
-  interruptActiveActions: vi.fn<(threadIds: readonly string[]) => void>(),
 }));
 
 vi.mock("electron", () => ({
@@ -28,14 +27,17 @@ vi.mock("./computer-use", () => ({
       hoisted.overlayOptions = options;
     }
   },
+  LockedComputerUseAdmin: class {},
+  resolveLockedComputerUseResourcesDir: (helperRoot: string) =>
+    `${helperRoot}/../locked-computer-use`,
+}));
+
+vi.mock("@/shared/host/computer-use/drivers/helperBinary", () => ({
+  isComputerUseBackendAvailable: () => true,
 }));
 
 vi.mock("@/main/hostServices/composeHostServices", () => ({
-  composeHostServices: () => ({
-    computerUseMcpIngress: {
-      interruptActiveActions: hoisted.interruptActiveActions,
-    },
-  }),
+  composeHostServices: () => ({}),
 }));
 
 vi.mock("./desktopAppShell", () => ({
@@ -58,9 +60,6 @@ vi.mock("./desktopAppWindows", () => ({
   ensureMainWindow: vi.fn<() => void>(),
   focusBrowserExtractWindow: vi.fn<() => void>(),
 }));
-vi.mock("./ssh/sshEnvironmentSupervisor", () => ({
-  SshEnvironmentSupervisor: class {},
-}));
 
 import { createDesktopHostServices } from "./desktopAppHostServices";
 
@@ -70,8 +69,9 @@ describe("desktop computer-use exit", () => {
     vi.clearAllMocks();
   });
 
-  it("cancels computer-use calls without interrupting any agent thread", async () => {
+  it("cancels computer-use calls in hostd without interrupting any agent thread", async () => {
     const backendCall = vi.fn<() => Promise<void>>().mockResolvedValue();
+    const callService = vi.fn<() => Promise<null>>().mockResolvedValue(null);
     const root = "/tmp/poracode-host-services-test";
     await createDesktopHostServices({
       paths: resolvePoracodePaths(root),
@@ -88,16 +88,16 @@ describe("desktop computer-use exit", () => {
       shellState: {} as DesktopHostServicesDeps["shellState"],
       backendHost: {
         call: backendCall,
+        callService,
       } as unknown as DesktopHostServicesDeps["backendHost"],
     });
 
     expect(hoisted.overlayOptions).not.toBeNull();
     hoisted.overlayOptions?.onExit(["thread-1", "thread-2"]);
 
-    expect(hoisted.interruptActiveActions).toHaveBeenCalledExactlyOnceWith([
-      "thread-1",
-      "thread-2",
-    ]);
+    expect(callService).toHaveBeenCalledExactlyOnceWith("interruptComputerUse", {
+      threadIds: ["thread-1", "thread-2"],
+    });
     expect(backendCall).not.toHaveBeenCalled();
   });
 });

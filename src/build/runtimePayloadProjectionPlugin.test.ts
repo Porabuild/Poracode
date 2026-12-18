@@ -16,7 +16,7 @@ describe("runtime payload projection build composition", () => {
   it("bundles discovered pure leaves without loading adapters or scanning at runtime", async () => {
     const root = mkdtempSync(join(tmpdir(), "poracode-projection-build-"));
     try {
-      const agents = join(root, "src/supervisor/agents");
+      const agents = join(root, "src/shared/agents");
       for (const name of ["zeta", "alpha"]) {
         const dir = join(agents, name);
         mkdirSync(dir, { recursive: true });
@@ -72,7 +72,7 @@ describe("runtime payload projection build composition", () => {
     "loads $filename in Vite and refreshes when leaves appear or disappear",
     async ({ moduleId, filename, exported, collection }) => {
       const root = mkdtempSync(join(tmpdir(), "poracode-projection-vite-"));
-      const agents = join(root, "src/supervisor/agents");
+      const agents = join(root, "src/shared/agents");
       const alpha = join(agents, "alpha");
       mkdirSync(alpha, { recursive: true });
       writeFileSync(join(alpha, "index.ts"), 'throw new Error("Adapter must never load");');

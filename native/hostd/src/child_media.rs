@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
@@ -23,7 +23,26 @@ use uuid::{Uuid, Variant};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ACTIVE_REQUESTS: usize = 64;
 const MAX_TICKET_BYTES: usize = 52;
+const RUNTIME_THREAD_STACK_BYTES: usize = 512 * 1024;
 const INVALID_MESSAGE: &str = "The child media preview is unavailable.";
+
+static SHARED_RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+
+fn shared_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    match SHARED_RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(4)
+            .thread_name("hostd-child-media")
+            .thread_stack_size(RUNTIME_THREAD_STACK_BYTES)
+            .enable_all()
+            .build()
+            .map_err(|_| "unable to start child media request".to_owned())
+    }) {
+        Ok(runtime) => Ok(runtime),
+        Err(err) => Err(err.clone()),
+    }
+}
 
 #[derive(Default)]
 pub struct ChildMedia {
@@ -101,10 +120,7 @@ impl ChildMedia {
                 };
                 Ok(HostReply::Read(Box::new(move || {
                     let _guard = guard;
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|_| "unable to start child media request")?;
+                    let runtime = shared_runtime()?;
                     let result =
                         runtime.block_on(read_lease(request.port, &request.ticket, cancelled));
                     Ok(result.unwrap_or_else(|_| invalid_result()))
@@ -444,5 +460,49 @@ mod tests {
                 &json!({"requestId":"4e1ea83a-8f4e-4ba3-9e5d-249057e841f1","port":0,"ticket":"bad","url":"http://example"})
             )
             .is_err());
+    }
+
+    #[test]
+    fn shared_runtime_reuses_single_instance_and_executes_async_work() {
+        let first = shared_runtime();
+        assert!(first.is_ok());
+        let second = shared_runtime();
+        assert!(second.is_ok());
+        if let (Ok(first), Ok(second)) = (first, second) {
+            assert!(std::ptr::eq(first, second));
+            let spawned = first.block_on(async { tokio::spawn(async { 42_u32 }).await });
+            assert!(matches!(spawned, Ok(42)));
+        }
+
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
+        assert!(listener.is_ok());
+        if let Ok(listener) = listener {
+            let addr = listener.local_addr();
+            assert!(addr.is_ok());
+            if let Ok(addr) = addr {
+                drop(listener);
+
+                let mut media = ChildMedia::default();
+                let ticket = format!("pc_media_{}", "a".repeat(43));
+                for request_id in [
+                    "4e1ea83a-8f4e-4ba3-9e5d-249057e841f1",
+                    "5f2fb94b-9a5f-4cb4-af6e-35a168f95202",
+                ] {
+                    let reply = media.dispatch(
+                        "host.childMedia.read",
+                        &json!({
+                            "requestId": request_id,
+                            "port": addr.port(),
+                            "ticket": ticket,
+                        }),
+                    );
+                    assert!(matches!(reply, Ok(HostReply::Read(_))));
+                    if let Ok(HostReply::Read(work)) = reply {
+                        let outcome = work();
+                        assert!(matches!(outcome, Ok(ref val) if val["ok"] == json!(false)));
+                    }
+                }
+            }
+        }
     }
 }

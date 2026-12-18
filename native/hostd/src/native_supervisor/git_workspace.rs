@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -68,6 +68,10 @@ const GIT_HELPER_BINARY_NAME: &str = "poracode-git-helper";
 const GIT_HELPER_PROTOCOL_VERSION: u32 = 6;
 const WATCHER_DEBOUNCE: Duration = Duration::from_millis(150);
 const WATCHER_EVENT_QUEUE_CAPACITY: usize = 2048;
+const HELPER_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_UNTRACKED_LINE_COUNT_BYTES: usize = 2 * 1024 * 1024;
+const LOCK_MAP_PRUNE_THRESHOLD: usize = 64;
+const MAX_FETCH_PROBLEMS: usize = 128;
 const FILE_SAVE_CONFLICT_MESSAGE: &str = "The file changed on disk. Reload it before saving.";
 const UTF8_BOM: &[u8; 3] = &[0xEF, 0xBB, 0xBF];
 const BINARY_SCAN_BYTES: usize = 8000;
@@ -675,7 +679,7 @@ fn read_bounded_stream<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u
     Ok(out)
 }
 
-fn kill_child_process_tree(child: &mut Child) {
+fn signal_child_process_tree(child: &mut Child) {
     #[cfg(unix)]
     {
         let pid = child.id();
@@ -703,7 +707,139 @@ fn kill_child_process_tree(child: &mut Child) {
         }
     }
     let _ = child.kill();
-    let _ = child.wait();
+}
+
+fn kill_child(child: &mut Child, kill_tree: bool) {
+    if kill_tree {
+        signal_child_process_tree(child);
+    } else {
+        let _ = child.kill();
+    }
+}
+
+enum ChildWaitError {
+    TimedOut,
+    Failed(String),
+}
+
+fn wait_child_with_timeout(
+    child: &mut Child,
+    timeout: Duration,
+    kill_tree: bool,
+) -> Result<ExitStatus, ChildWaitError> {
+    match child.try_wait() {
+        Ok(Some(status)) => return Ok(status),
+        Ok(None) => {}
+        Err(err) => {
+            kill_child(child, kill_tree);
+            let _ = child.wait();
+            return Err(ChildWaitError::Failed(err.to_string()));
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let pid = child.id();
+        let pair = Arc::new((Mutex::new(false), Condvar::new()));
+        let pair_bg = Arc::clone(&pair);
+        let waiter = thread::Builder::new()
+            .name("poracode-git-wait".to_owned())
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let raw_pid = libc::id_t::from(pid);
+                loop {
+                    // SAFETY: `siginfo_t` is plain C POD; zeroing before `waitid` is standard.
+                    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                    // SAFETY: `raw_pid` is an unreaped direct child of this process; `WNOWAIT`
+                    // blocks until exit without reaping so the caller can safely kill or reap.
+                    let rc = unsafe {
+                        libc::waitid(
+                            libc::P_PID,
+                            raw_pid,
+                            &mut info,
+                            libc::WEXITED | libc::WNOWAIT,
+                        )
+                    };
+                    if rc == 0 {
+                        break;
+                    }
+                    if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                        break;
+                    }
+                }
+                let mut done = pair_bg.0.lock().unwrap_or_else(|p| p.into_inner());
+                *done = true;
+                pair_bg.1.notify_all();
+            });
+
+        match waiter {
+            Ok(waiter_handle) => {
+                let deadline = Instant::now() + timeout;
+                let timed_out = {
+                    let mut done = pair.0.lock().unwrap_or_else(|p| p.into_inner());
+                    while !*done {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        let (guard, _) = pair
+                            .1
+                            .wait_timeout(done, remaining)
+                            .unwrap_or_else(|p| p.into_inner());
+                        done = guard;
+                    }
+                    !*done
+                };
+                if timed_out {
+                    kill_child(child, kill_tree);
+                    let _ = waiter_handle.join();
+                    let _ = child.wait();
+                    return Err(ChildWaitError::TimedOut);
+                }
+                let _ = waiter_handle.join();
+                child
+                    .wait()
+                    .map_err(|err| ChildWaitError::Failed(err.to_string()))
+            }
+            Err(err) => {
+                kill_child(child, kill_tree);
+                let _ = child.wait();
+                Err(ChildWaitError::Failed(format!(
+                    "failed to spawn wait thread: {err}"
+                )))
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let deadline = Instant::now() + timeout;
+        let sleep_pair = (Mutex::new(()), Condvar::new());
+        let mut slice_ms = 1u64;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        kill_child(child, kill_tree);
+                        let _ = child.wait();
+                        return Err(ChildWaitError::TimedOut);
+                    }
+                    let remaining = deadline.saturating_duration_since(now);
+                    let wait_dur = Duration::from_millis(slice_ms).min(remaining);
+                    let guard = sleep_pair.0.lock().unwrap_or_else(|p| p.into_inner());
+                    let _ = sleep_pair.1.wait_timeout(guard, wait_dur);
+                    slice_ms = (slice_ms * 2).min(50);
+                }
+                Err(err) => {
+                    kill_child(child, kill_tree);
+                    let _ = child.wait();
+                    return Err(ChildWaitError::Failed(err.to_string()));
+                }
+            }
+        }
+    }
 }
 
 fn run_command_bounded(
@@ -769,37 +905,29 @@ fn run_command_bounded(
         }
     });
 
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    kill_child_process_tree(&mut child);
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
-                    return Err(GitCommandError {
-                        command: args.first().cloned().unwrap_or_else(|| program.to_owned()),
-                        code: None,
-                        stdout: String::new(),
-                        stderr: String::new(),
-                        message: format!("{program} timed out after {}ms", timeout.as_millis()),
-                    });
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            Err(err) => {
-                kill_child_process_tree(&mut child);
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
-                return Err(GitCommandError {
-                    command: args.first().cloned().unwrap_or_else(|| program.to_owned()),
-                    code: None,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    message: format!("Failed waiting on {program}: {err}"),
-                });
-            }
+    let status = match wait_child_with_timeout(&mut child, timeout, true) {
+        Ok(status) => status,
+        Err(ChildWaitError::TimedOut) => {
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
+            return Err(GitCommandError {
+                command: args.first().cloned().unwrap_or_else(|| program.to_owned()),
+                code: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                message: format!("{program} timed out after {}ms", timeout.as_millis()),
+            });
+        }
+        Err(ChildWaitError::Failed(err)) => {
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
+            return Err(GitCommandError {
+                command: args.first().cloned().unwrap_or_else(|| program.to_owned()),
+                code: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                message: format!("Failed waiting on {program}: {err}"),
+            });
         }
     };
 
@@ -1047,32 +1175,22 @@ fn verify_git_helper_hello(path: &Path) -> bool {
     else {
         return false;
     };
-    let deadline = Instant::now() + HELPER_HELLO_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return false;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
+    let stdout_pipe = child.stdout.take();
+    let stdout_handle = thread::spawn(move || -> Vec<u8> {
+        match stdout_pipe {
+            Some(pipe) => read_bounded_stream(pipe, 16 * 1024).unwrap_or_default(),
+            None => Vec::new(),
         }
+    });
+    let Ok(status) = wait_child_with_timeout(&mut child, HELPER_HELLO_TIMEOUT, false) else {
+        let _ = stdout_handle.join();
+        return false;
     };
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
     if !status.success() {
         return false;
     }
-    let Ok(output) = child.wait_with_output() else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = String::from_utf8_lossy(&stdout_bytes);
     let line = text.lines().next().unwrap_or("").trim();
     let Ok(parsed) = serde_json::from_str::<Value>(line) else {
         return false;
@@ -1087,6 +1205,7 @@ struct HelperDaemon {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
+    last_used: Instant,
 }
 
 impl HelperDaemon {
@@ -1111,10 +1230,12 @@ impl HelperDaemon {
             stdin,
             stdout: BufReader::new(stdout),
             next_id: 1,
+            last_used: Instant::now(),
         })
     }
 
     fn request(&mut self, mut payload: Value) -> Result<Value, String> {
+        self.last_used = Instant::now();
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         if let Some(obj) = payload.as_object_mut() {
@@ -1155,12 +1276,17 @@ impl HelperDaemon {
                 .unwrap_or("git-helper error");
             return Err(msg.to_owned());
         }
+        self.last_used = Instant::now();
         Ok(parsed)
     }
 
-    fn shutdown(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+    fn shutdown(mut self) {
+        drop(self.stdin);
+        drop(self.stdout);
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 
@@ -1168,6 +1294,8 @@ struct HelperState {
     probed: bool,
     binary: Option<PathBuf>,
     daemon: Option<HelperDaemon>,
+    stopped: bool,
+    reaper_active: bool,
 }
 
 impl HelperState {
@@ -1176,6 +1304,8 @@ impl HelperState {
             probed: false,
             binary: None,
             daemon: None,
+            stopped: false,
+            reaper_active: false,
         }
     }
 
@@ -1187,32 +1317,178 @@ impl HelperState {
         self.binary.clone()
     }
 
-    fn query(&mut self, base_dir: &Path, payload: Value) -> Option<Value> {
+    fn take_idle_or_exited_daemon(&mut self, max_idle: Duration) -> Option<HelperDaemon> {
+        let should_reap = match self.daemon.as_mut() {
+            Some(daemon) => {
+                daemon.last_used.elapsed() >= max_idle
+                    || matches!(daemon.child.try_wait(), Ok(Some(_)))
+            }
+            None => false,
+        };
+        if should_reap {
+            self.daemon.take()
+        } else {
+            None
+        }
+    }
+}
+
+struct HelperManager {
+    state: Mutex<HelperState>,
+    wakeup: Condvar,
+    reaper_handle: Mutex<Option<JoinHandle<()>>>,
+    idle_timeout: Duration,
+}
+
+impl HelperManager {
+    fn new() -> Arc<Self> {
+        Self::with_idle_timeout(HELPER_IDLE_TIMEOUT)
+    }
+
+    fn with_idle_timeout(idle_timeout: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(HelperState::new()),
+            wakeup: Condvar::new(),
+            reaper_handle: Mutex::new(None),
+            idle_timeout,
+        })
+    }
+
+    fn ensure_reaper_started(self: &Arc<Self>) {
+        // Lock `reaper_handle` before `state` to match `shutdown()` and prevent ABBA deadlock.
+        let mut handle_guard = self.reaper_handle.lock().unwrap_or_else(|p| p.into_inner());
+        if handle_guard.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(finished) = handle_guard.take()
+        {
+            let _ = finished.join();
+        }
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if st.stopped || st.reaper_active || st.daemon.is_none() {
+            return;
+        }
+        if let Some(prev) = handle_guard.take() {
+            drop(st);
+            let _ = prev.join();
+            st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if st.stopped || st.reaper_active || st.daemon.is_none() {
+                return;
+            }
+        }
+        st.reaper_active = true;
+        let me = Arc::clone(self);
+        match thread::Builder::new()
+            .name("poracode-git-helper-reaper".to_owned())
+            .stack_size(512 * 1024)
+            .spawn(move || me.reaper_loop())
+        {
+            Ok(join) => {
+                *handle_guard = Some(join);
+            }
+            Err(_) => {
+                st.reaper_active = false;
+            }
+        }
+    }
+
+    fn reaper_loop(self: Arc<Self>) {
+        loop {
+            let expired = {
+                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                loop {
+                    if st.stopped {
+                        st.reaper_active = false;
+                        return;
+                    }
+                    if let Some(daemon) = st.take_idle_or_exited_daemon(self.idle_timeout) {
+                        break Some(daemon);
+                    }
+                    let Some(daemon) = st.daemon.as_ref() else {
+                        st.reaper_active = false;
+                        return;
+                    };
+                    let remaining = self
+                        .idle_timeout
+                        .saturating_sub(daemon.last_used.elapsed())
+                        .max(Duration::from_millis(1));
+                    let (guard, _) = self
+                        .wakeup
+                        .wait_timeout(st, remaining)
+                        .unwrap_or_else(|p| p.into_inner());
+                    st = guard;
+                }
+            };
+            if let Some(daemon) = expired {
+                daemon.shutdown();
+            }
+        }
+    }
+
+    fn query(self: &Arc<Self>, base_dir: &Path, payload: Value) -> Option<Value> {
         if std::env::var_os("GIT_CONFIG_COUNT").is_some()
             || std::env::var_os("GIT_CONFIG_PARAMETERS").is_some()
             || std::env::var_os("GIT_INDEX_FILE").is_some()
         {
             return None;
         }
-        let bin = self.resolve_binary(base_dir)?;
-        if self.daemon.is_none() {
-            self.daemon = HelperDaemon::spawn(&bin).ok();
-        }
-        let daemon = self.daemon.as_mut()?;
-        match daemon.request(payload) {
-            Ok(resp) => Some(resp),
-            Err(_) => {
-                if let Some(mut old) = self.daemon.take() {
+        let (result, stale_daemon, failed_daemon, spawned_new) = {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if st.stopped {
+                return None;
+            }
+            let stale_daemon = st.take_idle_or_exited_daemon(self.idle_timeout);
+            let Some(bin) = st.resolve_binary(base_dir) else {
+                drop(st);
+                if let Some(old) = stale_daemon {
                     old.shutdown();
                 }
-                None
+                return None;
+            };
+            let spawned_new = if st.daemon.is_none() {
+                st.daemon = HelperDaemon::spawn(&bin).ok();
+                st.daemon.is_some()
+            } else {
+                false
+            };
+            let Some(daemon) = st.daemon.as_mut() else {
+                drop(st);
+                if let Some(old) = stale_daemon {
+                    old.shutdown();
+                }
+                return None;
+            };
+            match daemon.request(payload) {
+                Ok(resp) => (Some(resp), stale_daemon, None, spawned_new),
+                Err(_) => (None, stale_daemon, st.daemon.take(), spawned_new),
             }
+        };
+        if let Some(old) = stale_daemon {
+            old.shutdown();
         }
+        if let Some(old) = failed_daemon {
+            old.shutdown();
+        }
+        if spawned_new {
+            self.ensure_reaper_started();
+        }
+        result
     }
 
-    fn shutdown(&mut self) {
-        if let Some(mut daemon) = self.daemon.take() {
-            daemon.shutdown();
+    fn shutdown(&self) {
+        let (daemon, join) = {
+            let mut handle_guard = self.reaper_handle.lock().unwrap_or_else(|p| p.into_inner());
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.stopped = true;
+            let daemon = st.daemon.take();
+            self.wakeup.notify_all();
+            drop(st);
+            let join = handle_guard.take();
+            (daemon, join)
+        };
+        if let Some(d) = daemon {
+            d.shutdown();
+        }
+        if let Some(join) = join {
+            let _ = join.join();
         }
     }
 }
@@ -1609,33 +1885,83 @@ fn expand_untracked_entries(parsed: &mut ParsedPorcelainStatus, ls_files_output:
     }
 }
 
-fn is_probably_binary(bytes: &[u8]) -> bool {
-    let scan_len = bytes.len().min(BINARY_SCAN_BYTES);
-    if scan_len == 0 {
-        return false;
-    }
-    let mut suspicious = 0usize;
-    for &b in &bytes[..scan_len] {
-        if b == 0 {
-            return true;
-        }
-        if b < 7 || (b > 13 && b < 32) {
-            suspicious += 1;
-        }
-    }
-    suspicious * 10 > scan_len * 3
-}
-
-fn count_text_lines(bytes: &[u8]) -> usize {
-    if bytes.is_empty() {
+fn count_untracked_file_insertions(path: &Path, max_bytes: usize) -> usize {
+    let Ok(mut file) = fs::File::open(path) else {
+        return 0;
+    };
+    if let Ok(meta) = file.metadata()
+        && meta.len() > max_bytes as u64
+    {
         return 0;
     }
-    let text = String::from_utf8_lossy(bytes);
-    if text.ends_with('\n') {
-        text.split('\n').count().saturating_sub(1)
-    } else {
-        text.split('\n').count()
+
+    let mut buf = [0u8; 8192];
+    let mut total_read = 0usize;
+    let mut scan_len = 0usize;
+    let mut suspicious = 0usize;
+    let mut binary_checked = false;
+    let mut newlines = 0usize;
+    let mut last_byte = 0u8;
+
+    loop {
+        let n = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return 0,
+        };
+        if total_read.saturating_add(n) > max_bytes {
+            return 0;
+        }
+        let chunk = &buf[..n];
+
+        if !binary_checked {
+            let remaining_scan = BINARY_SCAN_BYTES.saturating_sub(scan_len);
+            let to_scan = n.min(remaining_scan);
+            for &b in &chunk[..to_scan] {
+                if b == 0 {
+                    return 0;
+                }
+                if b < 7 || (b > 13 && b < 32) {
+                    suspicious += 1;
+                }
+            }
+            scan_len += to_scan;
+            if scan_len >= BINARY_SCAN_BYTES {
+                if suspicious * 10 > scan_len * 3 {
+                    return 0;
+                }
+                binary_checked = true;
+            }
+        }
+
+        newlines += chunk.iter().filter(|&&b| b == b'\n').count();
+        last_byte = chunk[n - 1];
+        total_read += n;
     }
+
+    if total_read == 0 {
+        return 0;
+    }
+    if !binary_checked && suspicious * 10 > scan_len * 3 {
+        return 0;
+    }
+    if last_byte == b'\n' {
+        newlines
+    } else {
+        newlines + 1
+    }
+}
+
+fn acquire_keyed_lock(
+    map_mutex: &Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    key: String,
+) -> Arc<Mutex<()>> {
+    let mut map = map_mutex.lock().unwrap_or_else(|p| p.into_inner());
+    if map.len() >= LOCK_MAP_PRUNE_THRESHOLD && !map.contains_key(&key) {
+        map.retain(|_, arc| Arc::strong_count(arc) > 1);
+    }
+    Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
 }
 
 fn non_repo_status() -> GitStatusResult {
@@ -2243,10 +2569,7 @@ impl GitWorkspaceService {
         let key = location
             .with_worktree_path(common_dir.trim_end())
             .identity();
-        let lock = {
-            let mut map = self.config_locks.lock().unwrap_or_else(|p| p.into_inner());
-            Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
-        };
+        let lock = acquire_keyed_lock(&self.config_locks, key);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         exec_git_accepted(location, args, accepted)?;
         Ok(())
@@ -2267,8 +2590,21 @@ impl GitWorkspaceService {
             .fetch_problems
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        let key = location.identity();
+        if !map.contains_key(&key) {
+            while map.len() >= MAX_FETCH_PROBLEMS {
+                let Some(oldest_key) = map
+                    .iter()
+                    .min_by(|a, b| a.1.failed_at.cmp(&b.1.failed_at))
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                map.remove(&oldest_key);
+            }
+        }
         map.insert(
-            location.identity(),
+            key,
             GitRemoteFetchProblem {
                 remote: remote.to_owned(),
                 message: redact_fetch_problem_message(err),
@@ -2299,8 +2635,7 @@ impl GitWorkspaceService {
                     GitProcessEnvironment::from_kind(location.kind_str()),
                     Some("status"),
                 )?;
-                let mut helper = self.helper.lock().unwrap_or_else(|p| p.into_inner());
-                helper.query(
+                self.helper.query(
                     &self.base_dir,
                     json!({
                         "kind": "statusBatch",
@@ -2587,13 +2922,10 @@ impl GitWorkspaceService {
                 return *ins;
             }
         }
-        let Ok(bytes) = fs::read(&full) else {
-            return 0;
-        };
-        let insertions = if is_probably_binary(&bytes) {
+        let insertions = if meta.len() > MAX_UNTRACKED_LINE_COUNT_BYTES as u64 {
             0
         } else {
-            count_text_lines(&bytes)
+            count_untracked_file_insertions(&full, MAX_UNTRACKED_LINE_COUNT_BYTES)
         };
         let mut cache = self
             .untracked_stats_cache
@@ -3984,7 +4316,7 @@ fn same_repository_identity(host_a: &str, repo_a: &str, host_b: &str, repo_b: &s
 
 pub struct GitWorkspaceService {
     base_dir: PathBuf,
-    helper: Mutex<HelperState>,
+    helper: Arc<HelperManager>,
     config_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     repo_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     file_write_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -4000,7 +4332,7 @@ impl GitWorkspaceService {
     pub fn new(base_dir: PathBuf, events: Arc<EventBus>) -> Self {
         Self {
             base_dir,
-            helper: Mutex::new(HelperState::new()),
+            helper: HelperManager::new(),
             config_locks: Mutex::new(HashMap::new()),
             repo_locks: Mutex::new(HashMap::new()),
             file_write_locks: Mutex::new(HashMap::new()),
@@ -4022,10 +4354,27 @@ impl GitWorkspaceService {
             return;
         }
         self.watcher.shutdown();
-        self.helper
+        self.helper.shutdown();
+        self.config_locks
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .shutdown();
+            .clear();
+        self.repo_locks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.file_write_locks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.fetch_problems
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.untracked_stats_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         self.tree_search_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -4141,25 +4490,13 @@ fn required_str<'a>(payload: &'a Value, key: &str) -> Result<&'a str, String> {
 impl GitWorkspaceService {
     fn with_repo_lock<T>(&self, location: &ProjectLocation, op: impl FnOnce() -> T) -> T {
         let key = location.identity();
-        let lock = {
-            let mut map = self.repo_locks.lock().unwrap_or_else(|p| p.into_inner());
-            Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
-        };
+        let lock = acquire_keyed_lock(&self.repo_locks, key);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         op()
     }
 
     fn with_file_write_lock<T>(&self, key: &str, op: impl FnOnce() -> T) -> T {
-        let lock = {
-            let mut map = self
-                .file_write_locks
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            Arc::clone(
-                map.entry(key.to_owned())
-                    .or_insert_with(|| Arc::new(Mutex::new(()))),
-            )
-        };
+        let lock = acquire_keyed_lock(&self.file_write_locks, key.to_owned());
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         op()
     }
@@ -4175,8 +4512,7 @@ impl GitWorkspaceService {
             .unwrap_or_else(|p| p.into_inner())
             .invalidate_prefix(&prefix);
         if !location.is_wsl() {
-            let mut helper = self.helper.lock().unwrap_or_else(|p| p.into_inner());
-            let _ = helper.query(
+            let _ = self.helper.query(
                 &self.base_dir,
                 json!({
                     "kind": "invalidateSearch",
@@ -6885,9 +7221,8 @@ impl GitWorkspaceService {
         }
         let message = format!("Poracode checkpoint\n\n{}\n", Value::Object(meta_obj));
 
-        if !location.is_wsl() {
-            let mut helper = self.helper.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(resp) = helper.query(
+        if !location.is_wsl()
+            && let Some(resp) = self.helper.query(
                 &self.base_dir,
                 json!({
                     "kind": "checkpoint",
@@ -6896,19 +7231,19 @@ impl GitWorkspaceService {
                     "message": message,
                     "timeoutMs": CHECKPOINT_TIMEOUT_MS,
                 }),
-            ) && let Some(commit) = resp.get("commit").and_then(Value::as_str)
-            {
-                return Ok(FileCheckpointMetadata {
-                    thread_id: thread_id.to_owned(),
-                    checkpoint_item_id: checkpoint_item_id.to_owned(),
-                    ref_name,
-                    commit: commit.to_owned(),
-                    captured_at,
-                    base_checkpoint_item_id: base_checkpoint_item_id.map(str::to_owned),
-                    base_ref: base_ref.map(str::to_owned),
-                    changed_files: changed_files.map(<[FileCheckpointChangedFile]>::to_vec),
-                });
-            }
+            )
+            && let Some(commit) = resp.get("commit").and_then(Value::as_str)
+        {
+            return Ok(FileCheckpointMetadata {
+                thread_id: thread_id.to_owned(),
+                checkpoint_item_id: checkpoint_item_id.to_owned(),
+                ref_name,
+                commit: commit.to_owned(),
+                captured_at,
+                base_checkpoint_item_id: base_checkpoint_item_id.map(str::to_owned),
+                base_ref: base_ref.map(str::to_owned),
+                changed_files: changed_files.map(<[FileCheckpointChangedFile]>::to_vec),
+            });
         }
 
         exec_git(location, &["rev-parse", "--is-inside-work-tree"])?;
@@ -8607,9 +8942,8 @@ impl GitWorkspaceService {
             .unwrap_or("");
         let directory_path = normalize_project_relative_path(raw_dir)?;
 
-        if !location.is_wsl() {
-            let mut helper = self.helper.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(resp) = helper.query(
+        if !location.is_wsl()
+            && let Some(resp) = self.helper.query(
                 &self.base_dir,
                 json!({
                     "kind": "listTree",
@@ -8617,16 +8951,16 @@ impl GitWorkspaceService {
                     "directoryPath": directory_path,
                     "timeoutMs": GIT_DEFAULT_TIMEOUT.as_millis() as u64,
                 }),
-            ) && let Some(entries_val) = resp.get("treeEntries")
-                && let Ok(mut entries) =
-                    serde_json::from_value::<Vec<ProjectTreeEntry>>(entries_val.clone())
-            {
-                sort_project_tree_entries(&mut entries);
-                return Ok(json!({
-                    "directoryPath": directory_path,
-                    "entries": entries,
-                }));
-            }
+            )
+            && let Some(entries_val) = resp.get("treeEntries")
+            && let Ok(mut entries) =
+                serde_json::from_value::<Vec<ProjectTreeEntry>>(entries_val.clone())
+        {
+            sort_project_tree_entries(&mut entries);
+            return Ok(json!({
+                "directoryPath": directory_path,
+                "entries": entries,
+            }));
         }
 
         let root_path = PathBuf::from(location.fs_path());
@@ -10244,5 +10578,140 @@ mod tests {
             "timeout hung on grandchild holding pipes: {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn read_untracked_insertions_streams_text_binary_and_large_files() {
+        let tmp = TempDir::new().unwrap();
+        let (svc, _) = make_service(tmp.path());
+        let loc = ProjectLocation::Posix {
+            path: tmp.path().to_string_lossy().into_owned(),
+            remote_server_id: None,
+        };
+        let root_fs = tmp.path().to_string_lossy().into_owned();
+
+        // Empty file -> 0 insertions
+        fs::write(tmp.path().join("empty.txt"), b"").unwrap();
+        assert_eq!(
+            svc.read_untracked_insertions(&loc, &root_fs, "empty.txt"),
+            0
+        );
+
+        // Trailing newline and non-trailing newline across >8 KiB chunks
+        fs::write(tmp.path().join("two.txt"), "a\nb\n").unwrap();
+        assert_eq!(svc.read_untracked_insertions(&loc, &root_fs, "two.txt"), 2);
+
+        fs::write(tmp.path().join("no_eol.txt"), "a\nb\nc").unwrap();
+        assert_eq!(
+            svc.read_untracked_insertions(&loc, &root_fs, "no_eol.txt"),
+            3
+        );
+
+        // Multi-chunk text file (> 16 KiB)
+        let mut big_text = String::new();
+        for i in 0..1000 {
+            big_text.push_str(&format!("line {i:04} padding_text_for_chunking\n"));
+        }
+        fs::write(tmp.path().join("multi_chunk.txt"), &big_text).unwrap();
+        assert_eq!(
+            svc.read_untracked_insertions(&loc, &root_fs, "multi_chunk.txt"),
+            1000
+        );
+
+        // Early NUL byte -> treated as binary (0)
+        let mut bin = b"line1\nline2\n".to_vec();
+        bin.push(0);
+        bin.extend_from_slice(b"line3\n");
+        fs::write(tmp.path().join("bin.dat"), &bin).unwrap();
+        assert_eq!(svc.read_untracked_insertions(&loc, &root_fs, "bin.dat"), 0);
+
+        // Large file exceeding MAX_UNTRACKED_LINE_COUNT_BYTES -> skipped (0)
+        let oversized = vec![b'x'; MAX_UNTRACKED_LINE_COUNT_BYTES + 128];
+        fs::write(tmp.path().join("oversized.txt"), &oversized).unwrap();
+        assert_eq!(
+            svc.read_untracked_insertions(&loc, &root_fs, "oversized.txt"),
+            0
+        );
+        // Also verify direct helper caps at custom max_bytes
+        assert_eq!(
+            count_untracked_file_insertions(&tmp.path().join("multi_chunk.txt"), 1024),
+            0
+        );
+
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn lock_map_and_fetch_problems_prune_idle_and_bounded_entries() {
+        let tmp = TempDir::new().unwrap();
+        let (svc, _) = make_service(tmp.path());
+
+        let pinned = acquire_keyed_lock(&svc.repo_locks, "pinned-key".to_owned());
+        for i in 0..(LOCK_MAP_PRUNE_THRESHOLD + 25) {
+            let guard = acquire_keyed_lock(&svc.repo_locks, format!("idle-{i}"));
+            drop(guard);
+        }
+        {
+            let map = svc.repo_locks.lock().unwrap();
+            assert!(
+                map.len() <= LOCK_MAP_PRUNE_THRESHOLD,
+                "expected idle locks pruned, got len {}",
+                map.len()
+            );
+            assert!(map.contains_key("pinned-key"), "in-use lock must remain");
+        }
+        drop(pinned);
+
+        for i in 0..(MAX_FETCH_PROBLEMS + 30) {
+            let loc = ProjectLocation::Posix {
+                path: format!("/tmp/repo-{i}"),
+                remote_server_id: None,
+            };
+            svc.record_fetch_problem(&loc, "origin", "auth failed");
+        }
+        {
+            let problems = svc.fetch_problems.lock().unwrap();
+            assert_eq!(problems.len(), MAX_FETCH_PROBLEMS);
+        }
+        svc.clean_shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_manager_reaps_idle_daemon_without_zombie() {
+        let manager = HelperManager::with_idle_timeout(Duration::from_millis(50));
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        {
+            let mut st = manager.state.lock().unwrap();
+            st.daemon = Some(HelperDaemon {
+                child,
+                stdin,
+                stdout: BufReader::new(stdout),
+                next_id: 1,
+                last_used: Instant::now(),
+            });
+        }
+        manager.ensure_reaper_started();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if manager.state.lock().unwrap().daemon.is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            manager.state.lock().unwrap().daemon.is_none(),
+            "expected idle helper daemon to be reaped"
+        );
+        manager.shutdown();
     }
 }
