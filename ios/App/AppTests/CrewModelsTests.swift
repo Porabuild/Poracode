@@ -403,4 +403,39 @@ final class CrewModelsTests: XCTestCase {
     XCTAssertEqual(pair?.roles.first?.id, "sidekick")
     XCTAssertEqual(pair?.roles.first?.parallel, 2)
   }
+
+  func testHiddenCrewLeadIsSupportedAndHiddenHelpersReAdmitWithLabels() throws {
+    let status = try AgentStatusRecord(wire: .object([
+      "kind": .string("alpha"),
+      "label": .string("Alpha"),
+      "installed": .bool(true),
+      "authState": .string("authenticated"),
+      "capabilities": .object([
+        "models": .array([
+          .object(["id": .string("lead-visible"), "label": .string("Lead Visible")]),
+          .object(["id": .string("lead-hidden"), "label": .string("Lead Hidden Label")]),
+          .object(["id": .string("helper-hidden"), "label": .string("Helper Hidden Label")]),
+        ]),
+        "defaultHiddenModels": .array([.string("lead-hidden"), .string("helper-hidden")]),
+      ]),
+    ]))
+    var prefs = SettingsFixtures.settings
+    prefs["hiddenModels"] = ["alpha": ["lead-hidden", "helper-hidden"]]
+    let document = try JSONDecoding.decode(SettingsDocument.self, from: SettingsFixtures.data(prefs))
+    let defaultCatalog = CrewModelCatalog(statuses: [status], document: document)
+    let hiddenLead = CrewMemberSelection(agentKind: "alpha", model: "lead-hidden")
+    let hiddenHelper = CrewMemberSelection(agentKind: "alpha", model: "helper-hidden")
+    XCTAssertTrue(defaultCatalog.supportsLead(hiddenLead))
+    XCTAssertEqual(defaultCatalog.label(for: hiddenLead), "Lead Hidden Label")
+    XCTAssertEqual(defaultCatalog.label(for: hiddenHelper), "Helper Hidden Label")
+
+    let editorCatalog = CrewModelCatalog(
+      statuses: [status],
+      document: document,
+      currentLead: hiddenLead,
+      currentHelpers: [hiddenHelper]
+    )
+    XCTAssertTrue(editorCatalog.leads.contains { $0.model == "lead-hidden" && $0.label == "Lead Hidden Label" })
+    XCTAssertTrue(editorCatalog.helpers.contains { $0.model == "helper-hidden" && $0.label == "Helper Hidden Label" })
+  }
 }

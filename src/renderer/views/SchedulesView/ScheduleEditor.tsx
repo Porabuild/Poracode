@@ -206,6 +206,15 @@ export function ScheduleEditor(props: ScheduleEditorProps) {
     : undefined;
   const providers = buildProviderModelMenuProviders(props.agents, {
     presentationMode: PRESENTATION_MODE,
+    ...(draft
+      ? {
+          visibleModelSelection: {
+            agentKind: draft.agentKind,
+            model: draft.model,
+            presentationMode: PRESENTATION_MODE,
+          },
+        }
+      : {}),
   });
   const modelPickerControls =
     draft && presentedSelectedAgent

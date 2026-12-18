@@ -548,6 +548,14 @@ describe("buildProviderModelMenuProviders", () => {
       "composer-2.5",
     ]);
     expect(otherRuntimeProvider?.capabilities.models.map(({ id }) => id)).toEqual(["composer-2.5"]);
+
+    const [unfilteredProvider] = buildProviderModelMenuProviders([status], {
+      includeHiddenModels: true,
+    });
+    expect(unfilteredProvider?.capabilities.models.map(({ id }) => id)).toEqual([
+      "composer-2.5",
+      "gpt-5",
+    ]);
   });
 
   it("shows a single SDK Settings surface when the SDK variant is present", () => {

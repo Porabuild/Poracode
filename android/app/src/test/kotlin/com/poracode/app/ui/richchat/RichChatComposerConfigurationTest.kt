@@ -811,6 +811,37 @@ class RichChatComposerConfigurationTest {
         assertNull(catalog.workflowLabel)
     }
 
+    @Test
+    fun substitutedHiddenRepresentativePreservesMemberAndAllHiddenFallsBack() {
+        val configuration = ThreadConfig(model = "pair-echo-beta")
+        val catalog = RichChatComposerControlCatalog(
+            status(guiFamilyStatus), configuration,
+            userHiddenModels = RemoteJson.parseToJsonElement(
+                """{"provider":["pair-charlie-beta"]}""",
+            ) as JsonObject,
+        )
+        assertEquals("pair-charlie-delta", catalog.displaySelectionId(configuration))
+        val tapped = catalog.applyModel(configuration, "pair-charlie-delta")
+        assertEquals("pair-echo-beta", tapped.model)
+
+        assertEquals("Retired B", RichChatComposerControlCatalog(
+            hiddenDefaultsStatus,
+            ThreadConfig(model = "recommended"),
+        ).modelLabel("retired-b"))
+
+        val allHidden = RemoteJson.parseToJsonElement(
+            """{"provider":["recommended","retired-a","retired-b","kept"]}""",
+        ) as JsonObject
+        assertEquals(
+            listOf("unknown", "recommended", "retired-a", "retired-b", "kept"),
+            RichChatComposerControlCatalog(
+                hiddenDefaultsStatus,
+                ThreadConfig(model = "unknown"),
+                userHiddenModels = allHidden,
+            ).models.map { it.id },
+        )
+    }
+
     private fun status(raw: String) = GitStateJsonAdapter.decodeAgentStatus(
         RemoteJson.parseToJsonElement(raw) as JsonObject,
     ) ?: error("fixture did not decode")

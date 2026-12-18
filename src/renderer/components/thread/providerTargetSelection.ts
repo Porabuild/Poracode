@@ -12,6 +12,7 @@ import type {
 } from "@/shared/contracts";
 import type { ProviderModelPreference } from "@/shared/settings";
 import { applyThreadConfigMutation } from "@/shared/selectionBinding";
+import { capabilitiesForPresentation, withModelVisible } from "@/shared/agentSelection";
 import {
   modelFamilyForModel,
   resolveFamilyPresentationTransition,
@@ -345,13 +346,30 @@ export function useProviderTargetSelection(
   }
 
   const selectedAgent = agents.find((agent) => agent.kind === agentKind);
-  const selectedCapabilities = selectedAgent
+  const selectedPresentationCapabilities = selectedAgent
+    ? capabilitiesForPresentation(selectedAgent.capabilities, presentationMode)
+    : undefined;
+  const baseSelectedCapabilities = selectedAgent
     ? visibleCapabilities(selectedAgent, presentationMode, hiddenModelsByAgent)
     : undefined;
+  const selectedCapabilities =
+    selectedPresentationCapabilities && baseSelectedCapabilities
+      ? withModelVisible(baseSelectedCapabilities, selectedPresentationCapabilities, config.model)
+      : undefined;
   const providers = buildProviderModelMenuProviders(agents, {
     presentationMode,
     hiddenModelsByAgent,
+    visibleModelSelection: { agentKind, model: config.model, presentationMode },
     filterAgent: (agent) => supportsPresentation(agent, presentationMode),
+  }).map((provider) => {
+    if (provider.capabilities.models.length > 0) return provider;
+    const rawAgent = agents.find((agent) => agent.kind === provider.kind);
+    return rawAgent
+      ? {
+          ...provider,
+          capabilities: capabilitiesForPresentation(rawAgent.capabilities, presentationMode),
+        }
+      : provider;
   });
   const controls: ComposerControl[] = selectedAgent
     ? appendProviderComposerControls(

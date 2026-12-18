@@ -68,7 +68,9 @@ export function CrewMemberRow(props: {
 }) {
   const { t } = useLingui();
   const { model, selection, role, isLead } = props;
-  const providers = isLead ? model.leadProviders : model.helperOptions.providers;
+  const providers = isLead
+    ? model.leadProviders
+    : (model.helperOptions.providersFor?.(selection) ?? model.helperOptions.providers);
   const provider = providers.find(
     (candidate) =>
       candidate.kind === selection.agentKind &&

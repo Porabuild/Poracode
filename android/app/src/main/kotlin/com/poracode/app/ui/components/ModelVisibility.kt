@@ -1,9 +1,12 @@
 package com.poracode.app.ui.components
 
+import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+
+internal val LocalUserHiddenModels = staticCompositionLocalOf<JsonObject?> { null }
 
 /**
  * Provider-neutral model-visibility rule for picker menus, mirroring the
@@ -71,7 +74,8 @@ internal object ModelVisibility {
         currentModelId: String?,
     ): List<String> {
         if (hidden.isEmpty()) return ids
-        return ids.filter { it !in hidden || it == currentModelId }
+        val kept = ids.filter { it !in hidden || it == currentModelId }
+        return kept.ifEmpty { ids }
     }
 
     private fun JsonObject.stringList(key: String): Set<String> = stringListOrNull(key) ?: emptySet()

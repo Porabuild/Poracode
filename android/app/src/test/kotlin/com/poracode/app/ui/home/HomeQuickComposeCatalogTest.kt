@@ -742,6 +742,72 @@ class HomeQuickComposeCatalogTest {
         assertEquals("duo-bravo-beta", resumed.model)
     }
 
+    @Test
+    fun substitutedHiddenRepresentativePreservesActiveMemberAndNormalizesCrewLead() {
+        val relation = """
+            {"model":"pair-charlie-beta","label":"Pair","selectors":[
+              {"id":"lead","labelKey":"modelSelection.lead","options":[
+                {"id":"charlie","label":"Charlie"},{"id":"echo","label":"Echo"}]},
+              {"id":"mate","labelKey":"modelSelection.sidekick","options":[
+                {"id":"beta","label":"Beta"},{"id":"delta","label":"Delta"}]}
+            ],
+            "bindings":{"effort":"model","fast":"model"},
+            "members":[
+              {"model":"pair-charlie-beta","selections":{"lead":"charlie","mate":"beta"},"effort":"low","fast":false},
+              {"model":"pair-charlie-delta","selections":{"lead":"charlie","mate":"delta"},"effort":"low","fast":false},
+              {"model":"pair-echo-beta","selections":{"lead":"echo","mate":"beta"},"effort":"low","fast":false}
+            ]}
+        """.trimIndent()
+        val st = status(
+            """
+            {
+              "kind":"provider","label":"Provider","installed":true,
+              "authState":"authenticated","envKind":"posix",
+              "capabilities":{
+                "models":[
+                  {"id":"solo","label":"Solo Display"},
+                  {"id":"pair-charlie-beta","label":"Charlie + Beta"},
+                  {"id":"pair-charlie-delta","label":"Charlie + Delta"},
+                  {"id":"pair-echo-beta","label":"Echo + Beta"}
+                ],
+                "modelFamilies":[$relation]
+              }
+            }
+            """,
+        )
+        val hidden = RemoteJson.parseToJsonElement("""{"provider":["pair-charlie-beta"]}""") as JsonObject
+        val catalog = HomeQuickComposeCatalog(
+            st,
+            ThreadPresentationMode.Gui,
+            ThreadConfig(model = "pair-echo-beta"),
+            userHiddenModels = hidden,
+        )
+        val preserved = catalog.applyModel(ThreadConfig(model = "pair-echo-beta"), "pair-charlie-delta")
+        assertEquals("pair-echo-beta", preserved.model)
+
+        // All-hidden fallback returns all advertised models rather than empty list,
+        // and modelLabel/normalize preserve advertised hidden models (e.g. from a Saved Crew).
+        val allHidden = RemoteJson.parseToJsonElement(
+            """{"provider":["solo","pair-charlie-beta","pair-charlie-delta","pair-echo-beta"]}""",
+        ) as JsonObject
+        val fallbackCatalog = HomeQuickComposeCatalog(
+            st,
+            ThreadPresentationMode.Gui,
+            ThreadConfig(model = "unknown"),
+            userHiddenModels = allHidden,
+        )
+        assertEquals(listOf("unknown", "solo", "pair-charlie-beta"), fallbackCatalog.models.map { it.id })
+
+        val hiddenCatalog = HomeQuickComposeCatalog(
+            st,
+            ThreadPresentationMode.Gui,
+            ThreadConfig(model = "pair-echo-beta"),
+            userHiddenModels = RemoteJson.parseToJsonElement("""{"provider":["solo"]}""") as JsonObject,
+        )
+        assertEquals("Solo Display", hiddenCatalog.modelLabel("solo"))
+        assertEquals("solo", hiddenCatalog.normalize(ThreadConfig(model = "solo")).model)
+    }
+
     private fun status(
         kind: String,
         envKind: String,

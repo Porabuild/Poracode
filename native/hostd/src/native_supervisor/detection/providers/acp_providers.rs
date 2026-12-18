@@ -11,7 +11,8 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::detection::acp_probe::{
-    AcpProbeOptions, AcpProbeResult, build_acp_context_capabilities, probe_acp_capabilities,
+    AcpProbeOptions, AcpProbeResult, build_acp_context_capabilities, dedupe_acp_auth_methods,
+    probe_acp_capabilities,
 };
 use crate::native_supervisor::detection::binary::{
     any_env_nonempty, resolve_binary, run_command_with_timeout, user_home_dir,
@@ -21,6 +22,7 @@ use crate::native_supervisor::detection::capabilities::{
     capitalize_word, humanize_model_id, make_model_option, resolve_unrestricted_permission_config,
     sort_efforts_canonical,
 };
+use crate::native_supervisor::detection::providers::ConfiguredAgentInstance;
 
 // ── Shared helpers ──────────────────────────────────────────────────────────
 
@@ -299,6 +301,7 @@ pub fn probe_copilot(
 
     let mut caps = ProbedCapabilities {
         models: Vec::new(),
+        replace_models: true,
         efforts: Some(vec![
             "low".to_owned(),
             "medium".to_owned(),
@@ -364,15 +367,22 @@ pub fn probe_copilot(
                 caps.slash_commands = Some(acp.slash_commands);
             }
             if !acp.auth_methods.is_empty() {
-                auth_methods = Some(acp.auth_methods);
+                let deduped = dedupe_acp_auth_methods(&acp.auth_methods);
+                if !deduped.is_empty() {
+                    auth_methods = Some(deduped);
+                }
             }
             if acp.auth_logout_supported {
                 auth_logout_supported = Some(true);
             }
-            if auth_state.is_none() {
-                auth_state = acp.auth_state;
+            // ACP's authState (e.g. `auth_required` -> "missing") wins over
+            // ambient `gh auth status` or env vars so signed-out state isn't masked.
+            if let Some(acp_auth) = acp.auth_state {
+                auth_state = Some(acp_auth);
             }
         }
+    } else {
+        auth_state = Some("missing".to_owned());
     }
 
     ProviderStatusOverlay {
@@ -602,6 +612,11 @@ pub fn probe_qwen(
         None
     };
 
+    let mut model_sub_provider_default = Map::new();
+    model_sub_provider_default.insert(
+        QWEN_DEFAULT_MODEL_ID.to_owned(),
+        Value::String("alibaba-token-plan".to_owned()),
+    );
     let mut caps = ProbedCapabilities {
         models: vec![make_model_option(
             QWEN_DEFAULT_MODEL_ID,
@@ -609,6 +624,11 @@ pub fn probe_qwen(
             None,
             None,
         )],
+        sub_providers: Some(vec![json!({
+            "id": "alibaba-token-plan",
+            "label": "Alibaba Token Plan",
+        })]),
+        model_sub_provider: Some(model_sub_provider_default),
         modes: Some(vec!["agent".to_owned(), "plan".to_owned()]),
         approval_policies: Some(vec![
             json!({ "id": "default", "label": "Ask Permissions" }),
@@ -636,8 +656,12 @@ pub fn probe_qwen(
             if !norm.models.is_empty() {
                 caps.models = norm.models;
             }
-            caps.sub_providers = norm.sub_providers;
-            caps.model_sub_provider = norm.model_sub_provider;
+            if norm.sub_providers.is_some() {
+                caps.sub_providers = norm.sub_providers;
+            }
+            if norm.model_sub_provider.is_some() {
+                caps.model_sub_provider = norm.model_sub_provider;
+            }
             if norm.efforts.is_some() {
                 caps.efforts = norm.efforts;
             }
@@ -674,14 +698,17 @@ pub fn probe_qwen(
             if !acp.slash_commands.is_empty() {
                 caps.slash_commands = Some(acp.slash_commands);
             }
-            if auth_state.is_none() {
-                auth_state = acp.auth_state;
+            if let Some(acp_auth) = acp.auth_state {
+                auth_state = Some(acp_auth);
             }
         }
+    } else {
+        auth_state = Some("missing".to_owned());
     }
+    let resolved_auth = auth_state.unwrap_or_else(|| "unknown".to_owned());
 
     ProviderStatusOverlay {
-        auth_state,
+        auth_state: Some(resolved_auth),
         login_command: Some("qwen -i /auth".to_owned()),
         prefer_terminal_login: Some(true),
         auth_methods: Some(vec![json!({
@@ -708,11 +735,13 @@ pub fn probe_qoder(
     instance_env: Option<&BTreeMap<String, String>>,
 ) -> ProviderStatusOverlay {
     let env = instance_env.cloned().unwrap_or_default();
-    let authed = any_env_nonempty(&["QODER_PERSONAL_ACCESS_TOKEN"], &env)
+    let auth_state = if bin.is_none() {
+        "missing".to_owned()
+    } else if any_env_nonempty(&["QODER_PERSONAL_ACCESS_TOKEN"], &env)
         || user_home_dir()
             .map(|h| h.join(".qoder/.auth/user").is_file())
-            .unwrap_or(false);
-    let auth_state = if authed {
+            .unwrap_or(false)
+    {
         "authenticated".to_owned()
     } else {
         "unknown".to_owned()
@@ -738,6 +767,7 @@ pub fn probe_qoder(
         default_approval_policy: Some("bypassPermissions".to_owned()),
         bypass_permissions: Some(json!({ "approvalPolicy": "bypassPermissions" })),
         auto_approval: Some(json!({ "approvalPolicy": "auto" })),
+        utility_rank: Some(37),
         mcp_scope: Some(json!({ "terminal": "launch", "gui": "launch" })),
         ..ProbedCapabilities::default()
     };
@@ -769,7 +799,13 @@ pub fn probe_qoder(
                 caps.thinking_models = acp.thinking_models;
             }
             if !acp.modes.is_empty() {
-                caps.modes = Some(acp.modes);
+                let mut modes = vec!["agent".to_owned(), "plan".to_owned()];
+                for pm in acp.modes {
+                    if !modes.contains(&pm) {
+                        modes.push(pm);
+                    }
+                }
+                caps.modes = Some(modes);
             }
             if !acp.approval_policies.is_empty() {
                 let (def_pol, bypass) =
@@ -1594,20 +1630,103 @@ pub fn probe_deepseek(
 
 // ── 9. Generic ACP (`acp-generic:<id>`) ─────────────────────────────────────
 
-pub fn probe_acp_generic_instance(
-    kind: &str,
-    label: &str,
-    binary: &str,
-    args: &[String],
-    env: &BTreeMap<String, String>,
-    timeout: Duration,
-) -> Value {
-    let resolved_bin = crate::native_supervisor::detection::binary::resolve_binary(binary);
+fn apply_acp_registry_npx_args_override(agent_id: &str, args: &[String]) -> Vec<String> {
+    if agent_id != "factory-droid" {
+        return args.to_vec();
+    }
+    let mut out = args.to_vec();
+    if let Some(pos) = out.iter().position(|a| a == "--output-format")
+        && out.get(pos + 1).is_some_and(|v| v == "acp-daemon")
+    {
+        out[pos + 1] = "acp".to_owned();
+    }
+    out
+}
+
+fn is_acp_interactive_auth_method(method: &Value) -> bool {
+    let t = method["type"].as_str();
+    let has_vars = method.get("vars").is_some();
+    matches!(t, Some("terminal" | "agent")) || (t.is_none() && !has_vars)
+}
+
+fn resolve_acp_generic_auth_state(
+    instance: &ConfiguredAgentInstance,
+    acp_auth_state: Option<&str>,
+    auth_methods: &[Value],
+) -> String {
+    if instance.auth_mode.as_deref() == Some("envVar")
+        && let Some(ref var) = instance.auth_env_var
+    {
+        return if any_env_nonempty(&[var.as_str()], &instance.env) {
+            "authenticated".to_owned()
+        } else {
+            "missing".to_owned()
+        };
+    }
+    if acp_auth_state == Some("missing") {
+        return "missing".to_owned();
+    }
+    let has_interactive = auth_methods.iter().any(is_acp_interactive_auth_method);
+    if acp_auth_state == Some("authenticated") && !has_interactive {
+        return "authenticated".to_owned();
+    }
+    for method in auth_methods {
+        if method["type"].as_str() != Some("env_var") {
+            continue;
+        }
+        let vars = method["vars"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|v| v["optional"].as_bool() != Some(true))
+            .filter_map(|v| v["name"].as_str())
+            .collect::<Vec<_>>();
+        if vars
+            .iter()
+            .any(|name| !any_env_nonempty(&[*name], &instance.env))
+        {
+            return "missing".to_owned();
+        }
+        if !vars.is_empty() {
+            return "authenticated".to_owned();
+        }
+    }
+    if instance.auth_acknowledged_native {
+        return "authenticated".to_owned();
+    }
+    if acp_auth_state == Some("authenticated") {
+        return "unknown".to_owned();
+    }
+    if has_interactive {
+        return "missing".to_owned();
+    }
+    "unknown".to_owned()
+}
+
+pub fn probe_acp_generic_instance(instance: &ConfiguredAgentInstance, timeout: Duration) -> Value {
+    let binary = instance.binary.as_deref().unwrap_or("");
+    let resolved_bin = if binary.is_empty() {
+        None
+    } else {
+        resolve_binary(binary)
+    };
     let installed = resolved_bin.is_some();
 
+    let fallback_models: Vec<Value> = instance
+        .fallback_models
+        .iter()
+        .map(|m| make_model_option(m, m, None, None))
+        .collect();
+    let fallback_modes = if instance.fallback_modes.is_empty() {
+        vec!["agent".to_owned()]
+    } else {
+        instance.fallback_modes.clone()
+    };
+
     let mut caps = ProbedCapabilities {
-        models: Vec::new(),
-        modes: Some(vec!["agent".to_owned()]),
+        models: fallback_models.clone(),
+        replace_models: true,
+        modes: Some(fallback_modes),
         supports_resume: Some(false),
         supports_one_shot: Some(false),
         supports_direct_input: Some(true),
@@ -1618,20 +1737,31 @@ pub fn probe_acp_generic_instance(
         ..ProbedCapabilities::default()
     };
 
-    let mut auth_state = "unknown".to_owned();
-    let mut auth_methods = None;
+    let effective_args = if binary == "npx" {
+        apply_acp_registry_npx_args_override(&instance.id, &instance.args)
+    } else {
+        instance.args.clone()
+    };
+
+    let mut acp_auth_state: Option<String> = None;
+    let mut auth_methods: Vec<Value> = Vec::new();
     let mut auth_logout_supported = None;
+    let mut session_established = false;
 
     if let Some(ref exe) = resolved_bin {
-        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let arg_refs: Vec<&str> = effective_args.iter().map(String::as_str).collect();
         let opts = AcpProbeOptions {
             args: &arg_refs,
-            env: env.clone(),
+            env: instance.env.clone(),
             timeout,
             ..AcpProbeOptions::default()
         };
         if let Some(acp) = probe_acp_capabilities(exe, &opts) {
-            caps.models = acp.models;
+            caps.models = if acp.models.is_empty() {
+                fallback_models
+            } else {
+                acp.models
+            };
             caps.sub_providers = acp.sub_providers;
             caps.model_sub_provider = acp.model_sub_provider;
             caps.efforts = acp.efforts;
@@ -1668,30 +1798,79 @@ pub fn probe_acp_generic_instance(
             }
             caps.supports_resume = Some(acp.supports_resume);
             if !acp.auth_methods.is_empty() {
-                auth_methods = Some(acp.auth_methods);
+                auth_methods = dedupe_acp_auth_methods(&acp.auth_methods);
             }
             if acp.auth_logout_supported {
                 auth_logout_supported = Some(true);
             }
-            if let Some(ast) = acp.auth_state {
-                auth_state = ast;
+            acp_auth_state = acp.auth_state;
+            session_established = acp.session_established;
+        }
+    }
+
+    let auth_state = if !installed && instance.auth_mode.as_deref() != Some("envVar") {
+        "missing".to_owned()
+    } else {
+        resolve_acp_generic_auth_state(instance, acp_auth_state.as_deref(), &auth_methods)
+    };
+
+    let login_command = auth_methods
+        .iter()
+        .find(|m| m["type"].as_str() == Some("terminal"))
+        .and_then(|method| {
+            if binary.is_empty() {
+                return None;
             }
+            let mut parts = vec![binary.to_owned()];
+            parts.extend(effective_args.iter().cloned());
+            if let Some(m_args) = method["args"].as_array() {
+                parts.extend(m_args.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
+            Some(parts.join(" "))
+        });
+
+    let mut env_auth_names = Vec::new();
+    for m in &auth_methods {
+        if m["type"].as_str() == Some("env_var")
+            && let Some(name) = m["name"].as_str()
+            && !env_auth_names.iter().any(|existing| existing == name)
+        {
+            env_auth_names.push(name.to_owned());
         }
     }
 
     let mut status = json!({
-        "kind": kind,
-        "label": label,
+        "kind": instance.kind,
+        "label": instance.label,
         "installed": installed,
         "authState": auth_state,
         "capabilities": base_cap_json(&caps),
         "envKind": if cfg!(windows) { "windows" } else { "posix" },
     });
+    if let Some(ref icon) = instance.icon {
+        status["icon"] = json!(icon);
+    }
+    if let Some(ver) = instance
+        .command_version
+        .as_ref()
+        .or(instance.version.as_ref())
+    {
+        status["version"] = json!(ver);
+    }
     if let Some(exe) = resolved_bin {
         status["executablePath"] = json!(exe.to_string_lossy());
     }
-    if let Some(methods) = auth_methods {
-        status["authMethods"] = Value::Array(methods);
+    if session_established {
+        status["acpSessionEstablished"] = json!(true);
+    }
+    if let Some(login) = login_command {
+        status["loginCommand"] = json!(login);
+    }
+    if !env_auth_names.is_empty() {
+        status["providerMetadata"] = json!({ "authMethod": env_auth_names.join(", ") });
+    }
+    if !auth_methods.is_empty() {
+        status["authMethods"] = Value::Array(auth_methods);
     }
     if let Some(logout) = auth_logout_supported {
         status["authLogoutSupported"] = json!(logout);
@@ -1787,6 +1966,80 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .contains_key("grok-4-build-fast")
+        );
+    }
+
+    #[test]
+    fn qwen_qoder_copilot_and_acp_generic_match_node_defaults_and_auth() {
+        let qwen_uninstalled = probe_qwen(None, None, None);
+        assert_eq!(qwen_uninstalled.auth_state.as_deref(), Some("missing"));
+        assert_eq!(
+            qwen_uninstalled.capabilities.sub_providers,
+            Some(vec![json!({
+                "id": "alibaba-token-plan",
+                "label": "Alibaba Token Plan",
+            })])
+        );
+        assert_eq!(
+            qwen_uninstalled
+                .capabilities
+                .model_sub_provider
+                .as_ref()
+                .unwrap()
+                .get("qwen3.8-max"),
+            Some(&json!("alibaba-token-plan"))
+        );
+
+        let qoder_uninstalled = probe_qoder(None, None, None);
+        assert_eq!(qoder_uninstalled.auth_state.as_deref(), Some("missing"));
+        assert_eq!(qoder_uninstalled.capabilities.utility_rank, Some(37));
+
+        let copilot_uninstalled = probe_copilot(None, None, None);
+        assert_eq!(copilot_uninstalled.auth_state.as_deref(), Some("missing"));
+        assert!(copilot_uninstalled.capabilities.replace_models);
+        assert!(copilot_uninstalled.capabilities.models.is_empty());
+
+        let deduped = dedupe_acp_auth_methods(&[
+            json!({ "id": "m1", "name": "API Key", "type": "env_var", "vars": [{ "name": "FOO" }] }),
+            json!({ "id": "m2", "name": "API Key" }),
+            json!({
+                "id": "m3",
+                "name": "Terminal",
+                "_meta": { "terminal-auth": { "args": ["login"] } }
+            }),
+        ]);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[0]["type"], "env_var");
+        assert_eq!(deduped[1]["type"], "terminal");
+        assert_eq!(deduped[1]["args"], json!(["login"]));
+
+        let inst_unack = ConfiguredAgentInstance {
+            id: "cline".to_owned(),
+            kind: "acp-generic:cline".to_owned(),
+            driver: "acp-generic".to_owned(),
+            label: "Cline".to_owned(),
+            auth_acknowledged_native: false,
+            ..ConfiguredAgentInstance::default()
+        };
+        assert_eq!(
+            resolve_acp_generic_auth_state(
+                &inst_unack,
+                Some("authenticated"),
+                &[json!({ "id": "t", "name": "Login", "type": "terminal" })],
+            ),
+            "unknown"
+        );
+        let inst_ack = ConfiguredAgentInstance {
+            auth_acknowledged_native: true,
+            ..inst_unack
+        };
+        assert_eq!(
+            resolve_acp_generic_auth_state(
+                &inst_ack,
+                Some("authenticated"),
+                &[json!({ "id": "t", "name": "Login", "type": "terminal" })],
+            ),
+            "authenticated"
         );
     }
 }

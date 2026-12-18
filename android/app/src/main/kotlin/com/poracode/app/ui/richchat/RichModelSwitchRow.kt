@@ -33,11 +33,17 @@ internal val LocalRichChatModelLabels = compositionLocalOf<Map<String, String>> 
 internal fun richChatModelLabels(agentStatus: AgentStatusEntry?): Map<String, String> {
     val capabilities = agentStatus?.capabilities ?: return emptyMap()
     val labels = linkedMapOf<String, String>()
+    val variantCatalogs = (agentStatus.raw["runtimeVariants"] as? JsonObject)
+        ?.values
+        .orEmpty()
+        .mapNotNull { variant ->
+            ((variant as? JsonObject)?.get("capabilities") as? JsonObject)?.get("models") as? JsonArray
+        }
     val catalogs = listOfNotNull(
         capabilities["models"] as? JsonArray,
         ((capabilities["presentationCapabilities"] as? JsonObject)?.get("gui") as? JsonObject)
             ?.get("models") as? JsonArray,
-    )
+    ) + variantCatalogs
     for (catalog in catalogs) {
         for (entry in catalog) {
             val item = entry as? JsonObject ?: continue

@@ -59,7 +59,7 @@ const HOST_RUN_IDLE_TTL_MS: u128 = 5 * 60 * 1_000;
 pub const HOST_ADMIN_PAIRING_DEFAULT_TTL_MS: u64 = 10 * 60 * 1_000;
 pub const HOST_ADMIN_PAIRING_MAX_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const CUSTOM_ACP_AGENTS_VERSION: u64 = 1;
-const STATUS_CACHE_VERSION: u64 = 92;
+const STATUS_CACHE_VERSION: u64 = 93;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION: u64 = 67;
 const ENCRYPTED_SECRET_PREFIXES: [&str; 3] = ["safe:", "lc-safe:v1:", "plaintext:"];
 

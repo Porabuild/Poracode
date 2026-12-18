@@ -315,4 +315,24 @@ describe("decodeAgentStatusCache", () => {
     expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["unaffected"]);
     expect(decoded.statuses.fromCache).toBe(false);
   });
+
+  it("re-probes v92 rows to pick up v93 agentInstances, remaining providers, and WSL fixes", () => {
+    const row = (kind: string) => ({
+      kind,
+      label: kind,
+      installed: true,
+      authState: "authenticated",
+      capabilities: { models: [] },
+    });
+    const decoded = decodeAgentStatusCache({
+      version: 92,
+      windows: ["pi", "qwen", "qoder", "copilot", "fx", "acp-generic:custom", "unaffected"].map(
+        row,
+      ),
+      wsl: [],
+    });
+    expect(decoded.state).toBe("available");
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["unaffected"]);
+    expect(decoded.statuses.fromCache).toBe(false);
+  });
 });

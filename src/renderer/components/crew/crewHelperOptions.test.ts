@@ -327,4 +327,22 @@ describe("crew routing refresh identity", () => {
     expect(routingBridge.getCrossagentRouting).not.toHaveBeenCalled();
     hook.unmount();
   });
+
+  it("providersFor re-admits a hidden helper model for its selection row/fallback", () => {
+    const st = status("alpha", "Alpha", "alpha-mini", "medium");
+    st.capabilities.models.push({ id: "alpha-hidden", label: "Alpha Hidden" });
+    const built = buildCrewHelperOptions({
+      statuses: [st],
+      settings: {
+        ...settings,
+        hiddenModels: { alpha: ["alpha-hidden"] },
+      },
+    });
+    expect(built.providers[0]?.capabilities.models.map((m) => m.id)).toEqual(["alpha-mini"]);
+    const restored = built.providersFor?.({ agentKind: "alpha", model: "alpha-hidden" }) ?? [];
+    expect(restored[0]?.capabilities.models.map((m) => m.id)).toEqual([
+      "alpha-mini",
+      "alpha-hidden",
+    ]);
+  });
 });

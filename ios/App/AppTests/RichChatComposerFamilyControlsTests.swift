@@ -748,8 +748,44 @@ final class RichChatComposerFamilyControlsTests: XCTestCase {
     XCTAssertEqual(withMember.models[1].label, "Duo Family")
     XCTAssertEqual(withMember.modelLabel("duo-bravo-beta"), "Duo Family")
     var draft = config(model: "duo-bravo-beta")
+    XCTAssertEqual(withMember.selectedModelRow(for: draft), "duo-bravo-beta")
+    XCTAssertTrue(withMember.isProjectedFamilyRow("duo-bravo-beta"))
     withMember.applyExactModelSelection("duo-bravo-beta", to: &draft)
     XCTAssertEqual(draft.model, "duo-bravo-beta", "the hidden configured member stays resumable")
+    var fromSolo = config(model: "solo")
+    withMember.applyModelRowSelection("duo-bravo-beta", to: &fromSolo)
+    XCTAssertEqual(fromSolo.model, "duo-bravo-beta")
+    // When another hidden member is active alongside a visible family member,
+    // the projected substituted row keeps selection inside the family.
+    var activeHiddenCapabilities = capabilities
+    activeHiddenCapabilities["defaultHiddenModels"] = .array(
+      ["duo-alpha-beta", "duo-alpha-beta-fast", "duo-alpha-beta-hi", "duo-bravo-delta"].map {
+        .string($0)
+      })
+    let substituted = try makeCatalog(
+      activeHiddenCapabilities, configuration: config(model: "duo-bravo-delta"))
+    XCTAssertEqual(substituted.selectedModelRow(for: config(model: "duo-bravo-delta")), "duo-bravo-beta")
+    var stayInside = config(model: "duo-bravo-delta")
+    substituted.applyModelRowSelection("duo-bravo-beta", to: &stayInside)
+    XCTAssertEqual(stayInside.model, "duo-bravo-delta")
+  }
+
+  func testAllHiddenFallbackAndExtraHighEffortLabel() throws {
+    let catalog = try makeCatalog(
+      [
+        "models": .array([
+          .object(["id": .string("only-a"), "label": .string("Only A")]),
+          .object(["id": .string("only-b"), "label": .string("Only B")]),
+        ]),
+        "defaultHiddenModels": .array([.string("only-a"), .string("only-b")]),
+        "defaultModel": .string("only-a"),
+        "modelEfforts": .object(["only-a": .array([.string("medium"), .string("xhigh")])]),
+      ],
+      configuration: config(model: "solo")
+    )
+    XCTAssertEqual(catalog.models.map(\.id), ["solo", "only-a", "only-b"])
+    XCTAssertEqual(catalog.effortOptions(for: "only-a").map(\.label), ["Medium", HomeStrings.extraHigh])
+    XCTAssertEqual(RichChatComposerControlCatalog.effortLabel("xhigh"), HomeStrings.extraHigh)
   }
 
   func testModelRowsCarryCatalogPricingWhileFamilyRowsClaimNoPrice() throws {

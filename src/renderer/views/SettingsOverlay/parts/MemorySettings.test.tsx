@@ -323,4 +323,29 @@ describe("Memory model reasoning", () => {
     });
     expect(useSharedSettings.getState().memory.enabled).toBe(true);
   });
+
+  it("keeps a hidden or default-hidden capture and dream model labeled instead of raw id", () => {
+    const hiddenCapableAgent = agentStatusSchema.parse({
+      ...agent,
+      capabilities: {
+        ...agent.capabilities,
+        defaultHiddenModels: ["pro"],
+      },
+    });
+    useAgentStatusesStore.setState({ agentStatuses: [hiddenCapableAgent], wslAgentStatuses: [] });
+    useSharedSettings.setState({
+      hiddenModels: { "test-agent": ["flash"] },
+      memory: {
+        ...defaultMemorySettings,
+        enabled: true,
+        captureProvider: agent.kind,
+        captureModel: "flash",
+        dreamProvider: agent.kind,
+        dreamModel: "pro",
+      },
+    });
+    renderWithI18n(<MemorySettings />);
+    expect(screen.getByRole("button", { name: "Capture model" })).toHaveTextContent("Flash");
+    expect(screen.getByRole("button", { name: "Dream model" })).toHaveTextContent("Pro");
+  });
 });

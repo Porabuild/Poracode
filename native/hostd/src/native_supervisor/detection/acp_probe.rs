@@ -477,13 +477,18 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
         }
 
         // Bounded per-model sweep
+        let sweep_deadline = if opts.sweep_via_unstable_set_model {
+            Instant::now() + Duration::from_secs(15)
+        } else {
+            deadline
+        };
         let can_sweep = !extracted_all
             && session_id.is_some()
             && (model_config_id.is_some() || opts.sweep_via_unstable_set_model);
         if can_sweep && let Some(ref sid) = session_id {
             let mut swept = 0usize;
             for m in &models {
-                if swept >= MAX_MODEL_THOUGHT_LEVEL_PROBES || Instant::now() >= deadline {
+                if swept >= MAX_MODEL_THOUGHT_LEVEL_PROBES || Instant::now() >= sweep_deadline {
                     break;
                 }
                 let Some(mid) = m["id"].as_str() else {
@@ -515,36 +520,40 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
                     break;
                 };
                 latest_config_options = None;
-                let step_deadline = (Instant::now() + PER_MODEL_PROBE_TIMEOUT).min(deadline);
+                let step_deadline = (Instant::now() + PER_MODEL_PROBE_TIMEOUT).min(sweep_deadline);
                 if let Some(resp) = wait_resp(
                     req_id,
                     step_deadline,
                     &mut slash_commands,
                     &mut latest_config_options,
                 ) {
-                    let mut opts_slice = resp["result"]["configOptions"]
-                        .as_array()
-                        .cloned()
-                        .or_else(|| latest_config_options.clone());
-                    if opts_slice.is_none() && opts.sweep_via_unstable_set_model {
-                        // Allow brief notification arrival after unstable set_model
+                    if opts.sweep_via_unstable_set_model
+                        && resp["result"]["configOptions"].as_array().is_none()
+                    {
+                        // Drain async config_option_update notifications across a
+                        // 300ms window and retain the last update, matching Copilot's
+                        // unstable session/set_model probe behavior.
                         let wait_notif =
-                            (Instant::now() + Duration::from_millis(120)).min(deadline);
-                        while Instant::now() < wait_notif && latest_config_options.is_none() {
+                            (Instant::now() + Duration::from_millis(300)).min(sweep_deadline);
+                        while Instant::now() < wait_notif {
                             let rem = wait_notif.saturating_duration_since(Instant::now());
-                            let Ok(msg) = rx.recv_timeout(rem) else {
-                                break;
-                            };
-                            if msg.get("id").is_none() || msg["id"].is_null() {
-                                process_notification(
-                                    &msg,
-                                    &mut slash_commands,
-                                    &mut latest_config_options,
-                                );
+                            match rx.recv_timeout(rem) {
+                                Ok(msg) => {
+                                    if msg.get("id").is_none() || msg["id"].is_null() {
+                                        process_notification(
+                                            &msg,
+                                            &mut slash_commands,
+                                            &mut latest_config_options,
+                                        );
+                                    }
+                                }
+                                Err(_) => break,
                             }
                         }
-                        opts_slice = latest_config_options.clone();
                     }
+                    let opts_slice = latest_config_options
+                        .clone()
+                        .or_else(|| resp["result"]["configOptions"].as_array().cloned());
                     if let Some(ref arr) = opts_slice
                         && config_options_describe_model(arr, mid)
                     {
@@ -1177,6 +1186,65 @@ pub fn build_acp_context_capabilities(
         }
     }
     build_context_size_capabilities(&tokens_by_model)
+}
+
+pub fn normalize_acp_auth_method(method: &Value) -> Value {
+    if method["type"].as_str() == Some("terminal") {
+        return method.clone();
+    }
+    let Some(term_meta) = method
+        .get("_meta")
+        .and_then(|m| m.get("terminal-auth"))
+        .and_then(Value::as_object)
+    else {
+        return method.clone();
+    };
+    let Some(mut obj) = method.as_object().cloned() else {
+        return method.clone();
+    };
+    if let Some(args) = term_meta.get("args").and_then(Value::as_array) {
+        let str_args: Vec<Value> = args
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| Value::String(s.to_owned()))
+            .collect();
+        if !str_args.is_empty() {
+            obj.insert("args".into(), Value::Array(str_args));
+        }
+    }
+    if let Some(env_obj) = term_meta.get("env").and_then(Value::as_object) {
+        let mut clean_env = Map::new();
+        for (k, v) in env_obj {
+            if let Some(s) = v.as_str() {
+                clean_env.insert(k.clone(), Value::String(s.to_owned()));
+            }
+        }
+        if !clean_env.is_empty() {
+            obj.insert("env".into(), Value::Object(clean_env));
+        }
+    }
+    obj.insert("type".into(), Value::String("terminal".to_owned()));
+    Value::Object(obj)
+}
+
+pub fn dedupe_acp_auth_methods(methods: &[Value]) -> Vec<Value> {
+    let normalized: Vec<Value> = methods.iter().map(normalize_acp_auth_method).collect();
+    let env_var_names: HashSet<String> = normalized
+        .iter()
+        .filter(|m| m["type"].as_str() == Some("env_var"))
+        .filter_map(|m| m["name"].as_str().map(str::to_owned))
+        .collect();
+    normalized
+        .into_iter()
+        .filter(|m| {
+            let is_env_var = m["type"].as_str() == Some("env_var");
+            let is_terminal = m["type"].as_str() == Some("terminal");
+            let has_vars = m.get("vars").is_some();
+            let is_agent_auth = !is_env_var && !is_terminal && !has_vars;
+            let name = m["name"].as_str().unwrap_or("");
+            (is_env_var || !has_vars) && !(is_agent_auth && env_var_names.contains(name))
+        })
+        .collect()
 }
 
 #[cfg(test)]

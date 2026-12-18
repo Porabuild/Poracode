@@ -44,14 +44,23 @@ pub fn probe_provider_runtime(
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ConfiguredAgentInstance {
+    pub id: String,
     pub kind: String,
     pub driver: String,
     pub label: String,
     pub binary: Option<String>,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    pub icon: Option<String>,
+    pub version: Option<String>,
+    pub auth_mode: Option<String>,
+    pub auth_env_var: Option<String>,
+    pub auth_acknowledged_native: bool,
+    pub fallback_models: Vec<String>,
+    pub fallback_modes: Vec<String>,
+    pub command_version: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -64,92 +73,92 @@ pub struct StatusCachePolicy {
 pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     StatusCachePolicy {
         kind: "acp-generic",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "antigravity",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &["acp-generic:antigravity-acp"],
     },
     StatusCachePolicy {
         kind: "claude",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "codex",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "commandcode",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "copilot",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "deepseek",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "devin",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "factory",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "fx",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "gemini",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "grok",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &["cursor", "acp-generic:cursor"],
     },
     StatusCachePolicy {
         kind: "kimi",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "muse",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "opencode",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "pi",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "qoder",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "qwen",
-        minimum_version: 92,
+        minimum_version: 93,
         retired_kinds: &[],
     },
 ];
@@ -164,95 +173,251 @@ fn is_retired_acp_generic_id(id: &str) -> bool {
     })
 }
 
+fn string_list_from(val: &Value) -> Vec<String> {
+    val.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn non_empty_trimmed(val: &Value) -> Option<String> {
+    val.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn insert_env_entries(env_map: &mut BTreeMap<String, String>, val: &Value) {
+    let Some(obj) = val.as_object() else {
+        return;
+    };
+    for (k, v) in obj {
+        if let Some(s) = v.as_str() {
+            env_map.insert(k.clone(), s.to_owned());
+        } else if let Some(s) = v.get("value").and_then(Value::as_str) {
+            env_map.insert(k.clone(), s.to_owned());
+        }
+    }
+}
+
+fn parse_single_agent_instance(
+    fallback_id: Option<&str>,
+    entry: &Value,
+    seen_kinds: &mut HashSet<String>,
+) -> Option<ConfiguredAgentInstance> {
+    if entry["enabled"].as_bool() == Some(false) {
+        return None;
+    }
+    let driver = entry["driver"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let id = entry["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| fallback_id.map(str::trim).filter(|s| !s.is_empty()))?;
+    if driver == "acp-generic"
+        && (is_retired_acp_generic_id(id)
+            || crate::native_supervisor::detection_usage::is_first_class_acp_registry_id(id))
+    {
+        return None;
+    }
+    let kind = format!("{driver}:{id}");
+    if !seen_kinds.insert(kind.clone()) {
+        return None;
+    }
+
+    let cfg = entry.get("config");
+    let has_env_cmds = cfg.and_then(|c| c.get("environmentCommands")).is_some();
+    let native_cmd_cfg = if has_env_cmds {
+        cfg.and_then(|c| c.get("environmentCommands"))
+            .and_then(|ec| ec.get("native"))
+    } else {
+        cfg
+    };
+
+    let binary = if has_env_cmds {
+        native_cmd_cfg.and_then(|c| non_empty_trimmed(&c["binary"]))
+    } else {
+        native_cmd_cfg
+            .and_then(|c| non_empty_trimmed(&c["binary"]))
+            .or_else(|| non_empty_trimmed(&entry["binary"]))
+            .or_else(|| non_empty_trimmed(&entry["command"]))
+    };
+
+    let args = if has_env_cmds {
+        native_cmd_cfg
+            .map(|c| string_list_from(&c["args"]))
+            .unwrap_or_default()
+    } else {
+        native_cmd_cfg
+            .and_then(|c| c.get("args").and_then(Value::as_array))
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_else(|| string_list_from(&entry["args"]))
+    };
+
+    let mut env_map = BTreeMap::new();
+    if let Some(c) = cfg {
+        insert_env_entries(&mut env_map, &c["env"]);
+    }
+    if let Some(nc) = native_cmd_cfg {
+        insert_env_entries(&mut env_map, &nc["env"]);
+    }
+    insert_env_entries(&mut env_map, &entry["env"]);
+    insert_env_entries(&mut env_map, &entry["environment"]);
+
+    let label = non_empty_trimmed(&entry["displayName"])
+        .or_else(|| non_empty_trimmed(&entry["label"]))
+        .or_else(|| non_empty_trimmed(&entry["name"]))
+        .or_else(|| binary.clone())
+        .unwrap_or_else(|| id.to_owned());
+
+    let command_version = native_cmd_cfg.and_then(|c| non_empty_trimmed(&c["version"]));
+    let version = non_empty_trimmed(&entry["version"]);
+    let icon = non_empty_trimmed(&entry["icon"]);
+    let auth_mode = cfg.and_then(|c| non_empty_trimmed(&c["authMode"]));
+    let auth_env_var = cfg.and_then(|c| non_empty_trimmed(&c["authEnvVar"]));
+    let auth_acknowledged_native = entry["authAcknowledged"]["native"].as_bool() == Some(true);
+    let fallback_models = cfg
+        .and_then(|c| {
+            c.get("capabilities")
+                .map(|cap| string_list_from(&cap["models"]))
+        })
+        .unwrap_or_default();
+    let fallback_modes = cfg
+        .and_then(|c| {
+            c.get("capabilities")
+                .map(|cap| string_list_from(&cap["modes"]))
+        })
+        .unwrap_or_default();
+
+    Some(ConfiguredAgentInstance {
+        id: id.to_owned(),
+        kind,
+        driver: driver.to_owned(),
+        label,
+        binary,
+        args,
+        env: env_map,
+        icon,
+        version,
+        auth_mode,
+        auth_env_var,
+        auth_acknowledged_native,
+        fallback_models,
+        fallback_modes,
+        command_version,
+    })
+}
+
 pub fn parse_configured_agent_instances(shared_settings: &Value) -> Vec<ConfiguredAgentInstance> {
-    let Some(arr) = shared_settings
-        .get("agentInstances")
-        .and_then(Value::as_array)
-    else {
+    let Some(raw_instances) = shared_settings.get("agentInstances") else {
         return Vec::new();
     };
     let mut out = Vec::new();
     let mut seen_kinds = HashSet::new();
-    for entry in arr {
-        if entry["enabled"].as_bool() == Some(false) {
-            continue;
-        }
-        let Some(driver) = entry["driver"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let Some(id) = entry["id"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        if driver == "acp-generic"
-            && (is_retired_acp_generic_id(id)
-                || crate::native_supervisor::detection_usage::is_first_class_acp_registry_id(id))
-        {
-            continue;
-        }
-        let kind = format!("{driver}:{id}");
-        if !seen_kinds.insert(kind.clone()) {
-            continue;
-        }
-        let label = entry["displayName"]
-            .as_str()
-            .or_else(|| entry["label"].as_str())
-            .or_else(|| entry["name"].as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(id)
-            .to_owned();
-        let binary = entry["binary"]
-            .as_str()
-            .or_else(|| entry["command"].as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let args = entry["args"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        let mut env_map = BTreeMap::new();
-        if let Some(obj) = entry["environment"]
-            .as_object()
-            .or_else(|| entry["env"].as_object())
-        {
-            for (k, v) in obj {
-                if let Some(s) = v.as_str() {
-                    env_map.insert(k.clone(), s.to_owned());
-                }
+    if let Some(map) = raw_instances.as_object() {
+        for (key, entry) in map {
+            if let Some(parsed) = parse_single_agent_instance(Some(key), entry, &mut seen_kinds) {
+                out.push(parsed);
             }
         }
-        out.push(ConfiguredAgentInstance {
-            kind,
-            driver: driver.to_owned(),
-            label,
-            binary,
-            args,
-            env: env_map,
-        });
+    } else if let Some(arr) = raw_instances.as_array() {
+        for entry in arr {
+            if let Some(parsed) = parse_single_agent_instance(None, entry, &mut seen_kinds) {
+                out.push(parsed);
+            }
+        }
     }
     out
 }
 
 pub fn probe_acp_generic(instance: &ConfiguredAgentInstance) -> Value {
-    let binary = instance.binary.as_deref().unwrap_or("");
-    acp_providers::probe_acp_generic_instance(
-        &instance.kind,
-        &instance.label,
-        binary,
-        &instance.args,
-        &instance.env,
-        Duration::from_secs(20),
-    )
+    acp_providers::probe_acp_generic_instance(instance, Duration::from_secs(20))
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_agent_instances_object_map_with_env_commands_and_env_objects() {
+        let settings = json!({
+            "agentInstances": {
+                "custom-agent": {
+                    "id": "custom-agent",
+                    "driver": "acp-generic",
+                    "displayName": "Custom Agent",
+                    "icon": "sparkles",
+                    "authAcknowledged": { "native": true },
+                    "environment": {
+                        "API_TOKEN": { "value": "secret-123", "sensitive": true }
+                    },
+                    "config": {
+                        "binary": "root-bin",
+                        "args": ["--root"],
+                        "authMode": "envVar",
+                        "authEnvVar": "API_TOKEN",
+                        "capabilities": { "models": ["m1"], "modes": ["agent", "plan"] },
+                        "environmentCommands": {
+                            "native": {
+                                "binary": "native-bin",
+                                "args": ["--acp"],
+                                "env": { "EXTRA": "1" },
+                                "version": "1.2.3"
+                            }
+                        }
+                    }
+                },
+                "wsl-only": {
+                    "id": "wsl-only",
+                    "driver": "acp-generic",
+                    "config": {
+                        "binary": "should-not-leak-native",
+                        "environmentCommands": {
+                            "wsl": { "Ubuntu": { "binary": "wsl-bin" } }
+                        }
+                    }
+                },
+                "antigravity-acp": {
+                    "id": "antigravity-acp",
+                    "driver": "acp-generic",
+                    "config": { "binary": "retired" }
+                }
+            }
+        });
+        let parsed = parse_configured_agent_instances(&settings);
+        assert_eq!(parsed.len(), 2);
+        let custom = parsed
+            .iter()
+            .find(|i| i.kind == "acp-generic:custom-agent")
+            .expect("custom-agent");
+        assert_eq!(custom.label, "Custom Agent");
+        assert_eq!(custom.binary.as_deref(), Some("native-bin"));
+        assert_eq!(custom.args, vec!["--acp"]);
+        assert_eq!(
+            custom.env.get("API_TOKEN").map(String::as_str),
+            Some("secret-123")
+        );
+        assert_eq!(custom.env.get("EXTRA").map(String::as_str), Some("1"));
+        assert_eq!(custom.command_version.as_deref(), Some("1.2.3"));
+        assert!(custom.auth_acknowledged_native);
+        assert_eq!(custom.fallback_models, vec!["m1"]);
+
+        let wsl_only = parsed
+            .iter()
+            .find(|i| i.kind == "acp-generic:wsl-only")
+            .expect("wsl-only");
+        assert_eq!(wsl_only.binary, None);
+    }
 }

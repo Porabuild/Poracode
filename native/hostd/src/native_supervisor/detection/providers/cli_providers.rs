@@ -1046,20 +1046,26 @@ pub fn humanize_pi_model_id(id: &str) -> String {
 pub fn parse_pi_list_models(raw: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     let clean = strip_ansi(raw);
-    for (idx, line) in clean.lines().enumerate() {
+    let mut skipped_header = false;
+    for line in clean.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || (idx == 0 && trimmed.to_ascii_lowercase().starts_with("provider"))
-        {
+        if trimmed.is_empty() {
             continue;
+        }
+        if !skipped_header {
+            skipped_header = true;
+            if trimmed.to_ascii_lowercase().starts_with("provider") {
+                continue;
+            }
         }
         let mut cols = Vec::new();
         let mut cur = String::new();
         let mut spaces = 0usize;
         for ch in trimmed.chars() {
-            if ch == ' ' {
+            if ch == ' ' || ch == '\t' {
                 spaces += 1;
                 if spaces < 2 {
-                    cur.push(ch);
+                    cur.push(' ');
                 } else if spaces == 2 && cur.ends_with(' ') {
                     cur.pop();
                     let t = cur.trim();
@@ -1086,6 +1092,58 @@ pub fn parse_pi_list_models(raw: &str) -> Vec<(String, bool)> {
     out
 }
 
+fn is_valid_pi_enabled_model_id(id: &str) -> bool {
+    let Some((provider, model)) = id.split_once('/') else {
+        return false;
+    };
+    if provider.trim().is_empty() || model.trim().is_empty() {
+        return false;
+    }
+    if id.contains(['*', '?', '[', ']', '{', '}', '(', ')', '!']) {
+        return false;
+    }
+    !PI_THINKING_LEVELS
+        .iter()
+        .any(|level| id.ends_with(&format!(":{level}")))
+}
+
+fn parse_pi_settings_json(raw: &str) -> (Vec<(String, bool)>, Option<String>) {
+    let clean = raw.trim_start_matches('\u{feff}');
+    let Ok(val) = serde_json::from_str::<Value>(clean) else {
+        return (Vec::new(), None);
+    };
+    let Some(obj) = val.as_object() else {
+        return (Vec::new(), None);
+    };
+    let default_full_id = match (
+        obj.get("defaultProvider")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        obj.get("defaultModel")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(dp), Some(dm)) => Some(format!("{dp}/{dm}")),
+        _ => None,
+    };
+    let mut seen = HashSet::new();
+    let mut models = Vec::new();
+    if let Some(enabled) = obj.get("enabledModels").and_then(Value::as_array) {
+        for item in enabled {
+            let Some(s) = item.as_str().map(str::trim) else {
+                continue;
+            };
+            if !seen.insert(s.to_owned()) || !is_valid_pi_enabled_model_id(s) {
+                continue;
+            }
+            models.push((s.to_owned(), true));
+        }
+    }
+    (models, default_full_id)
+}
+
 pub fn probe_pi(
     bin: Option<&Path>,
     _version: Option<&str>,
@@ -1097,7 +1155,7 @@ pub fn probe_pi(
     let mut auth_providers: Vec<String> = Vec::new();
     if let Some(ref dir) = agent_dir
         && let Ok(raw) = fs::read_to_string(dir.join("auth.json"))
-        && let Ok(obj) = serde_json::from_str::<Value>(&raw)
+        && let Ok(obj) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}'))
         && let Some(map) = obj.as_object()
     {
         for k in map.keys() {
@@ -1120,47 +1178,26 @@ pub fn probe_pi(
 
     let mut model_entries: Vec<(String, bool)> = Vec::new();
     let mut default_full_id: Option<String> = None;
+    let mut from_list_models = false;
 
-    if let Some(ref dir) = agent_dir
-        && let Ok(raw) = fs::read_to_string(dir.join("settings.json"))
-        && let Ok(val) = serde_json::from_str::<Value>(&raw)
-    {
-        if let (Some(dp), Some(dm)) = (
-            val["defaultProvider"].as_str().filter(|s| !s.is_empty()),
-            val["defaultModel"].as_str().filter(|s| !s.is_empty()),
-        ) {
-            default_full_id = Some(if dm.contains('/') {
-                dm.to_owned()
-            } else {
-                format!("{dp}/{dm}")
-            });
+    if let Some(exe) = bin {
+        if let Some(ref dir) = agent_dir
+            && let Ok(raw) = fs::read_to_string(dir.join("settings.json"))
+        {
+            (model_entries, default_full_id) = parse_pi_settings_json(&raw);
         }
-        if let Some(enabled) = val["enabledModels"].as_array() {
-            for item in enabled {
-                let Some(s) = item.as_str().map(str::trim) else {
-                    continue;
-                };
-                if s.is_empty()
-                    || s.contains('*')
-                    || s.contains('?')
-                    || s.contains('[')
-                    || s.contains(':')
-                    || !s.contains('/')
-                {
-                    continue;
-                }
-                model_entries.push((s.to_owned(), true));
+        if model_entries.is_empty() {
+            let out = run_command_with_timeout(
+                exe,
+                &["--list-models"],
+                &env,
+                None,
+                Duration::from_secs(15),
+            );
+            if out.ok {
+                model_entries = parse_pi_list_models(&out.stdout);
+                from_list_models = !model_entries.is_empty();
             }
-        }
-    }
-
-    if model_entries.is_empty()
-        && let Some(exe) = bin
-    {
-        let out =
-            run_command_with_timeout(exe, &["--list-models"], &env, None, Duration::from_secs(15));
-        if out.ok {
-            model_entries = parse_pi_list_models(&out.stdout);
         }
     }
 
@@ -1176,6 +1213,7 @@ pub fn probe_pi(
     let mut models = Vec::new();
     let mut model_efforts = Map::new();
     let mut all_efforts = BTreeSet::new();
+    let has_auth_file_providers = !auth_providers.is_empty();
     let mut connected_ids: BTreeSet<String> = auth_providers.into_iter().collect();
 
     for (id, reasoning) in &model_entries {
@@ -1195,27 +1233,30 @@ pub fn probe_pi(
     }
 
     let sorted_efforts = sort_efforts_canonical(&all_efforts.into_iter().collect::<Vec<_>>());
-    let auth_state = if env_authed || !connected_ids.is_empty() || !models.is_empty() {
+    let auth_state = if bin.is_some() && (env_authed || has_auth_file_providers || from_list_models)
+    {
         "authenticated".to_owned()
     } else {
-        "unknown".to_owned()
+        "missing".to_owned()
     };
 
     let connected: Vec<Value> = connected_ids
         .into_iter()
-        .map(|id| json!({ "id": id, "label": capitalize_word(&id) }))
+        .map(|id| json!({ "id": id, "label": id }))
         .collect();
 
     let caps = ProbedCapabilities {
         models,
-        efforts: (!sorted_efforts.is_empty()).then_some(sorted_efforts),
+        replace_models: true,
+        efforts: Some(sorted_efforts),
         default_effort: Some("medium".to_owned()),
-        model_efforts: (!model_efforts.is_empty()).then_some(model_efforts),
+        model_efforts: Some(model_efforts),
         modes: Some(Vec::new()),
         approval_policies: Some(Vec::new()),
         default_approval_policy: Some("never".to_owned()),
         bypass_permissions: Some(json!({ "approvalPolicy": "never" })),
         supports_text_only_one_shot: Some(true),
+        utility_rank: Some(75),
         mcp_scope: Some(json!({ "terminal": "launch", "gui": "launch" })),
         ..ProbedCapabilities::default()
     };
@@ -1563,6 +1604,142 @@ pub fn probe_commandcode(
 
 // ── 5. fx ───────────────────────────────────────────────────────────────────
 
+const FX_BACKENDS: &[(&str, &str, &str)] = &[
+    ("vercel-ai-gateway", "vercel", "Vercel AI Gateway"),
+    ("codex", "codex", "Codex"),
+    ("grok", "grok", "Grok"),
+];
+
+fn parse_fx_status_json(stdout: &str) -> (Option<String>, Option<String>) {
+    let Ok(st) = serde_json::from_str::<Value>(stdout) else {
+        return (None, None);
+    };
+    if st["kind"].as_str() != Some("status") {
+        return (None, None);
+    }
+    let model = st["model"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let auth = st["auth"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    (model, auth)
+}
+
+fn parse_fx_models_json(stdout: &str) -> Option<Vec<Value>> {
+    let mval = serde_json::from_str::<Value>(stdout).ok()?;
+    if mval["kind"].as_str() != Some("models") {
+        return None;
+    }
+    mval["models"].as_array().cloned()
+}
+
+fn parse_fx_connected_providers(stdout: &str) -> Option<Vec<Value>> {
+    let st = serde_json::from_str::<Value>(stdout).ok()?;
+    if st["kind"].as_str() != Some("status") {
+        return None;
+    }
+    let arr = st["connected_providers"].as_array()?;
+    let ids: HashSet<&str> = arr.iter().filter_map(Value::as_str).collect();
+    let out = FX_BACKENDS
+        .iter()
+        .filter(|(status_id, _, _)| ids.contains(*status_id))
+        .map(|(_, slug, label)| json!({ "id": slug, "label": label }))
+        .collect();
+    Some(out)
+}
+
+fn populate_fx_capabilities(
+    caps: &mut ProbedCapabilities,
+    active_model: Option<&str>,
+    raw_entries: Option<&[Value]>,
+) {
+    let mut entries: Vec<Value> = match raw_entries {
+        Some(list) if !list.is_empty() => list.to_vec(),
+        _ => match active_model {
+            Some(am) => vec![json!({ "id": am, "name": am, "efforts": [], "fast": false })],
+            None => Vec::new(),
+        },
+    };
+    if let Some(am) = active_model
+        && let Some(pos) = entries.iter().position(|e| e["id"].as_str() == Some(am))
+        && pos > 0
+    {
+        let first = entries.remove(pos);
+        entries.insert(0, first);
+    }
+
+    let mut models = Vec::new();
+    let mut model_efforts = Map::new();
+    let mut fast_models = Vec::new();
+    let mut vendors = Vec::new();
+    let mut seen_vendors = HashSet::new();
+    let all_slash = !entries.is_empty()
+        && entries
+            .iter()
+            .all(|e| e["id"].as_str().is_some_and(|s| s.contains('/')));
+
+    for e in &entries {
+        let Some(id) = e["id"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let label = e["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        models.push(make_model_option(id, label, None, None));
+        if e["fast"].as_bool() == Some(true) {
+            fast_models.push(id.to_owned());
+        }
+        let raw_effs: Vec<String> = e["efforts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        if raw_effs.is_empty() {
+            model_efforts.insert(id.to_owned(), json!([]));
+        } else {
+            let non_auto: Vec<String> = raw_effs.into_iter().filter(|x| x != "auto").collect();
+            let mut sorted = sort_efforts_canonical(&non_auto);
+            sorted.push("auto".to_owned());
+            model_efforts.insert(id.to_owned(), json!(sorted));
+        }
+        if all_slash
+            && let Some((vendor, _)) = id.split_once('/')
+            && seen_vendors.insert(vendor.to_owned())
+        {
+            vendors.push(json!({ "id": vendor, "label": vendor }));
+        }
+    }
+
+    caps.efforts = Some(
+        models
+            .first()
+            .and_then(|m| m["id"].as_str())
+            .and_then(|id| model_efforts.get(id).and_then(Value::as_array))
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    );
+    caps.models = models;
+    caps.model_efforts = Some(model_efforts);
+    if !fast_models.is_empty() {
+        caps.fast_models = Some(fast_models);
+    }
+    if !vendors.is_empty() {
+        caps.sub_providers = Some(vendors);
+    }
+}
+
 pub fn probe_fx(
     bin: Option<&Path>,
     _version: Option<&str>,
@@ -1579,7 +1756,10 @@ pub fn probe_fx(
 
     let mut caps = ProbedCapabilities {
         models: Vec::new(),
+        replace_models: true,
+        efforts: Some(Vec::new()),
         default_effort: Some("auto".to_owned()),
+        model_efforts: Some(Map::new()),
         modes: Some(vec!["agent".to_owned()]),
         approval_policies: Some(vec![
             json!({ "id": "auto", "label": "Auto" }),
@@ -1589,144 +1769,93 @@ pub fn probe_fx(
         default_approval_policy: Some("bypassPermissions".to_owned()),
         bypass_permissions: Some(json!({ "approvalPolicy": "bypassPermissions" })),
         auto_approval: Some(json!({ "approvalPolicy": "auto" })),
+        utility_rank: Some(110),
         mcp_scope: Some(json!({ "terminal": "none", "gui": "launch" })),
         ..ProbedCapabilities::default()
     };
 
+    let mut provider_metadata = None;
+
     if let Some(exe) = bin {
-        let status_out = run_command_with_timeout(
-            exe,
-            &["status", "--json"],
-            &env,
-            None,
-            Duration::from_secs(10),
-        );
-        let models_out = run_command_with_timeout(
-            exe,
-            &["models", "--json"],
-            &env,
-            None,
-            Duration::from_secs(15),
-        );
+        let mut conn_env = env.clone();
+        conn_env.insert("FX_PROVIDER".to_owned(), "codex".to_owned());
+        conn_env.insert("FX_MODEL".to_owned(), "poracode-status-probe".to_owned());
 
-        let mut active_model: Option<String> = None;
-        if status_out.ok
-            && let Ok(st) = serde_json::from_str::<Value>(&status_out.stdout)
-        {
-            active_model = st["model"].as_str().map(str::to_owned);
-            if let Some(a) = st["auth"].as_str() {
-                auth_state = Some(if a == "missing" {
-                    "missing".to_owned()
-                } else {
-                    "authenticated".to_owned()
-                });
-            }
-        }
-
-        let mut entries: Vec<Value> = if models_out.ok
-            && let Ok(mval) = serde_json::from_str::<Value>(&models_out.stdout)
-        {
-            mval["models"]
-                .as_array()
-                .or_else(|| mval.as_array())
-                .cloned()
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        if entries.is_empty()
-            && let Some(ref am) = active_model
-        {
-            entries.push(json!({ "id": am, "name": am, "efforts": [], "fast": false }));
-        }
-        if let Some(ref am) = active_model
-            && let Some(pos) = entries.iter().position(|e| e["id"].as_str() == Some(am))
-            && pos > 0
-        {
-            let first = entries.remove(pos);
-            entries.insert(0, first);
-        }
-
-        let mut models = Vec::new();
-        let mut model_efforts = Map::new();
-        let mut fast_models = Vec::new();
-        let mut vendors = Vec::new();
-        let mut seen_vendors = HashSet::new();
-        let all_slash = !entries.is_empty()
-            && entries
-                .iter()
-                .all(|e| e["id"].as_str().is_some_and(|s| s.contains('/')));
-
-        for e in &entries {
-            let Some(id) = e["id"].as_str().filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let label = e["name"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(id);
-            models.push(make_model_option(id, label, None, None));
-            if e["fast"].as_bool() == Some(true) {
-                fast_models.push(id.to_owned());
-            }
-            let raw_effs: Vec<String> = e["efforts"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
-            if raw_effs.is_empty() {
-                model_efforts.insert(id.to_owned(), json!([]));
-            } else {
-                let has_auto = raw_effs.iter().any(|x| x == "auto");
-                let non_auto: Vec<String> = raw_effs.into_iter().filter(|x| x != "auto").collect();
-                let mut sorted = sort_efforts_canonical(&non_auto);
-                if has_auto {
-                    sorted.push("auto".to_owned());
-                }
-                model_efforts.insert(id.to_owned(), json!(sorted));
-            }
-            if all_slash
-                && let Some((vendor, _)) = id.split_once('/')
-                && seen_vendors.insert(vendor.to_owned())
-            {
-                vendors.push(json!({ "id": vendor, "label": vendor }));
-            }
-        }
-
-        caps.efforts = models
-            .first()
-            .and_then(|m| m["id"].as_str())
-            .and_then(|id| model_efforts.get(id).and_then(Value::as_array))
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
+        let (status_out, (models_out, conn_out)) = std::thread::scope(|s| {
+            let exe_ref = exe;
+            let env_ref = &env;
+            let conn_env_ref = &conn_env;
+            let status_h = s.spawn(move || {
+                run_command_with_timeout(
+                    exe_ref,
+                    &["status", "--json"],
+                    env_ref,
+                    None,
+                    Duration::from_secs(15),
+                )
             });
-        caps.models = models;
-        if !model_efforts.is_empty() {
-            caps.model_efforts = Some(model_efforts);
+            let models_h = s.spawn(move || {
+                run_command_with_timeout(
+                    exe_ref,
+                    &["models", "--json"],
+                    env_ref,
+                    None,
+                    Duration::from_secs(15),
+                )
+            });
+            let conn_h = s.spawn(move || {
+                run_command_with_timeout(
+                    exe_ref,
+                    &["status", "--json"],
+                    conn_env_ref,
+                    None,
+                    Duration::from_secs(15),
+                )
+            });
+            (
+                status_h.join().unwrap_or_default(),
+                (
+                    models_h.join().unwrap_or_default(),
+                    conn_h.join().unwrap_or_default(),
+                ),
+            )
+        });
+
+        let (active_model, status_auth) = if status_out.ok {
+            parse_fx_status_json(&status_out.stdout)
+        } else {
+            (None, None)
+        };
+        if let Some(a) = status_auth {
+            auth_state = Some(if a == "missing" {
+                "missing".to_owned()
+            } else {
+                "authenticated".to_owned()
+            });
         }
-        if !fast_models.is_empty() {
-            caps.fast_models = Some(fast_models);
-        }
-        if !vendors.is_empty() {
-            caps.sub_providers = Some(vendors);
+        let raw_models = if models_out.ok {
+            parse_fx_models_json(&models_out.stdout)
+        } else {
+            None
+        };
+        populate_fx_capabilities(&mut caps, active_model.as_deref(), raw_models.as_deref());
+        if conn_out.ok
+            && let Some(connected) = parse_fx_connected_providers(&conn_out.stdout)
+        {
+            provider_metadata = Some(json!({ "connectedProviders": connected }));
         }
     }
 
     ProviderStatusOverlay {
         label: Some("fx".to_owned()),
-        auth_state,
+        auth_state: Some(auth_state.unwrap_or_else(|| "missing".to_owned())),
         login_command: Some("fx login".to_owned()),
         auth_methods: Some(vec![json!({
             "id": "fx-terminal-login",
             "name": "Login",
             "type": "terminal",
         })]),
+        provider_metadata,
         update: Some(json!({
             "builtIn": { "binary": "fx", "args": ["upgrade"] },
             "latestVersionUrls": ["https://releases.fx.sh/latest.txt"],
@@ -1795,11 +1924,7 @@ mod tests {
 
     #[test]
     fn parses_pi_list_models_table() {
-        let table = "\
-provider         model                    ctx     max     think   price
-anthropic        claude-sonnet-4-5        200k    64k     yes     $3/$15
-openai           gpt-5.4-mini             400k    16k     no      $0.5
-";
+        let table = "\nprovider\t model\t\t ctx\t max\t think\t price\nanthropic\t claude-sonnet-4-5\t\t 200k\t 64k\t yes\t $3/$15\nopenai           gpt-5.4-mini             400k    16k     no      $0.5\n";
         let rows = parse_pi_list_models(table);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0], ("anthropic/claude-sonnet-4-5".to_owned(), true));
@@ -1813,6 +1938,66 @@ openai           gpt-5.4-mini             400k    16k     no      $0.5
             "Codex 5.3 Spark"
         );
         assert_eq!(humanize_pi_model_id("composer-2.5"), "Composer 2.5");
+    }
+
+    #[test]
+    fn pi_settings_and_uninstalled_probe_match_node() {
+        let raw_bom = "\u{feff}{\"defaultProvider\":\"openrouter\",\"defaultModel\":\"anthropic/claude-sonnet-4-5\",\"enabledModels\":[\"ollama/qwen2.5:32b\",\"ollama/qwen2.5:32b\",\"anthropic/claude:high\",\"openrouter/*\",\"bad/\"]}";
+        let (models, def) = parse_pi_settings_json(raw_bom);
+        assert_eq!(
+            def.as_deref(),
+            Some("openrouter/anthropic/claude-sonnet-4-5")
+        );
+        assert_eq!(models, vec![("ollama/qwen2.5:32b".to_owned(), true)]);
+
+        let overlay = probe_pi(None, None, None);
+        assert_eq!(overlay.auth_state.as_deref(), Some("missing"));
+        assert!(overlay.capabilities.replace_models);
+        assert!(overlay.capabilities.models.is_empty());
+        assert_eq!(overlay.capabilities.utility_rank, Some(75));
+    }
+
+    #[test]
+    fn fx_parsers_efforts_and_connected_providers_match_node() {
+        assert_eq!(
+            parse_fx_status_json("{\"kind\":\"other\",\"model\":\"x\",\"auth\":\"ok\"}"),
+            (None, None)
+        );
+        assert_eq!(
+            parse_fx_status_json("{\"kind\":\"status\",\"model\":\"m1\",\"auth\":\"missing\"}"),
+            (Some("m1".to_owned()), Some("missing".to_owned()))
+        );
+        assert!(parse_fx_models_json("{\"kind\":\"other\",\"models\":[]}").is_none());
+        let connected = parse_fx_connected_providers(
+            "{\"kind\":\"status\",\"connected_providers\":[\"grok\",\"vercel-ai-gateway\"]}",
+        )
+        .expect("connected");
+        assert_eq!(
+            connected,
+            vec![
+                json!({ "id": "vercel", "label": "Vercel AI Gateway" }),
+                json!({ "id": "grok", "label": "Grok" }),
+            ]
+        );
+
+        let mut caps = ProbedCapabilities::default();
+        let entries = vec![json!({
+            "id": "openai/gpt-5",
+            "name": "GPT 5",
+            "efforts": ["high", "low"],
+            "fast": true
+        })];
+        populate_fx_capabilities(&mut caps, None, Some(&entries));
+        assert_eq!(
+            caps.model_efforts.as_ref().unwrap().get("openai/gpt-5"),
+            Some(&json!(["low", "high", "auto"]))
+        );
+
+        let uninstalled = probe_fx(None, None, None);
+        assert_eq!(uninstalled.auth_state.as_deref(), Some("missing"));
+        assert!(uninstalled.capabilities.replace_models);
+        assert!(uninstalled.capabilities.models.is_empty());
+        assert_eq!(uninstalled.capabilities.utility_rank, Some(110));
     }
 
     #[test]
