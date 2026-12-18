@@ -51,7 +51,7 @@ import { probeTlsCertificateFingerprint } from "@/shared/host/remote/certFingerp
 import { installManagedLoopbackCertificatePin } from "../remote/managedLoopbackCertificatePin";
 import { consumeManagedLoopbackBootstrap } from "../backend/managedLoopbackBootstrapPrewarm";
 import { setManagedMcpAppSandboxEndpoint } from "../window/windowHardening";
-import type { LockedComputerUseService } from "@/main/computer-use-host/lockedUse/LockedComputerUseService";
+import type { LockedComputerUseController } from "../computer-use/lockedUseAdmin";
 import {
   UNSUPPORTED_LOCKED_COMPUTER_USE_STATUS,
   type LockedComputerUseActionResult,
@@ -82,8 +82,8 @@ interface CreateLocalIpcHandlersOptions {
   hostOffersAutoUpdate?(): boolean;
   /** V6 C.3: host-declared OS notification surface. Omitted means offered. */
   hostOffersOsNotifications?(): boolean;
-  /** Composed Locked Computer Use service; null when this host has none. */
-  lockedComputerUse?(): LockedComputerUseService | null;
+  /** Main-local Locked Computer Use administrator prompt controller; null when unavailable. */
+  lockedComputerUse?(): LockedComputerUseController | null;
   /** Title bar height (px) passed to setTitleBarOverlay on Windows and Linux. */
   windowChromeHeight?: number;
 }

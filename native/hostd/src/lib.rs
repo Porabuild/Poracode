@@ -9,6 +9,7 @@ pub mod app_controls;
 pub mod attachments;
 pub mod auth;
 pub mod child_media;
+pub mod computer_use;
 pub mod db;
 pub mod desktop_ipc;
 pub mod dev_servers;

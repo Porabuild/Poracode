@@ -122,6 +122,25 @@ export const computerUseLockedUseStatusSchema = z.object({
   lastEnd: z.object({ reason: z.string(), atMs: z.number() }).optional(),
 });
 
+export interface ComputerUseTargetBounds {
+  readonly height: number;
+  readonly width: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+export type ComputerUseActivityEvent =
+  | { readonly kind: "session"; readonly threadId: string; readonly active: boolean }
+  | {
+      readonly kind: "action";
+      readonly threadId: string;
+      readonly active: boolean;
+      readonly toolName: string;
+      readonly delivery: "background" | "foreground";
+      readonly target?: string;
+      readonly targetBounds?: ComputerUseTargetBounds;
+    };
+
 export type ComputerUseHelperCapabilities = z.infer<typeof computerUseHelperCapabilitiesSchema>;
 export type ComputerUseHelperHello = z.infer<typeof computerUseHelperHelloSchema>;
 export type ComputerUseLockedUseBeginOutcome =

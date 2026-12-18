@@ -1,11 +1,12 @@
 //! Service & settings RPC dispatcher for the desktop IPC protocol.
 //!
-//! Dispatches all 46 [`BACKEND_SERVICE_PROCEDURE_NAMES`] (10 settings
-//! procedures in [`BACKEND_SETTINGS_PROCEDURE_NAMES`] + 36 pairing, remote
-//! access, schedule/automation, PR-watch, profile, desktop-presence, and SSH
-//! procedures) through the [`DesktopHostContext`] trait so the host composition
-//! can wire `SettingsAuthority`, `DurableServices`, [`EmbeddedDb`],
-//! [`AuthStore`], [`EventBus`], and [`crate::supervisor_bridge::SupervisorBridgeClient`].
+//! Dispatches all 50 [`BACKEND_SERVICE_PROCEDURE_NAMES`] (10 settings
+//! procedures in [`BACKEND_SETTINGS_PROCEDURE_NAMES`] + 40 pairing, remote
+//! access, schedule/automation, PR-watch, profile, desktop-presence, SSH,
+//! and Computer Use procedures) through the [`DesktopHostContext`] trait so
+//! the host composition can wire `SettingsAuthority`, `DurableServices`,
+//! [`EmbeddedDb`], [`AuthStore`], [`EventBus`], and
+//! [`crate::supervisor_bridge::SupervisorBridgeClient`].
 
 use std::fmt;
 use std::path::PathBuf;
@@ -32,8 +33,8 @@ pub const BACKEND_SETTINGS_PROCEDURE_NAMES: [&str; 10] = [
     "createProfile",
 ];
 
-/// All 46 service procedure names (`BACKEND_SERVICE_PROCEDURE_NAMES`).
-pub const BACKEND_SERVICE_PROCEDURE_NAMES: [&str; 46] = [
+/// All 50 service procedure names (`BACKEND_SERVICE_PROCEDURE_NAMES`).
+pub const BACKEND_SERVICE_PROCEDURE_NAMES: [&str; 50] = [
     // Settings (10)
     "getSharedSettings",
     "setSharedSettings",
@@ -88,6 +89,11 @@ pub const BACKEND_SERVICE_PROCEDURE_NAMES: [&str; 46] = [
     "sshDiscoverHosts",
     "sshConnect",
     "sshDisconnect",
+    // Computer Use (4)
+    "interruptComputerUse",
+    "getLockedComputerUseStatus",
+    "prepareLockedComputerUseUninstall",
+    "refreshLockedComputerUseStatus",
 ];
 
 /// Returns `true` when `name` is one of [`BACKEND_SETTINGS_PROCEDURE_NAMES`].
@@ -203,6 +209,28 @@ pub trait DesktopHostContext: Send + Sync {
     fn ssh_disconnect(&self, _connection_id: &str) -> Result<(), ServiceRpcError> {
         Err(ServiceRpcError::NotInitialized(
             "Desktop SSH host service is not configured.".to_owned(),
+        ))
+    }
+
+    // ── Computer Use (4) ──────────────────────────────────────────────
+    fn interrupt_computer_use(&self, _thread_ids: &[String]) -> Result<(), ServiceRpcError> {
+        Err(ServiceRpcError::NotInitialized(
+            "Computer Use service is not configured.".to_owned(),
+        ))
+    }
+    fn get_locked_computer_use_status(&self) -> Result<Value, ServiceRpcError> {
+        Err(ServiceRpcError::NotInitialized(
+            "Computer Use service is not configured.".to_owned(),
+        ))
+    }
+    fn prepare_locked_computer_use_uninstall(&self) -> Result<Value, ServiceRpcError> {
+        Err(ServiceRpcError::NotInitialized(
+            "Computer Use service is not configured.".to_owned(),
+        ))
+    }
+    fn refresh_locked_computer_use_status(&self) -> Result<Value, ServiceRpcError> {
+        Err(ServiceRpcError::NotInitialized(
+            "Computer Use service is not configured.".to_owned(),
         ))
     }
 }
@@ -475,21 +503,23 @@ fn require_pr_key(payload: &Value) -> Result<(&str, i64), ServiceRpcError> {
     Ok((project_id, pr_number))
 }
 
-/// Validate and dispatch one of the 46 [`BACKEND_SERVICE_PROCEDURE_NAMES`]
+/// Validate and dispatch one of the [`BACKEND_SERVICE_PROCEDURE_NAMES`]
 /// against `ctx`, using the default [`DesktopHostContext`] handlers.
 pub fn dispatch_service_rpc(
     ctx: &dyn DesktopHostContext,
     name: &str,
     payload: &Value,
 ) -> Result<Value, ServiceRpcError> {
-    dispatch_service_rpc_with_ssh(ctx, None, name, payload)
+    dispatch_service_rpc_with_services(ctx, None, None, name, payload)
 }
 
-/// Validate and dispatch one of the 46 [`BACKEND_SERVICE_PROCEDURE_NAMES`]
-/// against `ctx`, routing SSH procedures to `managed_ssh` when supplied.
-pub fn dispatch_service_rpc_with_ssh(
+/// Validate and dispatch one of the [`BACKEND_SERVICE_PROCEDURE_NAMES`]
+/// against `ctx`, routing SSH and Computer Use procedures to their host
+/// services when supplied.
+pub fn dispatch_service_rpc_with_services(
     ctx: &dyn DesktopHostContext,
     managed_ssh: Option<&crate::managed_ssh::ManagedSshService>,
+    computer_use: Option<&crate::computer_use::ComputerUseService>,
     name: &str,
     payload: &Value,
 ) -> Result<Value, ServiceRpcError> {
@@ -650,6 +680,51 @@ pub fn dispatch_service_rpc_with_ssh(
             }
             Ok(Value::Null)
         }
+
+        // ── Computer Use (4) ──────────────────────────────────────────
+        "interruptComputerUse" => {
+            let thread_ids = match payload.get("threadIds") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .map(|item| {
+                        item.as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .ok_or_else(|| {
+                                ServiceRpcError::InvalidPayload(
+                                    "payload.threadIds must contain non-empty strings".to_owned(),
+                                )
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                Some(_) => {
+                    return Err(ServiceRpcError::InvalidPayload(
+                        "payload.threadIds must be an array of strings".to_owned(),
+                    ));
+                }
+            };
+            match computer_use {
+                Some(cu) => cu.interrupt_active_actions(&thread_ids),
+                None => ctx.interrupt_computer_use(&thread_ids)?,
+            }
+            Ok(Value::Null)
+        }
+        "getLockedComputerUseStatus" => match computer_use {
+            Some(cu) => serde_json::to_value(cu.get_locked_use_status())
+                .map_err(|e| ServiceRpcError::Failed(e.to_string())),
+            None => ctx.get_locked_computer_use_status(),
+        },
+        "prepareLockedComputerUseUninstall" => match computer_use {
+            Some(cu) => serde_json::to_value(cu.prepare_locked_use_uninstall())
+                .map_err(|e| ServiceRpcError::Failed(e.to_string())),
+            None => ctx.prepare_locked_computer_use_uninstall(),
+        },
+        "refreshLockedComputerUseStatus" => match computer_use {
+            Some(cu) => serde_json::to_value(cu.refresh_locked_use_status())
+                .map_err(|e| ServiceRpcError::Failed(e.to_string())),
+            None => ctx.refresh_locked_computer_use_status(),
+        },
 
         other => Err(ServiceRpcError::UnknownProcedure(other.to_owned())),
     }
@@ -1483,14 +1558,27 @@ mod tests {
             self.record("sshDisconnect", json!({ "connectionId": connection_id }));
             Ok(())
         }
+        fn interrupt_computer_use(&self, thread_ids: &[String]) -> Result<(), ServiceRpcError> {
+            self.record("interruptComputerUse", json!({ "threadIds": thread_ids }));
+            Ok(())
+        }
+        fn get_locked_computer_use_status(&self) -> Result<Value, ServiceRpcError> {
+            Ok(self.record("getLockedComputerUseStatus", json!({})))
+        }
+        fn prepare_locked_computer_use_uninstall(&self) -> Result<Value, ServiceRpcError> {
+            Ok(self.record("prepareLockedComputerUseUninstall", json!({})))
+        }
+        fn refresh_locked_computer_use_status(&self) -> Result<Value, ServiceRpcError> {
+            Ok(self.record("refreshLockedComputerUseStatus", json!({})))
+        }
     }
 
     #[test]
     fn service_procedure_lists_are_complete_and_unique() {
         assert_eq!(BACKEND_SETTINGS_PROCEDURE_NAMES.len(), 10);
-        assert_eq!(BACKEND_SERVICE_PROCEDURE_NAMES.len(), 46);
+        assert_eq!(BACKEND_SERVICE_PROCEDURE_NAMES.len(), 50);
         let unique: HashSet<&str> = BACKEND_SERVICE_PROCEDURE_NAMES.iter().copied().collect();
-        assert_eq!(unique.len(), 46);
+        assert_eq!(unique.len(), 50);
         for name in BACKEND_SETTINGS_PROCEDURE_NAMES {
             assert!(is_backend_settings_procedure(name));
             assert!(is_backend_service_procedure(name));
@@ -1498,7 +1586,7 @@ mod tests {
     }
 
     #[test]
-    fn dispatches_all_46_service_rpcs_with_validation() {
+    fn dispatches_all_service_rpcs_with_validation() {
         let ctx = RecordingContext::new();
         let payloads: Vec<(&str, Value)> = vec![
             ("getSharedSettings", json!({})),
@@ -1606,6 +1694,10 @@ mod tests {
                 "sshDisconnect",
                 json!({ "connectionId": "1a2f655a-e274-4213-9a2b-029f29062fd7" }),
             ),
+            ("interruptComputerUse", json!({ "threadIds": ["t1"] })),
+            ("getLockedComputerUseStatus", json!({})),
+            ("prepareLockedComputerUseUninstall", json!({})),
+            ("refreshLockedComputerUseStatus", json!({})),
         ];
         assert_eq!(payloads.len(), BACKEND_SERVICE_PROCEDURE_NAMES.len());
 
@@ -1613,7 +1705,7 @@ mod tests {
             dispatch_service_rpc(&ctx, name, payload).expect("service rpc should succeed");
         }
         let recorded = ctx.recorded_names();
-        assert_eq!(recorded.len(), 46);
+        assert_eq!(recorded.len(), 50);
         for (index, (name, _)) in payloads.iter().enumerate() {
             assert_eq!(recorded[index], *name);
         }

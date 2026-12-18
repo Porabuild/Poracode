@@ -1713,13 +1713,15 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
         None => None,
     };
+    let computer_use = Arc::new(poracode_hostd::computer_use::ComputerUseService::new());
+    poracode_hostd::computer_use::install_settings_listener(&computer_use, &settings);
     let native_supervisor = if supervisor_attachment.is_none() {
         let explicit_dispatcher = options
             .acp_manifests
             .is_some()
             .then_some(&provider_dispatcher);
         let execd = serve_execd.unwrap_or_else(|| build_execd_client(&root, options.execd.clone()));
-        Some(build_native_supervisor(
+        let native = build_native_supervisor(
             &root,
             execd,
             &db,
@@ -1729,13 +1731,49 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             &supervisor_sessions,
             explicit_dispatcher,
             &options,
-        ))
+        );
+        native.set_computer_use(Some(Arc::clone(&computer_use)));
+        let native_weak = Arc::downgrade(&native);
+        computer_use.set_pooled_identity_resolver(Some(Arc::new(move |metadata, server_id| {
+            let Some(sup) = native_weak.upgrade() else {
+                return Ok(None);
+            };
+            let req = json!({
+                "metadata": metadata,
+                "serverId": server_id,
+            });
+            poracode_hostd::computer_use::parse_pooled_identity_response(
+                sup.try_dispatch("resolveMcpSessionIdentity", &req),
+            )
+        })));
+        if let Some(helper_root) =
+            poracode_hostd::computer_use::driver::resolve_default_helper_root()
+        {
+            let (locked_enabled, dim_display) =
+                poracode_hostd::computer_use::read_initial_locked_use_flags(
+                    Some(&settings),
+                    Some(&db),
+                );
+            let cu_config = poracode_hostd::computer_use::ComputerUseConfig {
+                helper_root_dir: helper_root,
+                state_dir: root.join("computer-use"),
+                locked_use_resources_dir: None,
+                observation_settle_ms: None,
+            };
+            if let Err(err) =
+                computer_use.configure_and_start(cu_config, locked_enabled, dim_display)
+            {
+                host_log.write(&format!("computer-use start failed: {err}"));
+            }
+        }
+        Some(native)
     } else {
         None
     };
     state = state
         .with_events(Arc::clone(&events))
         .with_settings(Arc::clone(&settings))
+        .with_computer_use(Arc::clone(&computer_use))
         .with_media_stores(uploads, local_images, image_store, child_media);
     if let Some(native) = &native_supervisor {
         state = state.with_native_supervisor(Arc::clone(native));
@@ -2050,6 +2088,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     if let Some(native) = &native_supervisor {
         native.clean_shutdown();
     }
+    computer_use.dispose();
     let _ = scrollback.drain(None);
     supervisor.shutdown(options.shutdown_drain_ms);
     // Clean embedded-DB shutdown (WAL checkpoint) before the fence drops.
@@ -2678,6 +2717,9 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         explicit_dispatcher,
         &options,
     );
+    let computer_use = Arc::new(poracode_hostd::computer_use::ComputerUseService::new());
+    poracode_hostd::computer_use::install_settings_listener(&computer_use, &settings);
+    native_supervisor.set_computer_use(Some(Arc::clone(&computer_use)));
     let owner_generation = custody_holder.generation().to_owned();
     let mut desktop_build = HostBuildIdentity::default_for(poracode_hostd::HELPER_VERSION, &root);
     if let Some(ver) = &options.build_version {
@@ -2753,6 +2795,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         .with_settings(Arc::clone(&settings))
         .with_media_stores(uploads, local_images, image_store, child_media)
         .with_durable(Arc::clone(&durable))
+        .with_computer_use(Arc::clone(&computer_use))
         .with_native_supervisor(Arc::clone(&native_supervisor))
         .with_supervisor_sessions(supervisor_sessions)
         .with_provider_dispatcher(provider_dispatcher);
@@ -2805,6 +2848,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
                 db_options: Default::default(),
             },
         )
+        .with_computer_use(Arc::clone(&computer_use))
         .with_on_dispose(Arc::new(request_shutdown)),
     );
 

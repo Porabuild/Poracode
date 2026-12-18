@@ -548,9 +548,12 @@ impl SupervisorLauncher {
             if !extra_env.is_empty()
                 && let Some(cfg) = lock_unpoisoned(&self.config).as_mut()
             {
-                for (k, v) in extra_env {
-                    cfg.extra_env.insert(k, v);
+                for (k, v) in &extra_env {
+                    cfg.extra_env.insert(k.clone(), v.clone());
                 }
+            }
+            if let Some(native) = lock_unpoisoned(&self.native).as_ref() {
+                native.set_extra_env(&extra_env);
             }
             self.native_started.store(true, Ordering::SeqCst);
             return Ok(());
@@ -579,9 +582,13 @@ impl SupervisorLauncher {
             if !extra_env.is_empty()
                 && let Some(cfg) = lock_unpoisoned(&self.config).as_mut()
             {
-                for (k, v) in extra_env {
-                    cfg.extra_env.insert(k, v);
+                for (k, v) in &extra_env {
+                    cfg.extra_env.insert(k.clone(), v.clone());
                 }
+            }
+            if let Some(native) = lock_unpoisoned(&self.native).as_ref() {
+                native.set_extra_env(&extra_env);
+                native.reset_computer_use_turns();
             }
             self.native_started.store(true, Ordering::SeqCst);
             return Ok(());

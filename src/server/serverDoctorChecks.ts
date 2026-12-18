@@ -1,5 +1,5 @@
 import { resolveRemoteAccessBind } from "@/shared/host/remote/config";
-import { isComputerUseBackendAvailable } from "@/shared/host/computer-use/drivers";
+import { isComputerUseBackendAvailable } from "@/shared/host/computer-use/drivers/helperBinary";
 import { readHostOwnerRecord } from "@/shared/hostOwnership/hostOwnerLease";
 import { resolveServerResourceDirs, type ServerInstallLayout } from "./serverInstallLayout";
 import { describeUpgradeJournalRemediation } from "./serverUpgradeJournal";

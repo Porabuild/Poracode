@@ -15,7 +15,12 @@ import type { ShellStateStore } from "./backend/BackendStateStore";
 import type { BackendHostClient } from "./backend/BackendHostClient";
 import { BROWSER_SESSION_PARTITION } from "@/shared/browserPartition";
 import { RemoteBrowserGateway } from "@/main/hostServices/RemoteBrowserGateway";
-import { ComputerUseDesktopOverlay } from "./computer-use";
+import {
+  ComputerUseDesktopOverlay,
+  LockedComputerUseAdmin,
+  resolveLockedComputerUseResourcesDir,
+} from "./computer-use";
+import { isComputerUseBackendAvailable } from "@/shared/host/computer-use/drivers/helperBinary";
 import {
   composeHostServices,
   type ComposedHostServices,
@@ -34,6 +39,8 @@ export interface DesktopHostServicesDeps {
   readonly shellState: ShellStateStore;
   /** The composed backend host client. */
   readonly backendHost: BackendHostClient;
+  /** Precomputed Computer Use helper availability (recomputed if omitted). */
+  readonly computerUseAvailable?: boolean;
 }
 
 export interface DesktopHostServices {
@@ -91,10 +98,20 @@ export async function createDesktopHostServices(
     onActivityState: (state) =>
       setComputerUseThreads(state.level === "hidden" ? [] : state.threadIds),
     onExit: (threadIds) => {
-      desktopApp.computerUseMcpIngress?.interruptActiveActions(threadIds);
+      void deps.backendHost
+        .callService("interruptComputerUse", { threadIds })
+        .catch(() => undefined);
     },
   });
   desktopApp.computerUseDesktopOverlay = overlay;
+  desktopApp.lockedComputerUseAdmin = new LockedComputerUseAdmin({
+    resourcesDir: resolveLockedComputerUseResourcesDir(deps.dirs.computerUseHelperRoot),
+    getStatus: () => deps.backendHost.callService("getLockedComputerUseStatus", {}),
+    prepareUninstall: async () => {
+      await deps.backendHost.callService("prepareLockedComputerUseUninstall", {});
+    },
+    refreshStatus: () => deps.backendHost.callService("refreshLockedComputerUseStatus", {}),
+  });
 
   const services = composeHostServices(
     {
@@ -113,10 +130,8 @@ export async function createDesktopHostServices(
         ? { chromeNativeHost: { homeDir: homedir() } }
         : {}),
       getSharedSettings: () => readSharedSettingsFile(requirePoracodePaths().settingsPath),
-      computerUse: {
-        helperRootDir: deps.dirs.computerUseHelperRoot,
-        stateDir: join(app.getPath("userData"), "computer-use"),
-      },
+      computerUseAvailable:
+        deps.computerUseAvailable ?? isComputerUseBackendAvailable(deps.dirs.computerUseHelperRoot),
       // The desktop host seals captured secrets with safeStorage; a latched
       // unhealthy probe means this launch cannot honor native custody.
       nativeSecrets: safeStorageHealth().kind === "healthy",
@@ -130,14 +145,10 @@ export async function createDesktopHostServices(
       listeners,
       browserMcpIngress,
       browserPanelManager: panelManager,
-      computerUse: {
-        onActivity: (event) => desktopApp.computerUseDesktopOverlay?.setActivity(event),
-      },
     },
   );
   desktopApp.hostServices = services;
   desktopApp.browserMcpIngress = services.browserMcpIngress;
-  desktopApp.computerUseMcpIngress = services.computerUseMcpIngress;
   desktopApp.chromeBridgeServer = services.chromeBridgeServer;
   desktopApp.chromeMcpIngress = services.chromeMcpIngress;
 

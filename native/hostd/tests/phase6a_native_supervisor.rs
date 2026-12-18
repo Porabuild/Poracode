@@ -270,6 +270,7 @@ fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
                     data_fence_path: None,
                     environment_assets: None,
                     host_capabilities: None,
+                    computer_use: None,
                 }),
             },
         },

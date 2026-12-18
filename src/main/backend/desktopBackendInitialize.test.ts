@@ -91,5 +91,18 @@ describe("buildDesktopBackendInitialize", () => {
     expect(
       buildDesktopBackendInitialize({ ...base, devServerUrl: "http://localhost:5173" }).desktop,
     ).toMatchObject({ devServerUrl: "http://localhost:5173" });
+    expect(
+      buildDesktopBackendInitialize({
+        ...base,
+        devServerUrl: undefined,
+        computerUse: {
+          helperRootDir: "/assets/computer-use-helper",
+          stateDir: "/tmp/computer-use-state",
+        },
+      }).desktop?.computerUse,
+    ).toEqual({
+      helperRootDir: "/assets/computer-use-helper",
+      stateDir: "/tmp/computer-use-state",
+    });
   });
 });

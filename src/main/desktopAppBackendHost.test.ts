@@ -366,6 +366,23 @@ describe("zero-window fallback behavior", () => {
     onReset();
     expect(hoisted.syncRendererWindowPresence).toHaveBeenCalledOnce();
   });
+
+  it("forwards computer-use-activity native events to the desktop overlay", () => {
+    const setActivity = vi.fn<() => void>();
+    const previousOverlay = desktopApp.computerUseDesktopOverlay;
+    desktopApp.computerUseDesktopOverlay = { setActivity } as never;
+    try {
+      createHost();
+      const onNativeEvent = hoisted.clientOptions?.onNativeEvent as (
+        event: BackendNativeEvent,
+      ) => void;
+      const event = { kind: "session", threadId: "cu-1", active: true } as const;
+      onNativeEvent({ type: "computer-use-activity", event });
+      expect(setActivity).toHaveBeenCalledExactlyOnceWith(event);
+    } finally {
+      desktopApp.computerUseDesktopOverlay = previousOverlay;
+    }
+  });
 });
 
 function foreignThreadReference(): string {

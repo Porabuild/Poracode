@@ -9,8 +9,10 @@
 //   desktopAppIpc           managed IPC registration
 //   desktopAppLifecycle     tray, owner publication, before-quit join
 //   hostServices            the shared Electron-free service composition
+import { join } from "node:path";
 import { app, globalShortcut, Menu } from "electron";
 import { DESKTOP_HOST_CONTROL_VERSION } from "@/shared/desktopHostControl";
+import { isComputerUseBackendAvailable } from "@/shared/host/computer-use/drivers/helperBinary";
 import { IPC_EVENT_CHANNELS } from "@/shared/ipc";
 import { productNameFor } from "@/shared/channel";
 import type { RemoteHostUpdateStatus } from "@/shared/remote";
@@ -105,6 +107,7 @@ export async function startDesktopApp(): Promise<void> {
     throw new Error("The desktop host owner lease is required before the backend forks.");
   }
   ownerLease.assertActive();
+  const computerUseAvailable = isComputerUseBackendAvailable(dirs.computerUseHelperRoot);
   const preassembledArchiveDir = resolvePreassembledSshRuntimeArchiveDir();
   const backend = createDesktopBackendHost({
     backendHostPath: dirs.backendHostPath,
@@ -140,12 +143,16 @@ export async function startDesktopApp(): Promise<void> {
         ssh: false,
         browserPanel: true,
         chromeBridge: true,
-        computerUse: process.platform === "win32" || process.platform === "darwin",
+        computerUse: computerUseAvailable,
         nativeSecrets: safeStorageHealth().kind === "healthy",
         portForward: true,
         autoUpdate: true,
         osNotifications: true,
       }),
+      computerUse: {
+        helperRootDir: dirs.computerUseHelperRoot,
+        stateDir: join(app.getPath("userData"), "computer-use"),
+      },
       supervisor: {
         appVersion: app.getVersion(),
         isDev,
@@ -219,6 +226,7 @@ export async function startDesktopApp(): Promise<void> {
     dirs,
     shellState: backend.shellState,
     backendHost,
+    computerUseAvailable,
   });
   browserControl = hostShell.browser;
 

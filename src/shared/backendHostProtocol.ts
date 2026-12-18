@@ -59,6 +59,8 @@ import type {
   SupervisorRequest,
 } from "./ipc";
 import type { ManagedLoopbackBootstrap } from "./managedLoopback";
+import type { ComputerUseActivityEvent } from "./contracts/computerUse";
+import type { LockedComputerUseStatus } from "./contracts/lockedComputerUse";
 
 /** Increment whenever the desktop/backend-host IPC envelope becomes incompatible. */
 // Version 3 carried renderer stream sequence numbers through the Electron IPC fallback.
@@ -263,6 +265,15 @@ export interface BackendHostInitializePayload {
      * `/api/host/describe`. Additive same-build field.
      */
     hostCapabilities?: import("./hostControlProtocol").HostServiceCapabilities;
+    /**
+     * Computer Use helper & state directories for hostd-owned MCP ingress
+     * and Locked Computer Use runtime. Additive same-build field.
+     */
+    computerUse?: {
+      readonly helperRootDir: string;
+      readonly stateDir: string;
+      readonly lockedUseResourcesDir?: string;
+    };
   };
 }
 
@@ -343,6 +354,19 @@ export interface BackendServiceProcedureMap extends BackendSettingsProcedureMap 
   sshDiscoverHosts: { payload: Record<string, never>; result: SshDiscoveredHost[] };
   sshConnect: { payload: SshConnectPayload; result: SshConnectResult };
   sshDisconnect: { payload: SshDisconnectPayload; result: void };
+  interruptComputerUse: { payload: { readonly threadIds: readonly string[] }; result: null };
+  getLockedComputerUseStatus: {
+    payload: Record<string, never>;
+    result: LockedComputerUseStatus;
+  };
+  prepareLockedComputerUseUninstall: {
+    payload: Record<string, never>;
+    result: LockedComputerUseStatus;
+  };
+  refreshLockedComputerUseStatus: {
+    payload: Record<string, never>;
+    result: LockedComputerUseStatus;
+  };
 }
 
 export const BACKEND_SERVICE_PROCEDURE_NAMES = [
@@ -383,6 +407,10 @@ export const BACKEND_SERVICE_PROCEDURE_NAMES = [
   "sshDiscoverHosts",
   "sshConnect",
   "sshDisconnect",
+  "interruptComputerUse",
+  "getLockedComputerUseStatus",
+  "prepareLockedComputerUseUninstall",
+  "refreshLockedComputerUseStatus",
 ] as const satisfies readonly (keyof BackendServiceProcedureMap)[];
 
 export type BackendServiceProcedureName = keyof BackendServiceProcedureMap;
@@ -461,7 +489,8 @@ export type BackendNativeEvent =
       event: { projectId: string; prNumber: number; worktreePath?: string };
     }
   | { type: "git-state-changed"; patch: GitStatePatch }
-  | { type: "user-notification"; notification: UserNotification };
+  | { type: "user-notification"; notification: UserNotification }
+  | { type: "computer-use-activity"; event: ComputerUseActivityEvent };
 
 interface BackendHostRequestBase {
   version: typeof BACKEND_HOST_PROTOCOL_VERSION;
@@ -775,6 +804,7 @@ export function isBackendHostOutboundMessage(
           "pr-watch-merged",
           "git-state-changed",
           "user-notification",
+          "computer-use-activity",
         ].includes(message.event.type)
       );
     case "error":

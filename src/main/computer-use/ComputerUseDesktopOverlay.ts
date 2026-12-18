@@ -2,8 +2,8 @@ import { BrowserWindow, globalShortcut, screen, type Display } from "electron";
 import {
   ComputerUseActivityTracker,
   type ComputerUseActivityState,
-} from "@/main/computer-use-host/ComputerUseActivityTracker";
-import type { ComputerUseActivityEvent } from "@/main/computer-use-host/ComputerUseMcpIngress";
+} from "./ComputerUseActivityTracker";
+import type { ComputerUseActivityEvent } from "@/shared/contracts/computerUse";
 import {
   COMPUTER_USE_BADGE_BACKGROUND,
   COMPUTER_USE_OVERLAY_TITLE,

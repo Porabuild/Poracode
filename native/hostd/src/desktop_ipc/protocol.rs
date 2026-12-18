@@ -460,6 +460,16 @@ pub struct SupervisorInitConfig {
     pub prefer_ui_responsiveness: Option<bool>,
 }
 
+/// Computer Use configuration passed in [`DesktopInitConfig`].
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerUseInitConfig {
+    pub helper_root_dir: String,
+    pub state_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_use_resources_dir: Option<String>,
+}
+
 /// Optional desktop-specific initialization fields inside `BackendHostInitializePayload`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -476,6 +486,8 @@ pub struct DesktopInitConfig {
     pub environment_assets: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_capabilities: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_use: Option<ComputerUseInitConfig>,
 }
 
 /// Payload of the `initialize` request.
@@ -992,6 +1004,10 @@ pub enum BackendNativeEvent {
     #[serde(rename_all = "camelCase")]
     UserNotification {
         notification: Value,
+    },
+    #[serde(rename_all = "camelCase")]
+    ComputerUseActivity {
+        event: Value,
     },
 }
 
@@ -2331,6 +2347,15 @@ mod tests {
             },
             BackendHostOutboundMessage::NativeEvent {
                 event: BackendNativeEvent::DatabaseProjectionChanged,
+            },
+            BackendHostOutboundMessage::NativeEvent {
+                event: BackendNativeEvent::ComputerUseActivity {
+                    event: json!({
+                        "kind": "session",
+                        "threadId": "t1",
+                        "active": true,
+                    }),
+                },
             },
             BackendHostOutboundMessage::error("bad frame"),
         ];

@@ -81,7 +81,7 @@ const KNOWN_PREFIX_CONSUMERS = [
       "protocol/remote/v3/docs-counts.test.ts",
     ],
   ],
-  ["native/computer-use-helper/", ["src/main/computer-use-host/helper/contract.test.ts"]],
+  ["native/computer-use-helper/", ["src/shared/contracts/computerUseHelperContract.test.ts"]],
   [
     "android/",
     [
