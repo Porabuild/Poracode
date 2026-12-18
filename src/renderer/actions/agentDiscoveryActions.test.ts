@@ -4,7 +4,10 @@ import {
   type AgentStatusesResponse,
   type RefreshAgentScope,
 } from "@/shared/contracts";
-import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
+import {
+  applyAgentStatusSupervisorEvent,
+  useAgentStatusesStore,
+} from "@/renderer/state/agentStatusesStore";
 
 const bridge = vi.hoisted(() => ({
   refreshAgentStatuses:
@@ -32,6 +35,9 @@ beforeEach(() => {
     wslAgentStatuses: [],
     windowsLoaded: false,
     wslLoaded: false,
+    nativeRevision: 0,
+    wslRevision: 0,
+    hasCompletedDiscovery: false,
     inFirstLaunchDiscovery: false,
     discoveryScanning: false,
     discoveryAutoHideCancelled: false,
@@ -405,5 +411,54 @@ describe("app-owned agent discovery", () => {
   it("ignores a refresh with no statuses", async () => {
     await refreshDiscoveredAgent([]);
     expect(bridge.refreshAgentStatuses).not.toHaveBeenCalled();
+  });
+
+  it("backfills discoveredAgents from the resolved refresh response when streamed events were missed", async () => {
+    const claude = agentStatusSchema.parse({
+      kind: "claude",
+      label: "Claude Code",
+      installed: true,
+      authState: "authenticated",
+      capabilities: {},
+      envKind: "windows",
+    });
+    const wslCodex = agentStatusSchema.parse({
+      kind: "codex",
+      label: "Codex",
+      installed: true,
+      authState: "missing",
+      capabilities: {},
+      envKind: "wsl",
+      envDistro: "Ubuntu",
+    });
+    const otherWslDebian = agentStatusSchema.parse({
+      kind: "gemini",
+      label: "Gemini CLI",
+      installed: true,
+      authState: "authenticated",
+      capabilities: {},
+      envKind: "wsl",
+      envDistro: "Debian",
+    });
+    useAgentStatusesStore.setState({ wslAgentStatuses: [otherWslDebian] });
+    const scan = deferred();
+    bridge.refreshAgentStatuses.mockReturnValue(scan.promise);
+    const refreshing = refreshAgentDiscovery(["Ubuntu"]);
+    // A deferred desktop bulk timer from an in-flight event must be cleared when RPC resolves.
+    applyAgentStatusSupervisorEvent(
+      { type: "windows-agent-statuses", statuses: [] },
+      { deferFirstLaunchBulk: true },
+    );
+    scan.resolve({ windows: [claude], wsl: [wslCodex], fromCache: false });
+    await refreshing;
+    const afterRpc = useAgentStatusesStore.getState();
+    expect(afterRpc.discoveredAgents).toEqual([claude, wslCodex]);
+    expect(afterRpc.wslAgentStatuses).toEqual([otherWslDebian, wslCodex]);
+    expect(afterRpc.nativeRevision).toBe(1);
+    expect(afterRpc.wslRevision).toBe(1);
+    expect(afterRpc.hasCompletedDiscovery).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(useAgentStatusesStore.getState().agentStatuses).toEqual([claude]);
+    expect(useAgentStatusesStore.getState().discoveryScanning).toBe(false);
   });
 });
