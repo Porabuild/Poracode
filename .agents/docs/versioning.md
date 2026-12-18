@@ -614,7 +614,7 @@ The PWA's separate localStorage cache and the publisher's feed shape are unchang
   - Old artifacts: Regenerate both together.
 - **Supervisor code capture**
   - Version constant: `src/shared/runtimeCodeManifest.ts` `RUNTIME_CAPTURE_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: `src/main/supervisor/runtimeManifest.ts`, `capturedRuntime.ts`, `capturedRuntimeBootstrap.ts`
+  - Mirrored copies / consumers: `native/hostd/src/managed_ssh/environment.rs`, `src/build/runtimeDeclarationPlugin.ts`, `scripts/runtime-closure.mjs`
   - Old artifacts: Bump with any declaration or session change.
 
 ### Wire and IPC protocols
@@ -759,10 +759,10 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Old artifacts: A parent without the marker is a supported degraded mode; clients fail closed.
 - **Relay framing**
   - Version constant: `src/shared/remote/relayProtocol.ts` `PORACODE_RELAY_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: Relay host and `src/server/relay/`
+  - Mirrored copies / consumers: `native/hostd/src/relay_host.rs` and `native/relay-server/`
   - Old artifacts: Update both sides together.
 - **Browser-forward origins and cookies**
-  - Version constant: `src/host/remote/portForward/forwardOrigin.ts` (label shape, `deriveForwardOwner`), `portProxy.ts` `FORWARD_ORIGIN_SESSION_COOKIE_NAME`, relay cookie names in `relayProtocol.ts`
+  - Version constant: `native/relay-server/src/forward.rs` / `native/hostd/src/relay_host.rs`, `FORWARD_ORIGIN_SESSION_COOKIE_NAME`, and relay cookie names in `relayProtocol.ts`
   - Mirrored copies / consumers: Browser cookie jars and origin storage outlive deploys
   - Old artifacts: Never rename or reuse; previously served origins stay reserved.
 - **CLI hook event protocol**

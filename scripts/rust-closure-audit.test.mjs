@@ -406,6 +406,13 @@ void test("retired subtrees and @agentclientprotocol/sdk dependency cannot be re
     "src/shared/host/computer-use/drivers/helper.ts",
     `export const cuHelper = true;\n`,
   );
+  writeFixtureFile(root, "src/server/relay/relayServer.ts", `export const relay = true;\n`);
+  writeFixtureFile(root, "src/main/supervisor/capturedRuntime.ts", `export const cap = true;\n`);
+  writeFixtureFile(
+    root,
+    "src/shared/host/supervisor/stopSupervisorChild.ts",
+    `export const stop = true;\n`,
+  );
   writeFixtureFile(
     root,
     "src/main/leak.ts",
@@ -428,7 +435,10 @@ void test("retired subtrees and @agentclientprotocol/sdk dependency cannot be re
       "retired-subtree:src/main/computer-use-host",
       "retired-subtree:src/main/ssh",
       "retired-subtree:src/main/ssh-host",
+      "retired-subtree:src/main/supervisor",
+      "retired-subtree:src/server/relay",
       "retired-subtree:src/shared/host/computer-use",
+      "retired-subtree:src/shared/host/supervisor",
       "retired-subtree:src/supervisor/agents/acp",
       "supervisor-orphan:src/supervisor/agents/acp/session.ts",
     ],
