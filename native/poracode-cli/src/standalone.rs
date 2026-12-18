@@ -141,11 +141,12 @@ pub fn run_pair(options: &PairOptions) -> i32 {
             return 1;
         }
     };
-    let output = match Command::new(&hostd)
-        .args(["--ssh-pair", "--root"])
-        .arg(&root)
-        .output()
-    {
+    let mut command = Command::new(&hostd);
+    command.args(["--ssh-pair", "--root"]).arg(&root);
+    if let Some(scope) = options.scope.as_deref() {
+        command.args(["--scope", scope]);
+    }
+    let output = match command.output() {
         Ok(output) => output,
         Err(error) => {
             eprintln!("poracode-cli: could not run {}: {error}", hostd.display());

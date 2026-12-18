@@ -2481,7 +2481,14 @@ fn run() -> Result<(), String> {
         && mode == "--ssh-pair"
         && flag == "--root"
     {
-        return poracode_hostd::managed_ssh::run_ssh_pair(std::path::Path::new(root));
+        return poracode_hostd::managed_ssh::run_ssh_pair(std::path::Path::new(root), None);
+    }
+    if let [mode, flag, root, scope_flag, scope] = args.as_slice()
+        && mode == "--ssh-pair"
+        && flag == "--root"
+        && scope_flag == "--scope"
+    {
+        return poracode_hostd::managed_ssh::run_ssh_pair(std::path::Path::new(root), Some(scope));
     }
     if let [mode, flag, root] = args.as_slice()
         && mode == "--ssh-owner-status"

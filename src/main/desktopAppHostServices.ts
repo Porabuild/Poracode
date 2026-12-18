@@ -20,7 +20,7 @@ import {
   LockedComputerUseAdmin,
   resolveLockedComputerUseResourcesDir,
 } from "./computer-use";
-import { isComputerUseBackendAvailable } from "@/shared/host/computer-use/drivers/helperBinary";
+import { isComputerUseBackendAvailable } from "@/shared/computerUseHelperBinary";
 import {
   composeHostServices,
   type ComposedHostServices,

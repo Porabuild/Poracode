@@ -128,7 +128,8 @@ fn op_claim_remote(conn: &Connection, params: &Value, checkpoint: bool) -> OpRes
     let request_digest = opt_str_value(params.get("requestDigest"));
     let reviewed = params.get("reviewToken").and_then(Value::as_str);
     let now = now_ms(params);
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql_failed)?;
     // A frozen HTTP receipt can outlive its journal. If both survive, the
     // checkpoint must match in this same snapshot, including before a retry.
     if checkpoint
@@ -519,7 +520,8 @@ fn op_begin_grant(conn: &Connection, params: &Value) -> OpResult<Value> {
         return Err(failed("params.candidate must be an array."));
     }
     let candidate_json = json_string(&candidate);
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql_failed)?;
     if let Some(existing) = read_grant_operation(&tx, &thread_id, &token)? {
         if existing.owner != owner
             || existing.expected_revision != expected_revision
@@ -553,7 +555,8 @@ fn op_begin_grant(conn: &Connection, params: &Value) -> OpResult<Value> {
 fn op_mark_grant_dispatched(conn: &Connection, params: &Value) -> OpResult<Value> {
     let thread_id = req_str(params, "threadId")?;
     let token = req_str(params, "operationToken")?;
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql_failed)?;
     let operation = require_grant_operation(&tx, &thread_id, &token)?;
     if operation.state != "pending" {
         return Err(failed("Workspace grant operation is not pending"));
@@ -577,7 +580,8 @@ fn op_mark_grant_dispatched(conn: &Connection, params: &Value) -> OpResult<Value
 fn op_commit_grants(conn: &Connection, params: &Value) -> OpResult<Value> {
     let thread_id = req_str(params, "threadId")?;
     let token = req_str(params, "operationToken")?;
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql_failed)?;
     let operation = require_grant_operation(&tx, &thread_id, &token)?;
     if operation.state != "dispatched" {
         return Err(failed("Workspace grant operation is not dispatched"));
@@ -621,7 +625,8 @@ fn op_settle_grant_failure(conn: &Connection, params: &Value) -> OpResult<Value>
     if state != "ambiguous" && state != "failed" {
         return Err(failed("Invalid workspace grant failure state."));
     }
-    let tx = conn.unchecked_transaction().map_err(sql_failed)?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql_failed)?;
     let operation = require_grant_operation(&tx, &thread_id, &token)?;
     if operation.state == "committed"
         || operation.state == "failed"
@@ -1017,5 +1022,48 @@ mod tests {
             Some("completed")
         );
         Ok(())
+    }
+
+    #[test]
+    fn claim_remote_command_waits_for_concurrent_wal_writer_via_begin_immediate()
+    -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let db_path = dir.path().join("wal-busy.sqlite");
+        let conn1 = crate::migrations::open_and_migrate(&db_path)?;
+        conn1
+            .busy_timeout(std::time::Duration::from_millis(2_000))
+            .map_err(|e| e.to_string())?;
+
+        let conn2 = Connection::open(&db_path).map_err(|e| e.to_string())?;
+        conn2
+            .busy_timeout(std::time::Duration::from_millis(2_000))
+            .map_err(|e| e.to_string())?;
+        conn2
+            .execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|e| e.to_string())?;
+
+        let holder = std::thread::spawn(move || -> Result<(), String> {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            conn2.execute_batch("COMMIT;").map_err(|e| e.to_string())
+        });
+
+        let claim = op(
+            &conn1,
+            "claim_remote_command",
+            serde_json::json!({
+                "commandId": "c-wal-contention",
+                "route": "/v3/threads/t/commands",
+                "principalId": "p",
+                "requestDigest": "d",
+                "now": 1000
+            }),
+        )?;
+        assert_eq!(claim.get("state").and_then(Value::as_str), Some("claimed"));
+
+        match holder.join() {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => Err(err),
+            Err(_) => Err("holder thread panicked".to_owned()),
+        }
     }
 }

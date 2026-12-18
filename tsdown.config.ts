@@ -123,25 +123,6 @@ export default defineConfig(
       ...loggedShared,
     },
     {
-      entry: { claudeSdkProbeWorker: "src/supervisor/agents/claude/sdkProbeWorker.ts" },
-      clean: false,
-      plugins: [
-        runtimeDeclaration(
-          "src/supervisor/agents/claude/sdkProbeWorker.ts",
-          "claudeSdkProbeWorker",
-        ),
-      ],
-      outDir: "dist/main",
-      platform: "node" as const,
-      format: "esm" as const,
-      target: "node24" as const,
-      sourcemap,
-      dts: false,
-      minify: false,
-      define: buildDefines,
-      deps,
-    },
-    {
       // Self-contained transport shell. The user-installed @cursor/sdk entry is
       // discovered and dynamically imported at runtime inside this worker.
       entry: { cursorSdkWorker: "src/supervisor/agents/cursor/sdkWorker.ts" },

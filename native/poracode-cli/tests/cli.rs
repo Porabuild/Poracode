@@ -866,6 +866,8 @@ fn headless_empty_invocation_and_pair_stop_delegate_to_hostd() {
         &script,
         "#!/bin/sh\n\
          if [ \"$1\" = \"--ssh-pair\" ]; then\n\
+           : > \"$PORACODE_TEST_ARGS_FILE\"\n\
+           for argument in \"$@\"; do printf '%s\\n' \"$argument\" >> \"$PORACODE_TEST_ARGS_FILE\"; done\n\
            printf '{\"pairingUrl\":\"http://127.0.0.1:49200/#token=abc\"}\\n'\n\
            exit 0\n\
          fi\n\
@@ -908,11 +910,49 @@ fn headless_empty_invocation_and_pair_stop_delegate_to_hostd() {
         .args(["pair", "--json"])
         .env("PORACODE_BASE_DIR", &profile)
         .env("PORACODE_HOSTD_BIN", &script)
+        .env("PORACODE_TEST_ARGS_FILE", &args_file)
         .output()
         .expect("run pair --json");
     assert!(pair_out.status.success(), "{}", stderr(&pair_out));
     let pair_json = json(&pair_out);
     assert_eq!(pair_json["pairingUrl"], "http://127.0.0.1:49200/#token=abc");
+    let pair_args: Vec<String> = std::fs::read_to_string(&args_file)
+        .expect("pair args")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        pair_args,
+        vec!["--ssh-pair", "--root", expected_host_root.as_str()]
+    );
+
+    let scoped_pair_out = cli()
+        .args(["pair", "--scope", "viewer", "--json"])
+        .env("PORACODE_BASE_DIR", &profile)
+        .env("PORACODE_HOSTD_BIN", &script)
+        .env("PORACODE_TEST_ARGS_FILE", &args_file)
+        .output()
+        .expect("run pair --scope viewer --json");
+    assert!(
+        scoped_pair_out.status.success(),
+        "{}",
+        stderr(&scoped_pair_out)
+    );
+    let scoped_pair_args: Vec<String> = std::fs::read_to_string(&args_file)
+        .expect("scoped pair args")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        scoped_pair_args,
+        vec![
+            "--ssh-pair",
+            "--root",
+            expected_host_root.as_str(),
+            "--scope",
+            "viewer"
+        ]
+    );
 
     let stop_out = cli()
         .args(["stop"])

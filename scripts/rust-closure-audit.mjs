@@ -162,6 +162,7 @@ const RETIRED_SUBTREES = [
   "src/main/ssh-host",
   "src/main/ssh",
   "src/main/computer-use-host",
+  "src/shared/host/computer-use",
 ];
 const RETIRED_PACKAGE_DEPENDENCY = "@agentclientprotocol/sdk";
 

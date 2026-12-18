@@ -403,6 +403,11 @@ void test("retired subtrees and @agentclientprotocol/sdk dependency cannot be re
   );
   writeFixtureFile(
     root,
+    "src/shared/host/computer-use/drivers/helper.ts",
+    `export const cuHelper = true;\n`,
+  );
+  writeFixtureFile(
+    root,
     "src/main/leak.ts",
     `import { ssh } from "@/main/ssh-host/SshConnectionManager";\nexport const x = ssh;\n`,
   );
@@ -423,6 +428,7 @@ void test("retired subtrees and @agentclientprotocol/sdk dependency cannot be re
       "retired-subtree:src/main/computer-use-host",
       "retired-subtree:src/main/ssh",
       "retired-subtree:src/main/ssh-host",
+      "retired-subtree:src/shared/host/computer-use",
       "retired-subtree:src/supervisor/agents/acp",
       "supervisor-orphan:src/supervisor/agents/acp/session.ts",
     ],

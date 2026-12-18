@@ -32,7 +32,7 @@ vi.mock("./computer-use", () => ({
     `${helperRoot}/../locked-computer-use`,
 }));
 
-vi.mock("@/shared/host/computer-use/drivers/helperBinary", () => ({
+vi.mock("@/shared/computerUseHelperBinary", () => ({
   isComputerUseBackendAvailable: () => true,
 }));
 
