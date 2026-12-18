@@ -141,7 +141,7 @@ jobs:
         with:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          key: execd-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
+          key: execd-${{ inputs.channel }}-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
 
       # Windows installs from the registry: unpacking the 1.4 GB Bun cache
       # archive there took 3 minutes, against 80 to 100 seconds for a cold
@@ -207,6 +207,7 @@ jobs:
         shell: bash
         env:
           PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
           SENTRY_DSN: ${{ vars.SENTRY_DSN }}
           SENTRY_ENVIRONMENT: ${{ inputs.sentry_environment }}
           PORACODE_SOURCEMAPS: ${{ matrix.platform == 'linux' && matrix.arch == 'x64' && '1' || '0' }}
@@ -225,11 +226,13 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: resources/computer-use-helper
-          key: computer-use-helper-v2-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-computer-use-helper.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts') }}
+          key: computer-use-helper-v3-${{ inputs.channel }}-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-computer-use-helper.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts') }}
 
       - name: Prepare computer-use helper
         env:
           MATRIX_ARCH: ${{ matrix.arch }}
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           ARCH_ARGS=()
           if [ -n "${MATRIX_ARCH:-}" ]; then ARCH_ARGS=(--arch "$MATRIX_ARCH"); fi
@@ -241,11 +244,13 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: resources/wsl-helpers/mcp-relay
-          key: mcp-relay-v2-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-mcp-relay.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+          key: mcp-relay-v3-${{ inputs.channel }}-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-mcp-relay.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
 
       - name: Prepare MCP relay
         env:
           MATRIX_ARCH: ${{ matrix.arch }}
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           ARCH_ARGS=()
           if [ -n "${MATRIX_ARCH:-}" ]; then ARCH_ARGS=(--arch "$MATRIX_ARCH"); fi
@@ -334,17 +339,21 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
 
       - name: Cache Git helper artifact
         id: git-helper-artifact
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: resources/wsl-helpers/git-helper
-          key: git-helper-v2-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-git-helper.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+          key: git-helper-v3-${{ inputs.channel }}-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-git-helper.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
 
       - name: Prepare Git helper
         env:
           MATRIX_ARCH: ${{ matrix.arch }}
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           ARCH_ARGS=()
           if [ -n "${MATRIX_ARCH:-}" ]; then ARCH_ARGS=(--arch "$MATRIX_ARCH"); fi
@@ -362,6 +371,9 @@ jobs:
 
       - name: Prepare Windows dual-arch host helpers
         if: matrix.platform == 'win'
+        env:
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           node scripts/prepare-credstore.mjs --platform win --require
           node scripts/prepare-hostdb-writer.mjs --platform win --require
@@ -375,6 +387,9 @@ jobs:
         # closure helpers as the standalone server tarball (pinned installed
         # versions + generated npm-shrinkwrap). Packaged as a resource so the
         # utility prefers it instead of staging a semver-range bundle.
+        env:
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           bun run prepare:package-assets
           node scripts/build-ssh-runtime-archive.mjs
@@ -418,10 +433,15 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
 
       - name: Prepare native WSL services
         if: matrix.platform == 'win'
         shell: bash
+        env:
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           node scripts/prepare-wslfs.mjs --require
           node scripts/prepare-wslexec.mjs --require

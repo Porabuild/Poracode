@@ -728,4 +728,22 @@ void describe("--hello handshake and manifest verify", () => {
       /target is missing from manifest/u,
     );
   });
+
+  void it("includes normalized release channel in helper fingerprint", () => {
+    const dir = tempDir();
+    const workspace = join(dir, "native");
+    const target = join(workspace, "target");
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(workspace, "Cargo.toml"), '[package]\nname = "demo"\n');
+
+    const stableFp = nativeSourceFingerprint(workspace, [], target, {});
+    const nightlyFp = nativeSourceFingerprint(workspace, [], target, {
+      PORACODE_RELEASE_CHANNEL: "nightly",
+    });
+    const nightlyLegacyFp = nativeSourceFingerprint(workspace, [], target, {
+      PORACODE_CHANNEL: "Nightly",
+    });
+    assert.notEqual(stableFp, nightlyFp);
+    assert.equal(nightlyFp, nightlyLegacyFp);
+  });
 });

@@ -10,17 +10,25 @@ import {
 } from "./adminCommand";
 
 describe("locked computer use admin command", () => {
-  it("single-quotes shell arguments so the shell reads them back verbatim", () => {
+  it("single-quotes shell arguments without shell expansion", () => {
     const hostile = `/Applications/Pora code's "App".app/$(touch pwned)\`id\`;rm -rf ~ \\`;
     const quoted = quoteShellArgument(hostile);
     expect(quoted).toBe(
       `'/Applications/Pora code'\\''s "App".app/$(touch pwned)\`id\`;rm -rf ~ \\'`,
     );
-    // printf echoes the single argument the shell parsed: no expansion happened.
-    const echoed = spawnSync("/bin/sh", ["-c", `printf %s ${quoted}`], { encoding: "utf8" });
-    expect(echoed.stdout).toBe(hostile);
     expect(() => quoteShellArgument("a\0b")).toThrow(/NUL/);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "parses single-quoted arguments back verbatim in /bin/sh",
+    () => {
+      const hostile = `/Applications/Pora code's "App".app/$(touch pwned)\`id\`;rm -rf ~ \\`;
+      const quoted = quoteShellArgument(hostile);
+      // printf echoes the single argument the shell parsed: no expansion happened.
+      const echoed = spawnSync("/bin/sh", ["-c", `printf %s ${quoted}`], { encoding: "utf8" });
+      expect(echoed.stdout).toBe(hostile);
+    },
+  );
 
   it("escapes AppleScript string literals", () => {
     expect(quoteAppleScriptString(`a "b" \\ c`)).toBe(`"a \\"b\\" \\\\ c"`);

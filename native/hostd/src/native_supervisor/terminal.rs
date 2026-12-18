@@ -727,7 +727,13 @@ impl TerminalAndCoreService {
             }
         }
 
-        let (command, args, cwd) = build_shell_command(&location, start_in_home, windows_runtime);
+        let settings_snapshot = self.settings.as_ref().and_then(|s| s.read_full().ok());
+        let (command, args, cwd) = build_shell_command(
+            &location,
+            start_in_home,
+            windows_runtime,
+            settings_snapshot.as_ref().map(|s| &s.settings),
+        );
         let mut env = collect_sanitized_env();
         env.entry("TERM".to_owned())
             .or_insert_with(|| "xterm-256color".to_owned());
@@ -2071,10 +2077,134 @@ fn collect_sanitized_env() -> BTreeMap<String, String> {
     env
 }
 
+fn parse_windows_shell_arguments(value: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut token_started = false;
+    let mut chars = value.chars().peekable();
+
+    let push = |args: &mut Vec<String>, current: &mut String, token_started: &mut bool| {
+        if *token_started || !current.is_empty() {
+            args.push(std::mem::take(current));
+            *token_started = false;
+        }
+    };
+
+    while let Some(ch) = chars.next() {
+        if quote == Some('"') && ch == '\\' {
+            if matches!(chars.peek(), Some('"' | '\\')) {
+                if let Some(escaped) = chars.next() {
+                    current.push(escaped);
+                }
+            } else {
+                current.push('\\');
+            }
+            token_started = true;
+            continue;
+        }
+        if let Some(active_quote) = quote {
+            if ch == active_quote {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+            token_started = true;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            token_started = true;
+            continue;
+        }
+        if ch.is_whitespace() {
+            push(&mut args, &mut current, &mut token_started);
+            continue;
+        }
+        current.push(ch);
+        token_started = true;
+    }
+    push(&mut args, &mut current, &mut token_started);
+    args
+}
+
+fn select_windows_shell_from_available(
+    available: Option<&Vec<Value>>,
+    windows_runtime: &str,
+    settings: Option<&Map<String, Value>>,
+) -> (String, Vec<String>) {
+    if windows_runtime == "powershell" {
+        let found = available.and_then(|list| {
+            list.iter()
+                .find(|item| item.get("kind").and_then(Value::as_str) == Some("pwsh"))
+                .or_else(|| {
+                    list.iter()
+                        .find(|item| item.get("kind").and_then(Value::as_str) == Some("powershell"))
+                })
+                .or_else(|| list.first())
+                .and_then(|item| {
+                    let p = item.get("path").and_then(Value::as_str)?;
+                    let k = item.get("kind").and_then(Value::as_str).unwrap_or("cmd");
+                    Some((p.to_owned(), k.to_owned()))
+                })
+        });
+        return match found {
+            Some((shell_path, kind)) => {
+                let args = if kind == "cmd" {
+                    Vec::new()
+                } else {
+                    vec!["-NoLogo".to_owned()]
+                };
+                (shell_path, args)
+            }
+            None => ("cmd.exe".to_owned(), Vec::new()),
+        };
+    }
+
+    let override_path = settings
+        .and_then(|m| m.get("windowsShellPath"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "auto");
+    let raw_args = settings
+        .and_then(|m| m.get("windowsShellArguments"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let selected = override_path.and_then(|target| {
+        available.and_then(|list| {
+            list.iter().find(|item| {
+                item.get("path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(target))
+            })
+        })
+    });
+    let stale_override = override_path.is_some() && selected.is_none();
+    let chosen = selected.or_else(|| available.and_then(|list| list.first()));
+    let (shell_path, kind) = match chosen.and_then(|item| {
+        let p = item.get("path").and_then(Value::as_str)?;
+        let k = item.get("kind").and_then(Value::as_str).unwrap_or("cmd");
+        Some((p.to_owned(), k.to_owned()))
+    }) {
+        Some(pair) => pair,
+        None => ("cmd.exe".to_owned(), "cmd".to_owned()),
+    };
+    let mut args = if kind == "cmd" {
+        Vec::new()
+    } else {
+        vec!["-NoLogo".to_owned()]
+    };
+    if !stale_override {
+        args.extend(parse_windows_shell_arguments(raw_args));
+    }
+    (shell_path, args)
+}
+
 fn build_shell_command(
     location: &ProjectLocation,
     start_in_home: bool,
     windows_runtime: &str,
+    settings: Option<&Map<String, Value>>,
 ) -> (String, Vec<String>, String) {
     match location {
         ProjectLocation::Wsl {
@@ -2113,32 +2243,12 @@ fn build_shell_command(
                 path.clone()
             };
             let shells_val = crate::managed_supervisor::shells::list_available();
-            let available = shells_val.as_array();
-            let preferred_kind = if windows_runtime == "powershell" {
-                "pwsh"
-            } else {
-                "powershell"
-            };
-            let found = available.and_then(|list| {
-                list.iter()
-                    .find(|item| item.get("kind").and_then(Value::as_str) == Some(preferred_kind))
-                    .or_else(|| list.first())
-                    .and_then(|item| {
-                        let p = item.get("path").and_then(Value::as_str)?;
-                        let k = item.get("kind").and_then(Value::as_str).unwrap_or("cmd");
-                        Some((p.to_owned(), k.to_owned()))
-                    })
-            });
-            if let Some((shell_path, kind)) = found {
-                let args = if kind == "pwsh" || kind == "powershell" {
-                    vec!["-NoLogo".to_owned()]
-                } else {
-                    Vec::new()
-                };
-                (shell_path, args, cwd)
-            } else {
-                ("cmd.exe".to_owned(), Vec::new(), cwd)
-            }
+            let (shell_path, args) = select_windows_shell_from_available(
+                shells_val.as_array(),
+                windows_runtime,
+                settings,
+            );
+            (shell_path, args, cwd)
         }
         ProjectLocation::Posix { path, .. } => {
             let cwd = if start_in_home {
@@ -3369,6 +3479,41 @@ mod tests {
         }
         assert!(saw_output, "expected thread-output event on EventBus");
         assert!(saw_exited, "expected terminal-exited event on EventBus");
+    }
+
+    #[test]
+    fn windows_shell_selection_honors_path_override_and_arguments() {
+        let available = vec![
+            json!({ "path": r"C:\Program Files\PowerShell\7\pwsh.exe", "kind": "pwsh" }),
+            json!({ "path": r"C:\Windows\System32\cmd.exe", "kind": "cmd" }),
+        ];
+        let mut settings = Map::new();
+        settings.insert("windowsShellPath".into(), json!("auto"));
+        settings.insert(
+            "windowsShellArguments".into(),
+            json!("-NoProfile -Command \"Write-Host 'hi'\""),
+        );
+        let (shell, args) =
+            select_windows_shell_from_available(Some(&available), "preferred", Some(&settings));
+        assert_eq!(shell, r"C:\Program Files\PowerShell\7\pwsh.exe");
+        assert_eq!(
+            args,
+            vec!["-NoLogo", "-NoProfile", "-Command", "Write-Host 'hi'"]
+        );
+
+        let (ps_shell, ps_args) =
+            select_windows_shell_from_available(Some(&available), "powershell", Some(&settings));
+        assert_eq!(ps_shell, r"C:\Program Files\PowerShell\7\pwsh.exe");
+        assert_eq!(ps_args, vec!["-NoLogo"]);
+
+        settings.insert(
+            "windowsShellPath".into(),
+            json!(r"c:\windows\system32\cmd.exe"),
+        );
+        let (cmd_shell, cmd_args) =
+            select_windows_shell_from_available(Some(&available), "preferred", Some(&settings));
+        assert_eq!(cmd_shell, r"C:\Windows\System32\cmd.exe");
+        assert_eq!(cmd_args, vec!["-NoProfile", "-Command", "Write-Host 'hi'"]);
     }
 
     #[test]

@@ -78,11 +78,12 @@ export class HostdSshTrustTransport implements NativeSshTrustTransport {
     if (signal?.aborted) throw abortError(signal.reason);
     const binary = tryResolveHostdBinary();
     if (!binary) throw new Error("poracode-hostd is required for SSH host-key trust.");
-    const child = spawn(binary, ["--ssh-transport"], {
+    const child = spawn(binary, ["--ssh-transport", "--cancel-on-stdin-eof"], {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       detached: process.platform !== "win32",
     });
+    child.stdin.on("error", () => {});
     this.children.add(child);
     try {
       return await new Promise<T>((resolve, reject) => {
@@ -101,6 +102,11 @@ export class HostdSshTrustTransport implements NativeSshTrustTransport {
           if (abortKillTimer !== null) clearTimeout(abortKillTimer);
           signal?.removeEventListener("abort", onAbort);
           lines.close();
+          try {
+            if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end();
+          } catch {
+            // Child already closed stdin.
+          }
           if (error) reject(error);
           else resolve(value as T);
         };
@@ -108,7 +114,7 @@ export class HostdSshTrustTransport implements NativeSshTrustTransport {
           if (aborting) return;
           aborting = true;
           failure = abortError(signal?.reason);
-          signalHostdProcessTree(child, "SIGTERM");
+          requestGracefulShutdown(child);
           abortKillTimer = setTimeout(() => signalHostdProcessTree(child, "SIGKILL"), 2_000);
           abortKillTimer.unref?.();
         };
@@ -164,7 +170,7 @@ export class HostdSshTrustTransport implements NativeSshTrustTransport {
         });
         signal?.addEventListener("abort", onAbort, { once: true });
         if (signal?.aborted) onAbort();
-        else child.stdin.end(JSON.stringify({ op, params }));
+        else child.stdin.write(`${JSON.stringify({ op, params })}\n`);
       });
     } finally {
       this.children.delete(child);
@@ -180,7 +186,7 @@ export class HostdSshTrustTransport implements NativeSshTrustTransport {
         let escalation: ReturnType<typeof setTimeout> | undefined;
         const exited = new Promise<void>((resolve) => {
           child.once("exit", () => resolve());
-          signalHostdProcessTree(child, "SIGTERM");
+          requestGracefulShutdown(child);
           escalation = setTimeout(() => signalHostdProcessTree(child, "SIGKILL"), 2_000);
           escalation.unref?.();
         });
@@ -189,6 +195,22 @@ export class HostdSshTrustTransport implements NativeSshTrustTransport {
       }),
     );
   }
+}
+
+function requestGracefulShutdown(child: ReturnType<typeof spawn>): void {
+  if (process.platform === "win32") {
+    // Closing stdin cancels --cancel-on-stdin-eof cleanly so hostd can drop
+    // staging tempdirs before exiting; SIGKILL escalation handles hangs.
+    try {
+      if (child.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) {
+        child.stdin.end();
+        return;
+      }
+    } catch {
+      // Fall through to hard kill if stdin cannot be closed.
+    }
+  }
+  signalHostdProcessTree(child, "SIGTERM");
 }
 
 function signalHostdProcessTree(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): void {

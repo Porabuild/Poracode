@@ -249,13 +249,14 @@ describe("planUpSettings", () => {
       tlsCert: profileTlsPaths(profile).certPath,
       tlsKey: profileTlsPaths(profile).keyPath,
     });
+    const profileTls = profileTlsPaths(profile);
     expect(missing.configureArgs).toEqual([
       "--bind-mode",
       "lan",
       "--tls-cert",
-      "/profiles/main/tls/server.crt",
+      profileTls.certPath,
       "--tls-key",
-      "/profiles/main/tls/server.key",
+      profileTls.keyPath,
     ]);
     expect(missing.write).toBe(true);
     expect(missing.restartNeeded).toBe(true);
@@ -263,8 +264,8 @@ describe("planUpSettings", () => {
     const present = planUpSettings({
       saved: {
         bindMode: "lan",
-        tlsCert: "/profiles/main/tls/server.crt",
-        tlsKey: "/profiles/main/tls/server.key",
+        tlsCert: profileTls.certPath,
+        tlsKey: profileTls.keyPath,
       },
       choice: "lan",
       relayUrl: undefined,
@@ -308,11 +309,12 @@ describe("planUpSettings", () => {
   });
 
   it("creates profile TLS for a saved profile pair whose files are missing", () => {
+    const profileTls = profileTlsPaths(profile);
     const plan = planUpSettings({
       saved: {
         bindMode: "lan",
-        tlsCert: "/profiles/main/tls/server.crt",
-        tlsKey: "/profiles/main/tls/server.key",
+        tlsCert: profileTls.certPath,
+        tlsKey: profileTls.keyPath,
       },
       choice: "lan",
       relayUrl: undefined,

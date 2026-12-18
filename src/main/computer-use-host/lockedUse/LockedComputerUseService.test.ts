@@ -1,12 +1,15 @@
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { NativeCommandError, runNativeCommand } from "@/shared/native/runNativeCommand";
 import type { ComputerUseLockedUseStatus } from "@/shared/contracts/computerUse";
 import {
+  LOCKED_USE_INSTALLER_NAME,
   LOCKED_USE_PLUGIN_BUNDLE_PATH,
   LOCKED_USE_RIGHT,
   LOCKED_USE_STATE_PATH,
   resolveLockedComputerUseResourcesDir,
 } from "./constants";
+import { quoteAppleScriptString } from "./adminCommand";
 import {
   defaultCommandRunner,
   LockedComputerUseService,
@@ -75,7 +78,7 @@ ${entries.map((entry) => `\t\t<string>${entry}</string>`).join("\n")}
 const INSTALLED_RULE = rulePlist([LOCKED_USE_RIGHT, "use-login-window-ui"], 1);
 const STOCK_RULE = rulePlist(["use-login-window-ui"]);
 const RESOURCES = "/App/Resources/locked-computer-use";
-const INSTALLER = `${RESOURCES}/locked-computer-use-installer`;
+const INSTALLER = join(RESOURCES, LOCKED_USE_INSTALLER_NAME);
 
 const SIGNED_HELPER: ComputerUseLockedUseStatus = {
   supported: true,
@@ -164,10 +167,10 @@ const INSTALLED_FILES: Record<string, string> = {
 describe("LockedComputerUseService", () => {
   it("resolves the installer beside the computer-use helper", () => {
     expect(resolveLockedComputerUseResourcesDir("/App/Resources/computer-use-helper")).toBe(
-      "/App/Resources/locked-computer-use",
+      join("/App/Resources", "locked-computer-use"),
     );
     expect(resolveLockedComputerUseResourcesDir("/repo/resources/computer-use-helper-dev")).toBe(
-      "/repo/resources/locked-computer-use",
+      join("/repo/resources", "locked-computer-use"),
     );
   });
 
@@ -277,7 +280,7 @@ describe("LockedComputerUseService", () => {
     expect(adminCalls).toHaveLength(1);
     expect(adminCalls[0]?.[1]).toEqual([
       "-e",
-      `do shell script "'${INSTALLER}' install --user 501" with administrator privileges`,
+      `do shell script ${quoteAppleScriptString(`'${INSTALLER}' install --user 501`)} with administrator privileges`,
     ]);
     await expect(service.isInstalledCached()).resolves.toBe(true);
   });
@@ -317,7 +320,10 @@ describe("LockedComputerUseService", () => {
     await expect(service.uninstall()).resolves.toMatchObject({ ok: true });
     expect(runner).toHaveBeenCalledWith(
       "/usr/bin/osascript",
-      ["-e", `do shell script "'${INSTALLER}' uninstall" with administrator privileges`],
+      [
+        "-e",
+        `do shell script ${quoteAppleScriptString(`'${INSTALLER}' uninstall`)} with administrator privileges`,
+      ],
       expect.anything(),
     );
   });
@@ -346,7 +352,10 @@ describe("LockedComputerUseService", () => {
     await expect(service.uninstall()).resolves.toMatchObject({ ok: true });
     expect(runner).toHaveBeenCalledWith(
       "/usr/bin/osascript",
-      ["-e", `do shell script "'${INSTALLER}' uninstall" with administrator privileges`],
+      [
+        "-e",
+        `do shell script ${quoteAppleScriptString(`'${INSTALLER}' uninstall`)} with administrator privileges`,
+      ],
       expect.anything(),
     );
   });

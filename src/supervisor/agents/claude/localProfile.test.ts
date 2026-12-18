@@ -286,7 +286,9 @@ describe("Claude local profile route", () => {
         "hello",
       );
       expect(desktop.env?.CLAUDE_CONFIG_DIR).not.toBe(isolated.env?.CLAUDE_CONFIG_DIR);
-      expect(desktop.env?.CLAUDE_CONFIG_DIR).toContain(".poracode/claude-profiles/");
+      expect(desktop.env?.CLAUDE_CONFIG_DIR?.replaceAll("\\", "/")).toContain(
+        ".poracode/claude-profiles/",
+      );
     } finally {
       if (previous === undefined) delete process.env.PORACODE_DATA_DIR;
       else process.env.PORACODE_DATA_DIR = previous;

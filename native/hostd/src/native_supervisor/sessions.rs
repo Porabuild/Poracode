@@ -1813,10 +1813,20 @@ impl ThreadSessionService {
                     .map(|m| m.binary.clone())
                     .filter(|b| !b.is_empty())
             })
+            .or_else(|| {
+                super::detection_usage::find_detection_spec(&provider_id)
+                    .and_then(|spec| spec.binaries.first().copied())
+                    .map(str::to_owned)
+            })
             .unwrap_or_else(|| provider_id.clone());
         let args = parse_string_array(payload.get("argsOverride"));
+        let (resolved_cmd, resolved_args) =
+            super::binary_exec::resolve_launch_command(&command, &args);
 
-        let mut env = parse_env_map(payload.get("env"));
+        let mut env = super::binary_exec::collect_sanitized_env_with_merged_path();
+        for (k, v) in parse_env_map(payload.get("env")) {
+            env.insert(k, v);
+        }
         env.insert("PORACODE_THREAD_ID".to_owned(), thread_id.clone());
         env.entry("TERM".to_owned())
             .or_insert_with(|| "xterm-256color".to_owned());
@@ -1901,8 +1911,8 @@ impl ThreadSessionService {
             }
         }
 
-        let mut params = ExecdStartParams::new(thread_id.clone(), command, cwd);
-        params.args = args;
+        let mut params = ExecdStartParams::new(thread_id.clone(), resolved_cmd, cwd);
+        params.args = resolved_args;
         params.env = env;
         params.cols = cols;
         params.rows = rows;

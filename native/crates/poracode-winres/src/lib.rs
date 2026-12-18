@@ -16,9 +16,12 @@ use std::path::PathBuf;
 /// A copy of `build/icon.ico`, kept inside `native/` so helper build caches
 /// keyed on the native tree see it.
 const ICON: &[u8] = include_bytes!("../assets/poracode.ico");
+/// A copy of `build/icon-nightly.ico`, embedded for Windows Nightly builds.
+const NIGHTLY_ICON: &[u8] = include_bytes!("../assets/poracode-nightly.ico");
 
 const COMPANY_NAME: &str = "Porabuild";
 const PRODUCT_NAME: &str = "Poracode";
+const NIGHTLY_PRODUCT_NAME: &str = "Poracode Nightly";
 
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
@@ -46,8 +49,30 @@ struct VersionInfo<'a> {
     /// The Cargo package name, which is also its binary name.
     internal_name: &'a str,
     version: &'a str,
+    product_name: &'a str,
     /// Major, minor, patch, build.
     numeric_version: [u16; 4],
+}
+
+fn is_nightly_channel_value(raw: Option<&str>) -> bool {
+    raw.map(str::trim)
+        .is_some_and(|v| v.eq_ignore_ascii_case("nightly"))
+}
+
+fn channel_assets(
+    release_channel: Option<&str>,
+    legacy_channel: Option<&str>,
+) -> (&'static [u8], &'static str) {
+    let nightly = if release_channel.is_some_and(|v| !v.trim().is_empty()) {
+        is_nightly_channel_value(release_channel)
+    } else {
+        is_nightly_channel_value(legacy_channel)
+    };
+    if nightly {
+        (NIGHTLY_ICON, NIGHTLY_PRODUCT_NAME)
+    } else {
+        (ICON, PRODUCT_NAME)
+    }
 }
 
 /// Links the Poracode icon and a version block whose description is
@@ -55,6 +80,8 @@ struct VersionInfo<'a> {
 /// and its test executables, which do not ship.
 pub fn embed(description: &str) -> io::Result<()> {
     println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-env-changed=PORACODE_RELEASE_CHANNEL");
+    println!("cargo::rerun-if-env-changed=PORACODE_CHANNEL");
     if build_env("CARGO_CFG_TARGET_OS")? != "windows"
         || build_env("CARGO_CFG_TARGET_ENV")? != "msvc"
     {
@@ -62,6 +89,9 @@ pub fn embed(description: &str) -> io::Result<()> {
     }
     let name = build_env("CARGO_PKG_NAME")?;
     let version = build_env("CARGO_PKG_VERSION")?;
+    let release_ch = env::var("PORACODE_RELEASE_CHANNEL").ok();
+    let legacy_ch = env::var("PORACODE_CHANNEL").ok();
+    let (icon, product_name) = channel_assets(release_ch.as_deref(), legacy_ch.as_deref());
     let numeric_version = [
         version_part("CARGO_PKG_VERSION_MAJOR")?,
         version_part("CARGO_PKG_VERSION_MINOR")?,
@@ -69,11 +99,12 @@ pub fn embed(description: &str) -> io::Result<()> {
         0,
     ];
     let resource = resource_file(
-        ICON,
+        icon,
         &VersionInfo {
             description,
             internal_name: &name,
             version: &version,
+            product_name,
             numeric_version,
         },
     )?;
@@ -172,7 +203,7 @@ fn version_block(info: &VersionInfo<'_>) -> io::Result<Vec<u8>> {
         ("FileVersion", info.version),
         ("InternalName", info.internal_name),
         ("OriginalFilename", original_filename.as_str()),
-        ("ProductName", PRODUCT_NAME),
+        ("ProductName", info.product_name),
         ("ProductVersion", info.version),
     ]
     .into_iter()
@@ -338,6 +369,7 @@ mod tests {
         description: "Poracode Test Helper",
         internal_name: "poracode-test-helper",
         version: "1.2.3",
+        product_name: PRODUCT_NAME,
         numeric_version: [1, 2, 3, 0],
     };
 
@@ -487,5 +519,38 @@ mod tests {
             ICON,
             "copy build/icon.ico to native/crates/poracode-winres/assets/poracode.ico"
         );
+    }
+
+    #[test]
+    fn nightly_icon_matches_application_nightly_icon_and_embeds_nightly_product_name() {
+        let nightly_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../build/icon-nightly.ico"
+        );
+        assert_eq!(
+            fs::read(nightly_path).unwrap(),
+            NIGHTLY_ICON,
+            "copy build/icon-nightly.ico to native/crates/poracode-winres/assets/poracode-nightly.ico"
+        );
+
+        let (selected_icon, selected_product) = channel_assets(Some("nightly"), None);
+        assert_eq!(selected_icon, NIGHTLY_ICON);
+        assert_eq!(selected_product, "Poracode Nightly");
+
+        let (fallback_icon, fallback_product) = channel_assets(None, Some("Nightly"));
+        assert_eq!(fallback_icon, NIGHTLY_ICON);
+        assert_eq!(fallback_product, "Poracode Nightly");
+
+        let nightly_info = VersionInfo {
+            product_name: selected_product,
+            ..INFO
+        };
+        let file = resource_file(selected_icon, &nightly_info).unwrap();
+        let entries = entries(&file);
+        let version = entries
+            .iter()
+            .find(|entry| entry.resource_type == RT_VERSION)
+            .unwrap();
+        assert!(contains(&version.data, &utf16("Poracode Nightly\0")));
     }
 }
