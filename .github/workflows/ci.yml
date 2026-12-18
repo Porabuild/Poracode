@@ -519,21 +519,20 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo build --locked -p poracode-hostd -p poracode-hostdb-writer
 
+      - name: Build and verify the shipped Linux helper
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: node scripts/prepare-git-helper.mjs --platform linux --host-only --require
+
       - name: Git helper parity tests (native)
         if: runner.os == 'Linux'
         working-directory: .
         env:
           PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
           PORACODE_HOSTDB_WRITER_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostdb-writer
-          PORACODE_GIT_HELPER_BIN: ${{ github.workspace }}/native/target/debug/poracode-git-helper
         run: |
-          cargo test --manifest-path native/Cargo.toml --locked -p poracode-hostd native_supervisor::git_workspace
+          PORACODE_GIT_HELPER_BIN="${{ github.workspace }}/native/target/debug/poracode-git-helper" cargo test --manifest-path native/Cargo.toml --locked -p poracode-hostd native_supervisor::git_workspace
           bun run vitest run --configLoader runner --config vitest.perf.config.ts src/perf/p2Checkpoint.perf.test.ts src/perf/s3GitLineFraming.perf.test.ts
-
-      - name: Build and verify the shipped Linux helper
-        if: runner.os == 'Linux'
-        working-directory: .
-        run: node scripts/prepare-git-helper.mjs --platform linux --host-only --require
 
   host_services:
     name: Host services (${{ matrix.os }})
