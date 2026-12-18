@@ -167,6 +167,12 @@ export function buildProviderModelMenuProviders(
     presentationMode?: ThreadPresentationMode;
     resolvePresentationMode?: (agent: AgentStatus) => ThreadPresentationMode;
     hiddenModelsByAgent?: Readonly<Record<string, readonly string[] | undefined>>;
+    visibleModelSelection?: {
+      agentKind: string;
+      model: string;
+      presentationMode?: ThreadPresentationMode;
+      runtimeVariant?: string;
+    };
     filterAgent?: (agent: AgentStatus) => boolean;
     includeAlternatePresentations?: boolean;
     includeRuntimeVariants?: boolean;
@@ -178,6 +184,7 @@ export function buildProviderModelMenuProviders(
     presentationMode,
     resolvePresentationMode,
     hiddenModelsByAgent,
+    visibleModelSelection,
     filterAgent,
     includeAlternatePresentations,
     includeRuntimeVariants = includeAlternatePresentations,
@@ -216,12 +223,26 @@ export function buildProviderModelMenuProviders(
             .map(([variant]) => makeMenuProvider(agent, mode, variant));
         })
         .map((menuProvider) => {
+          const filteredCapabilities = filterHiddenModels(
+            menuProvider.capabilities,
+            hiddenModelsByAgent?.[providerVisibilityKey(menuProvider)],
+          );
+          const matchesVisibleSelection =
+            visibleModelSelection !== undefined &&
+            visibleModelSelection.agentKind === menuProvider.kind &&
+            (visibleModelSelection.presentationMode === undefined ||
+              visibleModelSelection.presentationMode === menuProvider.presentationMode) &&
+            (visibleModelSelection.runtimeVariant === undefined ||
+              visibleModelSelection.runtimeVariant === menuProvider.runtimeVariant);
           return {
             ...menuProvider,
-            capabilities: filterHiddenModels(
-              menuProvider.capabilities,
-              hiddenModelsByAgent?.[providerVisibilityKey(menuProvider)],
-            ),
+            capabilities: matchesVisibleSelection
+              ? withModelVisible(
+                  filteredCapabilities,
+                  menuProvider.capabilities,
+                  visibleModelSelection.model,
+                )
+              : filteredCapabilities,
           };
         });
     });

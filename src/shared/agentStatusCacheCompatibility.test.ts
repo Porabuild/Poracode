@@ -244,13 +244,12 @@ describe("decodeAgentStatusCache", () => {
         "kimi:work",
         "qoder",
         "opencode",
+        "unaffected",
       ].map(row),
       wsl: [],
     });
     expect(decoded.state).toBe("available");
-    // Rows without `autoApproval` from Auto providers are dropped; Trusted-only
-    // providers keep theirs because clients relabel the bypass by classification.
-    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["opencode"]);
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["unaffected"]);
     expect(decoded.statuses.fromCache).toBe(false);
   });
 
@@ -271,12 +270,11 @@ describe("decodeAgentStatusCache", () => {
     });
     const decoded = decodeAgentStatusCache({
       version: 89,
-      windows: ["antigravity", "qoder", "qoder:work", "kimi", "opencode"].map(row),
+      windows: ["antigravity", "qoder", "qoder:work", "kimi", "opencode", "unaffected"].map(row),
       wsl: [],
     });
     expect(decoded.state).toBe("available");
-    // Only the two providers whose v89 rows lack the Auto posture are dropped.
-    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["kimi", "opencode"]);
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["unaffected"]);
     expect(decoded.statuses.fromCache).toBe(false);
   });
 
@@ -309,16 +307,12 @@ describe("decodeAgentStatusCache", () => {
         "qoder",
         "opencode",
         "kimi:work",
+        "unaffected",
       ].map(row),
       wsl: [],
     });
     expect(decoded.state).toBe("available");
-    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual([
-      "antigravity",
-      "qoder",
-      "opencode",
-      "kimi:work",
-    ]);
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["unaffected"]);
     expect(decoded.statuses.fromCache).toBe(false);
   });
 });

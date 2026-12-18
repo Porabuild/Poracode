@@ -470,13 +470,13 @@ export const useAgentStatusesStore = create<AgentStatusesStore>()(
     }),
     {
       name: "poracode-agent-statuses-v1",
-      version: 87,
+      version: 88,
       // hasCompletedDiscovery is additive: old readers ignore it. Keep v67
       // inventories valid; infer the flag from older snapshots before clearing
       // outdated capabilities, independently of supervisor STATUS_CACHE_VERSION.
       // Discovery interaction flags are excluded by partialize and do not
       // change the persisted format.
-      // v63-v87 mirror host generations v67-v91. Reuse their unchanged rows
+      // v63-v88 mirror host generations v67-v92. Reuse their unchanged rows
       // through the host codec; only affected providers need new observations.
       migrate: migrateAgentStatusCache,
       // Synchronous localStorage hydration (unlike the IndexedDB-backed app

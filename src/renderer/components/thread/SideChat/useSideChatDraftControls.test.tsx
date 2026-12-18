@@ -38,7 +38,11 @@ vi.mock("@/renderer/hooks/uiSelectors", () => ({
   useDraftEnvironment: () => ({ agentStatuses: agents }),
 }));
 vi.mock("@/renderer/state/sharedSettingsStore", () => {
-  const state = { hiddenModels: {}, disabledAgents: [], showAllPermissionModes: false };
+  const state = {
+    hiddenModels: { "neutral-gui": ["b"] },
+    disabledAgents: [],
+    showAllPermissionModes: false,
+  };
   return {
     useSharedSettings: Object.assign(
       (selector: (value: typeof state) => unknown) => selector(state),
@@ -88,4 +92,19 @@ it("disables all editable draft controls while launch ownership is pending", () 
   expect(hook.result.current.length).toBeGreaterThan(0);
   for (const control of hook.result.current.filter((item) => item.kind !== "static"))
     expect(control.isDisabled).toBe(true);
+});
+
+it("keeps a hidden selected side-chat model visible in picker providers so its label renders", () => {
+  const hiddenSelection: SideChatSelection = {
+    agentKind: "neutral-gui",
+    config: { model: "b", effort: "high" },
+  };
+  const hook = renderHook(() =>
+    useSideChatDraftControls(source, undefined, hiddenSelection, () => {}, false),
+  );
+  const picker = hook.result.current.find((control) => control.kind === "provider-model");
+  expect(picker?.kind).toBe("provider-model");
+  if (picker?.kind !== "provider-model") throw new Error("Missing model picker");
+  const neutralProvider = picker.providers.find((provider) => provider.kind === "neutral-gui");
+  expect(neutralProvider?.capabilities.models.map((model) => model.id)).toContain("b");
 });
