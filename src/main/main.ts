@@ -2,10 +2,9 @@ import { startNodePerformanceDiagnostics } from "@/shared/diagnostics/nodePerfor
 import { app } from "electron";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { registerLocalFileProtocolScheme } from "./attachments/localFiles";
-import { registerPickerProtocolScheme } from "./browser";
+import { registerPickerProtocolScheme } from "./browser/picker/pickerProtocol";
 import { buildBrowserUserAgent } from "./browser/userAgent";
 import { sampleElectronAppMetrics } from "./diagnostics/appMetricsSample";
-import { showAndFocusWindow } from "./window/showAndFocusWindow";
 import { shouldStartMinimized } from "./startupSettings";
 import { handleStartupFailure } from "./startupFailureDialog";
 import { reportSingleInstanceRefusal } from "./singleInstanceRefusal";
@@ -29,10 +28,7 @@ import {
   isDev,
   preserveLegacySafeStorageIdentity,
 } from "./desktopAppState";
-import { ensureMainWindow } from "./desktopAppWindows";
-import { startDesktopApp } from "./desktopAppReady";
 import { shouldRegisterPosixDesktopCli } from "./desktopCliRegistration";
-import { registerPosixDesktopCliForShell } from "./desktopCliShell";
 import { selectedDesktopAppImage } from "@/shared/desktopAppImage";
 
 // Electron can remain alive after its launching terminal or dev runner exits.
@@ -152,30 +148,47 @@ if (!hasSingleInstanceLock) {
   reportSingleInstanceRefusal(app.getPath("userData"));
   app.quit();
 } else {
+  let startupSucceeded = false;
+  let startupReadyPromise: Promise<void> = Promise.resolve();
+
   app.on("second-instance", (_event, commandLine) => {
     // An instance that is quitting brings nothing back for a new launch.
     if (!app.isReady() || desktopApp.isQuitting) return;
-    if (
-      desktopApp.poracodePaths &&
-      shouldStartMinimized(
-        readSharedSettingsFile(desktopApp.poracodePaths.settingsPath),
-        commandLine,
-        process.platform,
-      )
-    ) {
-      return;
-    }
-    if (desktopApp.standaloneAttachShellState) {
-      showAndFocusWindow(ensureMainWindow(true, desktopApp.standaloneAttachShellState));
-      return;
-    }
-    showAndFocusWindow(ensureMainWindow());
+    void startupReadyPromise
+      .then(async () => {
+        if (!startupSucceeded || !app.isReady() || desktopApp.isQuitting) return;
+        if (
+          desktopApp.poracodePaths &&
+          shouldStartMinimized(
+            readSharedSettingsFile(desktopApp.poracodePaths.settingsPath),
+            commandLine,
+            process.platform,
+          )
+        ) {
+          return;
+        }
+        const [{ ensureMainWindow }, { showAndFocusWindow }] = await Promise.all([
+          import("./desktopAppWindows"),
+          import("./window/showAndFocusWindow"),
+        ]);
+        if (!app.isReady() || desktopApp.isQuitting) return;
+        if (desktopApp.standaloneAttachShellState) {
+          showAndFocusWindow(ensureMainWindow(true, desktopApp.standaloneAttachShellState));
+          return;
+        }
+        showAndFocusWindow(ensureMainWindow());
+      })
+      .catch((error: unknown) => {
+        captureMainException(error, { "poracode.feature_area": "second-instance-window" });
+      });
   });
 
-  void app
+  startupReadyPromise = app
     .whenReady()
     .then(async () => {
+      const { startDesktopApp } = await import("./desktopAppReady");
       await startDesktopApp();
+      startupSucceeded = true;
       // This common continuation also runs after attached-mode startup. Command
       // validation does not delay host admission; disposable/dev launches skip it.
       if (
@@ -188,6 +201,7 @@ if (!hasSingleInstanceLock) {
         })
       ) {
         try {
+          const { registerPosixDesktopCliForShell } = await import("./desktopCliShell");
           const appImagePath = selectedDesktopAppImage({
             platform: process.platform,
             resourcesDir: process.resourcesPath,

@@ -316,7 +316,15 @@ pub fn apply_status_overlay(status: &mut Value, overlay: ProviderStatusOverlay) 
         obj.insert("providerMetadata".into(), v);
     }
     if let Some(v) = overlay.update {
-        obj.insert("update".into(), v);
+        if let Some(new_map) = v.as_object()
+            && let Some(existing) = obj.get_mut("update").and_then(Value::as_object_mut)
+        {
+            for (k, val) in new_map {
+                existing.insert(k.clone(), val.clone());
+            }
+        } else {
+            obj.insert("update".into(), v);
+        }
     }
     if let Some(v) = overlay.runtime_variants {
         obj.insert("runtimeVariants".into(), v);

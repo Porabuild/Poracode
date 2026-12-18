@@ -149,8 +149,8 @@ export function renderScoopManifest(version, sums) {
 }
 
 export function renderWingetManifests(version, sums, identifier = "Porabuild.Poracode") {
-  const x64 = asset(sums, version, `Poracode-Setup-${version}-x64.exe`);
-  const arm64 = asset(sums, version, `Poracode-Setup-${version}-arm64.exe`);
+  const x64 = asset(sums, version, `Poracode-${version}-x64.exe`);
+  const arm64 = asset(sums, version, `Poracode-${version}-arm64.exe`);
   const header = (type) =>
     `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${type}.1.10.0.schema.json\n`;
   return {

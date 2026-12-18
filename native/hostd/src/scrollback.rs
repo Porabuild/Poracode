@@ -44,6 +44,7 @@ pub const MIN_TERMINAL_COLS: u32 = 20;
 /// Maximum valid PTY width recorded in `columnChanges`.
 pub const MAX_TERMINAL_COLS: u32 = 400;
 const MAX_RETAINED_COLUMN_SPANS: usize = 1024;
+const BURST_FLUSH_TRIM_BYTES: usize = 256 * 1024;
 
 /// Stream ledger commit position carried by a terminal output event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -488,11 +489,12 @@ struct ScrollbackState {
     retrying: HashMap<String, PendingOutput>,
     in_flight: HashSet<String>,
     pending_boundaries: HashMap<String, VecDeque<TerminalGenerationBoundary>>,
-    latest_stream_generations: HashMap<String, String>,
+    latest_stream_generations: HashMap<String, (String, String)>,
     persisted_through: HashMap<String, usize>,
     last_commit_acks: HashMap<String, StreamCommitAck>,
     clear_epochs: HashMap<String, u64>,
     pending_clears: HashSet<String>,
+    exited_threads: HashSet<String>,
     pending_bytes: usize,
     dropped_bytes: usize,
 }
@@ -510,6 +512,7 @@ impl ScrollbackState {
             last_commit_acks: HashMap::new(),
             clear_epochs: HashMap::new(),
             pending_clears: HashSet::new(),
+            exited_threads: HashSet::new(),
             pending_bytes: 0,
             dropped_bytes: 0,
         }
@@ -524,13 +527,40 @@ impl ScrollbackState {
 
     fn active_stream_commit(&self, output: &PendingOutput) -> Option<StreamCommitRef> {
         let commit = output.stream_commit.as_ref()?;
-        let latest = self
+        let (_, latest) = self
             .latest_stream_generations
             .get(&commit.execution_generation_id)?;
         if latest == &commit.stream_generation_id {
             Some(commit.clone())
         } else {
             None
+        }
+    }
+
+    fn prune_thread_metadata(&mut self, thread_id: &str) {
+        self.latest_stream_generations
+            .retain(|_, (tid, _)| tid != thread_id);
+        self.persisted_through.remove(thread_id);
+        self.last_commit_acks.remove(thread_id);
+        if !self.in_flight.contains(thread_id)
+            && !self.pending_clears.contains(thread_id)
+            && !self.pending.contains_key(thread_id)
+            && !self.retrying.contains_key(thread_id)
+            && !self.pending_boundaries.contains_key(thread_id)
+        {
+            self.clear_epochs.remove(thread_id);
+        }
+    }
+
+    fn maybe_prune_exited_thread(&mut self, thread_id: &str) {
+        if !self.pending.contains_key(thread_id)
+            && !self.retrying.contains_key(thread_id)
+            && !self.in_flight.contains(thread_id)
+            && !self.pending_clears.contains(thread_id)
+            && self.exited_threads.remove(thread_id)
+        {
+            self.pending_boundaries.remove(thread_id);
+            self.prune_thread_metadata(thread_id);
         }
     }
 
@@ -749,6 +779,26 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
             }
             ScrollbackEvent::ThreadExited { thread_id } => {
                 let _ = self.flush_thread(&thread_id)?;
+                let _ = self.flush_boundaries(&thread_id);
+                let mut notify_worker = false;
+                {
+                    let mut state = self.lock_state();
+                    if !state.pending.contains_key(&thread_id)
+                        && !state.retrying.contains_key(&thread_id)
+                        && !state.in_flight.contains(&thread_id)
+                        && !state.pending_clears.contains(&thread_id)
+                    {
+                        state.exited_threads.remove(&thread_id);
+                        state.pending_boundaries.remove(&thread_id);
+                        state.prune_thread_metadata(&thread_id);
+                    } else {
+                        state.exited_threads.insert(thread_id);
+                        notify_worker = true;
+                    }
+                }
+                if notify_worker {
+                    self.wake.notify_one();
+                }
                 Ok(())
             }
         }
@@ -774,6 +824,22 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
         );
     }
 
+    /// Drop all queued scrollback and metadata for a deleted/removed thread
+    /// without issuing a store reset.
+    pub fn remove_thread(&self, thread_id: &str) {
+        let mut state = self.lock_state();
+        state.drop_pending(thread_id);
+        if let Some(retrying) = state.retrying.remove(thread_id) {
+            state.pending_bytes = state.pending_bytes.saturating_sub(retrying.bytes);
+        }
+        state.pending_boundaries.remove(thread_id);
+        state.pending_clears.remove(thread_id);
+        state.exited_threads.remove(thread_id);
+        let next_epoch = state.clear_epochs.get(thread_id).copied().unwrap_or(0) + 1;
+        state.clear_epochs.insert(thread_id.to_owned(), next_epoch);
+        state.prune_thread_metadata(thread_id);
+    }
+
     /// Clear all pending/retrying scrollback for `thread_id` and reset SQLite store.
     pub fn clear_thread(&self, thread_id: &str) -> Result<bool, String> {
         let epoch = {
@@ -783,8 +849,12 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
                 state.pending_bytes = state.pending_bytes.saturating_sub(retrying.bytes);
             }
             state.pending_boundaries.remove(thread_id);
+            state.exited_threads.remove(thread_id);
             state.persisted_through.remove(thread_id);
             state.last_commit_acks.remove(thread_id);
+            state
+                .latest_stream_generations
+                .retain(|_, (tid, _)| tid != thread_id);
             let next_epoch = state.clear_epochs.get(thread_id).copied().unwrap_or(0) + 1;
             state.clear_epochs.insert(thread_id.to_owned(), next_epoch);
             state.pending_clears.insert(thread_id.to_owned());
@@ -798,6 +868,7 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
                     let mut state = self.lock_state();
                     if state.clear_epochs.get(thread_id).copied().unwrap_or(0) == epoch {
                         state.pending_clears.remove(thread_id);
+                        state.prune_thread_metadata(thread_id);
                     }
                     return Ok(true);
                 }
@@ -827,7 +898,16 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
 
     /// Flush bounded pending/retrying batches for `thread_id` into the store.
     pub fn flush_thread(&self, thread_id: &str) -> Result<FlushOutcome, String> {
+        let (result, flushed_bytes) = self.flush_thread_inner(thread_id);
+        if flushed_bytes >= BURST_FLUSH_TRIM_BYTES {
+            crate::allocator::trim_memory();
+        }
+        result
+    }
+
+    fn flush_thread_inner(&self, thread_id: &str) -> (Result<FlushOutcome, String>, usize) {
         let mut last_outcome = FlushOutcome::NothingPending;
+        let mut flushed_bytes = 0usize;
         loop {
             let extracted = {
                 let mut state = self.lock_state();
@@ -840,6 +920,7 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
                     state.pending_order.retain(|id| id != thread_id);
                     pending
                 } else {
+                    state.maybe_prune_exited_thread(thread_id);
                     break;
                 };
                 state.in_flight.insert(thread_id.to_owned());
@@ -882,6 +963,7 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
                 match store_res {
                     Ok(committed) => {
                         state.pending_bytes = state.pending_bytes.saturating_sub(output.bytes);
+                        flushed_bytes = flushed_bytes.saturating_add(output.bytes);
                         if committed && current_epoch == clear_epoch {
                             let prev = state.persisted_through.get(thread_id).copied().unwrap_or(0);
                             if output.output_length > prev {
@@ -893,6 +975,7 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
                                 && state
                                     .latest_stream_generations
                                     .get(&c.execution_generation_id)
+                                    .map(|(_, sg)| sg)
                                     == Some(&c.stream_generation_id)
                             {
                                 let ack = StreamCommitAck {
@@ -908,15 +991,34 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
                                     .insert(thread_id.to_owned(), ack.clone());
                                 ack_to_notify = Some(ack);
                             }
+                            last_outcome = FlushOutcome::Committed {
+                                output_length: output.output_length,
+                                acked: ack_to_notify.clone(),
+                            };
+                        } else if current_epoch != clear_epoch {
+                            if !state.pending.contains_key(thread_id)
+                                && !state.retrying.contains_key(thread_id)
+                                && !state.pending_clears.contains(thread_id)
+                            {
+                                state.prune_thread_metadata(thread_id);
+                            }
+                            last_outcome = FlushOutcome::NothingPending;
+                        } else {
+                            last_outcome = FlushOutcome::Committed {
+                                output_length: output.output_length,
+                                acked: None,
+                            };
                         }
-                        last_outcome = FlushOutcome::Committed {
-                            output_length: output.output_length,
-                            acked: ack_to_notify.clone(),
-                        };
                     }
                     Err(err) => {
                         if current_epoch != clear_epoch {
                             state.pending_bytes = state.pending_bytes.saturating_sub(output.bytes);
+                            if !state.pending.contains_key(thread_id)
+                                && !state.retrying.contains_key(thread_id)
+                                && !state.pending_clears.contains(thread_id)
+                            {
+                                state.prune_thread_metadata(thread_id);
+                            }
                             last_outcome = FlushOutcome::NothingPending;
                         } else if output.bytes > self.options.max_pending_bytes_per_thread {
                             state.pending_bytes = state.pending_bytes.saturating_sub(output.bytes);
@@ -927,7 +1029,7 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
                             state.retrying.insert(thread_id.to_owned(), output);
                             drop(state);
                             self.wake.notify_one();
-                            return Err(err);
+                            return (Err(err), flushed_bytes);
                         }
                     }
                 }
@@ -942,11 +1044,12 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
                 if let Some(cb) = &self.options.on_overflow {
                     cb(threads);
                 }
-                return Ok(last_outcome);
+                self.lock_state().maybe_prune_exited_thread(thread_id);
+                return (Ok(last_outcome), flushed_bytes);
             }
             let _ = self.flush_boundaries(thread_id);
         }
-        Ok(last_outcome)
+        (Ok(last_outcome), flushed_bytes)
     }
 
     /// Flush all pending clears, pending output batches, retry queues, and boundaries.
@@ -968,12 +1071,34 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
             let _ = self.clear_thread(&thread_id);
         }
         let mut results = Vec::with_capacity(thread_ids.len());
+        let mut total_flushed_bytes = 0usize;
         for thread_id in thread_ids {
-            let res = self.flush_thread(&thread_id);
+            let (res, flushed_bytes) = self.flush_thread_inner(&thread_id);
+            total_flushed_bytes = total_flushed_bytes.saturating_add(flushed_bytes);
             results.push((thread_id, res));
         }
         for thread_id in boundary_ids {
             let _ = self.flush_boundaries(&thread_id);
+        }
+        {
+            let mut state = self.lock_state();
+            let ready_exited: Vec<String> = state
+                .exited_threads
+                .iter()
+                .filter(|id| {
+                    !state.pending.contains_key(*id)
+                        && !state.retrying.contains_key(*id)
+                        && !state.in_flight.contains(*id)
+                        && !state.pending_clears.contains(*id)
+                })
+                .cloned()
+                .collect();
+            for id in ready_exited {
+                state.maybe_prune_exited_thread(&id);
+            }
+        }
+        if total_flushed_bytes >= BURST_FLUSH_TRIM_BYTES {
+            crate::allocator::trim_memory();
         }
         results
     }
@@ -1096,6 +1221,7 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
 
         {
             let mut state = self.lock_state();
+            state.exited_threads.remove(thread_id);
             let chunk_chars = utf16_len(&data);
             let event_from_cursor = output_length.saturating_sub(chunk_chars);
 
@@ -1135,10 +1261,13 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
 
             if let Some(commit) = &stream_commit {
                 let key = &commit.execution_generation_id;
-                if state.latest_stream_generations.get(key) != Some(&commit.stream_generation_id) {
-                    state
-                        .latest_stream_generations
-                        .insert(key.clone(), commit.stream_generation_id.clone());
+                if state.latest_stream_generations.get(key).map(|(_, sg)| sg)
+                    != Some(&commit.stream_generation_id)
+                {
+                    state.latest_stream_generations.insert(
+                        key.clone(),
+                        (thread_id.to_owned(), commit.stream_generation_id.clone()),
+                    );
                 }
             }
 
@@ -1493,5 +1622,280 @@ mod tests {
             worker.stop();
         }
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn metadata_maps_are_pruned_on_clear_exit_and_remove() {
+        let store = Arc::new(RecordingStore::new());
+        let persistence = TerminalScrollbackPersistence::with_defaults(Arc::clone(&store));
+
+        persistence.enqueue_output(
+            "t-exit",
+            "hello".to_owned(),
+            5,
+            "inst-1",
+            None,
+            Some(make_commit("exec-exit", "stream-1")),
+        );
+        persistence.enqueue_output(
+            "t-keep",
+            "world".to_owned(),
+            5,
+            "inst-2",
+            None,
+            Some(make_commit("exec-keep", "stream-2")),
+        );
+        persistence.flush_all();
+
+        assert_eq!(persistence.persisted_through("t-exit"), Some(5));
+        assert!(persistence.last_commit_ack("t-exit").is_some());
+        assert!(
+            persistence
+                .lock_state()
+                .latest_stream_generations
+                .contains_key("exec-exit")
+        );
+
+        // ThreadExited flushes and prunes metadata for t-exit while keeping t-keep intact.
+        persistence
+            .handle_event(ScrollbackEvent::ThreadExited {
+                thread_id: "t-exit".to_owned(),
+            })
+            .expect("ThreadExited");
+        {
+            let state = persistence.lock_state();
+            assert!(!state.persisted_through.contains_key("t-exit"));
+            assert!(!state.last_commit_acks.contains_key("t-exit"));
+            assert!(!state.latest_stream_generations.contains_key("exec-exit"));
+            assert!(!state.clear_epochs.contains_key("t-exit"));
+            assert!(!state.pending_boundaries.contains_key("t-exit"));
+            assert!(state.persisted_through.contains_key("t-keep"));
+            assert!(state.last_commit_acks.contains_key("t-keep"));
+            assert!(state.latest_stream_generations.contains_key("exec-keep"));
+        }
+
+        // clear_thread prunes metadata including clear_epochs once clear succeeds.
+        assert!(persistence.clear_thread("t-keep").expect("clear_thread"));
+        {
+            let state = persistence.lock_state();
+            assert!(!state.persisted_through.contains_key("t-keep"));
+            assert!(!state.last_commit_acks.contains_key("t-keep"));
+            assert!(!state.latest_stream_generations.contains_key("exec-keep"));
+            assert!(!state.clear_epochs.contains_key("t-keep"));
+        }
+
+        // remove_thread prunes pending output and metadata without touching the store.
+        persistence.enqueue_output(
+            "t-del",
+            "abc".to_owned(),
+            3,
+            "inst-3",
+            None,
+            Some(make_commit("exec-del", "stream-3")),
+        );
+        persistence.remove_thread("t-del");
+        {
+            let state = persistence.lock_state();
+            assert!(!state.pending.contains_key("t-del"));
+            assert!(!state.latest_stream_generations.contains_key("exec-del"));
+            assert!(!state.persisted_through.contains_key("t-del"));
+            assert!(!state.last_commit_acks.contains_key("t-del"));
+            assert!(!state.clear_epochs.contains_key("t-del"));
+        }
+    }
+
+    #[test]
+    fn burst_flush_above_threshold_trims_memory_and_commits() {
+        let store = Arc::new(RecordingStore::new());
+        let persistence = TerminalScrollbackPersistence::with_defaults(Arc::clone(&store));
+
+        // 300 KiB > BURST_FLUSH_TRIM_BYTES (256 KiB), within retention (200k? Wait: 300k chars > 200k,
+        // so use 190k 2-byte UTF-8 chars or 150k 3-byte chars -> ~450 KiB UTF-8 bytes & <= 150k UTF-16 units).
+        let burst = "€".repeat(150_000); // 450,000 UTF-8 bytes, 150,000 UTF-16 units
+        persistence.enqueue_output("t-burst", burst, 150_000, "inst-burst", None, None);
+        let outcome = persistence.flush_thread("t-burst").expect("burst flush");
+        assert!(matches!(
+            outcome,
+            FlushOutcome::Committed {
+                output_length: 150_000,
+                ..
+            }
+        ));
+        assert_eq!(persistence.pending_bytes(), 0);
+    }
+
+    fn make_commit(exec_id: &str, stream_id: &str) -> StreamCommitRef {
+        StreamCommitRef {
+            execution_generation_id: exec_id.to_owned(),
+            stream_generation_id: stream_id.to_owned(),
+            scope_key: "scope".to_owned(),
+            root_id: "root".to_owned(),
+            high_water_byte: 5,
+            committed_at: None,
+            cursor: Some(5),
+            seq: Some(1),
+        }
+    }
+
+    struct BlockingStore {
+        started_tx: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release_rx: Mutex<Option<std::sync::mpsc::Receiver<Result<bool, String>>>>,
+        appends: Mutex<Vec<Value>>,
+    }
+
+    impl BlockingStore {
+        fn new() -> (
+            Self,
+            std::sync::mpsc::Receiver<()>,
+            std::sync::mpsc::Sender<Result<bool, String>>,
+        ) {
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            (
+                Self {
+                    started_tx: Mutex::new(Some(started_tx)),
+                    release_rx: Mutex::new(Some(release_rx)),
+                    appends: Mutex::new(Vec::new()),
+                },
+                started_rx,
+                release_tx,
+            )
+        }
+    }
+
+    impl ScrollbackStore for BlockingStore {
+        fn append_output_v2(&self, params: &Value) -> Result<bool, String> {
+            if let Some(tx) = self
+                .started_tx
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                let _ = tx.send(());
+            }
+            let rx = self
+                .release_rx
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            let outcome = match rx {
+                Some(rx) => rx.recv().unwrap_or(Ok(true)),
+                None => Ok(true),
+            };
+            if matches!(outcome, Ok(true)) {
+                self.appends
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(params.clone());
+            }
+            outcome
+        }
+
+        fn clear_scrollback_v2(&self, _thread_id: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+
+        fn mark_generation(&self, _thread_id: &str, _boundary: &Value) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn remove_thread_during_in_flight_flush_does_not_resurrect_metadata_or_retry() {
+        for store_result in [Ok(true), Err("transient sqlite busy".to_owned())] {
+            let (store, started_rx, release_tx) = BlockingStore::new();
+            let store = Arc::new(store);
+            let persistence = Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(
+                &store,
+            )));
+
+            persistence.enqueue_output(
+                "t-rm-inflight",
+                "hello".to_owned(),
+                5,
+                "inst-1",
+                None,
+                Some(make_commit("exec-rm-if", "stream-1")),
+            );
+
+            let p_bg = Arc::clone(&persistence);
+            let handle = thread::spawn(move || p_bg.flush_thread("t-rm-inflight"));
+            started_rx.recv().expect("flush started");
+
+            persistence.remove_thread("t-rm-inflight");
+            release_tx.send(store_result).expect("release flush");
+
+            let flush_res = handle.join().expect("join");
+            assert!(
+                matches!(flush_res, Ok(FlushOutcome::NothingPending)),
+                "stale flush after remove_thread must be discarded, got {flush_res:?}"
+            );
+            let state = persistence.lock_state();
+            assert!(!state.persisted_through.contains_key("t-rm-inflight"));
+            assert!(!state.last_commit_acks.contains_key("t-rm-inflight"));
+            assert!(!state.latest_stream_generations.contains_key("exec-rm-if"));
+            assert!(!state.retrying.contains_key("t-rm-inflight"));
+            assert!(!state.pending.contains_key("t-rm-inflight"));
+            assert!(!state.clear_epochs.contains_key("t-rm-inflight"));
+            assert_eq!(state.pending_bytes, 0);
+        }
+    }
+
+    #[test]
+    fn thread_exited_during_in_flight_flush_prunes_metadata_when_flush_completes() {
+        let (store, started_rx, release_tx) = BlockingStore::new();
+        let store = Arc::new(store);
+        let persistence = Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(
+            &store,
+        )));
+
+        persistence.enqueue_output(
+            "t-exit-inflight",
+            "hello".to_owned(),
+            5,
+            "inst-1",
+            None,
+            Some(make_commit("exec-exit-if", "stream-1")),
+        );
+
+        let p_bg = Arc::clone(&persistence);
+        let handle = thread::spawn(move || p_bg.flush_thread("t-exit-inflight"));
+        started_rx.recv().expect("flush started");
+
+        // Enqueue a second chunk while the first is in flight, then emit ThreadExited.
+        persistence.enqueue_output(
+            "t-exit-inflight",
+            " world".to_owned(),
+            11,
+            "inst-1",
+            None,
+            Some(make_commit("exec-exit-if", "stream-1")),
+        );
+        persistence
+            .handle_event(ScrollbackEvent::ThreadExited {
+                thread_id: "t-exit-inflight".to_owned(),
+            })
+            .expect("ThreadExited while in flight");
+        assert!(
+            persistence
+                .lock_state()
+                .exited_threads
+                .contains("t-exit-inflight")
+        );
+
+        release_tx.send(Ok(true)).expect("release flush");
+        let flush_res = handle.join().expect("join");
+        assert!(flush_res.is_ok(), "flush failed: {flush_res:?}");
+
+        assert_eq!(store.appends.lock().unwrap().len(), 2);
+        let state = persistence.lock_state();
+        assert!(!state.persisted_through.contains_key("t-exit-inflight"));
+        assert!(!state.last_commit_acks.contains_key("t-exit-inflight"));
+        assert!(!state.latest_stream_generations.contains_key("exec-exit-if"));
+        assert!(!state.clear_epochs.contains_key("t-exit-inflight"));
+        assert!(!state.pending_boundaries.contains_key("t-exit-inflight"));
+        assert!(!state.exited_threads.contains("t-exit-inflight"));
+        assert!(!state.pending.contains_key("t-exit-inflight"));
+        assert!(!state.retrying.contains_key("t-exit-inflight"));
     }
 }

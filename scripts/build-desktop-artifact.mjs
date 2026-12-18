@@ -410,10 +410,19 @@ async function main() {
     );
   }
 
+  const channel = channelTable.normalizeChannel(
+    process.env.PORACODE_RELEASE_CHANNEL ?? process.env.PORACODE_CHANNEL,
+  );
+  const helperEnv = {
+    ...process.env,
+    PORACODE_CHANNEL: channel,
+    PORACODE_RELEASE_CHANNEL: channel,
+  };
+
   // 1. Build dist artifacts unless caller already did it.
   if (!skipBuild) {
-    run("bun", ["run", "build"], { cwd: repoRoot });
-    run("bun", ["run", "clean:sourcemaps"], { cwd: repoRoot });
+    run("bun", ["run", "build"], { cwd: repoRoot, env: helperEnv });
+    run("bun", ["run", "clean:sourcemaps"], { cwd: repoRoot, env: helperEnv });
     const targetArgs = ["--require", "--platform", platform];
     if (arch && platform !== "mac") targetArgs.push("--arch", arch);
     for (const script of [
@@ -427,23 +436,24 @@ async function main() {
       "scripts/prepare-usage-scanner.mjs",
       "scripts/prepare-hook.mjs",
     ]) {
-      run("node", [script, ...targetArgs], { cwd: repoRoot });
+      run("node", [script, ...targetArgs], { cwd: repoRoot, env: helperEnv });
     }
     if (platform === "mac") {
-      run("node", ["scripts/prepare-locked-computer-use.mjs"], { cwd: repoRoot });
+      run("node", ["scripts/prepare-locked-computer-use.mjs"], { cwd: repoRoot, env: helperEnv });
     }
     if (platform === "win") {
-      run("node", ["scripts/prepare-wslfs.mjs", "--require"], { cwd: repoRoot });
-      run("node", ["scripts/prepare-wslexec.mjs", "--require"], { cwd: repoRoot });
+      run("node", ["scripts/prepare-wslfs.mjs", "--require"], { cwd: repoRoot, env: helperEnv });
+      run("node", ["scripts/prepare-wslexec.mjs", "--require"], { cwd: repoRoot, env: helperEnv });
       run(
         "node",
         ["scripts/prepare-forge-http.mjs", "--platform", "win", "--windows-only", "--require"],
         {
           cwd: repoRoot,
+          env: helperEnv,
         },
       );
     }
-    run("bun", ["run", "prepare:package-assets"], { cwd: repoRoot });
+    run("bun", ["run", "prepare:package-assets"], { cwd: repoRoot, env: helperEnv });
   }
 
   // Fail before the expensive clean install/rebuild if tsdown emitted a new
@@ -584,18 +594,13 @@ async function main() {
     ) => {
       desktopCli.writeManifest({
         platform: platform === "mac" ? "darwin" : platform === "win" ? "win32" : "linux",
-        channel: channelTable.normalizeChannel(process.env.PORACODE_CHANNEL),
+        channel,
         executableName:
           platform === "mac"
-            ? channelTable.macExecutableNameFor(
-                channelTable.normalizeChannel(process.env.PORACODE_CHANNEL),
-                macArtifactKind,
-              )
+            ? channelTable.macExecutableNameFor(channel, macArtifactKind)
             : platform === "linux"
-              ? linuxDesktopExecutableName(
-                  channelTable.normalizeChannel(process.env.PORACODE_CHANNEL),
-                )
-              : `${channelTable.productNameFor(channelTable.normalizeChannel(process.env.PORACODE_CHANNEL))}.exe`,
+              ? linuxDesktopExecutableName(channel)
+              : `${channelTable.productNameFor(channel)}.exe`,
         electronVersion: rootPkg.devDependencies.electron,
       });
       if (platform === "mac") {
@@ -677,11 +682,15 @@ export function buildElectronBuilderConfig(
   // renderer-only transitive peers along.
   //
   // Channel-keyed values come from scripts/electron-builder.shared.cjs.
-  const channel = channelTable.normalizeChannel(process.env.PORACODE_CHANNEL);
+  const channel = channelTable.normalizeChannel(
+    process.env.PORACODE_RELEASE_CHANNEL ?? process.env.PORACODE_CHANNEL,
+  );
   const appId = channelTable.appIdFor(channel);
   const productName = channelTable.productNameFor(channel);
   const updaterChannel = channelTable.updaterChannelFor(channel);
-  const prefix = channelTable.artifactPrefixFor(channel);
+  // Versioned desktop artifacts already encode the channel in `${version}`;
+  // unversioned AppImage filenames keep the channel prefix to avoid collisions.
+  const unversionedPrefix = channelTable.artifactPrefixFor(channel);
   const iconSuffix = channel === "nightly" ? "-nightly" : "";
   const runtimeIconSuffix = channel === "nightly" ? "-nightly-mac" : "-mac";
   const macExecutableName = channelTable.macExecutableNameFor(channel, macArtifactKind);
@@ -716,7 +725,7 @@ export function buildElectronBuilderConfig(
     '\n  - from: resources/hostdb-writer\n    to: hostdb-writer\n    filter:\n      - "**/*"';
   const hostdResources = '\n  - from: resources/hostd\n    to: hostd\n    filter:\n      - "**/*"';
   const desktopCliUnpack = includeDesktopCli
-    ? ["claudeSdkProbeWorker.mjs", "cursorSdkWorker.mjs", "sidecarEntry.cjs"]
+    ? ["cursorSdkWorker.mjs", "sidecarEntry.cjs"]
         .map((file) => `\n  - dist/cli-runtime/lib/${file}`)
         .join("")
     : "";
@@ -826,7 +835,6 @@ asar: true
 asarUnpack:
   # Electron resolves these through app.asar, hostd needs their physical paths.
   - dist/renderer/**/*
-  - dist/main/claudeSdkProbeWorker.mjs
   - dist/main/cursorSdkWorker.mjs
   - dist/main/sidecarEntry.cjs
   - node_modules/@anthropic-ai/claude-agent-sdk/**/*${desktopCliUnpack}
@@ -855,11 +863,11 @@ nsis:
   perMachine: false
   allowToChangeInstallationDirectory: true
   buildUniversalInstaller: false
-  artifactName: ${prefix}-Setup-\${version}-\${arch}.\${ext}
+  artifactName: Poracode-\${version}-\${arch}.\${ext}
 
 appImage:
   # A stable outer filename keeps the installed CLI binding valid through updates.
-  artifactName: ${prefix}-Linux-\${arch}.\${ext}
+  artifactName: ${unversionedPrefix}-Linux-\${arch}.\${ext}
 
 linux:
   executableName: ${linuxExecutableName}
@@ -877,7 +885,7 @@ ${archListYaml("linux")}
   icon: build/icon${iconSuffix}.png
   category: Development
   maintainer: Porabuild <${supportEmail}>
-  artifactName: ${prefix}-\${version}-\${arch}.\${ext}
+  artifactName: Poracode-\${version}-\${arch}.\${ext}
 
 pacman:
   compression: zstd
@@ -896,7 +904,7 @@ ${archListYaml("mac")}
 ${archListYaml("mac")}
   icon: build/icon${iconSuffix}.icns
   category: public.app-category.developer-tools
-  artifactName: ${prefix}-\${version}-\${arch}.\${ext}
+  artifactName: Poracode-\${version}-\${arch}.\${ext}
   hardenedRuntime: true${process.env.PORACODE_PRESIGNED_EXECD === "1" && platform === "mac" ? '\n  signIgnore: ["Contents/Resources/execd/darwin-(arm64|x64)/execd-v1$"]' : ""}
   gatekeeperAssess: false
   extendInfo:

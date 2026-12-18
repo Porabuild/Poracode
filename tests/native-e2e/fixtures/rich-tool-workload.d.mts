@@ -1,4 +1,7 @@
-import type { SessionNotification } from "@agentclientprotocol/sdk";
+export interface RichToolSessionUpdate {
+  sessionUpdate: string;
+  [key: string]: unknown;
+}
 
 export type RichToolProfile = "light" | "heavy" | "bursty";
 export const TOOL_PROFILES: Readonly<
@@ -27,7 +30,7 @@ export interface RichToolStats {
 }
 /** Synthetic tool results only; no real file, command, provider or delegation execution. */
 export function createRichToolWorkload(
-  emit: (update: SessionNotification["update"]) => void,
+  emit: (update: RichToolSessionUpdate) => void,
   slot: number,
 ): {
   stats: RichToolStats;

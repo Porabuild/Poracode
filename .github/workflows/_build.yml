@@ -50,6 +50,69 @@ env:
   BUN_INSTALL_GLOBAL_STORE: "0"
 
 jobs:
+  win_arm64_helpers:
+    name: Build Windows arm64 helpers
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PORACODE_NATIVE_SKIP_CLEAN: "1"
+      PORACODE_CHANNEL: ${{ inputs.channel }}
+      PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          registry-cache: none
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.100.1
+          targets: aarch64-pc-windows-msvc
+
+      - name: Cache prebuilt Windows arm64 helpers
+        id: prebuilt-win-arm64-master
+        if: github.ref == 'refs/heads/master'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tmp/win32-arm64-helpers
+          key: prebuilt-win32-arm64-helpers-v2-${{ inputs.channel }}-1.100.1-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+
+      - name: Restore prebuilt Windows arm64 helpers cache
+        id: prebuilt-win-arm64-restore
+        if: github.ref != 'refs/heads/master'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tmp/win32-arm64-helpers
+          key: prebuilt-win32-arm64-helpers-v2-${{ inputs.channel }}-1.100.1-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          key: win-arm64-helpers-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+
+      - name: Build Windows arm64 helpers
+        if: steps.prebuilt-win-arm64-master.outputs.cache-hit != 'true' && steps.prebuilt-win-arm64-restore.outputs.cache-hit != 'true'
+        run: node scripts/prebuild-native-workspace.mjs --set win-arm64-helpers --target aarch64-pc-windows-msvc --export-dir tmp/win32-arm64-helpers
+        shell: bash
+
+      - name: Upload Windows arm64 helpers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: win32-arm64-helpers
+          path: tmp/win32-arm64-helpers/*.exe
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
   build:
     name: build (${{ matrix.artifact }})
     # Pinned off macos-latest (macos-26): image 20260831.0337 breaks
@@ -82,31 +145,15 @@ jobs:
             helper-targets: linux-arm64
             rust-targets: aarch64-unknown-linux-musl
             electron-cache: "~/.cache/electron"
-          - os: macos-15
-            artifact: dist-mac-updater
-            platform: mac
-            target: zip
-            app_pattern: Lightcode
-            expected_zips: 2
-            rust-version: 1.100.1
-            helper-targets: darwin-universal
-            rust-targets: x86_64-apple-darwin,aarch64-apple-darwin
-            electron-cache: "~/Library/Caches/electron"
-          - os: macos-15
-            artifact: dist-mac-dmg
-            platform: mac
-            target: dmg
-            app_pattern: Poracode
-            expected_zips: 0
-            rust-version: 1.100.1
-            helper-targets: darwin-universal
-            rust-targets: x86_64-apple-darwin,aarch64-apple-darwin
-            electron-cache: "~/Library/Caches/electron"
 
     runs-on: ${{ matrix.os }}
     # A leg takes 10 to 15 minutes. Without a limit, a stalled notarization or
     # upload would hold the release concurrency group for the 6-hour default.
     timeout-minutes: 60
+    env:
+      PORACODE_NATIVE_SKIP_CLEAN: "1"
+      PORACODE_CHANNEL: ${{ inputs.channel }}
+      PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
 
     steps:
       - name: Checkout source
@@ -141,7 +188,43 @@ jobs:
         with:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          key: execd-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
+          key: execd-${{ inputs.channel }}-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
+
+      - name: Cache prebuilt native helpers
+        id: prebuilt-native-helpers-master
+        if: github.ref == 'refs/heads/master'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            resources/credstore
+            resources/hostdb-writer
+            resources/hostd
+            resources/chrome-native-host
+            resources/computer-use-helper
+            resources/wsl-helpers/usage-scanner
+            resources/wsl-helpers/hook
+            resources/wsl-helpers/mcp-relay
+            resources/wsl-helpers/git-helper
+            native/target/.poracode-helper-freshness
+          key: prebuilt-desktop-helpers-v2-${{ inputs.channel }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+
+      - name: Restore prebuilt native helpers cache
+        id: prebuilt-native-helpers-restore
+        if: github.ref != 'refs/heads/master'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            resources/credstore
+            resources/hostdb-writer
+            resources/hostd
+            resources/chrome-native-host
+            resources/computer-use-helper
+            resources/wsl-helpers/usage-scanner
+            resources/wsl-helpers/hook
+            resources/wsl-helpers/mcp-relay
+            resources/wsl-helpers/git-helper
+            native/target/.poracode-helper-freshness
+          key: prebuilt-desktop-helpers-v2-${{ inputs.channel }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
 
       # Windows installs from the registry: unpacking the 1.4 GB Bun cache
       # archive there took 3 minutes, against 80 to 100 seconds for a cold
@@ -158,7 +241,17 @@ jobs:
         shell: bash
 
       - name: Cache Electron binary
+        if: github.ref == 'refs/heads/master'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ matrix.electron-cache }}
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            electron-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore Electron binary cache
+        if: github.ref != 'refs/heads/master'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ matrix.electron-cache }}
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
@@ -188,25 +281,30 @@ jobs:
           # leave no usable binary) intermittently fail the build. Skip it.
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
 
-      # Keep signing credentials out of Cargo. Publish signed bytes before
-      # tsdown, the SSH archive and desktop packaging share their hashes.
-      - name: Compile macOS execd slices
-        if: matrix.platform == 'mac'
-        run: node scripts/prepare-execd.mjs --out-dir tmp/release-execd
-
-      - name: Sign macOS execd slices
-        if: matrix.platform == 'mac'
-        run: node scripts/sign-mac-execd.mjs
-        env:
-          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Prebuild native workspace helpers
+        if: steps.prebuilt-native-helpers-master.outputs.cache-hit != 'true' && steps.prebuilt-native-helpers-restore.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          case "${{ matrix.platform }}" in
+            win)
+              node scripts/prebuild-native-workspace.mjs --set desktop-win-x64 --target x86_64-pc-windows-msvc
+              ;;
+            linux)
+              node scripts/prebuild-native-workspace.mjs --set desktop-linux --target "${{ matrix.rust-targets }}"
+              ;;
+            *)
+              echo "::error::Unsupported matrix platform ${{ matrix.platform }}"
+              exit 1
+              ;;
+          esac
+        shell: bash
 
       - name: Build app
         run: bun run build
         shell: bash
         env:
           PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
           SENTRY_DSN: ${{ vars.SENTRY_DSN }}
           SENTRY_ENVIRONMENT: ${{ inputs.sentry_environment }}
           PORACODE_SOURCEMAPS: ${{ matrix.platform == 'linux' && matrix.arch == 'x64' && '1' || '0' }}
@@ -225,11 +323,23 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: resources/computer-use-helper
-          key: computer-use-helper-v2-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-computer-use-helper.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts') }}
+          key: computer-use-helper-v3-${{ inputs.channel }}-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-computer-use-helper.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts') }}
+
+      - name: Stage Windows arm64 helpers
+        if: matrix.platform == 'win' && steps.prebuilt-native-helpers-master.outputs.cache-hit != 'true' && steps.prebuilt-native-helpers-restore.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          node scripts/wait-for-run-artifact.mjs win32-arm64-helpers tmp/win32-arm64-helpers "build / Build Windows arm64 helpers"
+          node scripts/prebuild-native-workspace.mjs --set win-arm64-helpers --stage-from tmp/win32-arm64-helpers --stage-target-id win32-arm64
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Prepare computer-use helper
         env:
           MATRIX_ARCH: ${{ matrix.arch }}
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           ARCH_ARGS=()
           if [ -n "${MATRIX_ARCH:-}" ]; then ARCH_ARGS=(--arch "$MATRIX_ARCH"); fi
@@ -241,11 +351,13 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: resources/wsl-helpers/mcp-relay
-          key: mcp-relay-v2-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-mcp-relay.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+          key: mcp-relay-v3-${{ inputs.channel }}-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-mcp-relay.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
 
       - name: Prepare MCP relay
         env:
           MATRIX_ARCH: ${{ matrix.arch }}
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           ARCH_ARGS=()
           if [ -n "${MATRIX_ARCH:-}" ]; then ARCH_ARGS=(--arch "$MATRIX_ARCH"); fi
@@ -334,34 +446,32 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
 
       - name: Cache Git helper artifact
         id: git-helper-artifact
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: resources/wsl-helpers/git-helper
-          key: git-helper-v2-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-git-helper.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+          key: git-helper-v3-${{ inputs.channel }}-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.rust-version }}-${{ matrix.helper-targets }}-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-git-helper.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
 
       - name: Prepare Git helper
         env:
           MATRIX_ARCH: ${{ matrix.arch }}
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           ARCH_ARGS=()
           if [ -n "${MATRIX_ARCH:-}" ]; then ARCH_ARGS=(--arch "$MATRIX_ARCH"); fi
           node scripts/prepare-git-helper.mjs --platform "${{ matrix.platform }}" "${ARCH_ARGS[@]}" --require
         shell: bash
 
-      - name: Prepare locked computer use plug-in
-        if: matrix.platform == 'mac'
-        # The plug-in pins the helper's Developer ID team at build time; a
-        # release build without it would always deny, so require it here.
-        run: node scripts/prepare-locked-computer-use.mjs --require-team
-        shell: bash
-        env:
-          PORACODE_LCU_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-
       - name: Prepare Windows dual-arch host helpers
         if: matrix.platform == 'win'
+        env:
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           node scripts/prepare-credstore.mjs --platform win --require
           node scripts/prepare-hostdb-writer.mjs --platform win --require
@@ -375,6 +485,9 @@ jobs:
         # closure helpers as the standalone server tarball (pinned installed
         # versions + generated npm-shrinkwrap). Packaged as a resource so the
         # utility prefers it instead of staging a semver-range bundle.
+        env:
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           bun run prepare:package-assets
           node scripts/build-ssh-runtime-archive.mjs
@@ -418,16 +531,20 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
 
       - name: Prepare native WSL services
         if: matrix.platform == 'win'
         shell: bash
+        env:
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           node scripts/prepare-wslfs.mjs --require
           node scripts/prepare-wslexec.mjs --require
 
       - name: Package Windows/Linux
-        if: matrix.platform != 'mac'
         run: |
           ARCH_ARGS=()
           if [ -n "${MATRIX_ARCH:-}" ]; then ARCH_ARGS=(--arch "$MATRIX_ARCH"); fi
@@ -443,9 +560,328 @@ jobs:
       # .github/workflows/_server-artifact.yml (plan D3). The desktop build no
       # longer produces a second, unqualified server recipe.
 
+      - name: Upload built artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          # The installers, update archives and blockmaps are already compressed.
+          compression-level: 0
+          path: |
+            release/Poracode-*.exe
+            release/Poracode-*.AppImage
+            release/Poracode-*.deb
+            release/Poracode-*.pacman
+            release/latest*.yml
+            release/nightly*.yml
+            release/*.blockmap
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # Build and sign universal macOS resources once, then fan out single-arch
+  # packaging and Apple notarization across four parallel runners.
+  mac_prepare:
+    name: Prepare macOS build
+    # Pinned off macos-latest (macos-26): image 20260831.0337 breaks
+    # electron-builder 26 code signing (`security set-key-partition-list`
+    # fails with SecKeychainUnlock). Stay on macos-15 until upstream fixes it.
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      PORACODE_NATIVE_SKIP_CLEAN: "1"
+      PORACODE_CHANNEL: ${{ inputs.channel }}
+      PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          key: execd-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
+
+      - name: Cache prebuilt native helpers
+        id: prebuilt-native-helpers-master
+        if: github.ref == 'refs/heads/master'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            resources/credstore
+            resources/hostdb-writer
+            resources/hostd
+            resources/chrome-native-host
+            resources/computer-use-helper
+            resources/wsl-helpers/usage-scanner
+            resources/wsl-helpers/hook
+            resources/wsl-helpers/mcp-relay
+            resources/wsl-helpers/git-helper
+            native/target/.poracode-helper-freshness
+          key: prebuilt-desktop-helpers-v2-${{ inputs.channel }}-${{ runner.os }}-${{ runner.arch }}-mac-1.100.1-darwin-universal-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+
+      - name: Restore prebuilt native helpers cache
+        id: prebuilt-native-helpers-restore
+        if: github.ref != 'refs/heads/master'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            resources/credstore
+            resources/hostdb-writer
+            resources/hostd
+            resources/chrome-native-host
+            resources/computer-use-helper
+            resources/wsl-helpers/usage-scanner
+            resources/wsl-helpers/hook
+            resources/wsl-helpers/mcp-relay
+            resources/wsl-helpers/git-helper
+            native/target/.poracode-helper-freshness
+          key: prebuilt-desktop-helpers-v2-${{ inputs.channel }}-${{ runner.os }}-${{ runner.arch }}-mac-1.100.1-darwin-universal-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          registry-cache: all
+
+      - name: Set package version
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: node scripts/set-release-version.mjs "$RELEASE_VERSION"
+        shell: bash
+
+      - name: Install dependencies
+        run: |
+          for attempt in 1 2 3; do
+            if bun install --frozen-lockfile; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::bun install failed after $attempt attempts."
+              exit 1
+            fi
+            echo "::warning::bun install attempt $attempt failed; retrying."
+            sleep $((attempt * 10))
+          done
+        shell: bash
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+      # Keep signing credentials out of Cargo. Publish signed bytes before
+      # tsdown, the SSH archive and desktop packaging share their hashes.
+      - name: Compile macOS execd slices
+        run: node scripts/prepare-execd.mjs --out-dir tmp/release-execd
+
+      - name: Sign macOS execd slices
+        run: node scripts/sign-mac-execd.mjs
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+      - name: Prebuild native workspace helpers
+        if: steps.prebuilt-native-helpers-master.outputs.cache-hit != 'true' && steps.prebuilt-native-helpers-restore.outputs.cache-hit != 'true'
+        run: node scripts/prebuild-native-workspace.mjs --set desktop-mac --target x86_64-apple-darwin --target aarch64-apple-darwin
+        shell: bash
+
+      - name: Build app
+        run: bun run build
+        shell: bash
+        env:
+          PORACODE_CHANNEL: ${{ inputs.channel }}
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
+          SENTRY_ENVIRONMENT: ${{ inputs.sentry_environment }}
+          PORACODE_SOURCEMAPS: "0"
+          POSTHOG_ENABLED: ${{ vars.POSTHOG_ENABLED || '1' }}
+          POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
+          POSTHOG_HOST: ${{ vars.POSTHOG_HOST || 'https://us.i.posthog.com' }}
+          POSTHOG_ENABLE_DEV: "0"
+
+      - name: Prepare helper cache directory
+        run: >-
+          node -e "const fs=require('node:fs');fs.mkdirSync('resources/computer-use-helper',{recursive:true});fs.mkdirSync('resources/wsl-helpers/mcp-relay',{recursive:true});fs.mkdirSync('resources/wsl-helpers/forge-http',{recursive:true});fs.mkdirSync('resources/wsl-helpers/git-helper',{recursive:true})"
+        shell: bash
+
+      - name: Cache computer-use helper artifact
+        id: helper-artifact
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: resources/computer-use-helper
+          key: computer-use-helper-v2-${{ runner.os }}-mac-1.100.1-darwin-universal-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-computer-use-helper.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts') }}
+
+      - name: Prepare computer-use helper
+        run: node scripts/prepare-computer-use-helper.mjs --platform mac --require
+        shell: bash
+
+      - name: Cache MCP relay artifact
+        id: mcp-relay-artifact
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: resources/wsl-helpers/mcp-relay
+          key: mcp-relay-v2-${{ runner.os }}-mac-1.100.1-darwin-universal-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-mcp-relay.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+
+      - name: Prepare MCP relay
+        run: node scripts/prepare-mcp-relay.mjs --platform mac --require
+        shell: bash
+
+      - name: Cache Git helper artifact
+        id: git-helper-artifact
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: resources/wsl-helpers/git-helper
+          key: git-helper-v2-${{ runner.os }}-mac-1.100.1-darwin-universal-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-git-helper.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+
+      - name: Prepare Git helper
+        run: node scripts/prepare-git-helper.mjs --platform mac --require
+        shell: bash
+
+      - name: Prepare locked computer use plug-in
+        # The plug-in pins the helper's Developer ID team at build time; a
+        # release build without it would always deny, so require it here.
+        run: node scripts/prepare-locked-computer-use.mjs --require-team
+        shell: bash
+        env:
+          PORACODE_LCU_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+      - name: Build the immutable SSH runtime archive
+        run: |
+          bun run prepare:package-assets
+          node scripts/build-ssh-runtime-archive.mjs
+        shell: bash
+
+      - name: Remove packaged source maps
+        run: bun run clean:sourcemaps
+        shell: bash
+
+      - name: Stage the TUI download manifest
+        if: ${{ inputs.tui_manifest }}
+        run: node scripts/wait-for-run-artifact.mjs tui-manifest resources/tui "tui_binaries /"
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Archive prepared macOS inputs
+        run: |
+          mkdir -p tmp
+          COPYFILE_DISABLE=1 tar -cf tmp/mac-desktop-prepared.tar dist resources build
+        shell: bash
+
+      - name: Upload prepared macOS inputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-desktop-prepared
+          path: tmp/mac-desktop-prepared.tar
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  package_mac:
+    name: package (${{ matrix.artifact }})
+    needs: mac_prepare
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: dist-mac-updater-arm64
+            target: zip
+            arch: arm64
+            expected_lipo_arch: arm64
+            app_pattern: Lightcode
+            expected_zips: 1
+          - artifact: dist-mac-updater-x64
+            target: zip
+            arch: x64
+            expected_lipo_arch: x86_64
+            app_pattern: Lightcode
+            expected_zips: 1
+          - artifact: dist-mac-dmg-arm64
+            target: dmg
+            arch: arm64
+            expected_lipo_arch: arm64
+            app_pattern: Poracode
+            expected_zips: 0
+          - artifact: dist-mac-dmg-x64
+            target: dmg
+            arch: x64
+            expected_lipo_arch: x86_64
+            app_pattern: Poracode
+            expected_zips: 0
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          registry-cache: all
+
+      - name: Set package version
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: node scripts/set-release-version.mjs "$RELEASE_VERSION"
+        shell: bash
+
+      - name: Cache Electron binary
+        if: github.ref == 'refs/heads/master'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            electron-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore Electron binary cache
+        if: github.ref != 'refs/heads/master'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            electron-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install dependencies
+        run: |
+          for attempt in 1 2 3; do
+            if bun install --frozen-lockfile; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::bun install failed after $attempt attempts."
+              exit 1
+            fi
+            echo "::warning::bun install attempt $attempt failed; retrying."
+            sleep $((attempt * 10))
+          done
+        shell: bash
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+      - name: Download prepared macOS inputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-desktop-prepared
+          path: tmp
+
+      - name: Extract prepared macOS inputs
+        run: tar -xf tmp/mac-desktop-prepared.tar
+        shell: bash
+
       - name: Package macOS
-        if: matrix.platform == 'mac'
-        run: node scripts/build-desktop-artifact.mjs --platform mac --target "${{ matrix.target }}" --skip-build
+        run: node scripts/build-desktop-artifact.mjs --platform mac --target "${{ matrix.target }}" --arch "${{ matrix.arch }}" --skip-build
         shell: bash
         env:
           PORACODE_CHANNEL: ${{ inputs.channel }}
@@ -460,7 +896,6 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
       - name: Verify macOS app bundles and updater ZIPs
-        if: matrix.platform == 'mac'
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -520,6 +955,10 @@ jobs:
 
             main_executable="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
             expected_arch="$(lipo -archs "$main_executable")"
+            if [ "$expected_arch" != "${{ matrix.expected_lipo_arch }}" ]; then
+              echo "::error file=$app::Expected arch ${{ matrix.expected_lipo_arch }}, found $expected_arch."
+              exit 1
+            fi
             local execd="execd/darwin-${expected_arch/x86_64/x64}/execd-v1"
             codesign --verify --strict "$app/Contents/Resources/$execd"
             cmp "resources/$execd" "$app/Contents/Resources/$execd"
@@ -535,8 +974,8 @@ jobs:
           }
 
           apps=(release/mac*/${{ matrix.app_pattern }}*.app)
-          if [ "${#apps[@]}" -ne 2 ]; then
-            echo "::error::Expected two macOS app bundles for ${{ matrix.target }}, found ${#apps[@]}."
+          if [ "${#apps[@]}" -ne 1 ]; then
+            echo "::error::Expected one macOS app bundle for ${{ matrix.artifact }}, found ${#apps[@]}."
             exit 1
           fi
           for app in "${apps[@]}"; do
@@ -545,7 +984,7 @@ jobs:
 
           zips=(release/Poracode-*.zip)
           if [ "${#zips[@]}" -ne "${{ matrix.expected_zips }}" ]; then
-            echo "::error::Expected ${{ matrix.expected_zips }} updater ZIPs for ${{ matrix.target }}, found ${#zips[@]}."
+            echo "::error::Expected ${{ matrix.expected_zips }} updater ZIPs for ${{ matrix.artifact }}, found ${#zips[@]}."
             exit 1
           fi
 
@@ -569,25 +1008,29 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
       - name: Upload built artifacts
-        if: matrix.target != 'dmg'
+        if: matrix.target == 'zip'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
           # The installers, update archives and blockmaps are already compressed.
           compression-level: 0
           path: |
-            release/Poracode-*.exe
-            release/Poracode-*.dmg
             release/Poracode-*.zip
-            release/Poracode-*.AppImage
-            release/Poracode-*.deb
-            release/Poracode-*.pacman
-            release/latest*.yml
-            release/nightly*.yml
             release/*.blockmap
           if-no-files-found: error
           overwrite: true
           retention-days: 7
+
+      - name: Upload macOS updater manifest fragment
+        if: matrix.target == 'zip'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-updater-manifest-${{ matrix.arch }}
+          compression-level: 0
+          path: release/*-mac.yml
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
 
       - name: Upload macOS DMG artifacts
         if: matrix.target == 'dmg'
@@ -596,6 +1039,52 @@ jobs:
           name: ${{ matrix.artifact }}
           compression-level: 0
           path: release/Poracode-*.dmg
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  mac_updater_manifest:
+    name: Merge macOS updater manifest
+    needs: package_mac
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          registry-cache: bun
+
+      - name: Install manifest dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+        shell: bash
+
+      - name: Download macOS x64 updater manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-updater-manifest-x64
+          path: tmp/mac-manifest-x64
+
+      - name: Download macOS arm64 updater manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-updater-manifest-arm64
+          path: tmp/mac-manifest-arm64
+
+      - name: Merge macOS updater manifests
+        run: node scripts/merge-mac-updater-manifests.mjs --x64 tmp/mac-manifest-x64 --arm64 tmp/mac-manifest-arm64 --out tmp/mac-manifest-merged
+        shell: bash
+
+      - name: Upload merged macOS updater manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-mac-updater-manifest
+          compression-level: 0
+          path: tmp/mac-manifest-merged/*-mac.yml
           if-no-files-found: error
           overwrite: true
           retention-days: 7

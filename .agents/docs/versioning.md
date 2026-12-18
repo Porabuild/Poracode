@@ -567,10 +567,10 @@ The PWA's separate localStorage cache and the publisher's feed shape are unchang
 - **SSH runtime build manifest**
   - Version constant: `src/shared/sshRuntimeManifest.ts` `SSH_RUNTIME_MANIFEST_VERSION`
   - Mirrored copies / consumers: Source declaration, resource inventory, archive builders and packaging
-  - Old artifacts: V4 adds a closed `pty-job-owner` resource kind. V5 retires the `supervisor` entry (`supervisor.cjs`) in favor of the Class 3 `sidecarEntry` (`sidecarEntry.cjs`). Prior closed readers refuse newer versions; legacy v4 manifests are refused before cache/staging effects. Native source, helper bytes and staged resource hashes must agree. Future declarations refuse before cache/staging effects.
+  - Old artifacts: V4 adds a closed `pty-job-owner` resource kind. V5 retires the `supervisor` entry (`supervisor.cjs`) in favor of the Class 3 `sidecarEntry` (`sidecarEntry.cjs`). V6 retires `claudeSdkProbeWorker` (`claudeSdkProbeWorker.mjs`). Prior closed readers refuse newer versions; legacy v4/v5 manifests are refused before cache/staging effects. Native source, helper bytes and staged resource hashes must agree. Future declarations refuse before cache/staging effects.
 - **Preassembled SSH runtime archive**
-  - Version constant: `src/host/ssh/runtimeArchive.ts` `SSH_RUNTIME_ARCHIVE_MANIFEST_VERSION`
-  - Mirrored copies / consumers: `scripts/build-ssh-runtime-archive.mjs`
+  - Version constant: `native/hostd/src/managed_ssh/bundle.rs` (`ArchiveManifest.format_version`) and `scripts/build-ssh-runtime-archive.mjs` `SSH_RUNTIME_ARCHIVE_FORMAT_VERSION`
+  - Mirrored copies / consumers: `native/hostd/src/managed_ssh/bundle.rs`, `scripts/build-ssh-runtime-archive.mjs`
   - Old artifacts: Unknown generations fail loudly; a stale `sourceHash` falls back to staging.
 - **Server native overlay**
   - Version constant: `scripts/prepare-server-native.mjs` `OVERLAY_FORMAT_VERSION` (`overlay.json`)
@@ -614,7 +614,7 @@ The PWA's separate localStorage cache and the publisher's feed shape are unchang
   - Old artifacts: Regenerate both together.
 - **Supervisor code capture**
   - Version constant: `src/shared/runtimeCodeManifest.ts` `RUNTIME_CAPTURE_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: `src/main/supervisor/runtimeManifest.ts`, `capturedRuntime.ts`, `capturedRuntimeBootstrap.ts`
+  - Mirrored copies / consumers: `native/hostd/src/managed_ssh/environment.rs`, `src/build/runtimeDeclarationPlugin.ts`, `scripts/runtime-closure.mjs`
   - Old artifacts: Bump with any declaration or session change.
 
 ### Wire and IPC protocols
@@ -705,10 +705,10 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Version constant: `src/shared/remote/httpBridgeProtocol.ts` `REMOTE_HTTP_BRIDGE_VERSION`
   - Mirrored copies / consumers: `src/shared/remote/httpBridgeValidation.ts`, `src/main/preload.ts`
   - Old artifacts: Exact handshake; mismatch fails closed.
-- **SSH environment utility**
-  - Version constant: `src/host/ssh/sshEnvironmentProtocol.ts` `SSH_ENVIRONMENT_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: `src/main/ssh/sshEnvironmentSupervisor.ts`
-  - Old artifacts: Exact `ready` handshake.
+- **SSH environment runtime**
+  - Version constant: `BackendHostProtocol` v5 (`DesktopInitConfig.environmentAssets`) and `native/hostd/src/managed_ssh/environment.rs` `SSH_ENVIRONMENT_PROTOCOL_VERSION` (standalone `--ssh-environment-v1` mode)
+  - Mirrored copies / consumers: `src/shared/backendHostProtocol.ts`, `native/hostd/src/desktop_ipc/`, `native/hostd/src/managed_ssh/environment.rs`
+  - Old artifacts: Desktop SSH runs natively inside `poracode-hostd` (`ManagedSshService`) over `BackendHostProtocol`; additive optional fields in `environmentAssets` keep older desktop callers working without a protocol bump.
 - **Local host control**
   - Version constant: `src/shared/hostControlProtocol.ts` `HOST_CONTROL_PROTOCOL_VERSION`, `HOST_CONTROL_DISCOVERY_VERSION`, `hostServiceCapabilitiesSchema`
   - Mirrored copies / consumers: Desktop and headless describe builders; native describe decoders
@@ -759,10 +759,10 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Old artifacts: A parent without the marker is a supported degraded mode; clients fail closed.
 - **Relay framing**
   - Version constant: `src/shared/remote/relayProtocol.ts` `PORACODE_RELAY_PROTOCOL_VERSION`
-  - Mirrored copies / consumers: Relay host and `src/server/relay/`
+  - Mirrored copies / consumers: `native/hostd/src/relay_host.rs` and `native/relay-server/`
   - Old artifacts: Update both sides together.
 - **Browser-forward origins and cookies**
-  - Version constant: `src/host/remote/portForward/forwardOrigin.ts` (label shape, `deriveForwardOwner`), `portProxy.ts` `FORWARD_ORIGIN_SESSION_COOKIE_NAME`, relay cookie names in `relayProtocol.ts`
+  - Version constant: `native/relay-server/src/forward.rs` / `native/hostd/src/relay_host.rs`, `FORWARD_ORIGIN_SESSION_COOKIE_NAME`, and relay cookie names in `relayProtocol.ts`
   - Mirrored copies / consumers: Browser cookie jars and origin storage outlive deploys
   - Old artifacts: Never rename or reuse; previously served origins stay reserved.
 - **CLI hook event protocol**

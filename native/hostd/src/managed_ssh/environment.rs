@@ -45,7 +45,7 @@ const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 const MAX_CODE_FILES: usize = 128;
 const MAX_CODE_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_CODE_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
-const SSH_RUNTIME_MANIFEST_VERSION: u64 = 5;
+const SSH_RUNTIME_MANIFEST_VERSION: u64 = 6;
 const RUNTIME_CAPTURE_PROTOCOL_VERSION: u64 = 1;
 const RUNTIME_BUILD_SOURCE_HASH_UNBUILT: &str =
     "PORACODE_RUNTIME_SOURCE_HASH_UNBUILT____________________________";
@@ -124,6 +124,12 @@ enum EnvError {
 }
 
 impl EnvError {
+    fn message(&self) -> String {
+        match self {
+            Self::Plain { message, .. } | Self::BootstrapRefused { message, .. } => message.clone(),
+        }
+    }
+
     fn plain(message: impl Into<String>) -> Self {
         Self::Plain {
             name: "Error",
@@ -206,6 +212,7 @@ impl EnvError {
 
 struct OperationEntry {
     generation: u64,
+    connection_id: Option<String>,
     cancel_flag: Arc<AtomicBool>,
 }
 
@@ -349,6 +356,201 @@ fn validate_config(raw: &str) -> Result<EnvironmentConfig, String> {
     }
     let config: EnvironmentConfig = serde_json::from_str(raw)
         .map_err(|error| format!("Invalid SSH environment worker configuration: {error}"))?;
+    validate_environment_config(&config)?;
+    Ok(config)
+}
+
+/// In-process managed SSH environment service for desktop IPC (`callService`).
+pub struct ManagedSshService {
+    config: Mutex<Option<Arc<EnvironmentConfig>>>,
+    state: Arc<Mutex<SharedState>>,
+    next_op_id: AtomicU64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopEnvironmentAssets {
+    agent_plugins_dir: PathBuf,
+    preassembled_archive_dir: Option<PathBuf>,
+    main_bundle_dir: Option<PathBuf>,
+    ssh_config_file: Option<PathBuf>,
+    ssh_command: Option<String>,
+    scp_command: Option<String>,
+    scripts: Option<RemoteScriptsConfig>,
+}
+
+struct ManagedSshOpGuard {
+    state: Arc<Mutex<SharedState>>,
+    op_id: String,
+}
+
+impl Drop for ManagedSshOpGuard {
+    fn drop(&mut self) {
+        let mut guard = lock_state(&self.state);
+        guard.operations.remove(&self.op_id);
+    }
+}
+
+impl Default for ManagedSshService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ManagedSshService {
+    /// Create a new unconfigured managed SSH service.
+    pub fn new() -> Self {
+        Self {
+            config: Mutex::new(None),
+            state: Arc::new(Mutex::new(SharedState::new())),
+            next_op_id: AtomicU64::new(1),
+        }
+    }
+
+    /// Configure runtime asset paths and remote scripts from `initialize` payload fields.
+    pub fn configure_from_assets(
+        &self,
+        base_dir: &Path,
+        supervisor_path: &Path,
+        wsl_helpers_dir: &Path,
+        bundled_skills_dir: Option<&Path>,
+        bundled_plugins_dir: Option<&Path>,
+        raw_assets: &Value,
+    ) -> Result<(), String> {
+        let assets = DesktopEnvironmentAssets::deserialize(raw_assets)
+            .map_err(|error| format!("Invalid desktop environmentAssets: {error}"))?;
+        let main_bundle_dir = match assets.main_bundle_dir {
+            Some(dir) => dir,
+            None => supervisor_path
+                .parent()
+                .filter(|parent| non_empty_path(parent))
+                .map(Path::to_path_buf)
+                .ok_or_else(|| "Unable to derive mainBundleDir from supervisorPath.".to_owned())?,
+        };
+        let config = EnvironmentConfig {
+            main_bundle_dir,
+            agent_plugins_dir: assets.agent_plugins_dir,
+            wsl_helpers_dir: wsl_helpers_dir.to_path_buf(),
+            bundled_skills_dir: bundled_skills_dir.map(Path::to_path_buf),
+            bundled_plugins_dir: bundled_plugins_dir.map(Path::to_path_buf),
+            cache_dir: base_dir.join("ssh-runtime-bundles"),
+            ssh_command: assets.ssh_command,
+            scp_command: assets.scp_command,
+            ssh_config_file: assets.ssh_config_file,
+            preassembled_archive_dir: assets.preassembled_archive_dir,
+            scripts: assets.scripts,
+        };
+        validate_environment_config(&config)?;
+        let mut guard = self
+            .config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(Arc::new(config));
+        Ok(())
+    }
+
+    /// Discover host aliases from the configured SSH config file (or `~/.ssh/config`).
+    pub fn discover_hosts(&self) -> Result<Value, String> {
+        {
+            let guard = lock_state(&self.state);
+            if guard.closing {
+                return Err("The SSH utility is shutting down.".to_owned());
+            }
+        }
+        let config = {
+            let guard = self
+                .config
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.clone()
+        }
+        .ok_or_else(|| "SSH environment assets are not configured.".to_owned())?;
+        discover_hosts_from_path(config.ssh_config_file.as_deref())
+            .map(Value::Array)
+            .map_err(|err| err.message())
+    }
+
+    /// Connect or reuse a managed SSH tunnel + remote host bootstrap.
+    pub fn connect(&self, payload: Value) -> Result<Value, String> {
+        let config = {
+            let guard = self
+                .config
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.clone()
+        }
+        .ok_or_else(|| "SSH environment assets are not configured.".to_owned())?;
+
+        let (cancel_flag, _op_guard) = self.register_operation(extract_connect_id(&payload))?;
+        connect_operation(&config, &self.state, payload, &cancel_flag).map_err(|err| err.message())
+    }
+
+    /// Disconnect a managed SSH tunnel or cancel its pending connect.
+    pub fn disconnect(&self, connection_id: &str) -> Result<(), String> {
+        {
+            let guard = lock_state(&self.state);
+            if guard.closing {
+                return Ok(());
+            }
+        }
+        disconnect_operation(&self.state, connection_id)
+            .map(|_| ())
+            .map_err(|err| err.message())
+    }
+
+    /// Signal active SSH operations and pending connects to cancel before worker join.
+    pub fn begin_shutdown(&self) {
+        trigger_shutdown(&self.state);
+    }
+
+    /// Join SSH workers and terminate any live tunnel subprocesses.
+    pub fn clean_shutdown(&self) {
+        join_and_cleanup_on_shutdown(&self.state);
+    }
+
+    fn register_operation(
+        &self,
+        connection_id: Option<String>,
+    ) -> Result<(Arc<AtomicBool>, ManagedSshOpGuard), String> {
+        let op_id = format!("rpc-{}", self.next_op_id.fetch_add(1, Ordering::Relaxed));
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let mut guard = lock_state(&self.state);
+        if guard.closing {
+            return Err("The SSH utility is shutting down.".to_owned());
+        }
+        guard.operations.insert(
+            op_id.clone(),
+            OperationEntry {
+                generation: 0,
+                connection_id,
+                cancel_flag: Arc::clone(&cancel_flag),
+            },
+        );
+        Ok((
+            cancel_flag,
+            ManagedSshOpGuard {
+                state: Arc::clone(&self.state),
+                op_id,
+            },
+        ))
+    }
+}
+
+impl Drop for ManagedSshService {
+    fn drop(&mut self) {
+        join_and_cleanup_on_shutdown(&self.state);
+    }
+}
+
+fn extract_connect_id(raw: &Value) -> Option<String> {
+    raw.get("connection")
+        .and_then(|c| c.get("id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn validate_environment_config(config: &EnvironmentConfig) -> Result<(), String> {
     if !non_empty_path(&config.main_bundle_dir)
         || !non_empty_path(&config.agent_plugins_dir)
         || !non_empty_path(&config.wsl_helpers_dir)
@@ -374,7 +576,7 @@ fn validate_config(raw: &str) -> Result<EnvironmentConfig, String> {
     {
         return Err("Invalid SSH environment worker configuration: empty path or command.".into());
     }
-    Ok(config)
+    Ok(())
 }
 
 /// Serve the v1 JSONL SSH environment worker protocol on stdin/stdout.
@@ -434,33 +636,52 @@ pub fn serve_environment() -> Result<(), String> {
                 cancel_operation(&state, parsed.generation, &target_request_id);
             }
             ParentRequest::DiscoverHosts => {
-                admit_operation(&state, &stdout, parsed.generation, parsed.request_id, {
-                    let config = Arc::clone(&config);
-                    move |_cancel| discover_hosts(&config).map(Value::Array)
-                });
-            }
-            ParentRequest::PrepareRuntime => {
-                admit_operation(&state, &stdout, parsed.generation, parsed.request_id, {
-                    let config = Arc::clone(&config);
-                    move |cancel| {
-                        prepare_runtime_bundle(&config, &cancel).map(|bundle| {
-                            json!({
-                                "hash": bundle.hash,
-                                "version": bundle.version,
-                                "source": bundle.source,
-                            })
-                        })
-                    }
-                });
-            }
-            ParentRequest::Connect { payload } => {
-                let state_ref = Arc::clone(&state);
-                let config_ref = Arc::clone(&config);
                 admit_operation(
                     &state,
                     &stdout,
                     parsed.generation,
                     parsed.request_id,
+                    None,
+                    {
+                        let config = Arc::clone(&config);
+                        move |_cancel| {
+                            discover_hosts_from_path(config.ssh_config_file.as_deref())
+                                .map(Value::Array)
+                        }
+                    },
+                );
+            }
+            ParentRequest::PrepareRuntime => {
+                admit_operation(
+                    &state,
+                    &stdout,
+                    parsed.generation,
+                    parsed.request_id,
+                    None,
+                    {
+                        let config = Arc::clone(&config);
+                        move |cancel| {
+                            prepare_runtime_bundle(&config, &cancel).map(|bundle| {
+                                json!({
+                                    "hash": bundle.hash,
+                                    "version": bundle.version,
+                                    "source": bundle.source,
+                                })
+                            })
+                        }
+                    },
+                );
+            }
+            ParentRequest::Connect { payload } => {
+                let state_ref = Arc::clone(&state);
+                let config_ref = Arc::clone(&config);
+                let conn_id = extract_connect_id(&payload);
+                admit_operation(
+                    &state,
+                    &stdout,
+                    parsed.generation,
+                    parsed.request_id,
+                    conn_id,
                     move |cancel| connect_operation(&config_ref, &state_ref, payload, &cancel),
                 );
             }
@@ -471,6 +692,7 @@ pub fn serve_environment() -> Result<(), String> {
                     &stdout,
                     parsed.generation,
                     parsed.request_id,
+                    None,
                     move |_cancel| disconnect_operation(&state_ref, &connection_id),
                 );
             }
@@ -574,6 +796,7 @@ fn admit_operation<F>(
     stdout: &Arc<StdoutWriter>,
     generation: u64,
     request_id: String,
+    connection_id: Option<String>,
     work: F,
 ) where
     F: FnOnce(Arc<AtomicBool>) -> Result<Value, EnvError> + Send + 'static,
@@ -604,6 +827,7 @@ fn admit_operation<F>(
             request_id.clone(),
             OperationEntry {
                 generation,
+                connection_id,
                 cancel_flag: Arc::clone(&cancel_flag),
             },
         );
@@ -743,9 +967,10 @@ pub(super) fn parse_ssh_config_hosts(contents: &str) -> Vec<Value> {
         .collect()
 }
 
-fn discover_hosts(config: &EnvironmentConfig) -> Result<Vec<Value>, EnvError> {
-    let config_path = if let Some(path) = &config.ssh_config_file {
-        path.clone()
+fn discover_hosts_from_path(ssh_config_file: Option<&Path>) -> Result<Vec<Value>, EnvError> {
+    let owned_default;
+    let config_path = if let Some(path) = ssh_config_file {
+        path
     } else {
         let home = if cfg!(windows) {
             std::env::var_os("USERPROFILE")
@@ -755,10 +980,11 @@ fn discover_hosts(config: &EnvironmentConfig) -> Result<Vec<Value>, EnvError> {
         let Some(home) = home else {
             return Ok(Vec::new());
         };
-        PathBuf::from(home).join(".ssh").join("config")
+        owned_default = PathBuf::from(home).join(".ssh").join("config");
+        owned_default.as_path()
     };
 
-    let metadata = match fs::metadata(&config_path) {
+    let metadata = match fs::metadata(config_path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(EnvError::plain(error.to_string())),
@@ -766,7 +992,7 @@ fn discover_hosts(config: &EnvironmentConfig) -> Result<Vec<Value>, EnvError> {
     if metadata.len() > MAX_SSH_CONFIG_BYTES {
         return Err(EnvError::plain("SSH config file exceeds its size limit."));
     }
-    let file = File::open(&config_path).map_err(|error| EnvError::plain(error.to_string()))?;
+    let file = File::open(config_path).map_err(|error| EnvError::plain(error.to_string()))?;
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(MAX_SSH_CONFIG_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -954,7 +1180,6 @@ fn read_runtime_build_manifests(main_bundle_dir: &Path) -> Result<RuntimeBuildMa
     const ENTRIES: &[(&str, &str)] = &[
         ("server", "server.cjs"),
         ("sidecarEntry", "sidecarEntry.cjs"),
-        ("claudeSdkProbeWorker", "claudeSdkProbeWorker.mjs"),
         ("cursorSdkWorker", "cursorSdkWorker.mjs"),
     ];
 
@@ -1661,6 +1886,9 @@ fn connect_operation(
             if guard.closing {
                 return Err(EnvError::abort("The SSH utility is shutting down."));
             }
+            if op_cancel_flag.load(Ordering::Relaxed) {
+                return Err(EnvError::abort("The SSH operation was cancelled."));
+            }
             if let Some(existing) = guard.connecting.get(&connection_id).cloned() {
                 let mut inner = existing
                     .inner
@@ -1832,6 +2060,7 @@ fn spawn_connect_worker(
     match handle {
         Ok(join_handle) => {
             let mut guard = lock_state(&state);
+            guard.workers.retain(|worker| !worker.is_finished());
             guard.workers.push(join_handle);
         }
         Err(error) => {
@@ -1859,7 +2088,7 @@ fn spawn_connect_worker(
 }
 
 fn execute_connect_pipeline(
-    config: &EnvironmentConfig,
+    config: &Arc<EnvironmentConfig>,
     state: &Arc<Mutex<SharedState>>,
     pending: &Arc<PendingConnect>,
     payload: &ConnectPayload,
@@ -2006,7 +2235,7 @@ fn execute_connect_pipeline(
     let endpoint = format!("http://127.0.0.1:{local_port}/");
 
     let pairing_handle = if payload.issue_pairing_credential {
-        let cfg = config.clone();
+        let cfg = Arc::clone(config);
         let conn = connection.clone();
         let kh = known_hosts.cloned();
         let runtime_hash = launch.owner_runtime_hash.clone();
@@ -2117,6 +2346,11 @@ fn disconnect_operation(
 ) -> Result<Value, EnvError> {
     let pending = {
         let guard = lock_state(state);
+        for entry in guard.operations.values() {
+            if entry.connection_id.as_deref() == Some(connection_id) {
+                entry.cancel_flag.store(true, Ordering::Relaxed);
+            }
+        }
         guard.connecting.get(connection_id).cloned()
     };
     if let Some(pending) = pending {
@@ -2448,6 +2682,172 @@ mod tests {
         )
         .map_err(|e| format!("{e:?}"))?;
         assert_eq!(hash_route, "tok_456");
+        Ok(())
+    }
+
+    #[test]
+    fn managed_ssh_service_discovers_hosts_and_cancels_on_shutdown() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let ssh_cfg = dir.path().join("ssh_config");
+        fs::write(
+            &ssh_cfg,
+            "Host alpha beta\n  HostName 10.0.0.1\nHost *.skip\n",
+        )
+        .map_err(|e| e.to_string())?;
+
+        let service = ManagedSshService::new();
+        let Err(unconfigured_discover_err) = service.discover_hosts() else {
+            return Err("discover_hosts before configure should fail".to_owned());
+        };
+        assert!(
+            unconfigured_discover_err.contains("not configured"),
+            "unexpected err: {unconfigured_discover_err}"
+        );
+        let Err(unconfigured_connect_err) = service.connect(json!({
+            "connection": {
+                "id": "1a2f655a-e274-4213-9a2b-029f29062fd7",
+                "target": "user@host"
+            }
+        })) else {
+            return Err("connect before configure should fail".to_owned());
+        };
+        assert!(
+            unconfigured_connect_err.contains("not configured"),
+            "unexpected err: {unconfigured_connect_err}"
+        );
+
+        service.configure_from_assets(
+            dir.path(),
+            &dir.path().join("supervisor.cjs"),
+            &dir.path().join("wsl"),
+            None,
+            None,
+            &json!({
+                "agentPluginsDir": dir.path().join("agent-plugins"),
+                "sshConfigFile": ssh_cfg,
+            }),
+        )?;
+
+        let hosts = service.discover_hosts()?;
+        assert_eq!(hosts, json!([{"alias": "alpha"}, {"alias": "beta"}]));
+        service.disconnect("unknown-connection")?;
+
+        // Active pre-connecting connect op is cancelled by disconnect(connection_id).
+        let (active_cancel, _active_guard) =
+            service.register_operation(Some("1a2f655a-e274-4213-9a2b-029f29062fd7".to_owned()))?;
+        let (other_cancel, _other_guard) =
+            service.register_operation(Some("2b3e766b-f385-4324-ab3c-130a3a173fe8".to_owned()))?;
+        service.disconnect("1a2f655a-e274-4213-9a2b-029f29062fd7")?;
+        assert!(active_cancel.load(Ordering::Relaxed));
+        assert!(!other_cancel.load(Ordering::Relaxed));
+        drop(_active_guard);
+        drop(_other_guard);
+
+        service.begin_shutdown();
+        let Err(discover_shutdown_err) = service.discover_hosts() else {
+            return Err("discover_hosts after shutdown should fail".to_owned());
+        };
+        assert!(
+            discover_shutdown_err.contains("shutting down"),
+            "unexpected error: {discover_shutdown_err}"
+        );
+        let Err(err) = service.connect(json!({
+            "connection": {
+                "id": "1a2f655a-e274-4213-9a2b-029f29062fd7",
+                "target": "user@host"
+            }
+        })) else {
+            return Err("connect after shutdown should fail".to_owned());
+        };
+        assert!(err.contains("shutting down"), "unexpected error: {err}");
+        service.clean_shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn read_runtime_build_manifests_accepts_v6_and_rejects_v5_or_retired_claude_probe()
+    -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let main_bundle_dir = dir.path();
+        let source_hash = "d".repeat(64);
+        let file_hash = "b".repeat(64);
+        let write_entry = |file_name: &str, version: u64, entry: &str, code_file: &str| {
+            let format = if code_file.ends_with(".mjs") {
+                "module"
+            } else {
+                "commonjs"
+            };
+            fs::write(
+                main_bundle_dir.join(file_name),
+                json!({
+                    "version": version,
+                    "entry": entry,
+                    "sourceHash": source_hash,
+                    "captureProtocolVersion": 1,
+                    "settingsServiceVersion": 0,
+                    "files": [{
+                        "path": code_file,
+                        "format": format,
+                        "bytes": 1,
+                        "sha256": file_hash,
+                    }],
+                    "dependencies": [],
+                    "resources": [],
+                })
+                .to_string(),
+            )
+            .map_err(|e| e.to_string())
+        };
+
+        write_entry(
+            "server.ssh-runtime-manifest.json",
+            6,
+            "server",
+            "server.cjs",
+        )?;
+        write_entry(
+            "sidecarEntry.ssh-runtime-manifest.json",
+            6,
+            "sidecarEntry",
+            "sidecarEntry.cjs",
+        )?;
+        write_entry(
+            "cursorSdkWorker.ssh-runtime-manifest.json",
+            6,
+            "cursorSdkWorker",
+            "cursorSdkWorker.mjs",
+        )?;
+        let parsed = read_runtime_build_manifests(main_bundle_dir)?;
+        assert_eq!(parsed.source_hash, source_hash);
+
+        // Pre-upgrade v5 manifests must be rejected before cache/staging effects.
+        write_entry(
+            "server.ssh-runtime-manifest.json",
+            5,
+            "server",
+            "server.cjs",
+        )?;
+        let err = match read_runtime_build_manifests(main_bundle_dir) {
+            Ok(_) => return Err("v5 manifest must be rejected".to_owned()),
+            Err(err) => err,
+        };
+        assert!(err.contains("differs"), "unexpected error: {err}");
+
+        // Retired claudeSdkProbeWorker entry declared inside a required manifest must be rejected.
+        write_entry(
+            "server.ssh-runtime-manifest.json",
+            6,
+            "claudeSdkProbeWorker",
+            "claudeSdkProbeWorker.mjs",
+        )?;
+        let retired_err = match read_runtime_build_manifests(main_bundle_dir) {
+            Ok(_) => return Err("claudeSdkProbeWorker entry must be rejected".to_owned()),
+            Err(err) => err,
+        };
+        assert!(
+            retired_err.contains("differs"),
+            "unexpected error: {retired_err}"
+        );
         Ok(())
     }
 }

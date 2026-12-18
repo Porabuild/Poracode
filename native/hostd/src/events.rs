@@ -10,7 +10,7 @@
 //! evicted from the retained window.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -18,10 +18,122 @@ use serde_json::{Value, json};
 
 /// Maximum retained events in the replay ring buffer.
 pub const EVENT_LOG_CAPACITY: usize = 256;
+/// Maximum retained serialized bytes in the replay ring buffer (4 MiB).
+pub const EVENT_LOG_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Per-subscriber bounded channel capacity before evicting stalled readers.
+pub const SUBSCRIBER_CHANNEL_CAPACITY: usize = 1024;
+/// Maximum observed WebSocket session IDs retained for same-process epoch inference.
+pub const MAX_OBSERVED_WS_SESSIONS: usize = 1024;
 const MAX_REPLAY_THREADS: usize = 256;
 const MAX_REPLAY_BATCHES: usize = 512;
 const MAX_REPLAY_THREAD_BYTES: usize = 1024 * 1024;
 const MAX_REPLAY_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Default)]
+struct ByteCounter {
+    len: usize,
+}
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.len = self.len.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialized_json_len<T: serde::Serialize + ?Sized>(value: &T) -> usize {
+    let mut counter = ByteCounter::default();
+    if serde_json::to_writer(&mut counter, value).is_ok() {
+        counter.len
+    } else {
+        0
+    }
+}
+
+struct LogEntry {
+    seq: u64,
+    event: Value,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct BoundedEventLog {
+    entries: VecDeque<LogEntry>,
+    total_bytes: usize,
+}
+
+impl BoundedEventLog {
+    fn push(&mut self, seq: u64, event: Value) {
+        let bytes = serialized_json_len(&event);
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries.push_back(LogEntry { seq, event, bytes });
+        while self.entries.len() > EVENT_LOG_CAPACITY || self.total_bytes > EVENT_LOG_MAX_BYTES {
+            let Some(evicted) = self.entries.pop_front() else {
+                self.total_bytes = 0;
+                break;
+            };
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn oldest_seq(&self, current_seq: u64) -> u64 {
+        self.entries
+            .front()
+            .map(|entry| entry.seq)
+            .unwrap_or(current_seq + 1)
+    }
+}
+
+#[derive(Default)]
+struct ObservedWsSessions {
+    ids: HashSet<String>,
+    lru_order: VecDeque<String>,
+}
+
+impl ObservedWsSessions {
+    fn observe(&mut self, session_id: &str) -> bool {
+        if self.ids.contains(session_id) {
+            self.lru_order.retain(|id| id != session_id);
+            self.lru_order.push_back(session_id.to_owned());
+            return true;
+        }
+        let owned = session_id.to_owned();
+        self.ids.insert(owned.clone());
+        self.lru_order.push_back(owned);
+        while self.ids.len() > MAX_OBSERVED_WS_SESSIONS {
+            let Some(evicted) = self.lru_order.pop_front() else {
+                break;
+            };
+            self.ids.remove(&evicted);
+        }
+        false
+    }
+}
+
+fn try_send_or_evict<T>(
+    connection_id: &str,
+    sender: &SyncSender<T>,
+    item: T,
+    thread_interests: &mut HashMap<String, Vec<String>>,
+    git_interests: &mut HashMap<String, Vec<Value>>,
+) -> bool {
+    match sender.try_send(item) {
+        Ok(()) => true,
+        Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+            thread_interests.remove(connection_id);
+            git_interests.remove(connection_id);
+            false
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ThreadReplayBatch {
@@ -90,13 +202,13 @@ pub struct V3SinkSnapshot {
 struct Inner {
     epoch: String,
     seq: u64,
-    log: VecDeque<(u64, Value)>,
+    log: BoundedEventLog,
     desktop_seq: u64,
-    desktop_log: VecDeque<(u64, Value)>,
-    subscribers: HashMap<String, Sender<(u64, String)>>,
-    v3_subscribers: HashMap<String, (bool, Sender<BusMessage>)>,
+    desktop_log: BoundedEventLog,
+    subscribers: HashMap<String, SyncSender<(u64, String)>>,
+    v3_subscribers: HashMap<String, (bool, SyncSender<BusMessage>)>,
     v3_sinks: HashMap<String, (bool, V3LiveSink)>,
-    observed_ws_sessions: HashSet<String>,
+    observed_ws_sessions: ObservedWsSessions,
     /// Per-connection declared `thread-item-interests` (`None` = never declared,
     /// `Some(vec)` = explicitly scoped, including empty list `[]`).
     thread_interests: HashMap<String, Vec<String>>,
@@ -127,13 +239,13 @@ impl EventBus {
             inner: Mutex::new(Inner {
                 epoch: uuid::Uuid::new_v4().to_string(),
                 seq: 0,
-                log: VecDeque::new(),
+                log: BoundedEventLog::default(),
                 desktop_seq: 0,
-                desktop_log: VecDeque::new(),
+                desktop_log: BoundedEventLog::default(),
                 subscribers: HashMap::new(),
                 v3_subscribers: HashMap::new(),
                 v3_sinks: HashMap::new(),
-                observed_ws_sessions: HashSet::new(),
+                observed_ws_sessions: ObservedWsSessions::default(),
                 thread_interests: HashMap::new(),
                 git_interests: HashMap::new(),
                 replay_epoch: uuid::Uuid::new_v4().to_string(),
@@ -168,16 +280,17 @@ impl EventBus {
     /// The oldest retained sequence number, or `current + 1` when empty.
     pub fn oldest_seq(&self) -> u64 {
         let inner = self.lock();
-        inner
-            .log
-            .front()
-            .map(|(seq, _)| *seq)
-            .unwrap_or(inner.seq + 1)
+        inner.log.oldest_seq(inner.seq)
     }
 
     /// Number of retained events.
     pub fn retained(&self) -> usize {
         self.lock().log.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.lock().log.total_bytes
     }
 
     /// Publish one event: assign the next monotonic seq, retain it in the
@@ -193,11 +306,23 @@ impl EventBus {
         }
         if event_type == Some("thread-output") {
             let msg = BusMessage::TerminalOutput(event);
-            inner
-                .v3_subscribers
-                .retain(|_, (_, sender)| sender.send(msg.clone()).is_ok());
-            let sinks: Vec<V3LiveSink> = inner
-                .v3_sinks
+            let Inner {
+                v3_subscribers,
+                v3_sinks,
+                thread_interests,
+                git_interests,
+                ..
+            } = &mut *inner;
+            v3_subscribers.retain(|conn_id, (_, sender)| {
+                try_send_or_evict(
+                    conn_id,
+                    sender,
+                    msg.clone(),
+                    thread_interests,
+                    git_interests,
+                )
+            });
+            let sinks: Vec<V3LiveSink> = v3_sinks
                 .values()
                 .map(|(_, sink)| Arc::clone(sink))
                 .collect();
@@ -210,22 +335,29 @@ impl EventBus {
         if event_type.is_some_and(crate::ws_scoping::is_desktop_internal_event_type) {
             inner.desktop_seq += 1;
             let dseq = inner.desktop_seq;
-            inner.desktop_log.push_back((dseq, event.clone()));
-            while inner.desktop_log.len() > EVENT_LOG_CAPACITY {
-                inner.desktop_log.pop_front();
-            }
+            inner.desktop_log.push(dseq, event.clone());
             let msg = BusMessage::Desktop(dseq, event);
-            inner
-                .v3_subscribers
-                .retain(|_, (desktop_internal, sender)| {
-                    if *desktop_internal {
-                        sender.send(msg.clone()).is_ok()
-                    } else {
-                        true
-                    }
-                });
-            let sinks: Vec<V3LiveSink> = inner
-                .v3_sinks
+            let Inner {
+                v3_subscribers,
+                v3_sinks,
+                thread_interests,
+                git_interests,
+                ..
+            } = &mut *inner;
+            v3_subscribers.retain(|conn_id, (desktop_internal, sender)| {
+                if *desktop_internal {
+                    try_send_or_evict(
+                        conn_id,
+                        sender,
+                        msg.clone(),
+                        thread_interests,
+                        git_interests,
+                    )
+                } else {
+                    true
+                }
+            });
+            let sinks: Vec<V3LiveSink> = v3_sinks
                 .values()
                 .filter(|(desktop_internal, _)| *desktop_internal)
                 .map(|(_, sink)| Arc::clone(sink))
@@ -240,27 +372,43 @@ impl EventBus {
         let seq = inner.seq;
         observe_thread_history(&mut inner, &event, seq);
         let stored = event.clone();
-        inner.log.push_back((seq, stored.clone()));
-        while inner.log.len() > EVENT_LOG_CAPACITY {
-            inner.log.pop_front();
-        }
-        if !inner.subscribers.is_empty() {
+        inner.log.push(seq, stored.clone());
+        let Inner {
+            subscribers,
+            v3_subscribers,
+            v3_sinks,
+            thread_interests,
+            git_interests,
+            ..
+        } = &mut *inner;
+        if !subscribers.is_empty() {
             let frame = serde_json::json!({
                 "type": "event",
                 "seq": seq,
                 "event": event,
             })
             .to_string();
-            inner
-                .subscribers
-                .retain(|_, sender| sender.send((seq, frame.clone())).is_ok());
+            subscribers.retain(|conn_id, sender| {
+                try_send_or_evict(
+                    conn_id,
+                    sender,
+                    (seq, frame.clone()),
+                    thread_interests,
+                    git_interests,
+                )
+            });
         }
         let msg = BusMessage::Shared(seq, stored);
-        inner
-            .v3_subscribers
-            .retain(|_, (_, sender)| sender.send(msg.clone()).is_ok());
-        let sinks: Vec<V3LiveSink> = inner
-            .v3_sinks
+        v3_subscribers.retain(|conn_id, (_, sender)| {
+            try_send_or_evict(
+                conn_id,
+                sender,
+                msg.clone(),
+                thread_interests,
+                git_interests,
+            )
+        });
+        let sinks: Vec<V3LiveSink> = v3_sinks
             .values()
             .map(|(_, sink)| Arc::clone(sink))
             .collect();
@@ -308,7 +456,7 @@ impl EventBus {
         declared_epoch: Option<String>,
     ) -> Option<String> {
         let mut inner = self.lock();
-        let observed = !inner.observed_ws_sessions.insert(session_id.to_owned());
+        let observed = inner.observed_ws_sessions.observe(session_id);
         declared_epoch.or_else(|| observed.then(|| inner.epoch.clone()))
     }
 
@@ -361,7 +509,7 @@ impl EventBus {
         declared_epoch: Option<&str>,
         after_desktop_seq: Option<u64>,
     ) -> V3SubscriptionSnapshot {
-        let (sender, receiver) = channel();
+        let (sender, receiver) = sync_channel(SUBSCRIBER_CHANNEL_CAPACITY);
         let connection_id = uuid::Uuid::new_v4().to_string();
         let mut inner = self.lock();
         let epoch = inner.epoch.clone();
@@ -398,7 +546,7 @@ impl EventBus {
     /// receiver the WS handler polls between frames. The id keys the
     /// interest registry and must be passed to [`EventBus::unsubscribe`].
     pub fn subscribe(&self) -> (String, Receiver<(u64, String)>) {
-        let (sender, receiver) = channel();
+        let (sender, receiver) = sync_channel(SUBSCRIBER_CHANNEL_CAPACITY);
         let id = uuid::Uuid::new_v4().to_string();
         self.lock().subscribers.insert(id.clone(), sender);
         (id, receiver)
@@ -407,7 +555,7 @@ impl EventBus {
     /// Subscribe a Remote-v3 WebSocket connection with explicit `desktop_internal`
     /// eligibility and typed `BusMessage` delivery.
     pub fn subscribe_v3(&self, desktop_internal: bool) -> (String, Receiver<BusMessage>) {
-        let (sender, receiver) = channel();
+        let (sender, receiver) = sync_channel(SUBSCRIBER_CHANNEL_CAPACITY);
         let id = uuid::Uuid::new_v4().to_string();
         self.lock()
             .v3_subscribers
@@ -702,7 +850,7 @@ fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64) {
         if events.is_empty() {
             continue;
         }
-        let batch_bytes = serde_json::to_vec(&events).map(|b| b.len()).unwrap_or(0);
+        let batch_bytes = serialized_json_len(&events);
         if batch_bytes > MAX_REPLAY_THREAD_BYTES {
             replay_invalidate(inner, tid);
             continue;
@@ -736,7 +884,7 @@ fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64) {
 }
 
 fn compute_log_replay_plan(
-    log: &VecDeque<(u64, Value)>,
+    log: &BoundedEventLog,
     current_seq: u64,
     epoch: &str,
     after_seq: Option<u64>,
@@ -762,16 +910,17 @@ fn compute_log_replay_plan(
             reason: "seq_ahead",
         };
     }
-    let oldest = log.front().map(|(seq, _)| *seq).unwrap_or(current_seq + 1);
+    let oldest = log.oldest_seq(current_seq);
     if after + 1 < oldest {
         return ReplayPlan::ResyncRequired {
             reason: "seq_evicted",
         };
     }
     ReplayPlan::Replay(
-        log.iter()
-            .filter(|(seq, _)| *seq > after)
-            .cloned()
+        log.entries
+            .iter()
+            .filter(|entry| entry.seq > after)
+            .map(|entry| (entry.seq, entry.event.clone()))
             .collect(),
     )
 }
@@ -891,6 +1040,25 @@ mod tests {
     }
 
     #[test]
+    fn overflow_eviction_clears_connection_interests() {
+        let bus = EventBus::new();
+        let (id, _rx) = bus.subscribe();
+        let (v3_id, _v3_rx) = bus.subscribe_v3(false);
+        bus.record_thread_interests(&id, vec!["t1".to_owned()]);
+        bus.record_git_interests(&id, vec![json!({ "threadId": "t1" })]);
+        bus.record_thread_interests(&v3_id, vec!["t2".to_owned()]);
+        bus.record_git_interests(&v3_id, vec![json!({ "threadId": "t2" })]);
+
+        for i in 0..=SUBSCRIBER_CHANNEL_CAPACITY {
+            bus.publish(json!({ "type": "ping", "n": i }));
+        }
+
+        assert!(bus.interests_for(&id).is_none());
+        assert!(bus.interests_for(&v3_id).is_none());
+        assert_eq!(bus.subscriber_count(), 0);
+    }
+
+    #[test]
     fn claim_ws_session_epoch_resolves_same_process_reconnect_without_declared_epoch() {
         let bus = EventBus::new();
         assert_eq!(bus.claim_ws_session_epoch("sess-1", None), None);
@@ -969,5 +1137,93 @@ mod tests {
             bus.read_thread_history_replay("t-reset", &cursor2, bus.current_seq(), 0, "2:")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn byte_counter_matches_serde_json_vec_len_without_heap_allocations() {
+        use std::io::Write as _;
+        let mut counter = ByteCounter::default();
+        counter.write_all(b"hello").expect("write_all");
+        counter.flush().expect("flush");
+        assert_eq!(counter.len, 5);
+
+        let payload = json!({
+            "type": "thread-runtime-events",
+            "threadId": "t-1",
+            "events": [
+                { "type": "item.started", "itemId": "i-1", "text": "unicode 😀 text" },
+                { "type": "item.completed", "itemId": "i-1", "n": 42, "ok": true }
+            ]
+        });
+        let expected = serde_json::to_vec(&payload).expect("to_vec").len();
+        assert_eq!(serialized_json_len(&payload), expected);
+    }
+
+    #[test]
+    fn event_log_enforces_4_mib_byte_cap_below_entry_capacity() {
+        let bus = EventBus::new();
+        let epoch = bus.epoch();
+        // ~1.1 MiB each; 4 events exceed 4 MiB even though 4 < EVENT_LOG_CAPACITY (256).
+        let big_text = "x".repeat(1_100_000);
+        for i in 0..4 {
+            bus.publish(json!({ "type": "big-event", "idx": i, "blob": &big_text }));
+        }
+        assert!(bus.retained_bytes() <= EVENT_LOG_MAX_BYTES);
+        assert_eq!(bus.retained(), 3);
+        assert_eq!(bus.oldest_seq(), 2);
+        assert!(matches!(
+            bus.replay_plan(Some(0), Some(&epoch)),
+            ReplayPlan::ResyncRequired {
+                reason: "seq_evicted"
+            }
+        ));
+    }
+
+    #[test]
+    fn observed_ws_sessions_evicts_oldest_beyond_cap() {
+        let bus = EventBus::new();
+        assert_eq!(bus.claim_ws_session_epoch("sess-0", None), None);
+        for i in 1..MAX_OBSERVED_WS_SESSIONS {
+            assert_eq!(bus.claim_ws_session_epoch(&format!("sess-{i}"), None), None);
+        }
+        // Re-observing sess-0 refreshes it to MRU, so sess-1 becomes the oldest stale entry.
+        assert_eq!(
+            bus.claim_ws_session_epoch("sess-0", None),
+            Some(bus.epoch())
+        );
+
+        // Inserting one more session evicts sess-1 while keeping sess-0.
+        assert_eq!(bus.claim_ws_session_epoch("sess-overflow", None), None);
+        assert_eq!(
+            bus.claim_ws_session_epoch("sess-0", None),
+            Some(bus.epoch())
+        );
+        assert_eq!(bus.claim_ws_session_epoch("sess-1", None), None);
+    }
+
+    #[test]
+    fn sync_channel_evicts_slow_subscriber_on_overflow_without_blocking() {
+        let bus = EventBus::new();
+        let (_id, rx) = bus.subscribe();
+        let (_v3_id, v3_rx) = bus.subscribe_v3(false);
+        assert_eq!(bus.subscriber_count(), 2);
+
+        // Fill past SUBSCRIBER_CHANNEL_CAPACITY without reading from rx / v3_rx.
+        for i in 0..(SUBSCRIBER_CHANNEL_CAPACITY + 10) {
+            bus.publish(json!({ "type": "ping", "i": i }));
+        }
+        assert_eq!(bus.subscriber_count(), 0);
+
+        let mut received = 0usize;
+        while rx.try_recv().is_ok() {
+            received += 1;
+        }
+        assert_eq!(received, SUBSCRIBER_CHANNEL_CAPACITY);
+
+        let mut v3_received = 0usize;
+        while v3_rx.try_recv().is_ok() {
+            v3_received += 1;
+        }
+        assert_eq!(v3_received, SUBSCRIBER_CHANNEL_CAPACITY);
     }
 }

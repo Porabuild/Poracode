@@ -20,10 +20,10 @@ type SessionFactoryFn = (input: CreateStructuredSessionInput) => Promise<Structu
 const claudeCreateStructuredSession = vi.fn<SessionFactoryFn>();
 const cursorCreateGrokSdkSession = vi.fn<SessionFactoryFn>();
 
-vi.mock("@/supervisor/agents/claude", () => ({
-  createClaudeAdapter: () => ({
-    createStructuredSession: claudeCreateStructuredSession,
-  }),
+vi.mock("@/supervisor/agents/claude/sdkSession", () => ({
+  ClaudeSdkSession: {
+    create: claudeCreateStructuredSession,
+  },
 }));
 
 vi.mock("@/supervisor/agents/cursor", () => ({

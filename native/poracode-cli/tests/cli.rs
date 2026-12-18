@@ -4,9 +4,35 @@
 
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 
 use serde_json::Value;
+
+#[cfg(unix)]
+static EXEC_SCRIPT_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn spawn_command(command: &mut Command) -> std::io::Result<Child> {
+    #[cfg(unix)]
+    let _guard = EXEC_SCRIPT_LOCK
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    command.spawn()
+}
+
+fn output_command(command: &mut Command) -> std::io::Result<Output> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = spawn_command(command)?;
+    child.wait_with_output()
+}
+
+#[cfg(unix)]
+fn status_command(command: &mut Command) -> std::io::Result<ExitStatus> {
+    let mut child = spawn_command(command)?;
+    child.wait()
+}
 
 const HELPER_ENV: [&str; 19] = [
     "PORACODE_BASE_DIR",
@@ -39,7 +65,7 @@ fn cli() -> Command {
 }
 
 fn run(args: &[&str]) -> Output {
-    cli().args(args).output().expect("run poracode-cli")
+    output_command(cli().args(args)).expect("run poracode-cli")
 }
 
 fn json(output: &Output) -> Value {
@@ -85,6 +111,9 @@ fn wait_for_file(path: &Path) -> String {
 #[cfg(unix)]
 fn write_executable(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
+    let _guard = EXEC_SCRIPT_LOCK
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     std::fs::create_dir_all(path.parent().expect("script parent")).expect("create script dir");
     std::fs::write(path, body).expect("write script");
     let mut permissions = std::fs::metadata(path)
@@ -528,7 +557,7 @@ fn doctor_probes_installed_helpers_and_reports_json() {
     let resources = tempfile::tempdir().expect("tempdir");
     let hostd = staged_helper(resources.path(), "hostd", "poracode-hostd");
     let failing = staged_helper(resources.path(), "execd", "poracode-execd");
-    std::fs::write(&failing, "#!/bin/sh\nexit 3\n").expect("rewrite failing helper");
+    write_executable(&failing, "#!/bin/sh\nexit 3\n");
 
     let root = tempfile::tempdir().expect("tempdir");
     let output = run(&[
@@ -567,7 +596,8 @@ fn doctor_probes_installed_helpers_and_reports_json() {
     assert!(
         execd_report["error"]
             .as_str()
-            .is_some_and(|error| error.contains("exited with"))
+            .is_some_and(|error| error.contains("exited with")),
+        "{execd_report:?}"
     );
     let missing = helpers
         .iter()
@@ -588,24 +618,25 @@ fn serve_delegates_to_hostd_and_forwards_the_exit_code() {
         "#!/bin/sh\n: > \"$PORACODE_TEST_ARGS_FILE\"\nfor argument in \"$@\"; do printf '%s\\n' \"$argument\" >> \"$PORACODE_TEST_ARGS_FILE\"; done\nexit 7\n",
     );
     let root = tempfile::tempdir().expect("tempdir");
-    let output = cli()
-        .args([
-            "serve",
-            "--root",
-            &root.path().to_string_lossy(),
-            "--host",
-            "10.0.0.1",
-            "--port",
-            "1234",
-            "--framed-ipc",
-            "--",
-            "--shutdown-drain-ms",
-            "5",
-        ])
-        .env("PORACODE_HOSTD_BIN", &script)
-        .env("PORACODE_TEST_ARGS_FILE", &args_file)
-        .output()
-        .expect("run serve");
+    let output = output_command(
+        cli()
+            .args([
+                "serve",
+                "--root",
+                &root.path().to_string_lossy(),
+                "--host",
+                "10.0.0.1",
+                "--port",
+                "1234",
+                "--framed-ipc",
+                "--",
+                "--shutdown-drain-ms",
+                "5",
+            ])
+            .env("PORACODE_HOSTD_BIN", &script)
+            .env("PORACODE_TEST_ARGS_FILE", &args_file),
+    )
+    .expect("run serve");
     assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
     let recorded = std::fs::read_to_string(&args_file).expect("recorded hostd args");
     assert_eq!(
@@ -635,21 +666,22 @@ fn relay_delegates_to_relay_and_forwards_the_exit_code() {
         &script,
         "#!/bin/sh\n: > \"$PORACODE_TEST_ARGS_FILE\"\nfor argument in \"$@\"; do printf '%s\\n' \"$argument\" >> \"$PORACODE_TEST_ARGS_FILE\"; done\nexit 3\n",
     );
-    let output = cli()
-        .args([
-            "relay",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "4567",
-            "--",
-            "--public-base-url",
-            "http://example.test",
-        ])
-        .env("PORACODE_RELAY_BIN", &script)
-        .env("PORACODE_TEST_ARGS_FILE", &args_file)
-        .output()
-        .expect("run relay");
+    let output = output_command(
+        cli()
+            .args([
+                "relay",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "4567",
+                "--",
+                "--public-base-url",
+                "http://example.test",
+            ])
+            .env("PORACODE_RELAY_BIN", &script)
+            .env("PORACODE_TEST_ARGS_FILE", &args_file),
+    )
+    .expect("run relay");
     assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
     let recorded = std::fs::read_to_string(&args_file).expect("recorded relay args");
     assert_eq!(
@@ -668,11 +700,12 @@ fn relay_delegates_to_relay_and_forwards_the_exit_code() {
 
 #[test]
 fn missing_helper_override_fails_without_falling_back() {
-    let output = cli()
-        .args(["serve", "--root", "/tmp/poracode-cli-missing-root"])
-        .env("PORACODE_HOSTD_BIN", "/definitely/missing/poracode-hostd")
-        .output()
-        .expect("run serve");
+    let output = output_command(
+        cli()
+            .args(["serve", "--root", "/tmp/poracode-cli-missing-root"])
+            .env("PORACODE_HOSTD_BIN", "/definitely/missing/poracode-hostd"),
+    )
+    .expect("run serve");
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("poracode-hostd"));
 }
@@ -692,15 +725,16 @@ fn assert_signal_forwarded(arguments: &[&str], helper_env: &str, signal_name: &s
              while :; do sleep 0.05; done\n"
         ),
     );
-    let mut child = cli()
-        .args(arguments)
-        .env(helper_env, &script)
-        .env("PORACODE_TEST_PID_FILE", &pid_file)
-        .env("PORACODE_TEST_SIGNAL_FILE", &signal_file)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn poracode-cli");
+    let mut child = spawn_command(
+        cli()
+            .args(arguments)
+            .env(helper_env, &script)
+            .env("PORACODE_TEST_PID_FILE", &pid_file)
+            .env("PORACODE_TEST_SIGNAL_FILE", &signal_file)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    )
+    .expect("spawn poracode-cli");
     let helper_pid = wait_for_file(&pid_file);
     let helper_pid: i32 = helper_pid.parse().expect("helper pid");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -758,11 +792,12 @@ fn relay_forwards_sigint_to_the_relay_helper() {
 
 #[test]
 fn version_honors_app_version_env_override() {
-    let output = cli()
-        .arg("--version")
-        .env("PORACODE_APP_VERSION", "2.0.0-nightly.42")
-        .output()
-        .expect("run --version with PORACODE_APP_VERSION");
+    let output = output_command(
+        cli()
+            .arg("--version")
+            .env("PORACODE_APP_VERSION", "2.0.0-nightly.42"),
+    )
+    .expect("run --version with PORACODE_APP_VERSION");
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output).trim(), "2.0.0-nightly.42");
 }
@@ -772,17 +807,15 @@ fn doctor_json_reports_checks_and_host_services_capabilities() {
     let resources = tempfile::tempdir().expect("tempdir");
     let root = tempfile::tempdir().expect("tempdir");
 
-    let without_cu = cli()
-        .args([
-            "doctor",
-            "--root",
-            &root.path().to_string_lossy(),
-            "--resources",
-            &resources.path().to_string_lossy(),
-            "--json",
-        ])
-        .output()
-        .expect("run doctor without computer-use");
+    let without_cu = output_command(cli().args([
+        "doctor",
+        "--root",
+        &root.path().to_string_lossy(),
+        "--resources",
+        &resources.path().to_string_lossy(),
+        "--json",
+    ]))
+    .expect("run doctor without computer-use");
     assert!(without_cu.status.success(), "{}", stderr(&without_cu));
     let raw_without = stdout(&without_cu);
     assert_eq!(
@@ -809,18 +842,19 @@ fn doctor_json_reports_checks_and_host_services_capabilities() {
         Value::Bool(false)
     );
 
-    let forced_true = cli()
-        .args([
-            "doctor",
-            "--root",
-            &root.path().to_string_lossy(),
-            "--resources",
-            &resources.path().to_string_lossy(),
-            "--json",
-        ])
-        .env("PORACODE_EXPECT_COMPUTER_USE", "true")
-        .output()
-        .expect("run doctor with PORACODE_EXPECT_COMPUTER_USE=true");
+    let forced_true = output_command(
+        cli()
+            .args([
+                "doctor",
+                "--root",
+                &root.path().to_string_lossy(),
+                "--resources",
+                &resources.path().to_string_lossy(),
+                "--json",
+            ])
+            .env("PORACODE_EXPECT_COMPUTER_USE", "true"),
+    )
+    .expect("run doctor with PORACODE_EXPECT_COMPUTER_USE=true");
     assert!(forced_true.status.success(), "{}", stderr(&forced_true));
     assert_eq!(
         json(&forced_true)["hostServices"]["computerUse"]["enabled"],
@@ -834,17 +868,15 @@ fn doctor_json_reports_checks_and_host_services_capabilities() {
             "computer-use-helper",
             "poracode-computer-use",
         );
-        let with_cu = cli()
-            .args([
-                "doctor",
-                "--root",
-                &root.path().to_string_lossy(),
-                "--resources",
-                &resources.path().to_string_lossy(),
-                "--json",
-            ])
-            .output()
-            .expect("run doctor with staged computer-use-helper");
+        let with_cu = output_command(cli().args([
+            "doctor",
+            "--root",
+            &root.path().to_string_lossy(),
+            "--resources",
+            &resources.path().to_string_lossy(),
+            "--json",
+        ]))
+        .expect("run doctor with staged computer-use-helper");
         assert!(with_cu.status.success(), "{}", stderr(&with_cu));
         assert_eq!(
             json(&with_cu)["hostServices"]["computerUse"]["enabled"],
@@ -866,6 +898,8 @@ fn headless_empty_invocation_and_pair_stop_delegate_to_hostd() {
         &script,
         "#!/bin/sh\n\
          if [ \"$1\" = \"--ssh-pair\" ]; then\n\
+           : > \"$PORACODE_TEST_ARGS_FILE\"\n\
+           for argument in \"$@\"; do printf '%s\\n' \"$argument\" >> \"$PORACODE_TEST_ARGS_FILE\"; done\n\
            printf '{\"pairingUrl\":\"http://127.0.0.1:49200/#token=abc\"}\\n'\n\
            exit 0\n\
          fi\n\
@@ -879,16 +913,17 @@ fn headless_empty_invocation_and_pair_stop_delegate_to_hostd() {
     );
 
     let profile = dir.path().join("profile");
-    let serve_out = cli()
-        .env("PORACODE_HEADLESS_SERVER", "1")
-        .env("PORACODE_BASE_DIR", &profile)
-        .env("PORACODE_REMOTE_ACCESS_HOST", "127.0.0.1")
-        .env("PORACODE_REMOTE_ACCESS_PORT", "49200")
-        .env("PORACODE_WEB_ROOT", &web_root)
-        .env("PORACODE_HOSTD_BIN", &script)
-        .env("PORACODE_TEST_ARGS_FILE", &args_file)
-        .output()
-        .expect("run headless serve");
+    let serve_out = output_command(
+        cli()
+            .env("PORACODE_HEADLESS_SERVER", "1")
+            .env("PORACODE_BASE_DIR", &profile)
+            .env("PORACODE_REMOTE_ACCESS_HOST", "127.0.0.1")
+            .env("PORACODE_REMOTE_ACCESS_PORT", "49200")
+            .env("PORACODE_WEB_ROOT", &web_root)
+            .env("PORACODE_HOSTD_BIN", &script)
+            .env("PORACODE_TEST_ARGS_FILE", &args_file),
+    )
+    .expect("run headless serve");
     assert!(serve_out.status.success(), "{}", stderr(&serve_out));
     let recorded = std::fs::read_to_string(&args_file).expect("recorded args");
     let args: Vec<&str> = recorded.lines().collect();
@@ -904,22 +939,63 @@ fn headless_empty_invocation_and_pair_stop_delegate_to_hostd() {
     let expected_host_root = format!("{}.host-v1", profile.display());
     assert!(args.contains(&expected_host_root.as_str()), "{args:?}");
 
-    let pair_out = cli()
-        .args(["pair", "--json"])
-        .env("PORACODE_BASE_DIR", &profile)
-        .env("PORACODE_HOSTD_BIN", &script)
-        .output()
-        .expect("run pair --json");
+    let pair_out = output_command(
+        cli()
+            .args(["pair", "--json"])
+            .env("PORACODE_BASE_DIR", &profile)
+            .env("PORACODE_HOSTD_BIN", &script)
+            .env("PORACODE_TEST_ARGS_FILE", &args_file),
+    )
+    .expect("run pair --json");
     assert!(pair_out.status.success(), "{}", stderr(&pair_out));
     let pair_json = json(&pair_out);
     assert_eq!(pair_json["pairingUrl"], "http://127.0.0.1:49200/#token=abc");
+    let pair_args: Vec<String> = std::fs::read_to_string(&args_file)
+        .expect("pair args")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        pair_args,
+        vec!["--ssh-pair", "--root", expected_host_root.as_str()]
+    );
 
-    let stop_out = cli()
-        .args(["stop"])
-        .env("PORACODE_BASE_DIR", &profile)
-        .env("PORACODE_HOSTD_BIN", &script)
-        .output()
-        .expect("run stop");
+    let scoped_pair_out = output_command(
+        cli()
+            .args(["pair", "--scope", "viewer", "--json"])
+            .env("PORACODE_BASE_DIR", &profile)
+            .env("PORACODE_HOSTD_BIN", &script)
+            .env("PORACODE_TEST_ARGS_FILE", &args_file),
+    )
+    .expect("run pair --scope viewer --json");
+    assert!(
+        scoped_pair_out.status.success(),
+        "{}",
+        stderr(&scoped_pair_out)
+    );
+    let scoped_pair_args: Vec<String> = std::fs::read_to_string(&args_file)
+        .expect("scoped pair args")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        scoped_pair_args,
+        vec![
+            "--ssh-pair",
+            "--root",
+            expected_host_root.as_str(),
+            "--scope",
+            "viewer"
+        ]
+    );
+
+    let stop_out = output_command(
+        cli()
+            .args(["stop"])
+            .env("PORACODE_BASE_DIR", &profile)
+            .env("PORACODE_HOSTD_BIN", &script),
+    )
+    .expect("run stop");
     assert!(stop_out.status.success(), "{}", stderr(&stop_out));
     assert_eq!(stdout(&stop_out).trim(), "stopped");
 }
@@ -972,9 +1048,7 @@ fn symlinked_release_supports_version_up_update_and_uninstall_preserving_profile
         for name in HELPER_ENV {
             cmd.env_remove(name);
         }
-        cmd.args(args)
-            .env("PORACODE_BASE_DIR", &profile)
-            .output()
+        output_command(cmd.args(args).env("PORACODE_BASE_DIR", &profile))
             .expect("run symlinked poracode")
     };
 
@@ -1063,12 +1137,13 @@ fn write_traversal_targz(dest: &Path, member_name: &str) {
     archive_bytes.extend_from_slice(&header);
     archive_bytes.extend_from_slice(&[0u8; 1024]);
 
-    let mut child = Command::new("gzip")
-        .arg("-c")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::fs::File::create(dest).expect("create gzip file"))
-        .spawn()
-        .expect("spawn gzip");
+    let mut child = spawn_command(
+        Command::new("gzip")
+            .arg("-c")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::fs::File::create(dest).expect("create gzip file")),
+    )
+    .expect("spawn gzip");
     child
         .stdin
         .take()
@@ -1095,17 +1170,15 @@ fn upgrade_rejects_unsafe_tarballs_and_installs_safe_release() {
     // 1. Reject traversal (..) tarball.
     let traversal_tar = dir.path().join("traversal.tar.gz");
     write_traversal_targz(&traversal_tar, "../escape.txt");
-    let traversal_out = cli()
-        .args([
-            "upgrade",
-            "--from",
-            &traversal_tar.to_string_lossy(),
-            "--prefix",
-            &prefix.to_string_lossy(),
-            "--json",
-        ])
-        .output()
-        .expect("run upgrade with traversal tarball");
+    let traversal_out = output_command(cli().args([
+        "upgrade",
+        "--from",
+        &traversal_tar.to_string_lossy(),
+        "--prefix",
+        &prefix.to_string_lossy(),
+        "--json",
+    ]))
+    .expect("run upgrade with traversal tarball");
     assert!(!traversal_out.status.success());
     assert!(!dir.path().join("escape.txt").exists());
     assert_eq!(
@@ -1119,27 +1192,26 @@ fn upgrade_rejects_unsafe_tarballs_and_installs_safe_release() {
     std::os::unix::fs::symlink("/etc/passwd", link_stage.join("bad-link"))
         .expect("create bad symlink");
     let link_tar = dir.path().join("symlink.tar.gz");
-    let tar_status = Command::new("tar")
-        .arg("-czf")
-        .arg(&link_tar)
-        .arg("-C")
-        .arg(&link_stage)
-        .arg(".")
-        .status()
-        .expect("pack symlink tarball");
+    let tar_status = status_command(
+        Command::new("tar")
+            .arg("-czf")
+            .arg(&link_tar)
+            .arg("-C")
+            .arg(&link_stage)
+            .arg("."),
+    )
+    .expect("pack symlink tarball");
     assert!(tar_status.success());
 
-    let link_out = cli()
-        .args([
-            "upgrade",
-            "--from",
-            &link_tar.to_string_lossy(),
-            "--prefix",
-            &prefix.to_string_lossy(),
-            "--json",
-        ])
-        .output()
-        .expect("run upgrade with symlink tarball");
+    let link_out = output_command(cli().args([
+        "upgrade",
+        "--from",
+        &link_tar.to_string_lossy(),
+        "--prefix",
+        &prefix.to_string_lossy(),
+        "--json",
+    ]))
+    .expect("run upgrade with symlink tarball");
     assert!(!link_out.status.success());
     assert_eq!(
         std::fs::read_link(prefix.join("current")).expect("current link"),
@@ -1158,29 +1230,31 @@ fn upgrade_rejects_unsafe_tarballs_and_installs_safe_release() {
     )
     .expect("write package.json");
     let valid_tar = dir.path().join("valid.tar.gz");
-    let valid_status = Command::new("tar")
-        .arg("-czf")
-        .arg(&valid_tar)
-        .arg("-C")
-        .arg(&valid_stage)
-        .arg(".")
-        .status()
-        .expect("pack valid tarball");
+    let valid_status = status_command(
+        Command::new("tar")
+            .arg("-czf")
+            .arg(&valid_tar)
+            .arg("-C")
+            .arg(&valid_stage)
+            .arg("."),
+    )
+    .expect("pack valid tarball");
     assert!(valid_status.success());
 
     let profile = dir.path().join("profile");
-    let upgrade_out = cli()
-        .args([
-            "upgrade",
-            "--from",
-            &valid_tar.to_string_lossy(),
-            "--prefix",
-            &prefix.to_string_lossy(),
-            "--json",
-        ])
-        .env("PORACODE_BASE_DIR", &profile)
-        .output()
-        .expect("run valid upgrade");
+    let upgrade_out = output_command(
+        cli()
+            .args([
+                "upgrade",
+                "--from",
+                &valid_tar.to_string_lossy(),
+                "--prefix",
+                &prefix.to_string_lossy(),
+                "--json",
+            ])
+            .env("PORACODE_BASE_DIR", &profile),
+    )
+    .expect("run valid upgrade");
     assert!(upgrade_out.status.success(), "{}", stderr(&upgrade_out));
     let payload = json(&upgrade_out);
     assert_eq!(payload["ok"], Value::Bool(true));

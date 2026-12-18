@@ -8,7 +8,7 @@ mod bundle;
 mod environment;
 mod remote_cli;
 
-pub use environment::serve_environment;
+pub use environment::{ManagedSshService, serve_environment};
 pub use remote_cli::{
     run_host_stop, run_ssh_owner_status, run_ssh_pair, run_ssh_pick_port, run_ssh_probe,
 };
@@ -1006,10 +1006,16 @@ pub(super) fn run(
 
 /// Serve one request and response per JSON line on stdin/stdout.
 pub fn serve() -> io::Result<()> {
+    serve_with_cancel_on_eof(false)
+}
+
+/// Serve one request and response per JSON line on stdin/stdout, optionally
+/// marking requests cancelled when stdin reaches EOF (for non-signal shutdowns
+/// on Windows).
+pub fn serve_with_cancel_on_eof(cancel_on_eof: bool) -> io::Result<()> {
     install_termination_handlers();
-    let cancellation = Cancellation::live();
-    let stdin = io::stdin();
-    let mut reader = BufReader::new(stdin.lock());
+    let eof_cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let mut reader = BufReader::new(io::stdin());
     let mut stdout = io::BufWriter::new(io::stdout().lock());
     loop {
         let mut line = Vec::new();
@@ -1020,6 +1026,29 @@ pub fn serve() -> io::Result<()> {
         if read == 0 {
             return Ok(());
         }
+        let watcher = if cancel_on_eof {
+            let flag = std::sync::Arc::clone(&eof_cancel);
+            let mut bg_reader = std::mem::replace(&mut reader, BufReader::new(io::stdin()));
+            Some(std::thread::spawn(move || {
+                let mut buf = [0u8; 64];
+                loop {
+                    match bg_reader.read(&mut buf) {
+                        Ok(0) | Err(_) => {
+                            flag.store(true, Ordering::Release);
+                            break;
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            }))
+        } else {
+            None
+        };
+        let cancellation = if cancel_on_eof {
+            Cancellation::with_flag(&eof_cancel)
+        } else {
+            Cancellation::live()
+        };
         let result = if line.len() > MAX_REQUEST {
             Err("SSH transport request exceeded its limit.".into())
         } else {
@@ -1039,7 +1068,8 @@ pub fn serve() -> io::Result<()> {
         serde_json::to_writer(&mut stdout, &reply)?;
         stdout.write_all(b"\n")?;
         stdout.flush()?;
-        if cancellation.is_cancelled() {
+        if cancellation.is_cancelled() || cancel_on_eof {
+            drop(watcher);
             return Ok(());
         }
     }

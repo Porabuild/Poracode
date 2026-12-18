@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ResolvedMcpServer, ThreadConfig } from "@/shared/contracts";
 import type { CreateStructuredSessionInput } from "../base";
-import { resolveSessionCwd } from "../acp/sessionPaths";
+import { resolveSessionCwd } from "@/shared/agents/sessionPaths";
 import { buildCursorSdkMcpServers } from "../userMcp";
 import type { CursorSdkModelSelection } from "./sdkModels";
 import type { CursorSdkWorkerAgentOptions, CursorSdkWorkerSendOptions } from "./sdkWorkerProtocol";

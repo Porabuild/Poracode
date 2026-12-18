@@ -1398,6 +1398,15 @@ mod tests {
                         assert_eq!(filled, 0, "mock connection closed mid-frame");
                         return false;
                     }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                        ) =>
+                    {
+                        assert_eq!(filled, 0, "mock connection reset mid-frame");
+                        return false;
+                    }
                     Ok(count) => {
                         self.buffer.extend_from_slice(&chunk[..count]);
                         self.position = 0;

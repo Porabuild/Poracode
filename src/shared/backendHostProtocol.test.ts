@@ -395,6 +395,29 @@ describe("backendHostProtocol", () => {
   it("isDirectRendererServiceProcedure refuses setRendererWindowPresence", () => {
     expect(isDirectRendererServiceProcedure("setRendererWindowPresence")).toBe(false);
   });
+
+  it("admits Computer Use hostd service RPCs and native activity events", () => {
+    expect(
+      isBackendHostRequest(
+        createBackendServiceRequest("cu-status", "getLockedComputerUseStatus", {}),
+      ),
+    ).toBe(true);
+    expect(
+      isBackendHostRequest(
+        createBackendServiceRequest("cu-interrupt", "interruptComputerUse", { threadIds: ["t1"] }),
+      ),
+    ).toBe(true);
+    expect(
+      isBackendHostOutboundMessage({
+        version: BACKEND_HOST_PROTOCOL_VERSION,
+        kind: "native-event",
+        event: {
+          type: "computer-use-activity",
+          event: { kind: "session", threadId: "t1", active: true },
+        },
+      }),
+    ).toBe(true);
+  });
 });
 
 function foreignThreadReference(): string {

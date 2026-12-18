@@ -25,11 +25,13 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import {
-  PLUGIN_ASSET_FILES,
-  getNativeHookBinaryFilename,
-} from "@/supervisor/agents/plugin/installerBase";
 import { report, sized, stats } from "./benchUtil";
+
+const PLUGIN_ASSET_FILES = ["plugin.json", "hook-spec.json"] as const;
+
+function getNativeHookBinaryFilename(): string {
+  return process.platform === "win32" ? "poracode-hook.exe" : "poracode-hook";
+}
 
 const CLAUDE_PLUGIN_SRC = join(import.meta.dirname, "../supervisor/agents/claude/plugin");
 const RUNTIME_SRC = join(import.meta.dirname, "fixtures/legacy-hook", FORWARD_RUNTIME_FILE);

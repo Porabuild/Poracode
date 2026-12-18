@@ -20,7 +20,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, resolve, win32 } from "node:path";
+import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { installCancelled, installLockForeign, installLockTimeout } from "./errors.mjs";
 import { scratchId } from "./hostTools.mjs";
 import { defaultCliStorageRoot } from "./installPaths.mjs";
@@ -36,7 +36,9 @@ export function resolveRuntimeCacheRoot(env = process.env, home, platform = proc
   const root = defaultCliStorageRoot({ env, platform, ...(home ? { home } : {}) });
   // Existing generation-1 cache entries remain valid but are not moved while
   // an older launcher might be using them. The new location is populated on demand.
-  return platform === "win32" ? win32.join(root, "runtime-cache") : join(root, "runtime-cache");
+  return platform === "win32"
+    ? win32.join(root, "runtime-cache")
+    : posix.join(root, "runtime-cache");
 }
 
 export function readReadyMarker(runtimeDir) {

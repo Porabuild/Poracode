@@ -17,7 +17,7 @@ import { createWindowsJobObjectOwner } from "./windowsNativeJobObject";
 import { captureMainException } from "./diagnostics/sentry";
 import { tryResolveHostdBinary } from "@/shared/native/hostdBinary";
 import { installLocalFileProtocolHandler } from "./attachments/localFiles";
-import { installPickerProtocolHandler } from "./browser";
+import { installPickerProtocolHandler } from "./browser/picker/pickerProtocol";
 import { startUsageLoginCookieMirror } from "./usageLogin/UsageLoginCookieMirror";
 import { readSharedSettingsFile } from "@/shared/host/sharedSettingsFile";
 import { shouldStartMinimized, syncWindowsStartupRegistration } from "./startupSettings";
@@ -125,7 +125,6 @@ export function setComputerUseThreads(threadIds: readonly string[]): void {
 export function applyThreadActivity(changes: readonly NativeThreadActivityChange[]): void {
   let changed = false;
   for (const change of changes) {
-    desktopApp.hostServices?.observeThreadActivity(change.threadId, change.active);
     if (!change.active) desktopApp.hostServices?.agentVision.stop(change.threadId);
     if (change.active) {
       if (desktopApp.workingThreads.has(change.threadId)) continue;
@@ -145,7 +144,6 @@ export function applyThreadActivity(changes: readonly NativeThreadActivityChange
  */
 export function resetThreadActivity(): void {
   desktopApp.hostServices?.agentVision.stopAll();
-  desktopApp.hostServices?.resetThreadActivity();
   desktopApp.workingThreads.clear();
   updatePowerSaveBlocker();
 }

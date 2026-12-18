@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { join, resolve, win32 } from "node:path";
+import { posix, resolve, win32 } from "node:path";
 
 /** Shared CLI storage is separate from profiles and removable service installs. */
 export function defaultCliStorageRoot({
@@ -11,7 +11,7 @@ export function defaultCliStorageRoot({
     const localAppData = env.LOCALAPPDATA?.trim() || win32.join(home, "AppData", "Local");
     return win32.join(localAppData, "Poracode");
   }
-  return join(home, ".local", "share", "poracode");
+  return posix.join(home, ".local", "share", "poracode");
 }
 
 export function defaultCliInstallPrefix(input = {}) {
@@ -21,7 +21,7 @@ export function defaultCliInstallPrefix(input = {}) {
   const root = defaultCliStorageRoot(input);
   return (input.platform ?? process.platform) === "win32"
     ? win32.join(root, "server")
-    : join(root, "server");
+    : posix.join(root, "server");
 }
 
 export function defaultCliBinDirectory({
@@ -35,5 +35,5 @@ export function defaultCliBinDirectory({
     const localAppData = env.LOCALAPPDATA?.trim() || win32.join(home, "AppData", "Local");
     return win32.join(localAppData, "Poracode", "bin");
   }
-  return join(home, ".local", "bin");
+  return posix.join(home, ".local", "bin");
 }

@@ -112,11 +112,55 @@ jobs:
         with:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          key: linux-arm64-helpers-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-credstore.mjs', 'scripts/prepare-hostdb-writer.mjs', 'scripts/prepare-hostd.mjs', 'scripts/prepare-cli.mjs', 'scripts/prepare-relay.mjs', 'scripts/prepare-usage-scanner.mjs', 'scripts/prepare-hook.mjs', 'scripts/prepare-chrome-native-host.mjs', 'scripts/prepare-mcp-relay.mjs', 'scripts/prepare-git-helper.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+          key: linux-arm64-helpers-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-credstore.mjs', 'scripts/prepare-hostdb-writer.mjs', 'scripts/prepare-hostd.mjs', 'scripts/prepare-cli.mjs', 'scripts/prepare-relay.mjs', 'scripts/prepare-usage-scanner.mjs', 'scripts/prepare-hook.mjs', 'scripts/prepare-chrome-native-host.mjs', 'scripts/prepare-mcp-relay.mjs', 'scripts/prepare-git-helper.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+
+      - name: Cache prebuilt linux-arm64 helpers
+        id: prebuilt-arm64-helpers-master
+        if: github.ref == 'refs/heads/master'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            resources/credstore
+            resources/hostdb-writer
+            resources/hostd
+            resources/cli
+            resources/relay
+            resources/wsl-helpers/usage-scanner
+            resources/wsl-helpers/hook
+            resources/wsl-helpers/mcp-relay
+            resources/wsl-helpers/git-helper
+            resources/chrome-native-host
+            native/target/.poracode-helper-freshness
+          key: prebuilt-server-linux-arm64-v1-1.100.1-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+
+      - name: Restore prebuilt linux-arm64 helpers cache
+        id: prebuilt-arm64-helpers-restore
+        if: github.ref != 'refs/heads/master'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            resources/credstore
+            resources/hostdb-writer
+            resources/hostd
+            resources/cli
+            resources/relay
+            resources/wsl-helpers/usage-scanner
+            resources/wsl-helpers/hook
+            resources/wsl-helpers/mcp-relay
+            resources/wsl-helpers/git-helper
+            resources/chrome-native-host
+            native/target/.poracode-helper-freshness
+          key: prebuilt-server-linux-arm64-v1-1.100.1-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
 
       - name: Build the linux-arm64 helpers
+        env:
+          PORACODE_NATIVE_SKIP_CLEAN: "1"
+          PREBUILT_CACHE_HIT: ${{ steps.prebuilt-arm64-helpers-master.outputs.cache-hit == 'true' || steps.prebuilt-arm64-helpers-restore.outputs.cache-hit == 'true' }}
         run: |
           set -euo pipefail
+          if [ "${PREBUILT_CACHE_HIT}" != "true" ]; then
+            node scripts/prebuild-native-workspace.mjs --set server-linux-arm64 --target aarch64-unknown-linux-musl
+          fi
           node scripts/prepare-credstore.mjs --arch arm64 --require
           node scripts/prepare-hostdb-writer.mjs --arch arm64 --require
           node scripts/prepare-hostd.mjs --arch arm64 --require
@@ -238,6 +282,46 @@ jobs:
           add-job-id-key: ${{ inputs.qualification_mode != 'fast' }}
           key: execd-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
 
+      - name: Cache prebuilt server helpers
+        id: prebuilt-server-helpers-master
+        if: inputs.qualification_mode != 'fast' && github.ref == 'refs/heads/master'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            resources/credstore
+            resources/hostdb-writer
+            resources/hostd
+            resources/cli
+            resources/relay
+            resources/chrome-native-host
+            resources/computer-use-helper
+            resources/wsl-helpers/usage-scanner
+            resources/wsl-helpers/hook
+            resources/wsl-helpers/mcp-relay
+            resources/wsl-helpers/git-helper
+            native/target/.poracode-helper-freshness
+          key: prebuilt-server-helpers-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.name }}-1.100.1-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+
+      - name: Restore prebuilt server helpers cache
+        id: prebuilt-server-helpers-restore
+        if: inputs.qualification_mode != 'fast' && github.ref != 'refs/heads/master'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            resources/credstore
+            resources/hostdb-writer
+            resources/hostd
+            resources/cli
+            resources/relay
+            resources/chrome-native-host
+            resources/computer-use-helper
+            resources/wsl-helpers/usage-scanner
+            resources/wsl-helpers/hook
+            resources/wsl-helpers/mcp-relay
+            resources/wsl-helpers/git-helper
+            native/target/.poracode-helper-freshness
+          key: prebuilt-server-helpers-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.name }}-1.100.1-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+
       - name: Download the linux-arm64 helpers
         if: ${{ matrix.name == 'linux' && inputs.qualification_mode != 'fast' && contains(inputs.require_targets, 'linux-arm64') }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -272,6 +356,7 @@ jobs:
           PORACODE_NATIVE_SKIP_CLEAN: "1"
           PORACODE_MAC_HOST_ARCH_ONLY: ${{ inputs.qualification_mode == 'fast' && '1' || '0' }}
           PORACODE_EXECD_HOST_ONLY: ${{ inputs.qualification_mode == 'fast' && '1' || '0' }}
+          PREBUILT_CACHE_HIT: ${{ steps.prebuilt-server-helpers-master.outputs.cache-hit == 'true' || steps.prebuilt-server-helpers-restore.outputs.cache-hit == 'true' }}
         run: |
           set -euo pipefail
           bun run codex-protocol:gen
@@ -280,6 +365,19 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
             export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+          fi
+          if [ "${PREBUILT_CACHE_HIT}" != "true" ]; then
+            if [ "$RUNNER_OS" = "macOS" ]; then
+              if [ "$PORACODE_MAC_HOST_ARCH_ONLY" = "1" ]; then
+                node scripts/prebuild-native-workspace.mjs --set server-host --target aarch64-apple-darwin
+              else
+                node scripts/prebuild-native-workspace.mjs --set server-host --target x86_64-apple-darwin --target aarch64-apple-darwin
+              fi
+            elif [ "$RUNNER_OS" = "Windows" ]; then
+              node scripts/prebuild-native-workspace.mjs --set server-host --target x86_64-pc-windows-msvc
+            else
+              node scripts/prebuild-native-workspace.mjs --set server-host --target x86_64-unknown-linux-musl
+            fi
           fi
           bun run build:web
           REQUIRE_ARGS=()

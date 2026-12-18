@@ -363,7 +363,6 @@ void test("real repository resolves the E1 tooling inputs structurally", () => {
   // The managed host serves database reads. Catch both missing entry
   // points and accidental reintroduction of the Node database worker.
   assert.deepEqual(entries.entries.map(({ name }) => name).sort(), [
-    "claudeSdkProbeWorker",
     "commandCodeMcpMod",
     "cursorSdkWorker",
     "main",

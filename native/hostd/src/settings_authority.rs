@@ -19,7 +19,7 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -436,12 +436,16 @@ struct AuthorityState {
     subject_counters: HashMap<String, u64>,
 }
 
+/// Listener callback invoked after a settings commit with the authority mutex released.
+pub type SettingsCommitListener = Arc<dyn Fn(&SettingsCommitResult) + Send + Sync>;
+
 /// Host-owned transactional authority for `<root>/settings.json`.
 pub struct SettingsAuthority {
     authority_id: String,
     root: PathBuf,
     settings_path: PathBuf,
     state: Mutex<AuthorityState>,
+    commit_listeners: Mutex<Vec<SettingsCommitListener>>,
 }
 
 impl SettingsAuthority {
@@ -478,7 +482,28 @@ impl SettingsAuthority {
                 document_version,
                 subject_counters: HashMap::new(),
             }),
+            commit_listeners: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Register a callback invoked after each successful settings commit (with
+    /// the authority mutex released so listeners can safely read/react).
+    pub fn add_commit_listener(&self, listener: SettingsCommitListener) {
+        self.commit_listeners
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(listener);
+    }
+
+    fn notify_commit_listeners(&self, commit: &SettingsCommitResult) {
+        let listeners: Vec<SettingsCommitListener> = self
+            .commit_listeners
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        for listener in listeners {
+            listener(commit);
+        }
     }
 
     pub fn authority_id(&self) -> &str {
@@ -596,7 +621,11 @@ impl SettingsAuthority {
             &next_subjects,
         );
 
-        self.commit_state(&mut state, next_raw, next_settings, vec![subject], affected)
+        let committed =
+            self.commit_state(&mut state, next_raw, next_settings, vec![subject], affected)?;
+        drop(state);
+        self.notify_commit_listeners(&committed);
+        Ok(committed)
     }
 
     /// Replace the full settings view (preserving unknown disk fields and
@@ -704,13 +733,16 @@ impl SettingsAuthority {
         let next_subjects = collect_all_subjects(&next_settings)?;
         let affected = collect_affected_subjects(&changed_fields, &prev_subjects, &next_subjects);
 
-        self.commit_state(
+        let committed = self.commit_state(
             &mut state,
             next_raw,
             next_settings,
             changed_fields,
             affected,
-        )
+        )?;
+        drop(state);
+        self.notify_commit_listeners(&committed);
+        Ok(committed)
     }
 
     /// Merge a partial patch into the authoritative settings (compat for
@@ -767,13 +799,16 @@ impl SettingsAuthority {
         let next_subjects = collect_all_subjects(&next_settings)?;
         let affected = collect_affected_subjects(&changed_fields, &prev_subjects, &next_subjects);
 
-        self.commit_state(
+        let committed = self.commit_state(
             &mut state,
             next_raw,
             next_settings,
             changed_fields,
             affected,
-        )
+        )?;
+        drop(state);
+        self.notify_commit_listeners(&committed);
+        Ok(committed)
     }
 
     /// Atomically replace `<root>/settings.json` with validated raw JSON contents,
@@ -823,14 +858,17 @@ impl SettingsAuthority {
         let next_subjects = collect_all_subjects(&next_settings)?;
         let affected = collect_affected_subjects(&changed_fields, &prev_subjects, &next_subjects);
 
-        self.commit_raw_exact(
+        let committed = self.commit_raw_exact(
             &mut state,
             next_raw,
             next_settings,
             contents.to_owned(),
             changed_fields,
             affected,
-        )
+        )?;
+        drop(state);
+        self.notify_commit_listeners(&committed);
+        Ok(committed)
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, AuthorityState> {

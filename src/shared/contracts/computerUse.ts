@@ -122,6 +122,70 @@ export const computerUseLockedUseStatusSchema = z.object({
   lastEnd: z.object({ reason: z.string(), atMs: z.number() }).optional(),
 });
 
+export const COMPUTER_USE_ELEMENT_ACTIONS = [
+  "invoke",
+  "toggle",
+  "select",
+  "expand",
+  "collapse",
+  "set_value",
+  "scroll",
+  "context_menu",
+  "click",
+] as const;
+
+export type ComputerUseElementAction = (typeof COMPUTER_USE_ELEMENT_ACTIONS)[number];
+
+export const COMPUTER_USE_INVOKABLE_ELEMENT_ACTIONS = [
+  "invoke",
+  "toggle",
+  "select",
+  "expand",
+  "collapse",
+  "scroll",
+  "context_menu",
+  "click",
+] as const satisfies readonly ComputerUseElementAction[];
+
+export type ComputerUseInvocableElementAction =
+  (typeof COMPUTER_USE_INVOKABLE_ELEMENT_ACTIONS)[number];
+
+export const COMPUTER_USE_REFUSAL_CODES = [
+  "background_unavailable",
+  "background_occluded_unsupported",
+  "wayland_raw_input_unsupported",
+  "window_minimized",
+  "elevated_target",
+  "secure_desktop",
+  "target_not_responding",
+  "decoration_target",
+  "permission_denied",
+  "stale_snapshot",
+  "element_action_unsupported",
+  "unsupported_button",
+  "capability_unavailable",
+  "screen_locked",
+] as const;
+
+export interface ComputerUseTargetBounds {
+  readonly height: number;
+  readonly width: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+export type ComputerUseActivityEvent =
+  | { readonly kind: "session"; readonly threadId: string; readonly active: boolean }
+  | {
+      readonly kind: "action";
+      readonly threadId: string;
+      readonly active: boolean;
+      readonly toolName: string;
+      readonly delivery: "background" | "foreground";
+      readonly target?: string;
+      readonly targetBounds?: ComputerUseTargetBounds;
+    };
+
 export type ComputerUseHelperCapabilities = z.infer<typeof computerUseHelperCapabilitiesSchema>;
 export type ComputerUseHelperHello = z.infer<typeof computerUseHelperHelloSchema>;
 export type ComputerUseLockedUseBeginOutcome =

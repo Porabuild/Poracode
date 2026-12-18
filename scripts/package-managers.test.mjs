@@ -29,8 +29,8 @@ const names = [
   "poracode-2.1.0-win32-x64.zip",
   "Poracode-2.1.0-arm64.dmg",
   "Poracode-2.1.0-x64.dmg",
-  "Poracode-Setup-2.1.0-x64.exe",
-  "Poracode-Setup-2.1.0-arm64.exe",
+  "Poracode-2.1.0-x64.exe",
+  "Poracode-2.1.0-arm64.exe",
   "Poracode-2.1.0-x64.pacman",
   "Poracode-2.1.0-aarch64.pacman",
 ];
@@ -56,7 +56,15 @@ void test("manifests pin release URLs and the published SHA256SUMS hashes", () =
   assert.match(winget["Porabuild.Poracode.installer.yaml"], /InstallerType: nullsoft/u);
   assert.match(
     winget["Porabuild.Poracode.installer.yaml"],
-    new RegExp(sums.get("Poracode-Setup-2.1.0-arm64.exe").toUpperCase(), "u"),
+    /InstallerUrl: https:\/\/github\.com\/Porabuild\/Poracode\/releases\/download\/v2\.1\.0\/Poracode-2\.1\.0-x64\.exe/u,
+  );
+  assert.match(
+    winget["Porabuild.Poracode.installer.yaml"],
+    /InstallerUrl: https:\/\/github\.com\/Porabuild\/Poracode\/releases\/download\/v2\.1\.0\/Poracode-2\.1\.0-arm64\.exe/u,
+  );
+  assert.match(
+    winget["Porabuild.Poracode.installer.yaml"],
+    new RegExp(sums.get("Poracode-2.1.0-arm64.exe").toUpperCase(), "u"),
   );
 
   const pkgbuild = renderAurPkgbuild(
@@ -172,4 +180,7 @@ void test("the publish workflow is manual, release-pinned and gated per channel"
   assert.match(aurDesktop.run, /aur\/poracode-bin\/PKGBUILD/u);
   const winget = workflow.jobs.winget.steps[0];
   assert.match(winget.run, /if \(-not \$env:WINGET_TOKEN\)[^\n]*exit 0/u);
+  assert.match(winget.run, /Poracode-\$env:RELEASE_VERSION-x64\.exe/u);
+  assert.match(winget.run, /Poracode-\$env:RELEASE_VERSION-arm64\.exe/u);
+  assert.doesNotMatch(winget.run, /Poracode-Setup-/u);
 });

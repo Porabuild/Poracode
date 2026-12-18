@@ -8,7 +8,7 @@ export const TOOL_PRESENTATION_ADAPTER_MODULE = "poracode:tool-presentation-adap
 export const TOOL_PRESENTATION_ADAPTER_FILE = "toolPresentation.ts";
 
 export function runtimePayloadProjectionDirectory(root) {
-  return realpathSync(resolve(root, "src/supervisor/agents"));
+  return realpathSync(resolve(root, "src/shared/agents"));
 }
 
 /** Tooling composition only. Node source loaders require file URL imports on Windows. */

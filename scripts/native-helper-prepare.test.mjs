@@ -418,7 +418,7 @@ void describe("entry-point detection", () => {
     const dir = tempDir();
     const real = join(dir, "real");
     mkdirSync(join(real, "scripts", "lib"), { recursive: true });
-    mkdirSync(join(real, "src", "supervisor", "mcp"), { recursive: true });
+    mkdirSync(join(real, "native", "mcp-relay", "src"), { recursive: true });
     copyFileSync(
       new URL("./prepare-mcp-relay.mjs", import.meta.url),
       join(real, "scripts", "prepare-mcp-relay.mjs"),
@@ -428,8 +428,8 @@ void describe("entry-point detection", () => {
       join(real, "scripts", "lib", "native-helper-prepare.mjs"),
     );
     copyFileSync(
-      new URL("../src/supervisor/mcp/mcpToolFilterConfig.ts", import.meta.url),
-      join(real, "src", "supervisor", "mcp", "mcpToolFilterConfig.ts"),
+      new URL("../native/mcp-relay/src/main.rs", import.meta.url),
+      join(real, "native", "mcp-relay", "src", "main.rs"),
     );
     const link = join(dir, "link");
     symlinkSync(real, link, "dir");
@@ -727,5 +727,23 @@ void describe("--hello handshake and manifest verify", () => {
         ]),
       /target is missing from manifest/u,
     );
+  });
+
+  void it("includes normalized release channel in helper fingerprint", () => {
+    const dir = tempDir();
+    const workspace = join(dir, "native");
+    const target = join(workspace, "target");
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(workspace, "Cargo.toml"), '[package]\nname = "demo"\n');
+
+    const stableFp = nativeSourceFingerprint(workspace, [], target, {});
+    const nightlyFp = nativeSourceFingerprint(workspace, [], target, {
+      PORACODE_RELEASE_CHANNEL: "nightly",
+    });
+    const nightlyLegacyFp = nativeSourceFingerprint(workspace, [], target, {
+      PORACODE_CHANNEL: "Nightly",
+    });
+    assert.notEqual(stableFp, nightlyFp);
+    assert.equal(nightlyFp, nightlyLegacyFp);
   });
 });

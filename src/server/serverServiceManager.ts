@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { canonicalHostPath } from "@/shared/hostOwnership/hostRootPaths";
 import {
   ServerServiceRefusedError,
@@ -111,7 +111,7 @@ function renderSystemdServiceDefinition(
 ): string {
   const args = [
     registration.nodeExecutable,
-    join(registration.installPrefix, "current", "lib", "server.cjs"),
+    posix.join(registration.installPrefix, "current", "lib", "server.cjs"),
     "serve",
     ...(registration.configPath ? ["--config", registration.configPath] : []),
   ];

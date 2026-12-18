@@ -3,8 +3,8 @@ import { NativeShellListeners } from "@/shared/host/nativeShellListeners";
 // composition (V5 plan 1.1). Everything Electron-bound about the browser
 // panel, its remote gateway, and the computer-use overlay is constructed
 // here and handed to `composeHostServices` through `nativeShell`; the
-// Electron-free services (SSH, Chrome bridge, computer-use ingress) are
-// composed by the shared module exactly like the standalone server does.
+// Electron-free services (Chrome bridge, computer-use ingress) are composed by
+// the shared module, while device-local SSH runs natively inside `poracode-hostd`.
 
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -15,7 +15,12 @@ import type { ShellStateStore } from "./backend/BackendStateStore";
 import type { BackendHostClient } from "./backend/BackendHostClient";
 import { BROWSER_SESSION_PARTITION } from "@/shared/browserPartition";
 import { RemoteBrowserGateway } from "@/main/hostServices/RemoteBrowserGateway";
-import { ComputerUseDesktopOverlay } from "./computer-use";
+import {
+  ComputerUseDesktopOverlay,
+  LockedComputerUseAdmin,
+  resolveLockedComputerUseResourcesDir,
+} from "./computer-use";
+import { isComputerUseBackendAvailable } from "@/shared/computerUseHelperBinary";
 import {
   composeHostServices,
   type ComposedHostServices,
@@ -27,8 +32,6 @@ import { desktopApp, requirePoracodePaths } from "./desktopAppState";
 import { readSharedSettingsFile } from "@/shared/host/sharedSettingsFile";
 import { chromeNativeHostEnabled } from "@/shared/host/browser/external/chromeNativeHost";
 import { ensureMainWindow, focusBrowserExtractWindow } from "./desktopAppWindows";
-import { SshEnvironmentSupervisor } from "./ssh/sshEnvironmentSupervisor";
-import type { SshEnvironmentController } from "@/main/ssh-host/sshEnvironmentController";
 
 export interface DesktopHostServicesDeps {
   readonly paths: PoracodePaths;
@@ -36,12 +39,12 @@ export interface DesktopHostServicesDeps {
   readonly shellState: ShellStateStore;
   /** The composed backend host client. */
   readonly backendHost: BackendHostClient;
+  /** Precomputed Computer Use helper availability (recomputed if omitted). */
+  readonly computerUseAvailable?: boolean;
 }
 
 export interface DesktopHostServices {
   readonly services: ComposedHostServices;
-  /** Device-local SSH: main only invokes the utility and presents results. */
-  readonly ssh: SshEnvironmentController;
   /** Browser-panel control consumed by the backend host native handlers. */
   readonly browser: DesktopBrowserNativeControl;
   /** Joins the browser watch stop and the remote gateway dispose (quit). */
@@ -51,30 +54,13 @@ export interface DesktopHostServices {
 /**
  * Resolve the immutable release archive the artifact pipeline may ship
  * (`resources/ssh-runtime-archive/{manifest.json,<archive>}`). A development
- * checkout has none; the utility then stages the bundle in its worker.
+ * checkout has none; the host stages the bundle on first SSH connect.
  */
 export function resolvePreassembledSshRuntimeArchiveDir(): string | undefined {
   const dir = app.isPackaged
     ? join(process.resourcesPath, "ssh-runtime-archive")
     : join(__dirname, "..", "..", "resources", "ssh-runtime-archive");
   return existsSync(join(dir, "manifest.json")) ? dir : undefined;
-}
-
-function createDesktopSshEnvironment(dirs: DesktopResourceDirs): SshEnvironmentController {
-  const preassembledArchiveDir = resolvePreassembledSshRuntimeArchiveDir();
-  return new SshEnvironmentSupervisor({
-    utilityPath: dirs.backendHostPath,
-    isPackaged: app.isPackaged,
-    config: {
-      mainBundleDir: dirs.mainBundleDir,
-      agentPluginsDir: dirs.agentPluginsDir,
-      wslHelpersDir: dirs.wslHelpersDir,
-      bundledSkillsDir: dirs.bundledSkillsDir,
-      bundledPluginsDir: dirs.bundledPluginsDir,
-      cacheDir: join(requirePoracodePaths().baseDir, "ssh-runtime-bundles"),
-      ...(preassembledArchiveDir ? { preassembledArchiveDir } : {}),
-    },
-  });
 }
 
 export async function createDesktopHostServices(
@@ -112,10 +98,20 @@ export async function createDesktopHostServices(
     onActivityState: (state) =>
       setComputerUseThreads(state.level === "hidden" ? [] : state.threadIds),
     onExit: (threadIds) => {
-      desktopApp.computerUseMcpIngress?.interruptActiveActions(threadIds);
+      void deps.backendHost
+        .callService("interruptComputerUse", { threadIds })
+        .catch(() => undefined);
     },
   });
   desktopApp.computerUseDesktopOverlay = overlay;
+  desktopApp.lockedComputerUseAdmin = new LockedComputerUseAdmin({
+    resourcesDir: resolveLockedComputerUseResourcesDir(deps.dirs.computerUseHelperRoot),
+    getStatus: () => deps.backendHost.callService("getLockedComputerUseStatus", {}),
+    prepareUninstall: async () => {
+      await deps.backendHost.callService("prepareLockedComputerUseUninstall", {});
+    },
+    refreshStatus: () => deps.backendHost.callService("refreshLockedComputerUseStatus", {}),
+  });
 
   const services = composeHostServices(
     {
@@ -134,15 +130,8 @@ export async function createDesktopHostServices(
         ? { chromeNativeHost: { homeDir: homedir() } }
         : {}),
       getSharedSettings: () => readSharedSettingsFile(requirePoracodePaths().settingsPath),
-      // Device-local SSH is not a host service: the desktop runs it in a
-      // utility process (main only invokes and presents), while the shared
-      // composition keeps constructing the host-owned manager for
-      // backend/headless authorities that orchestrate SSH in-process.
-      ssh: null,
-      computerUse: {
-        helperRootDir: deps.dirs.computerUseHelperRoot,
-        stateDir: join(app.getPath("userData"), "computer-use"),
-      },
+      computerUseAvailable:
+        deps.computerUseAvailable ?? isComputerUseBackendAvailable(deps.dirs.computerUseHelperRoot),
       // The desktop host seals captured secrets with safeStorage; a latched
       // unhealthy probe means this launch cannot honor native custody.
       nativeSecrets: safeStorageHealth().kind === "healthy",
@@ -156,18 +145,12 @@ export async function createDesktopHostServices(
       listeners,
       browserMcpIngress,
       browserPanelManager: panelManager,
-      computerUse: {
-        onActivity: (event) => desktopApp.computerUseDesktopOverlay?.setActivity(event),
-      },
     },
   );
   desktopApp.hostServices = services;
   desktopApp.browserMcpIngress = services.browserMcpIngress;
-  desktopApp.computerUseMcpIngress = services.computerUseMcpIngress;
   desktopApp.chromeBridgeServer = services.chromeBridgeServer;
   desktopApp.chromeMcpIngress = services.chromeMcpIngress;
-
-  const ssh = createDesktopSshEnvironment(deps.dirs);
 
   let watchStop: (() => void) | null = null;
   let gatewayDisposed: Promise<void> | null = null;
@@ -196,7 +179,6 @@ export async function createDesktopHostServices(
 
   return {
     services,
-    ssh,
     browser,
     disposeBrowserGateway: () => {
       gatewayDisposed ??= (async () => {

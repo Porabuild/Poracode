@@ -64,6 +64,15 @@ fn add_declared_modifiers(out: &mut Vec<VIRTUAL_KEY>, modifiers: Modifiers) {
     }
 }
 
+fn ascii_fallback_virtual_key(character: char) -> Option<(VIRTUAL_KEY, bool)> {
+    match character {
+        'a'..='z' => Some((VIRTUAL_KEY(character.to_ascii_uppercase() as u16), false)),
+        'A'..='Z' => Some((VIRTUAL_KEY(character as u16), true)),
+        '0'..='9' => Some((VIRTUAL_KEY(character as u16), false)),
+        _ => None,
+    }
+}
+
 pub fn to_virtual_chord(chord: &Chord) -> Result<VirtualChord> {
     let mut modifiers = Vec::new();
     add_declared_modifiers(&mut modifiers, chord.modifiers);
@@ -82,9 +91,16 @@ pub fn to_virtual_chord(chord: &Chord) -> Result<VirtualChord> {
                 // SAFETY: VkKeyScanW reads only the supplied UTF-16 code unit.
                 let mapped = unsafe { VkKeyScanW(encoded[0]) };
                 if mapped == -1 {
-                    return Err(HelperError::invalid_input(format!(
-                        "Unsupported key: {character}"
-                    )));
+                    let Some((vk, needs_shift)) = ascii_fallback_virtual_key(*character) else {
+                        return Err(HelperError::invalid_input(format!(
+                            "Unsupported key: {character}"
+                        )));
+                    };
+                    if needs_shift {
+                        push_modifier(&mut modifiers, VK_SHIFT_CODE);
+                    }
+                    keys.push(vk);
+                    continue;
                 }
                 let flags = ((mapped as u16) >> 8) as u8;
                 if flags & 1 != 0 {
@@ -101,4 +117,26 @@ pub fn to_virtual_chord(chord: &Chord) -> Result<VirtualChord> {
         }
     }
     Ok(VirtualChord { modifiers, keys })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_fallback_maps_letters_and_digits() {
+        assert_eq!(
+            ascii_fallback_virtual_key('a'),
+            Some((VIRTUAL_KEY(0x41), false))
+        );
+        assert_eq!(
+            ascii_fallback_virtual_key('Z'),
+            Some((VIRTUAL_KEY(0x5a), true))
+        );
+        assert_eq!(
+            ascii_fallback_virtual_key('5'),
+            Some((VIRTUAL_KEY(0x35), false))
+        );
+        assert_eq!(ascii_fallback_virtual_key('é'), None);
+    }
 }

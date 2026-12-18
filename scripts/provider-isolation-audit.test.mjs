@@ -15,7 +15,6 @@ function fixture(files) {
   for (const directory of [
     "src/supervisor/agents/alpha",
     "src/supervisor/agents/beta",
-    "src/supervisor/agents/acp",
     "src/supervisor/agents/base",
     "src/renderer/components/providers/alpha",
     "src/renderer/components/providers/beta",
@@ -55,15 +54,13 @@ void test("counts exact provider-id literals in shared code only", () => {
   }
 });
 
-void test("audits shared ACP and base runtime subtrees under src/supervisor/agents", () => {
+void test("audits shared base runtime subtree under src/supervisor/agents", () => {
   const root = fixture({
-    "src/supervisor/agents/acp/session.ts": `const bad = "alpha";`,
     "src/supervisor/agents/base/types.ts": `const alsoBad = 'beta';`,
     "src/supervisor/agents/alpha/index.ts": `export const ok = "alpha";`,
   });
   try {
     assert.deepEqual(countProviderLiterals(root), {
-      "src/supervisor/agents/acp/session.ts": 1,
       "src/supervisor/agents/base/types.ts": 1,
     });
   } finally {

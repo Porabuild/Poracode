@@ -65,11 +65,6 @@ describe("ipcProcedureMap", () => {
     const handlers = createLocalIpcHandlers({
       getMainWindow: () => null as never,
       getBrowserPanelManager: () => null,
-      sshConnectionManager: {
-        discoverHosts: vi.fn<() => never[]>(() => []),
-        connect: vi.fn<() => Promise<never>>(),
-        disconnect: vi.fn<() => Promise<void>>(),
-      } as never,
       requirePoracodePaths: () =>
         ({
           baseDir: "C:\\tmp",

@@ -22,7 +22,7 @@ import type {
 } from "./backend/standaloneAttachBootstrap";
 import type { BrowserMcpIngress } from "@/shared/host/browser/types";
 import type { BrowserPanelManager, ChromeBridgeServer, ChromeMcpIngress } from "./browser";
-import type { ComputerUseDesktopOverlay, ComputerUseMcpIngress } from "./computer-use";
+import type { ComputerUseDesktopOverlay, LockedComputerUseController } from "./computer-use";
 import type { QuickComposerShortcutManager } from "./quickComposerShortcut";
 import { createScreenLockInhibitor, createSleepInhibitor } from "./sleepInhibitor";
 import type { TrayHandle } from "./tray";
@@ -92,7 +92,7 @@ export interface DesktopAppState {
   windowsJobObjectManager: WindowsJobObjectOwner | null;
   browserPanelManager: BrowserPanelManager | null;
   browserMcpIngress: BrowserMcpIngress | null;
-  computerUseMcpIngress: ComputerUseMcpIngress | null;
+  lockedComputerUseAdmin: LockedComputerUseController | null;
   computerUseDesktopOverlay: ComputerUseDesktopOverlay | null;
   chromeBridgeServer: ChromeBridgeServer | null;
   chromeMcpIngress: ChromeMcpIngress | null;
@@ -136,7 +136,7 @@ export const desktopApp: DesktopAppState = {
   windowsJobObjectManager: null,
   browserPanelManager: null,
   browserMcpIngress: null,
-  computerUseMcpIngress: null,
+  lockedComputerUseAdmin: null,
   computerUseDesktopOverlay: null,
   chromeBridgeServer: null,
   chromeMcpIngress: null,

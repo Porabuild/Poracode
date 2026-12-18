@@ -44,7 +44,17 @@ fn windows_reads_the_version_strings() {
         version_string(&block, "FileDescription"),
         "Poracode Resource Test"
     );
-    assert_eq!(version_string(&block, "ProductName"), "Poracode");
+    let is_nightly = std::env::var("PORACODE_RELEASE_CHANNEL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::env::var("PORACODE_CHANNEL").ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("nightly"));
+    let expected_product = if is_nightly {
+        "Poracode Nightly"
+    } else {
+        "Poracode"
+    };
+    assert_eq!(version_string(&block, "ProductName"), expected_product);
     assert_eq!(version_string(&block, "CompanyName"), "Porabuild");
     assert_eq!(
         version_string(&block, "FileVersion"),

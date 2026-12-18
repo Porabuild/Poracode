@@ -84,15 +84,15 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [profile.release]
 opt-level = "s"
-lto = true
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 strip = true
 # Panic strategy is workspace-wide: computer-use catches a panic per job, so
 # git-helper and mcp-relay must also unwind instead of their former abort.
 panic = "unwind"
 
 [profile.release.package.poracode-computer-use]
-# Cargo cannot override LTO per package; computer-use now shares full LTO.
+# Cargo cannot override LTO per package; computer-use shares workspace ThinLTO.
 opt-level = 3
 strip = "debuginfo"
 
@@ -109,9 +109,9 @@ lto = false
 codegen-units = 16
 strip = false
 
-# Fast optimized profile for CI merge-queue qualification builds. Skips full
-# fat LTO and single-CGU serialization while keeping release optimizations.
-# Shipped release and nightly artifacts always use `[profile.release]`.
+# Fast optimized profile for CI merge-queue qualification builds. Skips LTO
+# while keeping release optimizations. Shipped release and nightly artifacts
+# always use `[profile.release]`.
 [profile.ci-release]
 inherits = "release"
 opt-level = 1

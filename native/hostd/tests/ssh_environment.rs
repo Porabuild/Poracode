@@ -103,7 +103,7 @@ fn ssh_environment_v1_serves_discovery_preassembled_duplicate_refusal_and_shutdo
     fs::write(
         main_bundle_dir.join("server.ssh-runtime-manifest.json"),
         json!({
-            "version": 5,
+            "version": 6,
             "entry": "server",
             "sourceHash": source_hash,
             "captureProtocolVersion": 1,
