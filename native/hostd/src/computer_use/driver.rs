@@ -705,6 +705,20 @@ impl HostShared {
             if self.is_cancelled(generation) {
                 return Err(RequestError::Cancelled);
             }
+            // If the helper exited before stdin write finished, let the stdout/stderr
+            // reader finish reporting the real exit code and stderr instead of
+            // racing teardown with a raw BrokenPipe write error.
+            let exit_wait = timeout.min(Duration::from_millis(200));
+            if let Ok(result) = rx.recv_timeout(exit_wait) {
+                return if self.is_cancelled(generation) {
+                    Err(RequestError::Cancelled)
+                } else {
+                    result
+                };
+            }
+            if self.is_cancelled(generation) {
+                return Err(RequestError::Cancelled);
+            }
             let err = RequestError::HostUnavailable {
                 code: "exited",
                 message: format!("{HELPER_LABEL} write failed: {error}"),
