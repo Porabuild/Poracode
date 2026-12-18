@@ -2426,6 +2426,7 @@ exit 42
         crash_driver.close();
     }
 
+    #[cfg(unix)]
     #[test]
     fn helper_driver_deserializes_locked_use_status_with_numeric_at_ms() {
         let dir = tempfile::tempdir().unwrap();

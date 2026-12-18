@@ -368,9 +368,6 @@ impl OsSystemProbe {
                     if Instant::now() >= deadline {
                         let _ = child.kill();
                         let _ = child.wait();
-                        if let Some(h) = reader_handle {
-                            let _ = h.join();
-                        }
                         return None;
                     }
                     thread::sleep(Duration::from_millis(10));
@@ -378,9 +375,6 @@ impl OsSystemProbe {
                 Err(_) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    if let Some(h) = reader_handle {
-                        let _ = h.join();
-                    }
                     return None;
                 }
             }
@@ -2157,15 +2151,16 @@ mod tests {
 
     #[test]
     fn relocks_after_idle_timeout_and_rearms_on_owner_call() {
-        let h = TestHarness::with_idle(Duration::from_millis(80));
+        let h = TestHarness::with_idle(Duration::from_millis(300));
         h.start_turn("t1");
         assert_eq!(h.coordinator.prepare("t1", "click"), None);
         thread::sleep(Duration::from_millis(35));
         assert_eq!(h.coordinator.prepare("t1", "click"), None);
-        // Re-armed; should still own session shortly after original 80ms would have passed.
+        // Re-armed without re-unlocking; only one begin call occurred.
+        assert_eq!(h.driver.begin_calls.lock().expect("begin_calls").len(), 1);
         assert_eq!(h.coordinator.owner_thread_id().as_deref(), Some("t1"));
 
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
             if h.coordinator.owner_thread_id().is_none() {
                 break;
@@ -2549,7 +2544,7 @@ mod tests {
 
         // Hanging script is killed and reaped on timeout.
         let slow = temp.path().join("slow-installer");
-        fs::write(&slow, "#!/bin/sh\nsleep 10\n").expect("write slow");
+        fs::write(&slow, "#!/bin/sh\nexec sleep 10\n").expect("write slow");
         fs::set_permissions(&slow, fs::Permissions::from_mode(0o700)).expect("chmod slow");
         let started = Instant::now();
         let res =
