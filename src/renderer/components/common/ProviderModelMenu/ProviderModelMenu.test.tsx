@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import type { AgentStatus } from "@/shared/contracts";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/renderer/components/providers/opencode";
@@ -2000,5 +2001,57 @@ describe("mobile fullscreen and search selection reliability", () => {
         value: originalVisualViewport,
       });
     }
+  });
+
+  it("renders the formatted model label instead of raw id when the current draft model is in defaultHiddenModels", () => {
+    const status: AgentStatus = {
+      kind: "claude",
+      label: "Claude Code",
+      installed: true,
+      authState: "authenticated",
+      capabilities: {
+        models: [
+          { id: "claude-opus-5-5", label: "Opus 5.5" },
+          { id: "claude-fable-5-1", label: "Fable 5.1" },
+        ],
+        defaultHiddenModels: ["claude-fable-5-1"],
+        efforts: ["medium", "high"],
+        modelEfforts: {},
+        modes: ["agent"],
+        approvalPolicies: [],
+        sandboxModes: [],
+        supportsResume: true,
+        supportsDirectInput: true,
+        supportsOneShot: true,
+        liveInputMode: "server",
+        presentationMode: "gui",
+        presentationModes: ["gui"],
+        mcpScope: { terminal: "launch", gui: "always" },
+        settingDefs: [],
+      },
+      envKind: "windows",
+    };
+
+    const providers = buildProviderModelMenuProviders([status], {
+      visibleModelSelection: {
+        agentKind: "claude",
+        model: "claude-fable-5-1",
+        presentationMode: "gui",
+      },
+    });
+
+    render(
+      <ProviderModelMenu
+        providers={providers}
+        currentAgentKind="claude"
+        currentModel="claude-fable-5-1"
+        presentationMode="gui"
+        onChange={() => {}}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", { name: "Select model" });
+    expect(trigger.textContent).toContain("Fable 5.1");
+    expect(trigger.textContent).not.toContain("claude-fable-5-1");
   });
 });

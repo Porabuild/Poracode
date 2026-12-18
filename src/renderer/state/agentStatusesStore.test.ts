@@ -161,7 +161,7 @@ describe("persisted agent status cache", () => {
     localStorage.setItem(
       "poracode-agent-statuses-v1",
       JSON.stringify({
-        version: 87,
+        version: 88,
         state: {
           agentStatuses: [status],
           wslAgentStatuses: [],
@@ -515,10 +515,7 @@ describe("persisted agent status cache", () => {
     // A previous writer can still have persisted its full slash command catalog.
     const catalog = [{ id: "review", label: "Review", description: "x".repeat(2000) }];
     // A provider without a newer cache policy keeps its pre-upgrade row.
-    const expected = makeStatus({
-      kind: "opencode",
-      label: "OpenCode",
-    });
+    const expected = makeStatus();
     const legacy = makeStatus({
       ...expected,
       capabilities: { ...expected.capabilities, slashCommands: catalog },
@@ -545,8 +542,8 @@ describe("persisted agent status cache", () => {
     const stored = localStorage.getItem("poracode-agent-statuses-v1")!;
     expect(stored.length).toBeLessThan(legacySnapshot.length);
     expect(stored).not.toContain("slashCommands");
-    expect(JSON.parse(stored).version).toBe(87);
-    expect(JSON.parse(stored).state.agentStatuses[0].label).toBe("OpenCode");
+    expect(JSON.parse(stored).version).toBe(88);
+    expect(JSON.parse(stored).state.agentStatuses[0].label).toBe("Unaffected");
     await useAgentStatusesStore.persist.rehydrate();
     expect(persistedCacheFields()).toStrictEqual({
       agentStatuses: [expected],
@@ -623,7 +620,7 @@ describe("persisted agent status cache", () => {
     await useAgentStatusesStore.persist.rehydrate();
 
     const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(87);
+    expect(options.version).toBe(88);
     expect(options.migrate).toBeTypeOf("function");
     expect(useAgentStatusesStore.getState()).toMatchObject({
       agentStatuses: [],
@@ -643,7 +640,7 @@ describe("persisted agent status cache", () => {
         modelEfforts: { "claude-opus-5": ["high", "xHigh", "ultracode"] },
       },
     });
-    const other = makeStatus({ kind: "opencode", label: "OpenCode" });
+    const other = makeStatus();
     localStorage.setItem(
       "poracode-agent-statuses-v1",
       JSON.stringify({
@@ -659,9 +656,9 @@ describe("persisted agent status cache", () => {
 
     await useAgentStatusesStore.persist.rehydrate();
 
-    expect(useAgentStatusesStore.persist.getOptions().version).toBe(87);
+    expect(useAgentStatusesStore.persist.getOptions().version).toBe(88);
     expect(useAgentStatusesStore.getState().agentStatuses.map((status) => status.kind)).toEqual([
-      "opencode",
+      "unaffected",
     ]);
   });
 
@@ -714,7 +711,7 @@ describe("persisted agent status cache", () => {
 
     await useAgentStatusesStore.persist.rehydrate();
 
-    expect(useAgentStatusesStore.persist.getOptions().version).toBe(87);
+    expect(useAgentStatusesStore.persist.getOptions().version).toBe(88);
     expect(persistedCacheFields()).toEqual({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -1508,7 +1505,7 @@ it("refreshes v80 antigravity statuses in native and WSL caches while keeping ot
     windowsLoaded: true,
     wslLoaded: true,
   };
-  expect(options.version).toBe(87);
+  expect(options.version).toBe(88);
   expect(await options.migrate!(previous, 80)).toMatchObject({
     hasCompletedDiscovery: true,
     agentStatuses: [unaffected],
@@ -1543,7 +1540,7 @@ it("refreshes v81 antigravity statuses and drops retired acp-generic:antigravity
     windowsLoaded: true,
     wslLoaded: true,
   };
-  expect(options.version).toBe(87);
+  expect(options.version).toBe(88);
   expect(await options.migrate!(previous, 81)).toMatchObject({
     hasCompletedDiscovery: true,
     agentStatuses: [unaffected],
@@ -1578,7 +1575,7 @@ it("refreshes v82 antigravity statuses on v83 migration while keeping other prov
     windowsLoaded: true,
     wslLoaded: true,
   };
-  expect(options.version).toBe(87);
+  expect(options.version).toBe(88);
   expect(await options.migrate!(previous, 82)).toMatchObject({
     hasCompletedDiscovery: true,
     agentStatuses: [unaffected],
@@ -1605,15 +1602,22 @@ it("re-probes both Grok Build integrations and SDK profiles when upgrading from 
   });
 });
 
-it("re-probes v86 rows invalidated by v91 permission capability policies on v87 migration", async () => {
+it("re-probes v87 rows invalidated by v92 capability restoration on v88 migration", async () => {
   const options = useAgentStatusesStore.persist.getOptions();
-  const stale = ["claude", "codex", "qwen", "devin", "deepseek", "fx", "acp-generic:example"].map(
-    (kind) => makeStatus({ kind, label: kind }),
-  );
-  const kept = ["antigravity", "qoder", "unchanged"].map((kind) =>
-    makeStatus({ kind, label: kind }),
-  );
-  expect(options.version).toBe(87);
+  const stale = [
+    "claude",
+    "codex",
+    "qwen",
+    "devin",
+    "deepseek",
+    "fx",
+    "antigravity",
+    "qoder",
+    "opencode",
+    "acp-generic:example",
+  ].map((kind) => makeStatus({ kind, label: kind }));
+  const kept = ["unchanged"].map((kind) => makeStatus({ kind, label: kind }));
+  expect(options.version).toBe(88);
   expect(
     await options.migrate!(
       {
@@ -1622,7 +1626,7 @@ it("re-probes v86 rows invalidated by v91 permission capability policies on v87 
         windowsLoaded: true,
         wslLoaded: true,
       },
-      86,
+      87,
     ),
   ).toMatchObject({
     hasCompletedDiscovery: true,

@@ -5,7 +5,11 @@ import { useDraftEnvironment } from "@/renderer/hooks/uiSelectors";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { machineKeyForLocation } from "@/shared/machines";
 import { buildControls, buildProviderModelMenuProviders } from "../buildModelPickerControls";
-import { agentWithCapabilities, resolveProviderDraftConfig } from "../threadDraftViewHelpers";
+import {
+  agentWithCapabilities,
+  resolveProviderDraftConfig,
+  runtimeVariantForDraft,
+} from "../threadDraftViewHelpers";
 import type { ComposerControl } from "../ThreadComposer";
 
 /** Use the ordinary chat controls, including provider-owned family selection semantics. */
@@ -20,18 +24,10 @@ export function useSideChatDraftControls(
   const hiddenModels = useSharedSettings((s) => s.hiddenModels);
   const disabledAgents = useSharedSettings((s) => s.disabledAgents);
   const showAllPermissionModes = useSharedSettings((s) => s.showAllPermissionModes);
-  const providers = buildProviderModelMenuProviders(agentStatuses, {
-    presentationMode: "gui",
-    includeRuntimeVariants: true,
-    hiddenModelsByAgent: hiddenModels,
-    filterAgent: (agent) =>
-      agent.installed &&
-      !disabledAgents.includes(agent.kind) &&
-      (agent.capabilities.presentationModes ?? [agent.capabilities.presentationMode]).includes(
-        "gui",
-      ),
-  });
   const selected = agentStatuses.find((agent) => agent.kind === selection.agentKind);
+  const effectiveRuntimeVariant = selected
+    ? runtimeVariantForDraft(selected, selection.config.runtimeVariant)
+    : selection.config.runtimeVariant;
   // The parent's live session inventory and reload consequences do not apply to a draft.
   const {
     sessionRef: _session,
@@ -51,6 +47,31 @@ export function useSideChatDraftControls(
     undefined,
     showAllPermissionModes,
   );
+  const pickerControl = controls.find((control) => control.kind === "provider-model");
+  const visibleModel =
+    (pickerControl?.kind === "provider-model" ? pickerControl.currentModel : undefined) ||
+    selection.config.model;
+  const providers = buildProviderModelMenuProviders(agentStatuses, {
+    presentationMode: "gui",
+    includeRuntimeVariants: true,
+    hiddenModelsByAgent: hiddenModels,
+    ...(visibleModel
+      ? {
+          visibleModelSelection: {
+            agentKind: selection.agentKind,
+            model: visibleModel,
+            presentationMode: "gui",
+            ...(effectiveRuntimeVariant ? { runtimeVariant: effectiveRuntimeVariant } : {}),
+          },
+        }
+      : {}),
+    filterAgent: (agent) =>
+      agent.installed &&
+      !disabledAgents.includes(agent.kind) &&
+      (agent.capabilities.presentationModes ?? [agent.capabilities.presentationMode]).includes(
+        "gui",
+      ),
+  });
   return controls.map((control): ComposerControl => {
     if (control.kind === "static") return control;
     if (control.kind !== "provider-model") return { ...control, isDisabled: disabled };
@@ -59,9 +80,7 @@ export function useSideChatDraftControls(
       ...unlocked,
       providers,
       isDisabled: disabled,
-      ...(selection.config.runtimeVariant
-        ? { currentRuntimeVariant: selection.config.runtimeVariant }
-        : {}),
+      ...(effectiveRuntimeVariant ? { currentRuntimeVariant: effectiveRuntimeVariant } : {}),
       onChange: (next: ProviderModelSelection) => {
         if (
           next.agentKind === selection.agentKind &&

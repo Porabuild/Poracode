@@ -517,11 +517,37 @@ describe("buildProviderModelMenuProviders", () => {
     const [explicitProvider] = buildProviderModelMenuProviders([status], {
       hiddenModelsByAgent: { "grok-acp": [] },
     });
+    const [keptProvider] = buildProviderModelMenuProviders([status], {
+      visibleModelSelection: { agentKind: "grok", model: "gpt-5", presentationMode: "gui" },
+    });
+    const [otherKindProvider] = buildProviderModelMenuProviders([status], {
+      visibleModelSelection: { agentKind: "codex", model: "gpt-5", presentationMode: "gui" },
+    });
+    const [otherPresentationProvider] = buildProviderModelMenuProviders([status], {
+      visibleModelSelection: { agentKind: "grok", model: "gpt-5", presentationMode: "terminal" },
+    });
+    const [otherRuntimeProvider] = buildProviderModelMenuProviders([status], {
+      visibleModelSelection: {
+        agentKind: "grok",
+        model: "gpt-5",
+        presentationMode: "gui",
+        runtimeVariant: "sdk",
+      },
+    });
     expect(defaultProvider?.capabilities.models.map(({ id }) => id)).toEqual(["composer-2.5"]);
     expect(explicitProvider?.capabilities.models.map(({ id }) => id)).toEqual([
       "composer-2.5",
       "gpt-5",
     ]);
+    expect(keptProvider?.capabilities.models.map(({ id }) => id)).toEqual([
+      "composer-2.5",
+      "gpt-5",
+    ]);
+    expect(otherKindProvider?.capabilities.models.map(({ id }) => id)).toEqual(["composer-2.5"]);
+    expect(otherPresentationProvider?.capabilities.models.map(({ id }) => id)).toEqual([
+      "composer-2.5",
+    ]);
+    expect(otherRuntimeProvider?.capabilities.models.map(({ id }) => id)).toEqual(["composer-2.5"]);
   });
 
   it("shows a single SDK Settings surface when the SDK variant is present", () => {

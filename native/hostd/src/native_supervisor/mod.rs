@@ -15,6 +15,7 @@
 //! - `poracode_supervisor` shared core (`SupervisorSessionRegistry`,
 //!   `RuntimeEventBuffer`, `HookCoordinator`, `ProviderRuntimeDispatcher`)
 
+pub mod detection;
 pub mod detection_usage;
 pub mod execd_client;
 pub mod forges;
