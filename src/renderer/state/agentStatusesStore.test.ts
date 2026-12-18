@@ -5,6 +5,7 @@ import {
   isDiscoveryActiveForLocation,
   applyAgentStatusSupervisorEvent,
   applyPartialAgentStatuses,
+  mergeDiscoveredAgentBatch,
   useAgentStatusesStore,
 } from "./agentStatusesStore";
 import { makeStatus } from "./agentStatusesStore.testFixtures";
@@ -1631,4 +1632,106 @@ it("re-probes v86 rows invalidated by v91 permission capability policies on v87 
     windowsLoaded: false,
     wslLoaded: false,
   });
+});
+
+it("backfills missed streamed rows into discoveredAgents on terminal bulk events during discovery", () => {
+  const claude = makeStatus({ kind: "claude", label: "Claude Code", installed: true });
+  const codex = makeStatus({ kind: "codex", label: "Codex", installed: true });
+  useAgentStatusesStore.getState().beginStartupDiscovery({ kind: "native" });
+  applyAgentStatusSupervisorEvent({ type: "agent-detected", status: claude });
+  expect(useAgentStatusesStore.getState().discoveredAgents).toEqual([claude]);
+
+  // Simulate a missed `agent-detected` for `codex` (e.g. emitted before WS connected):
+  applyAgentStatusSupervisorEvent({ type: "windows-agent-statuses", statuses: [claude, codex] });
+  expect(useAgentStatusesStore.getState().discoveredAgents).toEqual([claude, codex]);
+  expect(useAgentStatusesStore.getState().discoveryScanning).toBe(false);
+
+  // Outside an active discovery session, bulk updates must not populate discoveredAgents.
+  useAgentStatusesStore.getState().resetDiscoveredAgents();
+  applyAgentStatusSupervisorEvent({ type: "windows-agent-statuses", statuses: [claude, codex] });
+  expect(useAgentStatusesStore.getState().discoveredAgents).toEqual([]);
+});
+
+it("backfills WSL rows into discoveredAgents during WSL discovery when streamed events were missed", () => {
+  const wslClaude = makeStatus({
+    kind: "claude",
+    label: "Claude Code",
+    installed: true,
+    envKind: "wsl",
+    envDistro: "Ubuntu",
+  });
+  const otherDistro = makeStatus({
+    kind: "codex",
+    label: "Codex",
+    installed: true,
+    envKind: "wsl",
+    envDistro: "Debian",
+  });
+  useAgentStatusesStore.getState().beginStartupDiscovery({ kind: "wsl", distro: "Ubuntu" });
+  applyAgentStatusSupervisorEvent({
+    type: "wsl-agent-statuses",
+    statuses: [wslClaude, otherDistro],
+  });
+  expect(useAgentStatusesStore.getState().discoveredAgents).toEqual([wslClaude]);
+  expect(useAgentStatusesStore.getState().discoveryScanning).toBe(false);
+});
+
+it("keeps native rows out of discoveredAgents during WSL discovery and preserves structurally unchanged batches", () => {
+  const nativeClaude = makeStatus({ kind: "claude", label: "Claude Code", installed: true });
+  useAgentStatusesStore.getState().beginStartupDiscovery({ kind: "wsl", distro: "Ubuntu" });
+  applyAgentStatusSupervisorEvent({ type: "windows-agent-statuses", statuses: [nativeClaude] });
+  expect(useAgentStatusesStore.getState().discoveredAgents).toEqual([]);
+  expect(useAgentStatusesStore.getState().discoveryScanning).toBe(true);
+
+  const current = [nativeClaude];
+  const clone = [makeStatus({ kind: "claude", label: "Claude Code", installed: true })];
+  expect(mergeDiscoveredAgentBatch(current, clone, { kind: "native" })).toBe(current);
+});
+
+it("cancels deferred first-launch bulk timers on reset and preserves fresher per-card updates", () => {
+  vi.useFakeTimers();
+  try {
+    const staleClaude = makeStatus({
+      kind: "claude",
+      label: "Claude Code",
+      installed: true,
+      authState: "missing",
+    });
+    const freshClaude = makeStatus({
+      kind: "claude",
+      label: "Claude Code",
+      installed: true,
+      authState: "authenticated",
+    });
+    const missedCodex = makeStatus({ kind: "codex", label: "Codex", installed: true });
+
+    useAgentStatusesStore.getState().beginStartupDiscovery({ kind: "native" });
+    applyAgentStatusSupervisorEvent({ type: "agent-detected", status: staleClaude });
+    applyAgentStatusSupervisorEvent(
+      { type: "windows-agent-statuses", statuses: [staleClaude, missedCodex] },
+      { deferFirstLaunchBulk: true },
+    );
+    applyAgentStatusSupervisorEvent({ type: "agent-status-updated", status: freshClaude });
+
+    vi.advanceTimersByTime(1000);
+    expect(useAgentStatusesStore.getState().discoveredAgents).toEqual([freshClaude, missedCodex]);
+    expect(useAgentStatusesStore.getState().discoveryScanning).toBe(false);
+
+    // Cancelling/resetting before a deferred timer fires must prevent overwriting restored baseline.
+    reset();
+    const baseline = makeStatus({ kind: "gemini", label: "Gemini", installed: true });
+    useAgentStatusesStore.getState().beginStartupDiscovery({ kind: "native" });
+    applyAgentStatusSupervisorEvent(
+      { type: "windows-agent-statuses", statuses: [staleClaude] },
+      { deferFirstLaunchBulk: true },
+    );
+    useAgentStatusesStore.getState().resetDiscoveredAgents();
+    useAgentStatusesStore.setState({ agentStatuses: [baseline] });
+
+    vi.advanceTimersByTime(1000);
+    expect(useAgentStatusesStore.getState().agentStatuses).toEqual([baseline]);
+    expect(useAgentStatusesStore.getState().discoveredAgents).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

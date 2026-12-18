@@ -61,6 +61,10 @@ interface AgentStatusesStore {
   discoveredAgents: AgentStatus[];
   setAgentStatuses: (statuses: AgentStatus[]) => void;
   setWslAgentStatuses: (statuses: AgentStatus[]) => void;
+  applyRefreshAgentStatuses: (
+    response: AgentStatusesResponse,
+    wslDistros: readonly string[],
+  ) => void;
   /**
    * Hydrate both scopes at once from an RPC cache read.  Called before the
    * main UI mounts so ThreadDraft renders with the cached agents instead of
@@ -167,26 +171,30 @@ function capabilitiesEqual(
   return true;
 }
 
+function statusEqual(a: AgentStatus, b: AgentStatus): boolean {
+  return (
+    a === b ||
+    (a.kind === b.kind &&
+      a.label === b.label &&
+      a.installed === b.installed &&
+      a.icon === b.icon &&
+      a.version === b.version &&
+      a.authState === b.authState &&
+      a.acpSessionEstablished === b.acpSessionEstablished &&
+      areAgentPresentationRuntimeFieldsEqual(a, b) &&
+      a.loginCommand === b.loginCommand &&
+      a.loginCommandDisplay === b.loginCommandDisplay &&
+      a.envKind === b.envKind &&
+      a.envDistro === b.envDistro &&
+      JSON.stringify(a.authMethods ?? []) === JSON.stringify(b.authMethods ?? []) &&
+      areAgentProviderMetadataEqual(a.providerMetadata, b.providerMetadata) &&
+      capabilitiesEqual(a.capabilities, b.capabilities))
+  );
+}
+
 function statusesEqual(a: AgentStatus[], b: AgentStatus[]): boolean {
   if (a.length !== b.length) return false;
-  return a.every(
-    (x, i) =>
-      x.kind === b[i]!.kind &&
-      x.label === b[i]!.label &&
-      x.installed === b[i]!.installed &&
-      x.icon === b[i]!.icon &&
-      x.version === b[i]!.version &&
-      x.authState === b[i]!.authState &&
-      x.acpSessionEstablished === b[i]!.acpSessionEstablished &&
-      areAgentPresentationRuntimeFieldsEqual(x, b[i]!) &&
-      x.loginCommand === b[i]!.loginCommand &&
-      x.loginCommandDisplay === b[i]!.loginCommandDisplay &&
-      x.envKind === b[i]!.envKind &&
-      x.envDistro === b[i]!.envDistro &&
-      JSON.stringify(x.authMethods ?? []) === JSON.stringify(b[i]!.authMethods ?? []) &&
-      areAgentProviderMetadataEqual(x.providerMetadata, b[i]!.providerMetadata) &&
-      capabilitiesEqual(x.capabilities, b[i]!.capabilities),
-  );
+  return a.every((x, i) => statusEqual(x, b[i]!));
 }
 
 function isStatusInDiscoveryScope(
@@ -202,10 +210,33 @@ function isStatusInDiscoveryScope(
   return status.envKind !== "wsl";
 }
 
+export function mergeDiscoveredAgentBatch(
+  current: AgentStatus[],
+  incoming: readonly AgentStatus[],
+  scope: AgentDiscoveryScope | undefined,
+  options: { backfillOnly?: boolean } = {},
+): AgentStatus[] {
+  let next: AgentStatus[] | undefined;
+  for (const status of incoming) {
+    if (!isStatusInDiscoveryScope(status, scope)) continue;
+    const target = next ?? current;
+    const index = target.findIndex((entry) => sameAgentStatusTarget(entry, status));
+    if (index === -1) {
+      next ??= [...current];
+      next.push(status);
+    } else if (!options.backfillOnly && !statusEqual(target[index]!, status)) {
+      next ??= [...current];
+      next[index] = status;
+    }
+  }
+  return next ?? current;
+}
+
 function buildStatusUpdatePatch(
   prev: AgentStatusesStore,
   incoming: AgentStatus[],
   scope: "native" | "wsl",
+  options: { backfillDiscoveredOnly?: boolean } = {},
 ): Partial<AgentStatusesStore> {
   const isWsl = scope === "wsl";
   const currentList = isWsl ? prev.wslAgentStatuses : prev.agentStatuses;
@@ -219,12 +250,18 @@ function buildStatusUpdatePatch(
     (isWsl
       ? prev.discoveryScope?.kind === "wsl"
       : prev.discoveryScope?.kind === undefined || prev.discoveryScope.kind === "native");
+  const discoveredAgents = prev.inFirstLaunchDiscovery
+    ? mergeDiscoveredAgentBatch(prev.discoveredAgents, incoming, prev.discoveryScope, {
+        backfillOnly: options.backfillDiscoveredOnly === true,
+      })
+    : prev.discoveredAgents;
   const discoveryPatch: Partial<AgentStatusesStore> = {
     ...(isWsl
       ? { wslRevision: prev.wslRevision + 1 }
       : { nativeRevision: prev.nativeRevision + 1 }),
     ...(scanCompletes ? { discoveryScanning: false } : {}),
     ...(!isWsl && !prev.hasCompletedDiscovery ? { hasCompletedDiscovery: true } : {}),
+    ...(discoveredAgents !== prev.discoveredAgents ? { discoveredAgents } : {}),
   };
   if (equal && currentLoaded) {
     return discoveryPatch;
@@ -288,11 +325,31 @@ export const useAgentStatusesStore = create<AgentStatusesStore>()(
       setDiscoveryHidden: (discoveryHidden) => set({ discoveryHidden }),
       discoveryScope: undefined,
       discoveredAgents: [],
-      setAgentStatuses: (incoming) =>
-        set((prev) => buildStatusUpdatePatch(prev, incoming, "native")),
-      setWslAgentStatuses: (incoming) =>
-        set((prev) => buildStatusUpdatePatch(prev, incoming, "wsl")),
-      hydrateFromCache: ({ windows, wsl }) =>
+      setAgentStatuses: (incoming) => {
+        clearDeferredBulkTimer("native");
+        set((prev) => buildStatusUpdatePatch(prev, incoming, "native"));
+      },
+      setWslAgentStatuses: (incoming) => {
+        clearDeferredBulkTimer("wsl");
+        set((prev) => buildStatusUpdatePatch(prev, incoming, "wsl"));
+      },
+      applyRefreshAgentStatuses: (response, wslDistros) => {
+        clearDeferredBulkTimer();
+        set((prev) => {
+          const nextWsl = [
+            ...prev.wslAgentStatuses.filter(
+              (status) => !wslDistros.includes(status.envDistro ?? ""),
+            ),
+            ...response.wsl,
+          ];
+          const nativePatch = buildStatusUpdatePatch(prev, response.windows, "native");
+          const afterNative: AgentStatusesStore = { ...prev, ...nativePatch };
+          const wslPatch = buildStatusUpdatePatch(afterNative, nextWsl, "wsl");
+          return { ...nativePatch, ...wslPatch };
+        });
+      },
+      hydrateFromCache: ({ windows, wsl }) => {
+        clearDeferredBulkTimer();
         set((prev) => ({
           agentStatuses: windows,
           wslAgentStatuses: wsl,
@@ -305,7 +362,8 @@ export const useAgentStatusesStore = create<AgentStatusesStore>()(
           discoveryScanning: false,
           discoveryAutoHideCancelled: false,
           discoveryScope: undefined,
-        })),
+        }));
+      },
       beginStartupDiscovery: (scope) => {
         if (isTestingOnboardingSkipped()) {
           if (scope?.kind === "wsl") {
@@ -321,7 +379,8 @@ export const useAgentStatusesStore = create<AgentStatusesStore>()(
           set((prev) => (prev.wslLoaded ? { wslLoaded: false } : prev));
         }
       },
-      beginFirstLaunchDiscovery: (scope) =>
+      beginFirstLaunchDiscovery: (scope) => {
+        clearDeferredBulkTimer();
         set((prev) => {
           const nextScope = scope ?? { kind: "native" };
           if (nextScope.kind === "native" && prev.windowsLoaded) {
@@ -336,8 +395,10 @@ export const useAgentStatusesStore = create<AgentStatusesStore>()(
             discoveredAgents: [],
             ...(nextScope.kind === "wsl" ? { wslLoaded: false } : {}),
           };
-        }),
-      resetDiscoveredAgents: () =>
+        });
+      },
+      resetDiscoveredAgents: () => {
+        clearDeferredBulkTimer();
         set((prev) =>
           prev.discoveredAgents.length === 0 &&
           !prev.inFirstLaunchDiscovery &&
@@ -353,7 +414,8 @@ export const useAgentStatusesStore = create<AgentStatusesStore>()(
                 discoveryScope: undefined,
                 discoveryHidden: false,
               },
-        ),
+        );
+      },
       pushDiscoveredAgent: (status) =>
         set((prev) => {
           if (
@@ -469,6 +531,19 @@ export function applyPartialAgentStatuses(
   }
 }
 
+const deferredBulkTimers: Partial<Record<"native" | "wsl", ReturnType<typeof setTimeout>>> = {};
+
+function clearDeferredBulkTimer(scope?: "native" | "wsl"): void {
+  const scopes: readonly ("native" | "wsl")[] = scope ? [scope] : ["native", "wsl"];
+  for (const target of scopes) {
+    const timer = deferredBulkTimers[target];
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      delete deferredBulkTimers[target];
+    }
+  }
+}
+
 /**
  * Fan a supervisor agent-status event into the store. Shared by every surface
  * that consumes the supervisor stream (main window, quick composer overlay) so
@@ -502,8 +577,12 @@ export function applyAgentStatusSupervisorEvent(
         store.discoveryScope?.kind !== "wsl"
       ) {
         const statuses = event.statuses;
-        setTimeout(() => {
-          useAgentStatusesStore.getState().setAgentStatuses(statuses);
+        clearDeferredBulkTimer("native");
+        deferredBulkTimers.native = setTimeout(() => {
+          delete deferredBulkTimers.native;
+          useAgentStatusesStore.setState((prev) =>
+            buildStatusUpdatePatch(prev, statuses, "native", { backfillDiscoveredOnly: true }),
+          );
         }, 1000);
       } else {
         store.setAgentStatuses(event.statuses);
@@ -518,8 +597,12 @@ export function applyAgentStatusSupervisorEvent(
         store.discoveryScope?.kind === "wsl"
       ) {
         const statuses = event.statuses;
-        setTimeout(() => {
-          useAgentStatusesStore.getState().setWslAgentStatuses(statuses);
+        clearDeferredBulkTimer("wsl");
+        deferredBulkTimers.wsl = setTimeout(() => {
+          delete deferredBulkTimers.wsl;
+          useAgentStatusesStore.setState((prev) =>
+            buildStatusUpdatePatch(prev, statuses, "wsl", { backfillDiscoveredOnly: true }),
+          );
         }, 1000);
       } else {
         store.setWslAgentStatuses(event.statuses);

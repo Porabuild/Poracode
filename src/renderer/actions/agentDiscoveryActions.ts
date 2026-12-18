@@ -49,17 +49,7 @@ export async function refreshAgentDiscovery(
     .refreshAgentStatuses(wslDistros)
     .then((response) => {
       if (run !== current) return;
-      useAgentStatusesStore.setState((state) => ({
-        agentStatuses: response.windows,
-        wslAgentStatuses: [
-          ...state.wslAgentStatuses.filter(
-            (status) => !wslDistros.includes(status.envDistro ?? ""),
-          ),
-          ...response.wsl,
-        ],
-        windowsLoaded: true,
-        wslLoaded: true,
-      }));
+      useAgentStatusesStore.getState().applyRefreshAgentStatuses(response, wslDistros);
     })
     .catch((error: unknown) => {
       if (run === current) throw error;
