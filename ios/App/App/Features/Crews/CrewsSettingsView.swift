@@ -176,7 +176,7 @@ struct CrewsSettingsView: View {
         connectionID: owner, location: nil, fallback: controller.document?.providerOrder ?? []
       ),
       currentLead: crew.lead,
-      currentHelpers: crew.roles.map(\.selection) + crew.roles.flatMap(\.fallbacks)
+      currentHelpers: crew.roles.map(\.selection) + crew.roles.flatMap { $0.fallbacks ?? [] }
     )
     editor = .init(value: crew, baseline: crew, lease: lease, catalog: crewCatalog)
   }
