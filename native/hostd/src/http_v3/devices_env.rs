@@ -17,78 +17,129 @@ pub fn handle(
     session: Option<&AuthenticatedSession>,
 ) -> V3Response {
     match route_id {
-        "device-inventory" => handle_device_inventory(req, ctx),
-        "device-create-duo" => handle_device_create_duo(ctx, session),
+        "device-inventory" => handle_device_inventory(req, ctx, params, session),
+        "device-create-duo" => handle_device_create_duo(req, ctx, params, session),
         "device-attach" => handle_device_attach(req, ctx, params, session),
-        "device-adopt-session" => handle_device_adopt(ctx, params, session),
-        "device-frame" => handle_device_session_call(ctx, params, session, "deviceFrame", None),
-        "device-inspect" => handle_device_session_call(ctx, params, session, "deviceInspect", None),
+        "device-adopt-session" => handle_device_adopt(req, ctx, params, session),
+        "device-frame" => {
+            handle_device_session_call(route_id, req, ctx, params, session, "deviceFrame", None)
+        }
+        "device-inspect" => {
+            handle_device_session_call(route_id, req, ctx, params, session, "deviceInspect", None)
+        }
         "device-action" => handle_device_action(req, ctx, params, session),
-        "device-detach" => handle_device_session_call(ctx, params, session, "deviceDetach", None),
+        "device-detach" => {
+            handle_device_session_call(route_id, req, ctx, params, session, "deviceDetach", None)
+        }
         "device-preview-open" => {
-            handle_preview_body_call(req, ctx, params, session, "devicePreviewOpen")
+            handle_preview_body_call(route_id, req, ctx, params, session, "devicePreviewOpen")
         }
         "device-preview-renew" => {
-            handle_preview_body_call(req, ctx, params, session, "devicePreviewRenew")
+            handle_preview_body_call(route_id, req, ctx, params, session, "devicePreviewRenew")
         }
         "device-preview-close" => {
-            handle_preview_body_call(req, ctx, params, session, "devicePreviewClose")
+            handle_preview_body_call(route_id, req, ctx, params, session, "devicePreviewClose")
         }
-        "device-preview-websocket-ticket" => {
-            handle_preview_body_call(req, ctx, params, session, "devicePreviewWebsocketTicket")
-        }
-        "device-preview-android-api" => {
-            handle_preview_query_call(req, ctx, params, session, "devicePreviewAndroidApi")
-        }
-        "device-preview-android-devices" => {
-            handle_preview_query_call(req, ctx, params, session, "devicePreviewAndroidDevices")
-        }
+        "device-preview-websocket-ticket" => handle_preview_body_call(
+            route_id,
+            req,
+            ctx,
+            params,
+            session,
+            "devicePreviewWebsocketTicket",
+        ),
+        "device-preview-android-api" => handle_preview_query_call(
+            route_id,
+            req,
+            ctx,
+            params,
+            session,
+            "devicePreviewAndroidApi",
+        ),
+        "device-preview-android-devices" => handle_preview_query_call(
+            route_id,
+            req,
+            ctx,
+            params,
+            session,
+            "devicePreviewAndroidDevices",
+        ),
         "device-preview-ios-api" => {
-            handle_preview_query_call(req, ctx, params, session, "devicePreviewIosApi")
+            handle_preview_query_call(route_id, req, ctx, params, session, "devicePreviewIosApi")
         }
-        "device-preview-ios-config" => {
-            handle_preview_query_call(req, ctx, params, session, "devicePreviewIosConfig")
-        }
+        "device-preview-ios-config" => handle_preview_query_call(
+            route_id,
+            req,
+            ctx,
+            params,
+            session,
+            "devicePreviewIosConfig",
+        ),
         "device-preview-ios-video" => {
-            handle_preview_query_call(req, ctx, params, session, "devicePreviewIosVideo")
+            handle_preview_query_call(route_id, req, ctx, params, session, "devicePreviewIosVideo")
         }
-        "environment-list" => forward_env(ctx, None, "environmentList", json!({})),
-        "environment-create" => forward_env_body(req, ctx, None, "environmentCreate"),
-        "environment-get" => forward_env(ctx, Some(params), "environmentGet", json!({})),
-        "environment-update" => forward_env_body(req, ctx, Some(params), "environmentUpdate"),
-        "environment-delete" => forward_env_body(req, ctx, Some(params), "environmentDelete"),
-        "environment-connect" => forward_env(ctx, Some(params), "environmentConnect", json!({})),
-        "environment-disconnect" => {
-            forward_env(ctx, Some(params), "environmentDisconnect", json!({}))
+        "environment-list" => forward_env(route_id, req, ctx, None, "environmentList", json!({})),
+        "environment-create" => forward_env_body(route_id, req, ctx, None, "environmentCreate"),
+        "environment-get" => forward_env(
+            route_id,
+            req,
+            ctx,
+            Some(params),
+            "environmentGet",
+            json!({}),
+        ),
+        "environment-update" => {
+            forward_env_body(route_id, req, ctx, Some(params), "environmentUpdate")
         }
-        "environment-pairing" => forward_env(ctx, Some(params), "environmentPairing", json!({})),
-        "environment-upgrade" => forward_env_body(req, ctx, Some(params), "environmentUpgrade"),
+        "environment-delete" => {
+            forward_env_body(route_id, req, ctx, Some(params), "environmentDelete")
+        }
+        "environment-connect" => forward_env(
+            route_id,
+            req,
+            ctx,
+            Some(params),
+            "environmentConnect",
+            json!({}),
+        ),
+        "environment-disconnect" => forward_env(
+            route_id,
+            req,
+            ctx,
+            Some(params),
+            "environmentDisconnect",
+            json!({}),
+        ),
+        "environment-pairing" => forward_env(
+            route_id,
+            req,
+            ctx,
+            Some(params),
+            "environmentPairing",
+            json!({}),
+        ),
+        "environment-upgrade" => {
+            forward_env_body(route_id, req, ctx, Some(params), "environmentUpgrade")
+        }
         "environment-websocket-ticket" => handle_env_ws_ticket(req, ctx, params),
-        "environment-trust-probe" => {
-            forward_env(ctx, Some(params), "environmentTrustProbe", json!({}))
-        }
+        "environment-trust-probe" => forward_env(
+            route_id,
+            req,
+            ctx,
+            Some(params),
+            "environmentTrustProbe",
+            json!({}),
+        ),
         "environment-trust-accept" => {
-            forward_env_body(req, ctx, Some(params), "environmentTrustAccept")
+            forward_env_body(route_id, req, ctx, Some(params), "environmentTrustAccept")
         }
         "environment-adopt-legacy" => {
-            forward_env_body(req, ctx, Some(params), "environmentAdoptLegacy")
+            forward_env_body(route_id, req, ctx, Some(params), "environmentAdoptLegacy")
         }
         "experiment-state" => handle_experiment_state(ctx),
         "experiment-command" => handle_experiment_command(req, ctx, params),
         _ => V3Response::error(404, "not_found", "Remote endpoint not found."),
     }
-}
-
-fn require_device_bridge<'a>(
-    ctx: &'a V3DispatchContext<'_>,
-) -> Result<&'a crate::supervisor_bridge::SupervisorBridgeClient, V3Response> {
-    ctx.supervisor_bridge.ok_or_else(|| {
-        V3Response::error(
-            501,
-            "device_workspace_unavailable",
-            "This host does not provide a device workspace.",
-        )
-    })
 }
 
 fn strip_fold_for_peer(req: &V3Request<'_>, target: &mut Value) {
@@ -103,10 +154,21 @@ fn strip_fold_for_peer(req: &V3Request<'_>, target: &mut Value) {
     }
 }
 
-fn handle_device_inventory(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
-    let bridge = match require_device_bridge(ctx) {
-        Ok(b) => b,
-        Err(resp) => return resp,
+fn handle_device_inventory(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
+    let Some(bridge) = ctx.supervisor_bridge else {
+        return crate::device_workspace::handle_device_route(
+            "device-inventory",
+            req,
+            ctx,
+            params,
+            session,
+            strip_fold_for_peer,
+        );
     };
     match bridge.request("deviceInventory", json!({})) {
         Ok(mut val) => {
@@ -122,12 +184,20 @@ fn handle_device_inventory(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> 
 }
 
 fn handle_device_create_duo(
+    req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
+    params: &BTreeMap<String, String>,
     session: Option<&AuthenticatedSession>,
 ) -> V3Response {
-    let bridge = match require_device_bridge(ctx) {
-        Ok(b) => b,
-        Err(resp) => return resp,
+    let Some(bridge) = ctx.supervisor_bridge else {
+        return crate::device_workspace::handle_device_route(
+            "device-create-duo",
+            req,
+            ctx,
+            params,
+            session,
+            strip_fold_for_peer,
+        );
     };
     let principal = session.map(|s| s.session_id.as_str()).unwrap_or("");
     match bridge.request("deviceCreateDuo", json!({ "principalId": principal })) {
@@ -157,9 +227,15 @@ fn handle_device_attach(
     {
         return resp;
     }
-    let bridge = match require_device_bridge(ctx) {
-        Ok(b) => b,
-        Err(resp) => return resp,
+    let Some(bridge) = ctx.supervisor_bridge else {
+        return crate::device_workspace::handle_device_route(
+            "device-attach",
+            req,
+            ctx,
+            params,
+            session,
+            strip_fold_for_peer,
+        );
     };
     let principal = session.map(|s| s.session_id.as_str()).unwrap_or("");
     match bridge.request(
@@ -181,13 +257,20 @@ fn handle_device_attach(
 }
 
 fn handle_device_adopt(
+    req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
     session: Option<&AuthenticatedSession>,
 ) -> V3Response {
-    let bridge = match require_device_bridge(ctx) {
-        Ok(b) => b,
-        Err(resp) => return resp,
+    let Some(bridge) = ctx.supervisor_bridge else {
+        return crate::device_workspace::handle_device_route(
+            "device-adopt-session",
+            req,
+            ctx,
+            params,
+            session,
+            strip_fold_for_peer,
+        );
     };
     let thread_id = match V3DispatchContext::path_param(params, "threadId") {
         Ok(id) => id,
@@ -213,32 +296,36 @@ fn handle_device_action(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    handle_device_session_call(ctx, params, session, "deviceAction", Some(body))
+    handle_device_session_call(
+        "device-action",
+        req,
+        ctx,
+        params,
+        session,
+        "deviceAction",
+        Some(body),
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_device_session_call(
+    route_id: &str,
+    req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
     session: Option<&AuthenticatedSession>,
     method: &str,
     body: Option<Value>,
 ) -> V3Response {
-    let bridge = match ctx.supervisor_bridge {
-        Some(bridge) => bridge,
-        None if matches!(method, "deviceFrame" | "deviceInspect" | "deviceAction") => {
-            return V3Response::error(
-                410,
-                "device_session_expired",
-                "Device session has expired or is not attached.",
-            );
-        }
-        None => {
-            return V3Response::error(
-                501,
-                "device_workspace_unavailable",
-                "This host does not provide a device workspace.",
-            );
-        }
+    let Some(bridge) = ctx.supervisor_bridge else {
+        return crate::device_workspace::handle_device_route(
+            route_id,
+            req,
+            ctx,
+            params,
+            session,
+            strip_fold_for_peer,
+        );
     };
     let thread_id = match V3DispatchContext::path_param(params, "threadId") {
         Ok(id) => id,
@@ -264,26 +351,54 @@ fn handle_device_session_call(
 }
 
 fn handle_preview_body_call(
+    route_id: &str,
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
     session: Option<&AuthenticatedSession>,
     method: &str,
 ) -> V3Response {
+    let Some(bridge) = ctx.supervisor_bridge else {
+        return crate::device_workspace::handle_preview_route(route_id, req, ctx, params, session);
+    };
     let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    handle_device_session_call(ctx, params, session, method, Some(body))
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let session_id = match V3DispatchContext::path_param(params, "sessionId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let principal = session.map(|s| s.session_id.as_str()).unwrap_or("");
+    match bridge.request(
+        method,
+        json!({
+            "threadId": thread_id,
+            "principalId": principal,
+            "sessionId": session_id,
+            "body": body,
+        }),
+    ) {
+        Ok(val) => V3Response::json(200, val),
+        Err(err) => V3Response::error(502, "supervisor_bridge_error", &err.to_string()),
+    }
 }
 
 fn handle_preview_query_call(
+    route_id: &str,
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
     session: Option<&AuthenticatedSession>,
     method: &str,
 ) -> V3Response {
+    let Some(bridge) = ctx.supervisor_bridge else {
+        return crate::device_workspace::handle_preview_route(route_id, req, ctx, params, session);
+    };
     let Some(preview_id) = req.query_param("previewId").filter(|s| !s.is_empty()) else {
         return V3Response::error(400, "invalid_request", "previewId is required.");
     };
@@ -296,10 +411,32 @@ fn handle_preview_query_call(
     {
         obj.insert("deviceId".to_owned(), json!(device_id));
     }
-    handle_device_session_call(ctx, params, session, method, Some(payload))
+    let thread_id = match V3DispatchContext::path_param(params, "threadId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let session_id = match V3DispatchContext::path_param(params, "sessionId") {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let principal = session.map(|s| s.session_id.as_str()).unwrap_or("");
+    match bridge.request(
+        method,
+        json!({
+            "threadId": thread_id,
+            "principalId": principal,
+            "sessionId": session_id,
+            "body": payload,
+        }),
+    ) {
+        Ok(val) => V3Response::json(200, val),
+        Err(err) => V3Response::error(502, "supervisor_bridge_error", &err.to_string()),
+    }
 }
 
 fn forward_env(
+    route_id: &str,
+    req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     params: Option<&BTreeMap<String, String>>,
     method: &str,
@@ -317,15 +454,20 @@ fn forward_env(
     match ctx.call_supervisor_opt(method, payload) {
         Some(Ok(val)) => V3Response::json(200, val),
         Some(Err(resp)) => resp,
-        None => V3Response::error(
-            503,
-            "environment_management_unavailable",
-            "Server-owned environments are not available on this host.",
-        ),
+        None => {
+            let empty_params = BTreeMap::new();
+            crate::environment_proxy::handle_management_route(
+                route_id,
+                req,
+                ctx,
+                params.unwrap_or(&empty_params),
+            )
+        }
     }
 }
 
 fn forward_env_body(
+    route_id: &str,
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     params: Option<&BTreeMap<String, String>>,
@@ -335,7 +477,7 @@ fn forward_env_body(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    forward_env(ctx, params, method, body)
+    forward_env(route_id, req, ctx, params, method, body)
 }
 
 fn handle_env_ws_ticket(
@@ -713,6 +855,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
 
@@ -790,6 +935,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
 

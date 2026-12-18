@@ -114,6 +114,14 @@ pub struct ServeOptions {
     pub host: Option<String>,
     /// Bind port forwarded to `poracode-hostd`.
     pub port: Option<u16>,
+    /// Open the web app URL in the default browser once ready.
+    pub open: bool,
+    /// Optional profile namespace forwarded to `--profile-namespace`.
+    pub profile_namespace: Option<String>,
+    /// Optional host mode (`desktop`, `helper`, `cli`) forwarded to `--host-mode`.
+    pub host_mode: Option<String>,
+    /// Optional build version string forwarded to `--build-version`.
+    pub build_version: Option<String>,
     /// Enable the framed IPC listener.
     pub framed_ipc: bool,
     /// Arguments after `--`, forwarded unchanged.
@@ -462,13 +470,7 @@ fn parse_doctor(mut parser: Parser) -> Result<Command, String> {
 }
 
 fn parse_serve(mut parser: Parser) -> Result<Command, String> {
-    let mut options = ServeOptions {
-        root: None,
-        host: None,
-        port: None,
-        framed_ipc: false,
-        passthrough: Vec::new(),
-    };
+    let mut options = ServeOptions::default();
     while let Some(argument) = parser.next() {
         if argument == "--" {
             options.passthrough = parser.remaining();
@@ -481,6 +483,14 @@ fn parse_serve(mut parser: Parser) -> Result<Command, String> {
             }
             "--host" => options.host = Some(parser.value(inline, "--host")?),
             "--port" => options.port = Some(parse_port(parser.value(inline, "--port")?)?),
+            "--open" if inline.is_none() => options.open = true,
+            "--profile-namespace" => {
+                options.profile_namespace = Some(parser.value(inline, "--profile-namespace")?);
+            }
+            "--host-mode" => options.host_mode = Some(parser.value(inline, "--host-mode")?),
+            "--build-version" => {
+                options.build_version = Some(parser.value(inline, "--build-version")?);
+            }
             "--framed-ipc" if inline.is_none() => options.framed_ipc = true,
             _ => return Err(format!("unknown serve argument: {argument}")),
         }
@@ -886,6 +896,7 @@ mod tests {
                 port: Some(8080),
                 framed_ipc: true,
                 passthrough: vec!["--shutdown-drain-ms".to_owned(), "5".to_owned()],
+                ..ServeOptions::default()
             })
         );
     }
@@ -998,6 +1009,33 @@ mod tests {
         assert_eq!(
             parse_err(&["upgrade", "--json"]),
             "upgrade requires --from <tarball>"
+        );
+        assert_eq!(
+            parse_ok(&[
+                "serve",
+                "--open",
+                "--profile-namespace",
+                "staging",
+                "--host-mode",
+                "cli",
+                "--build-version",
+                "2.1.0",
+            ]),
+            Command::Serve(ServeOptions {
+                open: true,
+                profile_namespace: Some("staging".to_owned()),
+                host_mode: Some("cli".to_owned()),
+                build_version: Some("2.1.0".to_owned()),
+                ..ServeOptions::default()
+            })
+        );
+        assert_eq!(
+            parse_ok(&["pair", "--scope", "viewer", "--json"]),
+            Command::Pair(PairOptions {
+                root: None,
+                json: true,
+                scope: Some("viewer".to_owned()),
+            })
         );
     }
 }

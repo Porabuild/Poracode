@@ -727,12 +727,16 @@ impl TerminalAndCoreService {
             }
         }
 
-        let settings_snapshot = self.settings.as_ref().and_then(|s| s.read_full().ok());
+        let settings_doc = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            self.db.as_deref(),
+        )
+        .ok();
         let (command, args, cwd) = build_shell_command(
             &location,
             start_in_home,
             windows_runtime,
-            settings_snapshot.as_ref().map(|s| &s.settings),
+            settings_doc.as_ref().and_then(|(v, _)| v.as_object()),
         );
         let mut env = collect_sanitized_env();
         env.entry("TERM".to_owned())
@@ -2134,21 +2138,38 @@ fn select_windows_shell_from_available(
     settings: Option<&Map<String, Value>>,
 ) -> (String, Vec<String>) {
     if windows_runtime == "powershell" {
-        let found = available.and_then(|list| {
-            list.iter()
-                .find(|item| item.get("kind").and_then(Value::as_str) == Some("pwsh"))
-                .or_else(|| {
-                    list.iter()
-                        .find(|item| item.get("kind").and_then(Value::as_str) == Some("powershell"))
+        let internal_override = settings
+            .and_then(|m| m.get("windowsInternalShellPath"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
+        let selected_internal = internal_override.and_then(|target| {
+            available.and_then(|list| {
+                list.iter().find(|item| {
+                    item.get("path")
+                        .and_then(Value::as_str)
+                        .is_some_and(|p| p.eq_ignore_ascii_case(target))
                 })
-                .or_else(|| list.first())
-                .and_then(|item| {
-                    let p = item.get("path").and_then(Value::as_str)?;
-                    let k = item.get("kind").and_then(Value::as_str).unwrap_or("cmd");
-                    Some((p.to_owned(), k.to_owned()))
-                })
+            })
         });
-        return match found {
+        let found = selected_internal.or_else(|| {
+            available.and_then(|list| {
+                list.iter()
+                    .find(|item| item.get("kind").and_then(Value::as_str) == Some("pwsh"))
+                    .or_else(|| {
+                        list.iter().find(|item| {
+                            item.get("kind").and_then(Value::as_str) == Some("powershell")
+                        })
+                    })
+                    .or_else(|| list.first())
+            })
+        });
+        let resolved = found.and_then(|item| {
+            let p = item.get("path").and_then(Value::as_str)?;
+            let k = item.get("kind").and_then(Value::as_str).unwrap_or("cmd");
+            Some((p.to_owned(), k.to_owned()))
+        });
+        return match resolved {
             Some((shell_path, kind)) => {
                 let args = if kind == "cmd" {
                     Vec::new()
@@ -2165,7 +2186,7 @@ fn select_windows_shell_from_available(
         .and_then(|m| m.get("windowsShellPath"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "auto");
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
     let raw_args = settings
         .and_then(|m| m.get("windowsShellArguments"))
         .and_then(Value::as_str)
@@ -3747,5 +3768,32 @@ mod tests {
                 .dispatch("getAvailableWindowsShells", &json!({}))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn windows_shell_args_and_configured_paths_are_parsed_cleanly() {
+        assert_eq!(
+            parse_windows_shell_arguments(r#"-NoProfile -File "C:\profile scripts\init.ps1""#),
+            vec!["-NoProfile", "-File", r"C:\profile scripts\init.ps1"]
+        );
+        let available = vec![
+            json!({ "path": r"C:\Program Files\PowerShell\7\pwsh.exe", "kind": "pwsh" }),
+            json!({ "path": r"C:\Windows\System32\cmd.exe", "kind": "cmd" }),
+        ];
+        let settings = json!({
+            "windowsShellPath": r"C:\Program Files\PowerShell\7\pwsh.exe",
+            "windowsInternalShellPath": r"C:\Windows\System32\cmd.exe",
+            "windowsShellArguments": "-NoProfile",
+        });
+        let settings_map = settings.as_object();
+        let (cmd, args) =
+            select_windows_shell_from_available(Some(&available), "preferred", settings_map);
+        assert_eq!(cmd, r"C:\Program Files\PowerShell\7\pwsh.exe");
+        assert_eq!(args, vec!["-NoLogo", "-NoProfile"]);
+
+        let (internal_cmd, internal_args) =
+            select_windows_shell_from_available(Some(&available), "powershell", settings_map);
+        assert_eq!(internal_cmd, r"C:\Windows\System32\cmd.exe");
+        assert!(internal_args.is_empty());
     }
 }

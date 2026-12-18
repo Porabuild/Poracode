@@ -57,6 +57,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 rustls-pki-types = "1"
 rustls-native-certs = "0.8"
 rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
+webpki-roots = "1"
 sha2.workspace = true
 uuid = { version = "1", features = ["v4"] }
 ureq = { version = "=3.6.0", default-features = false, features = [

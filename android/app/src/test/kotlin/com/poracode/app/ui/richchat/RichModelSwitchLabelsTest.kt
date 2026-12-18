@@ -43,4 +43,29 @@ class RichModelSwitchLabelsTest {
     fun missingStatusYieldsNoLabels() {
         assertEquals(emptyMap<String, String>(), richChatModelLabels(null))
     }
+
+    @Test
+    fun runtimeVariantModelsSupplySwitchLabelsAfterBaseAndGuiCatalogs() {
+        val raw = buildJsonObject {
+            put("capabilities", buildJsonObject {
+                put("models", buildJsonArray {
+                    add(buildJsonObject { put("id", "base-m"); put("label", "Base Model") })
+                })
+            })
+            put("runtimeVariants", buildJsonObject {
+                put("sdk", buildJsonObject {
+                    put("capabilities", buildJsonObject {
+                        put("models", buildJsonArray {
+                            add(buildJsonObject { put("id", "variant-m"); put("label", "Variant Model") })
+                        })
+                    })
+                })
+            })
+        }
+        val status = AgentStatusEntry("grok|posix|", "grok", "Grok", true, null, "authenticated", "posix", "", raw)
+        assertEquals(
+            mapOf("base-m" to "Base Model", "variant-m" to "Variant Model"),
+            richChatModelLabels(status),
+        )
+    }
 }

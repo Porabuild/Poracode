@@ -4,7 +4,9 @@
 
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
+#[cfg(unix)]
+use std::process::ExitStatus;
+use std::process::{Child, Command, Output, Stdio};
 
 use serde_json::Value;
 

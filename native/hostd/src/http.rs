@@ -50,8 +50,9 @@
 //! Connections run on a bounded thread per accepted socket (64 concurrent
 //! handlers) so one slow or upgraded connection cannot starve the rest.
 
-use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::collections::HashSet;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -91,8 +92,8 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
 
 /// Standalone control servers may run without writable profile storage.
-fn read_or_create_identity(base_dir: &Path) -> (String, String) {
-    match crate::remote_profile::identity(base_dir, "Poracode hostd") {
+fn read_or_create_identity(base_dir: &Path, default_label: &str) -> (String, String) {
+    match crate::remote_profile::identity(base_dir, default_label) {
         Ok(v) => (
             v["desktopId"]
                 .as_str()
@@ -101,19 +102,220 @@ fn read_or_create_identity(base_dir: &Path) -> (String, String) {
             v["label"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Poracode hostd")
+                .unwrap_or(default_label)
                 .to_owned(),
         ),
-        Err(_) => (
-            uuid::Uuid::new_v4().to_string(),
-            "Poracode hostd".to_owned(),
-        ),
+        Err(_) => (uuid::Uuid::new_v4().to_string(), default_label.to_owned()),
     }
 }
 
 #[cfg(test)]
 fn read_or_create_desktop_id(base_dir: &Path) -> String {
-    read_or_create_identity(base_dir).0
+    read_or_create_identity(base_dir, "Poracode hostd").0
+}
+
+/// Transport stream for HTTP and upgraded WebSocket connections: either raw
+/// loopback/LAN TCP or a `rustls::ServerConnection` over TCP.
+pub(crate) struct TlsStreamState {
+    conn: rustls::ServerConnection,
+    tcp: TcpStream,
+}
+
+pub(crate) enum HttpStream {
+    Plain(TcpStream),
+    Tls(Arc<Mutex<TlsStreamState>>),
+}
+
+impl From<TcpStream> for HttpStream {
+    fn from(stream: TcpStream) -> Self {
+        Self::Plain(stream)
+    }
+}
+
+impl HttpStream {
+    pub(crate) fn from_tls(conn: rustls::ServerConnection, tcp: TcpStream) -> Self {
+        Self::Tls(Arc::new(Mutex::new(TlsStreamState { conn, tcp })))
+    }
+
+    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        match self {
+            Self::Plain(tcp) => tcp.try_clone().map(Self::Plain),
+            Self::Tls(state) => Ok(Self::Tls(Arc::clone(state))),
+        }
+    }
+
+    pub(crate) fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.set_nodelay(nodelay),
+            Self::Tls(state) => state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tcp
+                .set_nodelay(nodelay),
+        }
+    }
+
+    pub(crate) fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.set_nonblocking(nonblocking),
+            Self::Tls(state) => state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tcp
+                .set_nonblocking(nonblocking),
+        }
+    }
+
+    pub(crate) fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.set_read_timeout(dur),
+            Self::Tls(state) => state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tcp
+                .set_read_timeout(dur),
+        }
+    }
+
+    pub(crate) fn set_write_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.set_write_timeout(dur),
+            Self::Tls(state) => state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tcp
+                .set_write_timeout(dur),
+        }
+    }
+
+    pub(crate) fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.shutdown(how),
+            Self::Tls(state) => state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tcp
+                .shutdown(how),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl std::os::fd::AsRawFd for HttpStream {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        match self {
+            Self::Plain(tcp) => tcp.as_raw_fd(),
+            Self::Tls(state) => state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tcp
+                .as_raw_fd(),
+        }
+    }
+}
+
+impl Read for HttpStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(tcp) => tcp.read(buf),
+            Self::Tls(state) => {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let inner = &mut *guard;
+                while inner.conn.wants_write() {
+                    match inner.conn.write_tls(&mut inner.tcp) {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                        Err(e) => return Err(e),
+                    }
+                }
+                loop {
+                    match inner.conn.reader().read(buf) {
+                        Ok(n) => return Ok(n),
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            let read_n = loop {
+                                match inner.conn.read_tls(&mut inner.tcp) {
+                                    Ok(n) => break n,
+                                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                                    Err(err) => return Err(err),
+                                }
+                            };
+                            if read_n == 0 {
+                                return Ok(0);
+                            }
+                            inner
+                                .conn
+                                .process_new_packets()
+                                .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Write for HttpStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(tcp) => tcp.write(buf),
+            Self::Tls(state) => {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let inner = &mut *guard;
+                while inner.conn.wants_write() {
+                    match inner.conn.write_tls(&mut inner.tcp) {
+                        Ok(0) => {
+                            return Err(io::Error::new(ErrorKind::WriteZero, "TLS write zero"));
+                        }
+                        Ok(_) => {}
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                let n = inner.conn.writer().write(buf)?;
+                while inner.conn.wants_write() {
+                    match inner.conn.write_tls(&mut inner.tcp) {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(n)
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.flush(),
+            Self::Tls(state) => {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let inner = &mut *guard;
+                inner.conn.writer().flush()?;
+                while inner.conn.wants_write() {
+                    match inner.conn.write_tls(&mut inner.tcp) {
+                        Ok(0) => {
+                            return Err(io::Error::new(ErrorKind::WriteZero, "TLS write zero"));
+                        }
+                        Ok(_) => {}
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                inner.tcp.flush()
+            }
+        }
+    }
 }
 
 /// State advertised by `/metrics` and shared by the HTTP handlers.
@@ -147,6 +349,12 @@ pub struct ServerState {
     identity: Mutex<Option<(String, String)>>,
     exchange_limits: Mutex<crate::managed_auth::ExchangeLimits>,
     host_mode: String,
+    app_version: String,
+    tls_enabled: bool,
+    advertised_http_base_url: Mutex<Option<String>>,
+    service_support: Option<Arc<crate::desktop_ipc::service_rpc::EmbeddedServiceSupport>>,
+    native_requests: Option<Arc<crate::desktop_ipc::protocol::NativeRequestManager>>,
+    host_capabilities: Arc<Mutex<Option<Value>>>,
 }
 
 impl ServerState {
@@ -184,12 +392,75 @@ impl ServerState {
             identity: Mutex::new(None),
             exchange_limits: Mutex::new(crate::managed_auth::ExchangeLimits::default()),
             host_mode: "helper".to_owned(),
+            app_version: crate::HELPER_VERSION.to_owned(),
+            tls_enabled: false,
+            advertised_http_base_url: Mutex::new(None),
+            service_support: None,
+            native_requests: None,
+            host_capabilities: Arc::new(Mutex::new(None)),
         }
     }
 
     /// Set the advertised host mode (`desktop`, `helper`, or `cli`).
     pub fn with_host_mode(mut self, host_mode: impl Into<String>) -> Self {
         self.host_mode = host_mode.into();
+        self
+    }
+
+    /// Set the advertised application version (`package.json` / desktop app version).
+    pub fn with_app_version(mut self, app_version: impl Into<String>) -> Self {
+        let trimmed = app_version.into().trim().to_owned();
+        if !trimmed.is_empty() {
+            self.app_version = trimmed;
+        }
+        self
+    }
+
+    /// Mark whether the listener terminates TLS (`https://` / `wss://` descriptors).
+    pub fn with_tls_enabled(mut self, tls_enabled: bool) -> Self {
+        self.tls_enabled = tls_enabled;
+        self
+    }
+
+    /// Override the advertised HTTP base URL returned by `descriptor_urls()`.
+    pub fn with_advertised_http_base_url(self, url: Option<String>) -> Self {
+        self.set_advertised_http_base_url(url);
+        self
+    }
+
+    /// Update the advertised HTTP base URL returned by `descriptor_urls()`.
+    pub fn set_advertised_http_base_url(&self, url: Option<String>) {
+        let normalized = url.and_then(|u| {
+            let trimmed = u.trim().trim_end_matches('/').to_owned();
+            (!trimmed.is_empty()).then_some(trimmed)
+        });
+        *self
+            .advertised_http_base_url
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = normalized;
+    }
+
+    /// Attach desktop service support (update status cache, window presence).
+    pub fn with_service_support(
+        mut self,
+        support: Arc<crate::desktop_ipc::service_rpc::EmbeddedServiceSupport>,
+    ) -> Self {
+        self.service_support = Some(support);
+        self
+    }
+
+    /// Attach desktop native request manager for main-process callbacks.
+    pub fn with_native_requests(
+        mut self,
+        native_requests: Arc<crate::desktop_ipc::protocol::NativeRequestManager>,
+    ) -> Self {
+        self.native_requests = Some(native_requests);
+        self
+    }
+
+    /// Attach shared host capabilities snapshot for `/api/host/describe`.
+    pub fn with_host_capabilities(mut self, caps: Arc<Mutex<Option<Value>>>) -> Self {
+        self.host_capabilities = caps;
         self
     }
 
@@ -203,6 +474,21 @@ impl ServerState {
 
     /// Host-and-port HTTP and WS base URLs for descriptor / v3 handlers.
     fn descriptor_urls(&self) -> (String, String) {
+        if let Some(base) = self
+            .advertised_http_base_url
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            let ws_base = if let Some(rest) = base.strip_prefix("https://") {
+                format!("wss://{rest}")
+            } else if let Some(rest) = base.strip_prefix("http://") {
+                format!("ws://{rest}")
+            } else {
+                base.clone()
+            };
+            return (base, ws_base);
+        }
         let (host, port) = match self.listen {
             Some(addr) if !addr.ip().is_unspecified() => (addr.ip().to_string(), addr.port()),
             Some(addr) => ("127.0.0.1".to_owned(), addr.port()),
@@ -213,9 +499,11 @@ impl ServerState {
         } else {
             host
         };
+        let http_scheme = if self.tls_enabled { "https" } else { "http" };
+        let ws_scheme = if self.tls_enabled { "wss" } else { "ws" };
         (
-            format!("http://{host_header}:{port}"),
-            format!("ws://{host_header}:{port}"),
+            format!("{http_scheme}://{host_header}:{port}"),
+            format!("{ws_scheme}://{host_header}:{port}"),
         )
     }
 
@@ -233,7 +521,7 @@ impl ServerState {
             desktop_id,
             host_label,
             host_mode: &self.host_mode,
-            app_version: crate::HELPER_VERSION,
+            app_version: &self.app_version,
             http_base_url,
             ws_base_url,
             direct_loopback_peer,
@@ -255,12 +543,25 @@ impl ServerState {
             requests_total: self.requests_total(),
             ws_active: self.ws_active(),
             helpers: Some(&self.helpers),
+            service_support: self.service_support.as_deref(),
+            native_requests: self.native_requests.as_deref(),
+            host_capabilities: Some(&self.host_capabilities),
             computer_use: self.computer_use.as_deref(),
         }
     }
 
+    /// Session ids currently holding at least one live WebSocket connection.
+    pub fn connected_session_ids(&self) -> HashSet<String> {
+        crate::ws::connected_session_ids(&self.ws_revocations)
+    }
+
+    /// Access the live WebSocket revocation registry for session teardowns.
+    pub(crate) fn ws_revocations(&self) -> &crate::ws::WsRevocationRegistry {
+        &self.ws_revocations
+    }
+
     /// The persisted descriptor `(desktopId, label)`, resolved once per process.
-    /// Without a base dir this falls back to the owner generation and `"Poracode hostd"`.
+    /// Without a base dir this falls back to the owner generation and default label.
     fn resolve_identity(&self) -> (String, String) {
         let mut slot = self
             .identity
@@ -269,12 +570,17 @@ impl ServerState {
         if let Some(identity) = slot.as_ref() {
             return identity.clone();
         }
+        let default_label = if self.host_mode == "desktop" {
+            "Poracode Desktop"
+        } else {
+            "Poracode hostd"
+        };
         let identity = match &self.base_dir {
-            Some(dir) => read_or_create_identity(dir),
+            Some(dir) => read_or_create_identity(dir, default_label),
             None if self.owner_generation.is_empty() => {
-                (crate::HELPER_NAME.to_owned(), "Poracode hostd".to_owned())
+                (crate::HELPER_NAME.to_owned(), default_label.to_owned())
             }
-            None => (self.owner_generation.clone(), "Poracode hostd".to_owned()),
+            None => (self.owner_generation.clone(), default_label.to_owned()),
         };
         *slot = Some(identity.clone());
         identity
@@ -483,14 +789,28 @@ pub struct HttpServer {
     listener: TcpListener,
     state: Arc<ServerState>,
     shutdown: Arc<AtomicBool>,
+    tls: Option<Arc<rustls::ServerConfig>>,
 }
 
 impl HttpServer {
     /// Bind `host:port` (port 0 picks a free port; read it back with
     /// [`HttpServer::local_addr`]).
-    pub fn bind(host: &str, port: u16, mut state: ServerState) -> std::io::Result<Self> {
+    pub fn bind(host: &str, port: u16, state: ServerState) -> std::io::Result<Self> {
+        Self::bind_with_tls(host, port, state, None)
+    }
+
+    /// Bind `host:port` with optional rustls TLS termination.
+    pub fn bind_with_tls(
+        host: &str,
+        port: u16,
+        mut state: ServerState,
+        tls: Option<Arc<rustls::ServerConfig>>,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind((host, port))?;
         state.listen = listener.local_addr().ok();
+        if tls.is_some() {
+            state.tls_enabled = true;
+        }
         // Blocking listener: accept() returns immediately when a connection
         // arrives (no 10ms poll sleep); shutdown wakes it via a loopback
         // connect in `serve`'s watcher thread.
@@ -498,7 +818,13 @@ impl HttpServer {
             listener,
             state: Arc::new(state),
             shutdown: Arc::new(AtomicBool::new(false)),
+            tls,
         })
+    }
+
+    /// Borrow the server's shared [`ServerState`].
+    pub fn state(&self) -> &Arc<ServerState> {
+        &self.state
     }
 
     /// The bound address, with the effective port when 0 was requested.
@@ -567,8 +893,9 @@ impl HttpServer {
                     let state = Arc::clone(&self.state);
                     let slots = Arc::clone(slots);
                     let shutdown_flag = Arc::clone(self.shutdown_flag());
+                    let tls = self.tls.clone();
                     std::thread::spawn(move || {
-                        handle_connection(stream, peer, state, &shutdown_flag);
+                        handle_connection(stream, peer, state, &shutdown_flag, tls);
                         slots.release();
                     });
                 }
@@ -588,6 +915,7 @@ impl HttpServer {
 /// One parsed HTTP request.
 struct Request {
     method: String,
+    raw_target: String,
     path: String,
     query: Vec<(String, String)>,
     headers: Vec<(String, String)>,
@@ -641,6 +969,19 @@ enum Dispatch {
         last_desktop_seq: Option<u64>,
         revocation: crate::ws::WsRevocation,
         options: crate::ws::WsConnectionOptions,
+    },
+    EnvProxyUpgrade {
+        target: crate::environment_proxy::ProxyTarget,
+        base_dir: PathBuf,
+        headers: Vec<(String, String)>,
+        key: String,
+        reservation: crate::ws::WsReservation,
+    },
+    DevicePreviewWsUpgrade {
+        binding: crate::device_workspace::PreviewTicketBinding,
+        headers: Vec<(String, String)>,
+        key: String,
+        reservation: crate::ws::WsReservation,
     },
 }
 
@@ -768,17 +1109,32 @@ fn default_error_message(code: &str) -> &'static str {
 }
 
 fn handle_connection(
-    mut stream: TcpStream,
+    tcp: TcpStream,
     peer: SocketAddr,
     state: Arc<ServerState>,
     shutdown: &AtomicBool,
+    tls: Option<Arc<rustls::ServerConfig>>,
 ) {
     state.requests_total.fetch_add(1, Ordering::SeqCst);
     // Accepted sockets can inherit the listener's non-blocking mode
     // (macOS/BSD); handlers block, so clear it before any read.
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let _ = tcp.set_nonblocking(false);
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(10)));
+    let mut stream = if let Some(cfg) = tls {
+        let Ok(mut conn) = rustls::ServerConnection::new(cfg) else {
+            return;
+        };
+        let mut tcp = tcp;
+        while conn.is_handshaking() {
+            if conn.complete_io(&mut tcp).is_err() {
+                return;
+            }
+        }
+        HttpStream::from_tls(conn, tcp)
+    } else {
+        HttpStream::Plain(tcp)
+    };
     let (head, body, leftover) = match read_request_head(&mut stream, REQUEST_READ_DEADLINE) {
         HeadRead::Complete(head, body, leftover) => (head, body, leftover),
         HeadRead::Oversized => {
@@ -835,6 +1191,40 @@ fn handle_connection(
                 },
                 revocation,
                 options,
+            );
+        }
+        Dispatch::EnvProxyUpgrade {
+            target,
+            base_dir,
+            headers,
+            key,
+            reservation,
+        } => {
+            crate::environment_proxy::serve_env_ws_proxy(
+                &base_dir,
+                &target,
+                stream,
+                leftover,
+                &headers,
+                &key,
+                reservation,
+                shutdown,
+            );
+        }
+        Dispatch::DevicePreviewWsUpgrade {
+            binding,
+            headers,
+            key,
+            reservation,
+        } => {
+            crate::device_workspace::serve_preview_ws_proxy(
+                &binding,
+                stream,
+                leftover,
+                &headers,
+                &key,
+                reservation,
+                shutdown,
             );
         }
     }
@@ -976,7 +1366,7 @@ fn finalize_http_response(request: &Request, response: &mut Response) {
     }
 }
 
-fn write_response(stream: &mut TcpStream, response: &Response, method: &str) {
+fn write_response(stream: &mut HttpStream, response: &Response, method: &str) {
     let reason = reason_for(response.status);
     let content_length = response.content_length.unwrap_or(response.body.len());
     let mut head = format!(
@@ -1072,7 +1462,7 @@ enum ReadStep {
 
 /// Read once, narrowing the socket timeout to the remaining total budget so a
 /// slow-drip peer cannot hold the handler past `deadline`.
-fn read_step(stream: &mut TcpStream, buffer: &mut [u8], deadline: Instant) -> ReadStep {
+fn read_step(stream: &mut HttpStream, buffer: &mut [u8], deadline: Instant) -> ReadStep {
     let now = Instant::now();
     if now >= deadline {
         return ReadStep::Timeout;
@@ -1099,7 +1489,7 @@ fn read_step(stream: &mut TcpStream, buffer: &mut [u8], deadline: Instant) -> Re
 /// Read a request head (up to `\r\n\r\n`) plus exactly `Content-Length`
 /// body bytes within a total wall-clock `deadline`. Extra bytes past the body
 /// (pipelined WS frames) are returned as `leftover` for the upgrade handler.
-fn read_request_head(stream: &mut TcpStream, deadline: Duration) -> HeadRead {
+fn read_request_head(stream: &mut HttpStream, deadline: Duration) -> HeadRead {
     let deadline = Instant::now() + deadline;
     let mut data: Vec<u8> = Vec::new();
     let mut buffer = [0u8; 8192];
@@ -1233,6 +1623,7 @@ fn parse_request(head: &[u8], body: Vec<u8>) -> Request {
     }
     Request {
         method,
+        raw_target: target,
         path,
         query,
         headers,
@@ -1281,7 +1672,7 @@ fn hex_value(byte: u8) -> Option<u8> {
 }
 
 const CORS_ALLOW_HEADERS: &str = "authorization, content-type, x-poracode-command-id, x-poracode-environment-authorization, x-poracode-project-command-result, x-poracode-protocol-version";
-const CORS_ALLOW_METHODS: &str = "GET, POST, OPTIONS";
+const CORS_ALLOW_METHODS: &str = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const CORS_EXPOSE_HEADERS: &str = "x-poracode-environment-auth-authority";
 
 fn push_header_if_absent(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
@@ -1389,7 +1780,9 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
             apply_cors_headers(&mut response, cors_origin.as_deref(), false);
             Dispatch::Respond(response)
         }
-        upgrade @ Dispatch::Upgrade { .. } => upgrade,
+        upgrade @ (Dispatch::Upgrade { .. }
+        | Dispatch::EnvProxyUpgrade { .. }
+        | Dispatch::DevicePreviewWsUpgrade { .. }) => upgrade,
     }
 }
 
@@ -1414,25 +1807,21 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
         }
         let schema_version = state.schema_version();
         let ws_active = state.ws_active();
-        let mut body = json!({
-            "ok": true,
-            "uptimeMs": state.uptime_ms(),
-            "ownerGeneration": state.owner_generation,
-            "requestsTotal": state.requests_total(),
-            "helpers": state.helpers.clone(),
-            "schemaVersion": schema_version,
-            "dbSchemaVersion": schema_version,
-            "activeWebSocketConnections": ws_active,
-            "websocketConnections": ws_active,
-            "wsConnections": ws_active,
-        });
-        if let Some(native) = &state.native_supervisor
-            && let Some(Ok(admission)) =
-                native.try_dispatch("getResourceAdmissionStatus", &json!({}))
-            && let Some(obj) = body.as_object_mut()
-        {
-            obj.insert("hostResourceAdmission".to_owned(), admission);
-        }
+        let admission = state
+            .native_supervisor
+            .as_ref()
+            .and_then(|native| native.try_dispatch("getResourceAdmissionStatus", &json!({})))
+            .and_then(Result::ok);
+        let body = crate::http_v3::session::build_metrics_payload(
+            state.uptime_ms(),
+            &state.owner_generation,
+            state.requests_total(),
+            &state.helpers,
+            schema_version,
+            ws_active,
+            &state.events,
+            admission,
+        );
         return Dispatch::Respond(Response::json(200, body));
     }
     if method == "GET" && route_path == "/ws" {
@@ -1502,6 +1891,14 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
     if route_path == "/v1/agent-event" {
         return Dispatch::Respond(agent_event_ingress(request, peer, state));
     }
+    if method == "GET"
+        && request
+            .header("upgrade")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"))
+        && let Some(upgraded) = proxy_ws_dispatch(request, state)
+    {
+        return upgraded;
+    }
     if route_path == "/api" || route_path.starts_with("/api/") {
         return Dispatch::Respond(api_dispatch_with_peer(request, peer, state));
     }
@@ -1530,6 +1927,120 @@ fn parse_thread_item_interests_param(raw: &str) -> Option<Vec<String>> {
             .map(str::to_owned)
             .collect(),
     )
+}
+
+fn validate_ws_upgrade_headers(request: &Request) -> Result<String, Response> {
+    let connection_ok = request
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "connection")
+        .flat_map(|(_, value)| value.split(','))
+        .any(|token| token.trim().eq_ignore_ascii_case("upgrade"));
+    if !connection_ok {
+        return Err(Response::error(400, "invalid_websocket_upgrade"));
+    }
+    let version = request.header("sec-websocket-version").unwrap_or("");
+    if version.trim() != "13" {
+        return Err(Response::error(400, "invalid_websocket_upgrade"));
+    }
+    let Some(key) = request
+        .header("sec-websocket-key")
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+    else {
+        return Err(Response::error(400, "missing_websocket_key"));
+    };
+    Ok(key.to_owned())
+}
+
+fn proxy_ws_dispatch(request: &Request, state: &ServerState) -> Option<Dispatch> {
+    match crate::environment_proxy::parse_proxy_target(&request.raw_target) {
+        Err((code, msg)) => {
+            return Some(Dispatch::Respond(Response::error_with_message(
+                400, code, msg,
+            )));
+        }
+        Ok(Some(target)) => {
+            let key = match validate_ws_upgrade_headers(request) {
+                Ok(k) => k,
+                Err(resp) => return Some(Dispatch::Respond(resp)),
+            };
+            let Some(base_dir) = state.base_dir.clone() else {
+                return Some(Dispatch::Respond(Response::error_with_message(
+                    503,
+                    "environment_management_unavailable",
+                    "Server-owned environments are not available on this host.",
+                )));
+            };
+            let Some(reservation) =
+                crate::ws::WsReservation::try_acquire(&state.ws_active, MAX_WS_HANDLERS)
+            else {
+                return Some(Dispatch::Respond(Response::error(503, "ws_capacity")));
+            };
+            let bearer = request.bearer_token();
+            if let Err((status, code, msg)) = crate::environment_proxy::authenticate_env_ws_upgrade(
+                state.auth.as_deref(),
+                &target.environment_id,
+                request.query_param("ticket"),
+                bearer.as_deref(),
+            ) {
+                return Some(Dispatch::Respond(Response::error_with_message(
+                    status, code, msg,
+                )));
+            }
+            return Some(Dispatch::EnvProxyUpgrade {
+                target,
+                base_dir,
+                headers: request.headers.clone(),
+                key,
+                reservation,
+            });
+        }
+        Ok(None) => {}
+    }
+
+    let route_path = normalized_path(request.path.as_str());
+    if let Some((thread_id, session_id, _channel)) =
+        crate::device_workspace::parse_preview_ws_route(route_path)
+    {
+        let key = match validate_ws_upgrade_headers(request) {
+            Ok(k) => k,
+            Err(resp) => return Some(Dispatch::Respond(resp)),
+        };
+        let Some(ticket) = request.query_param("ticket").filter(|s| !s.is_empty()) else {
+            return Some(Dispatch::Respond(Response::error_with_message(
+                401,
+                "invalid_device_preview_ticket",
+                "Device-preview WebSocket requires a valid ticket.",
+            )));
+        };
+        let Some(reservation) =
+            crate::ws::WsReservation::try_acquire(&state.ws_active, MAX_WS_HANDLERS)
+        else {
+            return Some(Dispatch::Respond(Response::error(503, "ws_capacity")));
+        };
+        let binding = match crate::device_workspace::consume_preview_ws_ticket(
+            state.base_dir.as_deref(),
+            ticket,
+            &thread_id,
+            &session_id,
+        ) {
+            Ok(b) => b,
+            Err((code, msg)) => {
+                return Some(Dispatch::Respond(Response::error_with_message(
+                    401, code, msg,
+                )));
+            }
+        };
+        return Some(Dispatch::DevicePreviewWsUpgrade {
+            binding,
+            headers: request.headers.clone(),
+            key,
+            reservation,
+        });
+    }
+
+    None
 }
 
 fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatch {
@@ -2003,6 +2514,35 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
     let method = request.method.as_str();
     let path = request.path.as_str();
     let route_path = normalized_path(path);
+    match crate::environment_proxy::parse_proxy_target(&request.raw_target) {
+        Err((code, msg)) => return Response::error_with_message(400, code, msg),
+        Ok(Some(target)) => {
+            let scopes: &[&str] = if matches!(method, "GET" | "HEAD" | "OPTIONS") {
+                &["session:read"]
+            } else {
+                &["session:read", "session:operate"]
+            };
+            if let Err(response) = require_api_scopes(request, state, scopes) {
+                return response;
+            }
+            let Some(base_dir) = state.base_dir.as_deref() else {
+                return Response::error_with_message(
+                    503,
+                    "environment_management_unavailable",
+                    "Server-owned environments are not available on this host.",
+                );
+            };
+            return crate::environment_proxy::proxy_http_request(
+                base_dir,
+                &target,
+                method,
+                &request.headers,
+                &request.body,
+            )
+            .into();
+        }
+        Ok(None) => {}
+    }
     // Remote-v3 bounded clients send `x-poracode-protocol-version` or
     // `reads=bounded-v1` on shared paths such as `/api/snapshot` and
     // `/api/settings`, and all non-legacy v3 API routes (such as writer
@@ -2228,6 +2768,24 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
         }
         ("GET", ["api", "settings"]) => {
             crate::settings_authority::read_compat_settings_doc(state.settings.as_deref(), Some(db))
+                .map(|mut doc| {
+                    if let Some(root_settings) = doc.get_mut("settings").filter(|v| v.is_object()) {
+                        *root_settings = crate::app_controls::redact_shared_settings(root_settings);
+                    }
+                    if let Some(shared) = doc
+                        .pointer_mut("/settings/shared-settings")
+                        .filter(|v| v.is_object())
+                    {
+                        *shared = crate::app_controls::redact_shared_settings(shared);
+                    }
+                    if let Some(app_shared) = doc
+                        .pointer_mut("/appState/shared-settings")
+                        .filter(|v| v.is_object())
+                    {
+                        *app_shared = crate::app_controls::redact_shared_settings(app_shared);
+                    }
+                    doc
+                })
         }
         ("GET", ["api", "schedules"]) => db.schedules(),
         ("GET", ["api", "pr-watches"]) => db.pr_watches(),
@@ -2313,8 +2871,14 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
             Ok(None) => return Response::error(404, "project_not_found"),
             Err(error) => Err(error),
         },
-        ("POST", ["api", "profile", "core-stats"]) => db.core_stats(),
-        ("POST", ["api", "profile", "token-stats"]) => db.token_stats(),
+        ("POST", ["api", "profile", "core-stats"]) => {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_else(|_| json!({}));
+            crate::profile_service::get_profile_core_stats(db, &body)
+        }
+        ("POST", ["api", "profile", "token-stats"]) => {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_else(|_| json!({}));
+            crate::profile_service::get_profile_token_stats(db, &body)
+        }
         _ => {
             let (desktop_id, host_label) = state.resolve_identity();
             let (http_base_url, ws_base_url) = state.descriptor_urls();
@@ -3269,6 +3833,7 @@ mod tests {
     fn v1_request(method: &str, path: &str, access: &str) -> Request {
         Request {
             method: method.to_owned(),
+            raw_target: path.to_owned(),
             path: path.to_owned(),
             query: Vec::new(),
             headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
@@ -3279,6 +3844,7 @@ mod tests {
     fn request_with_body(method: &str, path: &str, access: &str, body: Value) -> Request {
         Request {
             method: method.to_owned(),
+            raw_target: path.to_owned(),
             path: path.to_owned(),
             query: Vec::new(),
             headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
@@ -3292,8 +3858,19 @@ mod tests {
         access: &str,
         query: &[(&str, &str)],
     ) -> Request {
+        let query_str = query
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        let raw_target = if query_str.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{path}?{query_str}")
+        };
         Request {
             method: method.to_owned(),
+            raw_target,
             path: path.to_owned(),
             query: query
                 .iter()
@@ -3307,6 +3884,7 @@ mod tests {
     fn ingress_request(secret: Option<&str>, method: &str, body: Vec<u8>) -> Request {
         Request {
             method: method.to_owned(),
+            raw_target: "/v1/agent-event".to_owned(),
             path: "/v1/agent-event".to_owned(),
             query: Vec::new(),
             headers: secret
@@ -3566,6 +4144,7 @@ mod tests {
 
         let unauthenticated = Request {
             method: "GET".to_owned(),
+            raw_target: "/api/v1/memory/entries".to_owned(),
             path: "/api/v1/memory/entries".to_owned(),
             query: Vec::new(),
             headers: Vec::new(),
@@ -4012,7 +4591,7 @@ mod tests {
         let request = parse_request(head.as_bytes(), Vec::new());
         match dispatch(&request, peer, &state()) {
             Dispatch::Respond(response) => response,
-            Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+            _ => Response::error(500, "unexpected_upgrade"),
         }
     }
 
@@ -4138,26 +4717,26 @@ mod tests {
                 assert_eq!(response.status, 400);
                 assert_eq!(error_code(&response), "missing_websocket_key");
             }
-            Dispatch::Upgrade { .. } => assert!(false, "malformed upgrade must not upgrade"),
+            _ => panic!("malformed upgrade must not upgrade"),
         }
         // The same ticket still works with a well-formed request.
         let well_formed = ws_request(&ticket, &[]);
         match dispatch_ws(&state, &well_formed) {
             Dispatch::Upgrade { key, .. } => assert_eq!(key, "dGhlIHNhbXBsZSBub25jZQ=="),
             Dispatch::Respond(response) => {
-                assert!(
-                    false,
+                panic!(
                     "expected upgrade, got {} {}",
                     response.status,
                     body_text(&response)
                 );
             }
+            _ => panic!("expected /ws upgrade variant"),
         }
         // And it is now consumed (single-use).
         let replay = ws_request(&ticket, &[]);
         match dispatch_ws(&state, &replay) {
             Dispatch::Respond(response) => assert_eq!(response.status, 401),
-            Dispatch::Upgrade { .. } => assert!(false, "replayed ticket must not upgrade"),
+            _ => panic!("replayed ticket must not upgrade"),
         }
     }
 
@@ -4176,9 +4755,7 @@ mod tests {
             let request = ws_request(&ticket, omit);
             match dispatch_ws(&state, &request) {
                 Dispatch::Respond(response) => assert_eq!(response.status, 400, "{omit:?}"),
-                Dispatch::Upgrade { .. } => {
-                    assert!(false, "missing {omit:?} header must not upgrade")
-                }
+                _ => panic!("missing {omit:?} header must not upgrade"),
             }
         }
     }
@@ -4194,20 +4771,20 @@ mod tests {
                 assert_eq!(response.status, 503);
                 assert_eq!(error_code(&response), "ws_capacity");
             }
-            Dispatch::Upgrade { .. } => assert!(false, "at-capacity upgrade must be refused"),
+            _ => panic!("at-capacity upgrade must be refused"),
         }
         // Ticket survived: dropping back under the cap lets it upgrade.
         state.ws_active.store(0, Ordering::SeqCst);
         match dispatch_ws(&state, &full) {
             Dispatch::Upgrade { .. } => {}
             Dispatch::Respond(response) => {
-                assert!(
-                    false,
+                panic!(
                     "expected upgrade under cap, got {} {}",
                     response.status,
                     body_text(&response)
                 );
             }
+            _ => panic!("expected /ws upgrade variant"),
         }
     }
 
@@ -4221,13 +4798,13 @@ mod tests {
             match dispatch_ws(&state, &request) {
                 Dispatch::Upgrade { reservation, .. } => upgrades.push(reservation),
                 Dispatch::Respond(response) => {
-                    assert!(
-                        false,
+                    panic!(
                         "expected upgrade, got {} {}",
                         response.status,
                         body_text(&response)
                     );
                 }
+                _ => panic!("expected /ws upgrade variant"),
             }
         }
         assert_eq!(state.ws_active(), MAX_WS_HANDLERS);
@@ -4238,7 +4815,7 @@ mod tests {
                 assert_eq!(response.status, 503);
                 assert_eq!(error_code(&response), "ws_capacity");
             }
-            Dispatch::Upgrade { .. } => assert!(false, "over-cap upgrade must be refused"),
+            _ => panic!("over-cap upgrade must be refused"),
         }
         // The refused attempt did not consume its ticket: releasing one slot
         // lets the same request upgrade.
@@ -4247,13 +4824,13 @@ mod tests {
         match dispatch_ws(&state, &extra) {
             Dispatch::Upgrade { .. } => {}
             Dispatch::Respond(response) => {
-                assert!(
-                    false,
+                panic!(
                     "expected upgrade after release, got {} {}",
                     response.status,
                     body_text(&response)
                 );
             }
+            _ => panic!("expected /ws upgrade variant"),
         }
     }
 
@@ -4269,9 +4846,7 @@ mod tests {
                 assert_eq!(response.status, 401);
                 assert_eq!(error_code(&response), "invalid_websocket_ticket");
             }
-            Dispatch::Upgrade { .. } => {
-                assert!(false, "bearer token alone must not authorize /ws upgrade")
-            }
+            _ => panic!("bearer token alone must not authorize /ws upgrade"),
         }
     }
 
@@ -4288,14 +4863,13 @@ mod tests {
         let revocation = match dispatch_ws(&state, &ws_request(&live_ticket, &[])) {
             Dispatch::Upgrade { revocation, .. } => revocation,
             Dispatch::Respond(response) => {
-                assert!(
-                    false,
+                panic!(
                     "expected upgrade, got {} {}",
                     response.status,
                     body_text(&response)
                 );
-                return;
             }
+            _ => panic!("expected /ws upgrade variant"),
         };
         assert!(!revocation.is_revoked());
 
@@ -4313,9 +4887,7 @@ mod tests {
                 assert_eq!(response.status, 401);
                 assert_eq!(error_code(&response), "invalid_websocket_ticket");
             }
-            Dispatch::Upgrade { .. } => {
-                assert!(false, "revoked session ticket must not upgrade")
-            }
+            _ => panic!("revoked session ticket must not upgrade"),
         }
     }
 
@@ -4326,8 +4898,9 @@ mod tests {
         let addr = listener.local_addr().expect("addr");
         let mut client = std::net::TcpStream::connect(addr).expect("connect");
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            read_request_head(&mut stream, deadline)
+            let (stream, _) = listener.accept().expect("accept");
+            let mut http_stream = HttpStream::from(stream);
+            read_request_head(&mut http_stream, deadline)
         });
         client.write_all(data).expect("write request");
         if shutdown_write {
@@ -4400,8 +4973,9 @@ mod tests {
         let addr = listener.local_addr().expect("addr");
         let mut client = std::net::TcpStream::connect(addr).expect("connect");
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            read_request_head(&mut stream, Duration::from_millis(150))
+            let (stream, _) = listener.accept().expect("accept");
+            let mut http_stream = HttpStream::from(stream);
+            read_request_head(&mut http_stream, Duration::from_millis(150))
         });
         let request = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let writer = std::thread::spawn(move || {
@@ -4491,7 +5065,7 @@ mod tests {
             );
             match dispatch(&request, loopback_peer(), &state) {
                 Dispatch::Respond(response) => response,
-                Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+                _ => Response::error(500, "unexpected_upgrade"),
             }
         };
 
@@ -4546,7 +5120,7 @@ mod tests {
         );
         let response = match dispatch(&request, loopback_peer(), &state) {
             Dispatch::Respond(response) => response,
-            Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+            _ => Response::error(500, "unexpected_upgrade"),
         };
         assert_eq!(response.status, 200, "{}", body_text(&response));
     }
@@ -4569,6 +5143,7 @@ mod tests {
 
         let unauthenticated = Request {
             method: "GET".to_owned(),
+            raw_target: "/api/v1/supervisor/sessions".to_owned(),
             path: "/api/v1/supervisor/sessions".to_owned(),
             query: Vec::new(),
             headers: Vec::new(),
@@ -4720,6 +5295,7 @@ mod tests {
 
         let missing_header_req = Request {
             method: "POST".to_owned(),
+            raw_target: "/api/projects/command".to_owned(),
             path: "/api/projects/command".to_owned(),
             query: Vec::new(),
             headers: vec![
@@ -4730,7 +5306,7 @@ mod tests {
         };
         let missing_resp = match dispatch(&missing_header_req, loopback_peer(), &state) {
             Dispatch::Respond(r) => r,
-            Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+            _ => Response::error(500, "unexpected_upgrade"),
         };
         assert_eq!(missing_resp.status, 409, "{}", body_text(&missing_resp));
         assert_eq!(error_code(&missing_resp), "protocol_version_mismatch");
@@ -4746,7 +5322,7 @@ mod tests {
                 .push(("x-forwarded-for".to_owned(), "relay:visitor-1".to_owned()));
             let resp = match dispatch(&req, loopback_peer(), &state) {
                 Dispatch::Respond(r) => r,
-                Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+                _ => Response::error(500, "unexpected_upgrade"),
             };
             assert_eq!(resp.status, 401, "attempt {attempt}: {}", body_text(&resp));
         }
@@ -4761,7 +5337,7 @@ mod tests {
             .push(("x-forwarded-for".to_owned(), "relay:visitor-1".to_owned()));
         let blocked_resp = match dispatch(&blocked_req, loopback_peer(), &state) {
             Dispatch::Respond(r) => r,
-            Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+            _ => Response::error(500, "unexpected_upgrade"),
         };
         assert_eq!(blocked_resp.status, 429, "{}", body_text(&blocked_resp));
         assert_eq!(error_code(&blocked_resp), "rate_limited");
@@ -4779,6 +5355,7 @@ mod tests {
 
         let preflight = Request {
             method: "OPTIONS".to_owned(),
+            raw_target: "/oauth/token".to_owned(),
             path: "/oauth/token".to_owned(),
             query: Vec::new(),
             headers: vec![
@@ -4808,6 +5385,7 @@ mod tests {
 
         let get_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/healthz".to_owned(),
             path: "/healthz".to_owned(),
             query: Vec::new(),
             headers: vec![("origin".to_owned(), "http://127.0.0.1:64145".to_owned())],
@@ -4825,6 +5403,7 @@ mod tests {
 
         let evil_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/healthz".to_owned(),
             path: "/healthz".to_owned(),
             query: Vec::new(),
             headers: vec![("origin".to_owned(), "https://evil.example".to_owned())],
@@ -4842,6 +5421,7 @@ mod tests {
 
         let packaged_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/healthz".to_owned(),
             path: "/healthz".to_owned(),
             query: Vec::new(),
             headers: vec![("origin".to_owned(), "file://".to_owned())],
@@ -4871,6 +5451,7 @@ mod tests {
 
         let null_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/healthz".to_owned(),
             path: "/healthz".to_owned(),
             query: Vec::new(),
             headers: vec![("origin".to_owned(), "null".to_owned())],
@@ -4896,6 +5477,7 @@ mod tests {
 
         let plain_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/api/threads/t1/history/items".to_owned(),
             path: "/api/threads/t1/history/items".to_owned(),
             query: Vec::new(),
             headers: vec![("accept-encoding".to_owned(), "identity".to_owned())],
@@ -4910,6 +5492,7 @@ mod tests {
 
         let gzip_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/api/threads/t1/history/items".to_owned(),
             path: "/api/threads/t1/history/items".to_owned(),
             query: Vec::new(),
             headers: vec![("accept-encoding".to_owned(), "deflate, gzip".to_owned())],
@@ -4934,6 +5517,7 @@ mod tests {
 
         let cached_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/api/threads/t1/history/items".to_owned(),
             path: "/api/threads/t1/history/items".to_owned(),
             query: Vec::new(),
             headers: vec![
@@ -4957,6 +5541,7 @@ mod tests {
     fn metrics_includes_host_resource_admission_only_when_supervisor_is_attached() {
         let req = Request {
             method: "GET".to_owned(),
+            raw_target: "/metrics".to_owned(),
             path: "/metrics".to_owned(),
             query: Vec::new(),
             headers: Vec::new(),
@@ -4992,5 +5577,274 @@ mod tests {
         let body_with: Value = serde_json::from_slice(&resp_with.body).expect("json with");
         assert!(body_with["hostResourceAdmission"]["gitProcesses"]["short"]["limit"].is_u64());
         assert!(body_with["hostResourceAdmission"]["gitProcesses"]["environments"].is_object());
+    }
+
+    #[test]
+    fn metrics_includes_process_and_remote_sections_and_legacy_settings_redacts_secrets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let events = Arc::new(EventBus::new());
+        let settings = Arc::new(
+            crate::settings_authority::SettingsAuthority::open_with_legacy_db(
+                dir.path(),
+                Some(&db),
+            )
+            .expect("settings"),
+        );
+        let (pairing, _, _) = auth.mint_pairing().expect("pairing");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        let state = ServerState::new("gen-metrics".to_owned(), json!({ "ok": true }))
+            .with_db(Arc::clone(&db))
+            .with_auth(Arc::clone(&auth))
+            .with_events(Arc::clone(&events))
+            .with_settings(Arc::clone(&settings));
+
+        let req = Request {
+            method: "GET".to_owned(),
+            raw_target: "/metrics".to_owned(),
+            path: "/metrics".to_owned(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let Dispatch::Respond(metrics_resp) = dispatch(&req, loopback_peer(), &state) else {
+            panic!("expected direct /metrics response");
+        };
+        assert_eq!(metrics_resp.status, 200);
+        let metrics: Value = serde_json::from_slice(&metrics_resp.body).expect("metrics JSON");
+        assert!(metrics["process"]["uptimeSeconds"].is_u64());
+        assert!(metrics["process"]["rssBytes"].is_u64());
+        assert_eq!(metrics["process"]["heapUsedBytes"], json!(0));
+        assert!(metrics["remote"]["activeWebSocketClients"].is_u64());
+        assert!(metrics["remote"]["eventBufferEntries"].is_u64());
+        assert!(metrics["remote"]["lastEventSeq"].is_u64());
+
+        // Seed an MCP server secret in shared settings and verify legacy GET /api/settings redacts it.
+        db.update_shared_settings(
+            &json!({
+                "mcpServers": [{
+                    "id": "srv1",
+                    "name": "srv1",
+                    "transport": {
+                        "type": "http",
+                        "url": "https://example.com/mcp",
+                        "headers": { "Authorization": "Bearer super-secret-token" }
+                    }
+                }]
+            }),
+            None,
+            &events,
+        )
+        .expect("seed settings");
+
+        let legacy_req = Request {
+            method: "GET".to_owned(),
+            raw_target: "/api/settings".to_owned(),
+            path: "/api/settings".to_owned(),
+            query: Vec::new(),
+            headers: vec![("authorization".to_owned(), format!("Bearer {token}"))],
+            body: Vec::new(),
+        };
+        let Dispatch::Respond(legacy_resp) = dispatch(&legacy_req, loopback_peer(), &state) else {
+            panic!("expected legacy settings response");
+        };
+        assert_eq!(legacy_resp.status, 200);
+        let raw = String::from_utf8_lossy(&legacy_resp.body);
+        assert!(!raw.contains("super-secret-token"), "leaked secret: {raw}");
+    }
+
+    #[test]
+    fn environment_proxy_http_traversal_and_ws_e2e() {
+        use base64::Engine as _;
+        use std::io::{Read as _, Write as _};
+        use std::net::{Shutdown, TcpListener, TcpStream};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct UpstreamEcho {
+            addr: SocketAddr,
+            stop: Arc<AtomicBool>,
+            handle: Option<std::thread::JoinHandle<()>>,
+        }
+
+        impl Drop for UpstreamEcho {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::Release);
+                let _ = TcpStream::connect(self.addr);
+                if let Some(h) = self.handle.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind upstream");
+        let up_addr = listener.local_addr().expect("addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if stop_bg.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::spawn(move || {
+                    let mut s = stream;
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = s.read(&mut buf) else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.to_ascii_lowercase().contains("upgrade: websocket") {
+                        let key = req
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("sec-websocket-key")
+                                    .then(|| v.trim().to_owned())
+                            })
+                            .unwrap_or_default();
+                        let combined = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+                        let digest = aws_lc_rs::digest::digest(
+                            &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY,
+                            combined.as_bytes(),
+                        );
+                        let accept =
+                            base64::engine::general_purpose::STANDARD.encode(digest.as_ref());
+                        let _ = s.write_all(
+                            format!(
+                                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                            )
+                            .as_bytes(),
+                        );
+                        let _ = s.flush();
+                        let mut echo = [0u8; 1024];
+                        if let Ok(m) = s.read(&mut echo)
+                            && m > 0
+                        {
+                            let _ = s.write_all(&echo[..m]);
+                            let _ = s.flush();
+                        }
+                    } else {
+                        let line = req.lines().next().unwrap_or("");
+                        let body = json!({ "proxiedLine": line }).to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                        let _ = s.flush();
+                    }
+                    let _ = s.shutdown(Shutdown::Both);
+                });
+            }
+        });
+        let _upstream = UpstreamEcho {
+            addr: up_addr,
+            stop,
+            handle: Some(handle),
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("mint");
+        let access = auth.exchange_pairing(&pairing, None, None).expect("ex")["accessToken"]
+            .as_str()
+            .expect("tok")
+            .to_owned();
+        let state = ServerState::new("gen-proxy-e2e".to_owned(), json!({ "ok": true }))
+            .with_auth(Arc::clone(&auth))
+            .with_base_dir(dir.path().to_path_buf());
+
+        let create_body = serde_json::to_vec(&json!({
+            "id": "env-e2e",
+            "label": "E2E",
+            "baseUrl": format!("http://{up_addr}"),
+            "childToken": "child-tok",
+        }))
+        .expect("json");
+        let create_head = format!(
+            "POST /api/environments HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\nContent-Type: application/json\r\nx-poracode-protocol-version: {}\r\nContent-Length: {}\r\n\r\n",
+            crate::REMOTE_PROTOCOL_VERSION,
+            create_body.len()
+        );
+        let create_req = parse_request(create_head.as_bytes(), create_body);
+        let Dispatch::Respond(create_resp) = dispatch(&create_req, loopback_peer(), &state) else {
+            panic!("expected create response");
+        };
+        assert_eq!(create_resp.status, 200, "{}", body_text(&create_resp));
+
+        // Traversal attempt using encoded dot segments returns 400 before auth/proxying.
+        let trav_req = parse_request(
+            format!(
+                "PUT /api/environments/env-e2e/proxy/%2e%2e/secret HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\n\r\n"
+            )
+            .as_bytes(),
+            Vec::new(),
+        );
+        let Dispatch::Respond(trav_resp) = dispatch(&trav_req, loopback_peer(), &state) else {
+            panic!("expected 400 traversal response");
+        };
+        assert_eq!(trav_resp.status, 400);
+        assert_eq!(error_code(&trav_resp), "invalid_environment_proxy_path");
+
+        // HTTP PUT through proxy (tests raw_target + PUT bypass bug fix).
+        let put_req = parse_request(
+            format!(
+                "PUT /api/environments/env-e2e/proxy/v1/echo?x=1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\n\r\n"
+            )
+            .as_bytes(),
+            Vec::new(),
+        );
+        let Dispatch::Respond(put_resp) = dispatch(&put_req, loopback_peer(), &state) else {
+            panic!("expected proxy response");
+        };
+        assert_eq!(put_resp.status, 200, "{}", body_text(&put_resp));
+        let put_json: Value = serde_json::from_slice(&put_resp.body).expect("proxy json");
+        assert_eq!(put_json["proxiedLine"], json!("PUT /v1/echo?x=1 HTTP/1.1"));
+
+        // Live server WebSocket proxy upgrade over HttpServer::bind + serve_with_signal.
+        let server = Arc::new(HttpServer::bind("127.0.0.1", 0, state).expect("bind http server"));
+        let addr = server.local_addr().expect("addr");
+        let srv_shutdown = Arc::new(AtomicBool::new(false));
+        let srv_signal = Arc::new(crate::shutdown::ShutdownSignal::new());
+        let srv_bg = Arc::clone(&server);
+        let sh_bg = Arc::clone(&srv_shutdown);
+        let sig_bg = Arc::clone(&srv_signal);
+        let srv_thread = std::thread::spawn(move || srv_bg.serve_with_signal(&sh_bg, &sig_bg));
+
+        let mut cli = TcpStream::connect(addr).expect("connect server");
+        cli.set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("timeout");
+        let upgrade_req = format!(
+            "GET /api/environments/env-e2e/proxy/ws?stream=1 HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {access}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        cli.write_all(upgrade_req.as_bytes())
+            .expect("send ws upgrade");
+        cli.flush().expect("flush");
+        let mut head_buf = Vec::new();
+        let mut b = [0u8; 1];
+        while !head_buf.ends_with(b"\r\n\r\n") {
+            cli.read_exact(&mut b).expect("read head byte");
+            head_buf.push(b[0]);
+        }
+        let head_str = String::from_utf8_lossy(&head_buf);
+        assert!(head_str.contains("101 Switching Protocols"), "{head_str}");
+        cli.write_all(b"E2E-WS").expect("send payload");
+        cli.flush().expect("flush payload");
+        let mut echoed = [0u8; 6];
+        cli.read_exact(&mut echoed).expect("read echoed payload");
+        assert_eq!(&echoed, b"E2E-WS");
+        let _ = cli.shutdown(Shutdown::Both);
+        srv_shutdown.store(true, Ordering::Release);
+        srv_signal.trigger();
+        let _ = srv_thread.join();
     }
 }

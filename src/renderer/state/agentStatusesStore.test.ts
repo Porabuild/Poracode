@@ -5,6 +5,7 @@ import {
   isDiscoveryActiveForLocation,
   applyAgentStatusSupervisorEvent,
   applyPartialAgentStatuses,
+  mergeDiscoveredAgentBatch,
   useAgentStatusesStore,
 } from "./agentStatusesStore";
 import { makeStatus } from "./agentStatusesStore.testFixtures";
@@ -161,7 +162,7 @@ describe("persisted agent status cache", () => {
     localStorage.setItem(
       "poracode-agent-statuses-v1",
       JSON.stringify({
-        version: 87,
+        version: 88,
         state: {
           agentStatuses: [status],
           wslAgentStatuses: [],
@@ -515,10 +516,7 @@ describe("persisted agent status cache", () => {
     // A previous writer can still have persisted its full slash command catalog.
     const catalog = [{ id: "review", label: "Review", description: "x".repeat(2000) }];
     // A provider without a newer cache policy keeps its pre-upgrade row.
-    const expected = makeStatus({
-      kind: "opencode",
-      label: "OpenCode",
-    });
+    const expected = makeStatus();
     const legacy = makeStatus({
       ...expected,
       capabilities: { ...expected.capabilities, slashCommands: catalog },
@@ -545,8 +543,8 @@ describe("persisted agent status cache", () => {
     const stored = localStorage.getItem("poracode-agent-statuses-v1")!;
     expect(stored.length).toBeLessThan(legacySnapshot.length);
     expect(stored).not.toContain("slashCommands");
-    expect(JSON.parse(stored).version).toBe(87);
-    expect(JSON.parse(stored).state.agentStatuses[0].label).toBe("OpenCode");
+    expect(JSON.parse(stored).version).toBe(88);
+    expect(JSON.parse(stored).state.agentStatuses[0].label).toBe("Unaffected");
     await useAgentStatusesStore.persist.rehydrate();
     expect(persistedCacheFields()).toStrictEqual({
       agentStatuses: [expected],
@@ -623,7 +621,7 @@ describe("persisted agent status cache", () => {
     await useAgentStatusesStore.persist.rehydrate();
 
     const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(87);
+    expect(options.version).toBe(88);
     expect(options.migrate).toBeTypeOf("function");
     expect(useAgentStatusesStore.getState()).toMatchObject({
       agentStatuses: [],
@@ -643,7 +641,7 @@ describe("persisted agent status cache", () => {
         modelEfforts: { "claude-opus-5": ["high", "xHigh", "ultracode"] },
       },
     });
-    const other = makeStatus({ kind: "opencode", label: "OpenCode" });
+    const other = makeStatus();
     localStorage.setItem(
       "poracode-agent-statuses-v1",
       JSON.stringify({
@@ -659,9 +657,9 @@ describe("persisted agent status cache", () => {
 
     await useAgentStatusesStore.persist.rehydrate();
 
-    expect(useAgentStatusesStore.persist.getOptions().version).toBe(87);
+    expect(useAgentStatusesStore.persist.getOptions().version).toBe(88);
     expect(useAgentStatusesStore.getState().agentStatuses.map((status) => status.kind)).toEqual([
-      "opencode",
+      "unaffected",
     ]);
   });
 
@@ -714,7 +712,7 @@ describe("persisted agent status cache", () => {
 
     await useAgentStatusesStore.persist.rehydrate();
 
-    expect(useAgentStatusesStore.persist.getOptions().version).toBe(87);
+    expect(useAgentStatusesStore.persist.getOptions().version).toBe(88);
     expect(persistedCacheFields()).toEqual({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -1508,7 +1506,7 @@ it("refreshes v80 antigravity statuses in native and WSL caches while keeping ot
     windowsLoaded: true,
     wslLoaded: true,
   };
-  expect(options.version).toBe(87);
+  expect(options.version).toBe(88);
   expect(await options.migrate!(previous, 80)).toMatchObject({
     hasCompletedDiscovery: true,
     agentStatuses: [unaffected],
@@ -1543,7 +1541,7 @@ it("refreshes v81 antigravity statuses and drops retired acp-generic:antigravity
     windowsLoaded: true,
     wslLoaded: true,
   };
-  expect(options.version).toBe(87);
+  expect(options.version).toBe(88);
   expect(await options.migrate!(previous, 81)).toMatchObject({
     hasCompletedDiscovery: true,
     agentStatuses: [unaffected],
@@ -1578,7 +1576,7 @@ it("refreshes v82 antigravity statuses on v83 migration while keeping other prov
     windowsLoaded: true,
     wslLoaded: true,
   };
-  expect(options.version).toBe(87);
+  expect(options.version).toBe(88);
   expect(await options.migrate!(previous, 82)).toMatchObject({
     hasCompletedDiscovery: true,
     agentStatuses: [unaffected],
@@ -1605,15 +1603,22 @@ it("re-probes both Grok Build integrations and SDK profiles when upgrading from 
   });
 });
 
-it("re-probes v86 rows invalidated by v91 permission capability policies on v87 migration", async () => {
+it("re-probes v87 rows invalidated by v92 capability restoration on v88 migration", async () => {
   const options = useAgentStatusesStore.persist.getOptions();
-  const stale = ["claude", "codex", "qwen", "devin", "deepseek", "fx", "acp-generic:example"].map(
-    (kind) => makeStatus({ kind, label: kind }),
-  );
-  const kept = ["antigravity", "qoder", "unchanged"].map((kind) =>
-    makeStatus({ kind, label: kind }),
-  );
-  expect(options.version).toBe(87);
+  const stale = [
+    "claude",
+    "codex",
+    "qwen",
+    "devin",
+    "deepseek",
+    "fx",
+    "antigravity",
+    "qoder",
+    "opencode",
+    "acp-generic:example",
+  ].map((kind) => makeStatus({ kind, label: kind }));
+  const kept = ["unchanged"].map((kind) => makeStatus({ kind, label: kind }));
+  expect(options.version).toBe(88);
   expect(
     await options.migrate!(
       {
@@ -1622,7 +1627,7 @@ it("re-probes v86 rows invalidated by v91 permission capability policies on v87 
         windowsLoaded: true,
         wslLoaded: true,
       },
-      86,
+      87,
     ),
   ).toMatchObject({
     hasCompletedDiscovery: true,
@@ -1631,4 +1636,106 @@ it("re-probes v86 rows invalidated by v91 permission capability policies on v87 
     windowsLoaded: false,
     wslLoaded: false,
   });
+});
+
+it("backfills missed streamed rows into discoveredAgents on terminal bulk events during discovery", () => {
+  const claude = makeStatus({ kind: "claude", label: "Claude Code", installed: true });
+  const codex = makeStatus({ kind: "codex", label: "Codex", installed: true });
+  useAgentStatusesStore.getState().beginStartupDiscovery({ kind: "native" });
+  applyAgentStatusSupervisorEvent({ type: "agent-detected", status: claude });
+  expect(useAgentStatusesStore.getState().discoveredAgents).toEqual([claude]);
+
+  // Simulate a missed `agent-detected` for `codex` (e.g. emitted before WS connected):
+  applyAgentStatusSupervisorEvent({ type: "windows-agent-statuses", statuses: [claude, codex] });
+  expect(useAgentStatusesStore.getState().discoveredAgents).toEqual([claude, codex]);
+  expect(useAgentStatusesStore.getState().discoveryScanning).toBe(false);
+
+  // Outside an active discovery session, bulk updates must not populate discoveredAgents.
+  useAgentStatusesStore.getState().resetDiscoveredAgents();
+  applyAgentStatusSupervisorEvent({ type: "windows-agent-statuses", statuses: [claude, codex] });
+  expect(useAgentStatusesStore.getState().discoveredAgents).toEqual([]);
+});
+
+it("backfills WSL rows into discoveredAgents during WSL discovery when streamed events were missed", () => {
+  const wslClaude = makeStatus({
+    kind: "claude",
+    label: "Claude Code",
+    installed: true,
+    envKind: "wsl",
+    envDistro: "Ubuntu",
+  });
+  const otherDistro = makeStatus({
+    kind: "codex",
+    label: "Codex",
+    installed: true,
+    envKind: "wsl",
+    envDistro: "Debian",
+  });
+  useAgentStatusesStore.getState().beginStartupDiscovery({ kind: "wsl", distro: "Ubuntu" });
+  applyAgentStatusSupervisorEvent({
+    type: "wsl-agent-statuses",
+    statuses: [wslClaude, otherDistro],
+  });
+  expect(useAgentStatusesStore.getState().discoveredAgents).toEqual([wslClaude]);
+  expect(useAgentStatusesStore.getState().discoveryScanning).toBe(false);
+});
+
+it("keeps native rows out of discoveredAgents during WSL discovery and preserves structurally unchanged batches", () => {
+  const nativeClaude = makeStatus({ kind: "claude", label: "Claude Code", installed: true });
+  useAgentStatusesStore.getState().beginStartupDiscovery({ kind: "wsl", distro: "Ubuntu" });
+  applyAgentStatusSupervisorEvent({ type: "windows-agent-statuses", statuses: [nativeClaude] });
+  expect(useAgentStatusesStore.getState().discoveredAgents).toEqual([]);
+  expect(useAgentStatusesStore.getState().discoveryScanning).toBe(true);
+
+  const current = [nativeClaude];
+  const clone = [makeStatus({ kind: "claude", label: "Claude Code", installed: true })];
+  expect(mergeDiscoveredAgentBatch(current, clone, { kind: "native" })).toBe(current);
+});
+
+it("cancels deferred first-launch bulk timers on reset and preserves fresher per-card updates", () => {
+  vi.useFakeTimers();
+  try {
+    const staleClaude = makeStatus({
+      kind: "claude",
+      label: "Claude Code",
+      installed: true,
+      authState: "missing",
+    });
+    const freshClaude = makeStatus({
+      kind: "claude",
+      label: "Claude Code",
+      installed: true,
+      authState: "authenticated",
+    });
+    const missedCodex = makeStatus({ kind: "codex", label: "Codex", installed: true });
+
+    useAgentStatusesStore.getState().beginStartupDiscovery({ kind: "native" });
+    applyAgentStatusSupervisorEvent({ type: "agent-detected", status: staleClaude });
+    applyAgentStatusSupervisorEvent(
+      { type: "windows-agent-statuses", statuses: [staleClaude, missedCodex] },
+      { deferFirstLaunchBulk: true },
+    );
+    applyAgentStatusSupervisorEvent({ type: "agent-status-updated", status: freshClaude });
+
+    vi.advanceTimersByTime(1000);
+    expect(useAgentStatusesStore.getState().discoveredAgents).toEqual([freshClaude, missedCodex]);
+    expect(useAgentStatusesStore.getState().discoveryScanning).toBe(false);
+
+    // Cancelling/resetting before a deferred timer fires must prevent overwriting restored baseline.
+    reset();
+    const baseline = makeStatus({ kind: "gemini", label: "Gemini", installed: true });
+    useAgentStatusesStore.getState().beginStartupDiscovery({ kind: "native" });
+    applyAgentStatusSupervisorEvent(
+      { type: "windows-agent-statuses", statuses: [staleClaude] },
+      { deferFirstLaunchBulk: true },
+    );
+    useAgentStatusesStore.getState().resetDiscoveredAgents();
+    useAgentStatusesStore.setState({ agentStatuses: [baseline] });
+
+    vi.advanceTimersByTime(1000);
+    expect(useAgentStatusesStore.getState().agentStatuses).toEqual([baseline]);
+    expect(useAgentStatusesStore.getState().discoveredAgents).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

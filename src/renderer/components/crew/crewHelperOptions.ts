@@ -6,6 +6,7 @@ import {
   isCrossagentProviderEnabled,
   presentedCrossagentCapabilities,
 } from "@/shared/crossagentVisibility";
+import { withModelVisible } from "@/shared/agentSelection";
 import type { AgentCapability, AgentStatus } from "@/shared/contracts";
 import { pickCheaperHelperModel, type HelperModelLead } from "@/shared/modelTier";
 import type {
@@ -30,6 +31,7 @@ import type { ProviderModelSelectionIntent } from "@/renderer/components/common/
 function crewRuntimeProviders(
   status: AgentStatus,
   settings: HelperVisibilitySettings,
+  unfiltered = false,
 ): ProviderModelMenuProvider[] {
   return Object.entries(status.runtimeVariants ?? {}).flatMap(([runtimeVariant, variant]) => {
     if (
@@ -38,12 +40,10 @@ function crewRuntimeProviders(
       variant.authState !== "authenticated"
     )
       return [];
-    const capabilities = filterCrossagentCapabilities(
-      status.kind,
-      "structured",
-      projectProviderComposerCapabilities(status.kind, variant.capabilities),
-      settings,
-    );
+    const projected = projectProviderComposerCapabilities(status.kind, variant.capabilities);
+    const capabilities = unfiltered
+      ? projected
+      : filterCrossagentCapabilities(status.kind, "structured", projected, settings);
     return capabilities.models.length
       ? [
           {
@@ -76,6 +76,7 @@ export interface CrewHelperOptions {
   providers: ProviderModelMenuProvider[];
   ranked: readonly CrossagentRoutingSnapshotEntry[];
   modelLabelOf: (selection: CrewMemberSelection) => string;
+  providersFor?: (selection: CrewMemberSelection) => ProviderModelMenuProvider[];
   selectionFor: (
     agentKind: string,
     model: string,
@@ -98,6 +99,11 @@ export function buildCrewHelperOptions(input: {
   const statusByKind = new Map(input.statuses.map((status) => [status.kind, status]));
   const localRouting = input.routing;
   const providers: ProviderModelMenuProvider[] = [];
+  const unfilteredSources = new Map<string, ProviderModelMenuProvider>();
+  const sourceKey = (kind: string, runtimeVariant?: string) => `${kind}\0${runtimeVariant ?? ""}`;
+  const rememberUnfiltered = (provider: ProviderModelMenuProvider) => {
+    unfilteredSources.set(sourceKey(provider.kind, provider.runtimeVariant), provider);
+  };
 
   if (localRouting) {
     const rankedModelsByKind = new Map<string, Set<string>>();
@@ -118,23 +124,34 @@ export function buildCrewHelperOptions(input: {
       }
       const execution: CrossagentExecution = entry.execution;
       if (execution === "structured" && status.runtimeVariants) {
+        for (const candidate of crewRuntimeProviders(status, input.settings, true)) {
+          rememberUnfiltered(candidate);
+        }
         providers.push(...crewRuntimeProviders(status, input.settings));
         continue;
       }
       const presented = presentedCrossagentCapabilities(execution, status.capabilities);
       const projected = projectProviderComposerCapabilities(entry.kind, presented);
+      const rankedModelIds = rankedModelsByKind.get(entry.kind);
+      const unfilteredModels = projected.models.filter((model) => rankedModelIds?.has(model.id));
+      const baseProvider = statusToMenuProvider(status);
+      if (unfilteredModels.length > 0) {
+        rememberUnfiltered({
+          ...baseProvider,
+          capabilities: { ...projected, models: unfilteredModels },
+          ...(execution === "structured" ? { presentationMode: "gui" as const } : {}),
+        });
+      }
       const filtered = filterCrossagentCapabilities(
         entry.kind,
         execution,
         projected,
         input.settings,
       );
-      const rankedModelIds = rankedModelsByKind.get(entry.kind);
       const models = filtered.models.filter((model) => rankedModelIds?.has(model.id));
       if (models.length === 0) continue;
-      const provider = statusToMenuProvider(status);
       providers.push({
-        ...provider,
+        ...baseProvider,
         capabilities: { ...filtered, models },
         ...(execution === "structured" ? { presentationMode: "gui" as const } : {}),
       });
@@ -154,11 +171,22 @@ export function buildCrewHelperOptions(input: {
       // surface (`Nemotron` versus encoded `Ultrafast` ids for Devin).
       const execution = helperExecutionForCapabilities(status.capabilities);
       if (execution === "structured" && status.runtimeVariants) {
+        for (const candidate of crewRuntimeProviders(status, input.settings, true)) {
+          rememberUnfiltered(candidate);
+        }
         providers.push(...crewRuntimeProviders(status, input.settings));
         continue;
       }
       const presented = presentedCrossagentCapabilities(execution, status.capabilities);
       const projected = projectProviderComposerCapabilities(status.kind, presented);
+      const baseProvider = statusToMenuProvider(status);
+      if (projected.models.length > 0) {
+        rememberUnfiltered({
+          ...baseProvider,
+          capabilities: projected,
+          ...(execution === "structured" ? { presentationMode: "gui" as const } : {}),
+        });
+      }
       const filtered = filterCrossagentCapabilities(
         status.kind,
         execution,
@@ -167,12 +195,45 @@ export function buildCrewHelperOptions(input: {
       );
       if (filtered.models.length === 0) continue;
       providers.push({
-        ...statusToMenuProvider(status),
+        ...baseProvider,
         capabilities: filtered,
         ...(execution === "structured" ? { presentationMode: "gui" as const } : {}),
       });
     }
   }
+
+  const providersFor = (selection: CrewMemberSelection): ProviderModelMenuProvider[] => {
+    const source = unfilteredSources.get(sourceKey(selection.agentKind, selection.runtimeVariant));
+    if (!source) return providers;
+    const matched = providers.some(
+      (provider) =>
+        provider.kind === selection.agentKind &&
+        (!selection.runtimeVariant || provider.runtimeVariant === selection.runtimeVariant),
+    );
+    if (!matched) {
+      const restored = withModelVisible(
+        { ...source.capabilities, models: [] },
+        source.capabilities,
+        selection.model,
+      );
+      return restored.models.length > 0
+        ? [...providers, { ...source, capabilities: restored }]
+        : providers;
+    }
+    return providers.map((provider) =>
+      provider.kind === selection.agentKind &&
+      (!selection.runtimeVariant || provider.runtimeVariant === selection.runtimeVariant)
+        ? {
+            ...provider,
+            capabilities: withModelVisible(
+              provider.capabilities,
+              source.capabilities,
+              selection.model,
+            ),
+          }
+        : provider,
+    );
+  };
 
   const ranked = (localRouting?.ranked ?? []).filter((entry) =>
     providers.some(
@@ -237,7 +298,7 @@ export function buildCrewHelperOptions(input: {
       : undefined;
   };
 
-  return { providers, ranked, modelLabelOf, selectionFor, defaultSelectionFor };
+  return { providers, providersFor, ranked, modelLabelOf, selectionFor, defaultSelectionFor };
 }
 
 // Keep temporary serialized comparisons outside React Compiler's memo cache.

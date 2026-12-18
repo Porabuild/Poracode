@@ -13,10 +13,14 @@ extension RichChatComposerControlCatalog {
     }
     return rawModels.first { $0.id == modelID }?.label
       ?? models.first { $0.id == modelID }?.label
+      ?? advertisedModels.first { $0.id == modelID }?.label
       ?? modelID
   }
 
   func selectedModelRow(for configuration: ThreadConfig) -> String {
+    if models.contains(where: { $0.id == configuration.model }) {
+      return configuration.model
+    }
     guard let family = ModelFamilies.family(for: configuration.model, in: capabilities, accepted: familyAcceptedIDs) else {
       return configuration.model
     }
@@ -124,7 +128,7 @@ extension RichChatComposerControlCatalog {
       let source = sources[id]
       return RichChatComposerOption(
         id: id,
-        label: source?.name ?? Self.humanized(id)
+        label: source?.name ?? Self.effortLabel(id)
       )
     }
   }
@@ -145,7 +149,7 @@ extension RichChatComposerControlCatalog {
       config: ThreadConfig(model: modelID),
       accepted: familyAcceptedIDs
     )
-    return values.map { RichChatComposerOption(id: $0, label: Self.humanized($0)) }
+    return values.map { RichChatComposerOption(id: $0, label: Self.effortLabel($0)) }
   }
 
   func contextOptions(for modelID: String) -> [RichChatComposerOption] {
@@ -438,6 +442,10 @@ extension RichChatComposerControlCatalog {
         label: advertised.flatMap { $0.isEmpty ? nil : $0 } ?? humanized(id)
       )
     } ?? []
+  }
+
+  static func effortLabel(_ value: String) -> String {
+    value.lowercased() == "xhigh" ? HomeStrings.extraHigh : humanized(value)
   }
 
   static func humanized(_ value: String) -> String {

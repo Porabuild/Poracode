@@ -10,7 +10,7 @@ import {
 } from "./contracts/agent";
 
 // The supervisor, passive owner inventory, and renderer migration share this
-// codec. v67-v90 have compatible shapes; provider-owned policies invalidate only
+// codec. v67-v91 have compatible shapes; provider-owned policies invalidate only
 // changed derivations. Older/future generations still refuse in full. v71 adds
 // the optional workflow-mode capability fields; only Claude rows are re-probed.
 // v72 refreshes Pi models from the user's scoped settings.
@@ -54,7 +54,11 @@ import {
 // v91 moves provider default permission postures to Trusted and drops eager
 // auto-reviewer defaults where full bypass is the default. Affected providers
 // re-probe through their policies; unaffected providers retain their cached rows.
-export const STATUS_CACHE_VERSION = 91;
+// v92 restores full native Rust provider capability/model probing and formatting,
+// invalidating incomplete v91 stub caches across all providers.
+// v93 completes parity for agentInstances, remaining providers (pi/qwen/qoder/
+// copilot/fx), and WSL spec metadata without placeholder model leaks.
+export const STATUS_CACHE_VERSION = 93;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION = 67;
 
 export interface AgentStatusCacheSnapshot {

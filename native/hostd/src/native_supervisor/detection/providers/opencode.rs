@@ -1,0 +1,775 @@
+//! OpenCode detection, managed `@opencode/cli` binary resolution, V2 HTTP
+//! catalog probing (`opencode serve`), catalog availability filtering, and
+//! sub-provider / variant / context-window extraction.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use serde_json::{Map, Value, json};
+
+use crate::native_supervisor::detection::binary::{
+    build_probe_command, kill_and_wait, parse_semver_triplet, read_binary_version_bounded,
+    resolve_binary_with_search, run_command_with_timeout, user_home_dir,
+};
+use crate::native_supervisor::detection::capabilities::{
+    ProbedCapabilities, ProviderStatusOverlay, build_context_size_capabilities, capitalize_segment,
+    make_model_option, sort_efforts_canonical,
+};
+
+const OPENCODE_PREFERRED_DEFAULT_EFFORT: &str = "max";
+const OPENCODE_MIN_VERSION: (u32, u32, u32) = (2, 4, 1);
+
+fn managed_opencode_binary() -> Option<PathBuf> {
+    let home = user_home_dir()?;
+    let candidate = home
+        .join(".opencode2")
+        .join("node_modules")
+        .join("@opencode")
+        .join("cli")
+        .join("bin")
+        .join(if cfg!(windows) {
+            "opencode.exe"
+        } else {
+            "opencode"
+        });
+    candidate.is_file().then_some(candidate)
+}
+
+fn is_opencode_1_package_path(path: &Path) -> bool {
+    let norm = path.to_string_lossy().replace('\\', "/");
+    norm.contains("/opencode-ai/") && !norm.contains("/@opencode/")
+}
+
+fn is_loopback_base_url(url_str: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url_str) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    matches!(
+        parsed.host_str(),
+        Some("127.0.0.1" | "localhost" | "[::1]" | "::1")
+    )
+}
+
+pub fn resolve_opencode_binary(
+    custom_dirs: Option<&[PathBuf]>,
+) -> Option<(PathBuf, Option<String>)> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if custom_dirs.is_none()
+        && let Some(managed) = managed_opencode_binary()
+    {
+        candidates.push(managed);
+    }
+    if let Some(bin) = resolve_binary_with_search("opencode", custom_dirs) {
+        candidates.push(bin);
+    }
+    if let Some(bin2) = resolve_binary_with_search("opencode2", custom_dirs) {
+        candidates.push(bin2);
+    }
+
+    let empty_env = BTreeMap::new();
+    let mut fallback: Option<(PathBuf, Option<String>)> = None;
+    for candidate in candidates {
+        if is_opencode_1_package_path(&candidate) {
+            continue;
+        }
+        let ver = read_binary_version_bounded(
+            &candidate,
+            &["--version"],
+            &empty_env,
+            Duration::from_secs(5),
+        );
+        let supported = ver
+            .as_deref()
+            .and_then(parse_semver_triplet)
+            .is_some_and(|t| t >= OPENCODE_MIN_VERSION);
+        if supported {
+            return Some((candidate, ver));
+        }
+        if fallback.is_none() {
+            fallback = Some((candidate, ver));
+        }
+    }
+    fallback
+}
+
+fn has_configured_auth(val: &Value) -> bool {
+    let settings = &val["settings"];
+    for key in ["apiKey", "authToken", "accessToken"] {
+        if settings[key].as_str().is_some_and(|s| !s.trim().is_empty()) {
+            return true;
+        }
+    }
+    if let Some(headers) = settings["headers"].as_object() {
+        for (k, v) in headers {
+            let kl = k.to_ascii_lowercase();
+            if (kl == "authorization" || kl.ends_with("api-key"))
+                && v.as_str().is_some_and(|s| !s.trim().is_empty())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_loopback_ollama_provider(provider: &Value) -> bool {
+    let pkg = provider["package"].as_str().unwrap_or("");
+    if pkg != "@opencode/ai/providers/openai-compatible" {
+        return false;
+    }
+    let id = provider["id"].as_str().unwrap_or("");
+    let base_url = provider["settings"]["baseURL"]
+        .as_str()
+        .or_else(|| provider["settings"]["baseUrl"].as_str())
+        .unwrap_or("");
+    id.to_ascii_lowercase().contains("ollama")
+        || base_url.contains("127.0.0.1:11434")
+        || base_url.contains("localhost:11434")
+}
+
+pub fn available_opencode_catalog(
+    models_raw: &[Value],
+    providers_raw: &[Value],
+    integrations_raw: &[Value],
+    default_model_raw: Option<&Value>,
+    agents_raw: &[Value],
+) -> (ProbedCapabilities, Option<String>, Option<Value>) {
+    let integrations_by_id: HashMap<&str, &Value> = integrations_raw
+        .iter()
+        .filter_map(|i| Some((i["id"].as_str()?, i)))
+        .collect();
+
+    let mut enabled_provider_ids = HashSet::new();
+    let mut auth_provider_ids = HashSet::new();
+    let mut provider_names: HashMap<String, String> = HashMap::new();
+    let mut credential_free_ollama = false;
+
+    for p in providers_raw {
+        let Some(pid) = p["id"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if p["activation"].as_str() == Some("disabled") {
+            continue;
+        }
+        enabled_provider_ids.insert(pid.to_owned());
+        let name = p["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(pid);
+        provider_names.insert(pid.to_owned(), name.to_owned());
+
+        let integration_id = p["integrationID"]
+            .as_str()
+            .or_else(|| p["integrationId"].as_str());
+        let pkg = p["package"].as_str().unwrap_or("");
+        let is_cloud_implicit = pkg.starts_with("@opencode/ai/providers/amazon-bedrock")
+            || pkg.starts_with("@opencode/ai/providers/google-vertex");
+        let is_connected = match integration_id {
+            None => true,
+            Some(iid) => integrations_by_id.get(iid).is_none_or(|integ| {
+                integ["connections"]
+                    .as_array()
+                    .is_some_and(|c| !c.is_empty())
+            }),
+        };
+        if is_connected || is_cloud_implicit || has_configured_auth(p) {
+            auth_provider_ids.insert(pid.to_owned());
+        }
+        if is_loopback_ollama_provider(p) {
+            credential_free_ollama = true;
+        }
+    }
+
+    let mut available_models: Vec<(String, String, Vec<String>, Option<u64>)> = Vec::new();
+    let mut available_provider_ids = auth_provider_ids.clone();
+    let mut has_ollama_model = false;
+
+    for m in models_raw {
+        if m["enabled"].as_bool() == Some(false) {
+            continue;
+        }
+        let Some(pid) = m["providerID"]
+            .as_str()
+            .or_else(|| m["providerId"].as_str())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(mid) = m["id"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if !enabled_provider_ids.contains(pid) {
+            continue;
+        }
+        let variants: Vec<String> = m["variants"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v["id"].as_str().map(str::to_owned))
+            .collect();
+        let variant_auth = m["variants"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(has_configured_auth));
+        if !(auth_provider_ids.contains(pid) || has_configured_auth(m) || variant_auth) {
+            continue;
+        }
+        available_provider_ids.insert(pid.to_owned());
+        if pid.to_ascii_lowercase().contains("ollama") {
+            has_ollama_model = true;
+        }
+        let full_id = format!("{pid}/{mid}");
+        let label = m["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&full_id)
+            .to_owned();
+        let ctx = m["limit"]["context"].as_u64().filter(|&c| c > 0);
+        available_models.push((full_id, label, variants, ctx));
+    }
+
+    available_models.sort_by(|a, b| {
+        a.1.to_lowercase()
+            .cmp(&b.1.to_lowercase())
+            .then(a.1.cmp(&b.1))
+    });
+
+    let mut models_out = Vec::with_capacity(available_models.len());
+    let mut model_efforts = Map::new();
+    let mut model_tokens = BTreeMap::new();
+    let mut model_variants_by_id: HashMap<String, Vec<String>> = HashMap::new();
+
+    for (full_id, label, variants, ctx) in available_models {
+        models_out.push(make_model_option(&full_id, &label, None, None));
+        model_efforts.insert(full_id.clone(), json!(variants));
+        model_variants_by_id.insert(full_id.clone(), variants);
+        if let Some(c) = ctx {
+            model_tokens.insert(full_id, c);
+        }
+    }
+
+    let sub_providers: Vec<Value> = providers_raw
+        .iter()
+        .filter_map(|p| {
+            let pid = p["id"].as_str()?;
+            if !available_provider_ids.contains(pid) {
+                return None;
+            }
+            let pname = provider_names.get(pid).map(String::as_str).unwrap_or(pid);
+            Some(json!({ "id": pid, "label": pname }))
+        })
+        .collect();
+
+    let default_model_id = default_model_raw.and_then(|d| {
+        let pid = d["providerID"]
+            .as_str()
+            .or_else(|| d["providerId"].as_str())?;
+        let mid = d["id"].as_str()?;
+        Some(format!("{pid}/{mid}"))
+    });
+    let default_efforts = default_model_id
+        .as_deref()
+        .and_then(|id| model_variants_by_id.get(id))
+        .map(|v| sort_efforts_canonical(v))
+        .unwrap_or_default();
+    let default_effort = if default_efforts
+        .iter()
+        .any(|e| e == OPENCODE_PREFERRED_DEFAULT_EFFORT)
+    {
+        Some(OPENCODE_PREFERRED_DEFAULT_EFFORT.to_owned())
+    } else {
+        default_efforts.first().cloned()
+    };
+
+    let has_plan = agents_raw.iter().any(|a| {
+        a["id"].as_str() == Some("plan")
+            && a["hidden"].as_bool() != Some(true)
+            && a["mode"].as_str() != Some("subagent")
+    });
+    let modes = if has_plan || agents_raw.is_empty() {
+        vec!["agent".to_owned(), "plan".to_owned()]
+    } else {
+        vec!["agent".to_owned()]
+    };
+
+    let (context_sizes, model_context_sizes) = match build_context_size_capabilities(&model_tokens)
+    {
+        Some((cs, mcs)) => (Some(cs), Some(mcs)),
+        None => (None, None),
+    };
+
+    let mut connected = Vec::new();
+    for integ in integrations_raw {
+        let has_conn = integ["connections"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty());
+        if has_conn && let Some(name) = integ["name"].as_str().or_else(|| integ["id"].as_str()) {
+            let mut item = Map::new();
+            item.insert("label".into(), Value::String(name.to_owned()));
+            if let Some(id) = integ["id"].as_str() {
+                item.insert("id".into(), Value::String(id.to_owned()));
+            }
+            connected.push(Value::Object(item));
+        }
+    }
+    let authenticated = !connected.is_empty() || (credential_free_ollama && has_ollama_model);
+    let auth_state = if !integrations_raw.is_empty() {
+        Some(if authenticated {
+            "authenticated".to_owned()
+        } else {
+            "missing".to_owned()
+        })
+    } else {
+        None
+    };
+    let provider_metadata =
+        (!connected.is_empty()).then(|| json!({ "connectedProviders": connected }));
+
+    let caps = ProbedCapabilities {
+        models: models_out,
+        sub_providers: (!sub_providers.is_empty()).then_some(sub_providers),
+        efforts: (!default_efforts.is_empty()).then_some(default_efforts),
+        default_effort,
+        model_efforts: (!model_efforts.is_empty()).then_some(model_efforts),
+        context_sizes,
+        model_context_sizes,
+        modes: Some(modes),
+        ..ProbedCapabilities::default()
+    };
+    (caps, auth_state, provider_metadata)
+}
+
+fn spawn_opencode_v2_probe(
+    bin: &Path,
+    env: &BTreeMap<String, String>,
+) -> Option<(ProbedCapabilities, Option<String>, Option<Value>)> {
+    let mut cmd = build_probe_command(
+        bin,
+        &["serve", "--hostname=127.0.0.1", "--port=0", "--print-logs"],
+        env,
+        user_home_dir().as_deref(),
+    );
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+
+    let (tx, rx) = mpsc::channel::<String>();
+    let _reader = thread::Builder::new()
+        .name("opencode-probe-stdout".to_owned())
+        .spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                let _ = tx.send(line.trim().to_owned());
+                line.clear();
+            }
+        });
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut base_url: Option<String> = None;
+    let mut password: Option<String> = None;
+
+    while base_url.is_none() || password.is_none() {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        let Ok(line) = rx.recv_timeout(rem) else {
+            break;
+        };
+        if let Some(pos) = line.find("server listening") {
+            let rest = &line[pos..];
+            if let Some(url_start) = rest.find("http://").or_else(|| rest.find("https://")) {
+                let url = rest[url_start..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches('/')
+                    .to_owned();
+                if !url.is_empty() {
+                    base_url = Some(url);
+                }
+            }
+        }
+        if let Some(pos) = line.find("server password ") {
+            let pw = &line[pos + "server password ".len()..];
+            let pw_trimmed = pw.split_whitespace().next().unwrap_or("").trim();
+            if !pw_trimmed.is_empty() {
+                password = Some(pw_trimmed.to_owned());
+            }
+        }
+    }
+
+    let (Some(base), Some(pw)) = (base_url, password) else {
+        kill_and_wait(&mut child);
+        return None;
+    };
+    if !is_loopback_base_url(&base) {
+        kill_and_wait(&mut child);
+        return None;
+    }
+
+    let auth_header = format!("Basic {}", STANDARD.encode(format!("opencode:{pw}")));
+    let home = user_home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .to_string_lossy()
+        .into_owned();
+    let encoded_loc: String = form_urlencoded::Serializer::new(String::new())
+        .append_pair("location[directory]", &home)
+        .finish();
+
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+
+    let get_json = |path: &str| -> Option<Value> {
+        let url = format!("{base}{path}?{encoded_loc}");
+        let resp = agent
+            .get(&url)
+            .header("Authorization", &auth_header)
+            .header("Accept", "application/json")
+            .call()
+            .ok()?;
+        if resp.status().as_u16() != 200 {
+            return None;
+        }
+        let mut raw = Vec::new();
+        resp.into_body()
+            .as_reader()
+            .take(8 * 1024 * 1024)
+            .read_to_end(&mut raw)
+            .ok()?;
+        serde_json::from_slice(&raw).ok()
+    };
+
+    let activation_deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(plugins_val) = get_json("/api/plugin")
+            && plugins_val["data"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        {
+            break;
+        }
+        if Instant::now() >= activation_deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+
+    let models_val = get_json("/api/model");
+    let providers_val = get_json("/api/provider");
+    let integrations_val = get_json("/api/integration");
+    let default_model_val = get_json("/api/model/default");
+    let agents_val = get_json("/api/agent");
+
+    kill_and_wait(&mut child);
+
+    let models_raw = models_val
+        .as_ref()
+        .and_then(|v| v["data"].as_array().or_else(|| v.as_array()))
+        .cloned()
+        .unwrap_or_default();
+    let providers_raw = providers_val
+        .as_ref()
+        .and_then(|v| v["data"].as_array().or_else(|| v.as_array()))
+        .cloned()
+        .unwrap_or_default();
+    if models_raw.is_empty() && providers_raw.is_empty() {
+        return None;
+    }
+    let integrations_raw = integrations_val
+        .as_ref()
+        .and_then(|v| v["data"].as_array().or_else(|| v.as_array()))
+        .cloned()
+        .unwrap_or_default();
+    let agents_raw = agents_val
+        .as_ref()
+        .and_then(|v| v["data"].as_array().or_else(|| v.as_array()))
+        .cloned()
+        .unwrap_or_default();
+    let default_model_unwrapped = default_model_val
+        .as_ref()
+        .and_then(|v| v.get("data").or(Some(v)));
+
+    Some(available_opencode_catalog(
+        &models_raw,
+        &providers_raw,
+        &integrations_raw,
+        default_model_unwrapped,
+        &agents_raw,
+    ))
+}
+
+fn humanize_opencode_segment(s: &str) -> String {
+    s.split(['-', '_'])
+        .filter(|p| !p.is_empty())
+        .map(capitalize_segment)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn probe_opencode_models_cli_humanized(
+    bin: &Path,
+    env: &BTreeMap<String, String>,
+) -> Option<ProbedCapabilities> {
+    let out = run_command_with_timeout(bin, &["models"], env, None, Duration::from_secs(5));
+    if !out.ok {
+        return None;
+    }
+    let mut models = Vec::new();
+    let mut seen_sub = HashSet::new();
+    let mut sub_providers = Vec::new();
+    for line in out.stdout.lines() {
+        let id = line.trim();
+        let Some((prov, model_part)) = id.split_once('/') else {
+            continue;
+        };
+        if prov.is_empty() || model_part.is_empty() {
+            continue;
+        }
+        let label = humanize_opencode_segment(model_part);
+        models.push(make_model_option(id, &label, None, None));
+        if seen_sub.insert(prov.to_owned()) {
+            sub_providers.push(json!({
+                "id": prov,
+                "label": humanize_opencode_segment(prov),
+            }));
+        }
+    }
+    if models.is_empty() {
+        return None;
+    }
+    models.sort_by(|a, b| {
+        let la = a["label"].as_str().unwrap_or("");
+        let lb = b["label"].as_str().unwrap_or("");
+        la.to_lowercase().cmp(&lb.to_lowercase())
+    });
+    Some(ProbedCapabilities {
+        models,
+        sub_providers: (!sub_providers.is_empty()).then_some(sub_providers),
+        ..ProbedCapabilities::default()
+    })
+}
+
+fn read_opencode_legacy_auth_connected() -> Option<Value> {
+    let home = user_home_dir()?;
+    let path = home.join(".local/share/opencode/auth.json");
+    let text = fs::read_to_string(path).ok()?;
+    let obj = serde_json::from_str::<Value>(&text)
+        .ok()?
+        .as_object()?
+        .clone();
+    let connected: Vec<Value> = obj
+        .keys()
+        .map(|k| json!({ "id": k, "label": humanize_opencode_segment(k) }))
+        .collect();
+    (!connected.is_empty()).then(|| json!({ "connectedProviders": connected }))
+}
+
+pub fn probe_opencode(
+    bin: Option<&Path>,
+    version: Option<&str>,
+    instance_env: Option<&BTreeMap<String, String>>,
+) -> ProviderStatusOverlay {
+    let env = instance_env.cloned().unwrap_or_default();
+    let mut caps = ProbedCapabilities {
+        models: vec![make_model_option(
+            "anthropic/claude-sonnet-4-5",
+            "Claude Sonnet 4.5",
+            None,
+            None,
+        )],
+        modes: Some(vec!["agent".to_owned(), "plan".to_owned()]),
+        approval_policies: Some(vec![
+            json!({ "id": "default", "label": "Default" }),
+            json!({ "id": "yolo", "label": "Trusted" }),
+        ]),
+        default_approval_policy: Some("yolo".to_owned()),
+        bypass_permissions: Some(json!({ "approvalPolicy": "yolo" })),
+        supports_text_only_one_shot: Some(true),
+        reports_skill_catalog: Some(true),
+        utility_rank: Some(71),
+        presentation_mode: Some("gui".to_owned()),
+        presentation_modes: Some(vec!["terminal".to_owned(), "gui".to_owned()]),
+        mcp_scope: Some(json!({ "terminal": "launch", "gui": "always" })),
+        crossagent_mcp_routing: Some("provider-session".to_owned()),
+        ..ProbedCapabilities::default()
+    };
+
+    let mut auth_state = None;
+    let mut provider_metadata = None;
+    let mut resolved_bin_str = None;
+    let mut resolved_ver = None;
+
+    let preferred = if instance_env.is_none() {
+        resolve_opencode_binary(None)
+    } else {
+        None
+    };
+    let fallback_bin = bin.filter(|p| !is_opencode_1_package_path(p));
+    let effective_bin = preferred
+        .as_ref()
+        .map(|(p, _)| p.as_path())
+        .or(fallback_bin);
+    if let Some((p, v)) = preferred.as_ref() {
+        resolved_bin_str = Some(p.to_string_lossy().into_owned());
+        resolved_ver = v.clone();
+    }
+
+    let version_for_check = resolved_ver.as_deref().or(version);
+    let can_probe_v2 = version_for_check
+        .and_then(parse_semver_triplet)
+        .is_none_or(|t| t >= OPENCODE_MIN_VERSION);
+
+    if let Some(exe) = effective_bin {
+        if can_probe_v2
+            && let Some((v2_caps, v2_auth, v2_meta)) = spawn_opencode_v2_probe(exe, &env)
+        {
+            if !v2_caps.models.is_empty() {
+                caps.models = v2_caps.models;
+            }
+            if v2_caps.sub_providers.is_some() {
+                caps.sub_providers = v2_caps.sub_providers;
+            }
+            if v2_caps.efforts.is_some() {
+                caps.efforts = v2_caps.efforts;
+            }
+            if v2_caps.default_effort.is_some() {
+                caps.default_effort = v2_caps.default_effort;
+            }
+            if v2_caps.model_efforts.is_some() {
+                caps.model_efforts = v2_caps.model_efforts;
+            }
+            if v2_caps.context_sizes.is_some() {
+                caps.context_sizes = v2_caps.context_sizes;
+            }
+            if v2_caps.model_context_sizes.is_some() {
+                caps.model_context_sizes = v2_caps.model_context_sizes;
+            }
+            if v2_caps.modes.is_some() {
+                caps.modes = v2_caps.modes;
+            }
+            auth_state = v2_auth;
+            provider_metadata = v2_meta;
+        } else if let Some(cli_caps) = probe_opencode_models_cli_humanized(exe, &env) {
+            caps.models = cli_caps.models;
+            caps.sub_providers = cli_caps.sub_providers;
+        }
+    }
+
+    if provider_metadata.is_none() {
+        provider_metadata = read_opencode_legacy_auth_connected();
+    }
+
+    let login_cmd = effective_bin
+        .map(|p| format!("{} auth login", p.display()))
+        .or_else(|| Some("opencode auth login".to_owned()));
+
+    ProviderStatusOverlay {
+        executable_path: resolved_bin_str,
+        version: resolved_ver,
+        auth_state,
+        login_command: login_cmd,
+        provider_metadata,
+        update: Some(json!({
+            "latestVersionUrls": ["https://registry.npmjs.org/@opencode%2Fcli/latest"],
+        })),
+        capabilities: caps,
+        ..ProviderStatusOverlay::default()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_and_labels_opencode_v2_catalog() {
+        let providers = vec![
+            json!({ "id": "google-ai-plan", "name": "Google AI Plan", "integrationID": "google" }),
+            json!({ "id": "disabled-prov", "name": "Disabled", "activation": "disabled" }),
+        ];
+        let integrations = vec![json!({
+            "id": "google",
+            "name": "Google",
+            "connections": [{ "id": "conn-1" }],
+        })];
+        let models = vec![
+            json!({
+                "id": "gemini-4-hydrogen",
+                "providerID": "google-ai-plan",
+                "name": "Gemini 4 Hydrogen",
+                "enabled": true,
+                "limit": { "context": 1_048_576 },
+                "variants": [{ "id": "low" }, { "id": "high" }, { "id": "max" }],
+            }),
+            json!({
+                "id": "hidden-model",
+                "providerID": "disabled-prov",
+                "name": "Hidden",
+                "enabled": true,
+            }),
+        ];
+        let def = json!({ "providerID": "google-ai-plan", "id": "gemini-4-hydrogen" });
+        let agents = vec![json!({ "id": "plan", "mode": "primary", "hidden": false })];
+
+        let (caps, auth, _meta) =
+            available_opencode_catalog(&models, &providers, &integrations, Some(&def), &agents);
+        assert_eq!(auth.as_deref(), Some("authenticated"));
+        assert_eq!(
+            caps.models,
+            vec![json!({ "id": "google-ai-plan/gemini-4-hydrogen", "label": "Gemini 4 Hydrogen" })]
+        );
+        assert_eq!(
+            caps.sub_providers,
+            Some(vec![
+                json!({ "id": "google-ai-plan", "label": "Google AI Plan" })
+            ])
+        );
+        assert_eq!(caps.default_effort.as_deref(), Some("max"));
+        assert_eq!(
+            caps.context_sizes,
+            Some(vec![json!({ "id": "1M", "label": "1M" })])
+        );
+    }
+
+    #[test]
+    fn validates_loopback_v2_urls_and_skips_v1_package_paths() {
+        assert!(is_loopback_base_url("http://127.0.0.1:4096"));
+        assert!(is_loopback_base_url("http://localhost:4096"));
+        assert!(is_loopback_base_url("http://[::1]:4096"));
+        assert!(!is_loopback_base_url("http://example.com:4096"));
+        assert!(!is_loopback_base_url("file:///tmp/x"));
+
+        assert!(is_opencode_1_package_path(Path::new(
+            "/usr/local/lib/node_modules/opencode-ai/bin/opencode"
+        )));
+        assert!(!is_opencode_1_package_path(Path::new(
+            "/home/u/.opencode2/node_modules/@opencode/cli/bin/opencode"
+        )));
+
+        let agents = vec![json!({ "id": "build", "mode": "primary", "hidden": false })];
+        let (caps, _, _) = available_opencode_catalog(&[], &[], &[], None, &agents);
+        assert_eq!(caps.modes, Some(vec!["agent".to_owned()]));
+    }
+}

@@ -111,6 +111,7 @@ export function CrewsSettings({ machineKey }: { machineKey?: string }) {
   const unfilteredLeadProviders = buildProviderModelMenuProviders(installed, {
     presentationMode: "gui",
     includeRuntimeVariants: true,
+    includeHiddenModels: true,
   }).filter((provider) =>
     canLeadCrew(capabilitiesForPresentation(provider.capabilities, "gui"), "gui"),
   );

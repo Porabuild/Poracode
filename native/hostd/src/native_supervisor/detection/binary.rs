@@ -1,0 +1,933 @@
+//! Cross-platform binary resolution, Windows `.cmd`/`.shim` unwrapping,
+//! POSIX login-shell environment priming, and timeout-bounded probe execution.
+
+use std::collections::{BTreeMap, HashSet};
+use std::env;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+const WINDOWS_EXE_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat", ".com", ".ps1"];
+
+type RegistryPathsCache = OnceLock<Mutex<Option<(Option<String>, Option<String>)>>>;
+
+#[cfg(not(windows))]
+type PosixEnvCache = OnceLock<Mutex<Option<Option<BTreeMap<String, String>>>>>;
+
+#[cfg(not(windows))]
+static PRIMED_POSIX_ENV: PosixEnvCache = OnceLock::new();
+static WINDOWS_REGISTRY_PATHS_CACHE: RegistryPathsCache = OnceLock::new();
+
+#[derive(Clone, Debug, Default)]
+pub struct CommandOutput {
+    pub ok: bool,
+    pub status_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+}
+
+pub fn user_home_dir() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+pub fn any_env_nonempty(vars: &[&str], extra: &BTreeMap<String, String>) -> bool {
+    vars.iter().any(|k| {
+        extra.get(*k).is_some_and(|v| !v.trim().is_empty())
+            || env::var(k).is_ok_and(|v| !v.trim().is_empty())
+    })
+}
+
+pub fn parse_semver_triplet(version: &str) -> Option<(u32, u32, u32)> {
+    let mut digits_start = None;
+    for (idx, ch) in version.char_indices() {
+        if ch.is_ascii_digit() {
+            digits_start = Some(idx);
+            break;
+        }
+    }
+    let slice = &version[digits_start?..];
+    let token = slice
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .next()?;
+    let mut parts = token.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    let patch = parts.next()?.parse::<u32>().ok()?;
+    Some((major, minor, patch))
+}
+
+pub fn invalidate_binary_caches() {
+    #[cfg(not(windows))]
+    if let Some(m) = PRIMED_POSIX_ENV.get()
+        && let Ok(mut g) = m.lock()
+    {
+        *g = None;
+    }
+    if let Some(m) = WINDOWS_REGISTRY_PATHS_CACHE.get()
+        && let Ok(mut g) = m.lock()
+    {
+        *g = None;
+    }
+}
+
+#[cfg(windows)]
+fn expand_windows_env_vars(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(rel_end) = bytes[i + 1..].iter().position(|&b| b == b'%')
+        {
+            let name = &value[i + 1..i + 1 + rel_end];
+            if !name.is_empty()
+                && let Some(val) = env::vars()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v)
+            {
+                out.push_str(&val);
+                i += 1 + rel_end + 1;
+                continue;
+            }
+        }
+        if let Some(ch) = value[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn cached_windows_registry_paths() -> (Option<String>, Option<String>) {
+    let cell = WINDOWS_REGISTRY_PATHS_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cell.lock()
+        && let Some(cached) = guard.as_ref()
+    {
+        return cached.clone();
+    }
+    let raw = crate::windows_path::read_paths();
+    let pair = (
+        raw["userPath"].as_str().map(str::to_owned),
+        raw["machinePath"].as_str().map(str::to_owned),
+    );
+    if let Ok(mut guard) = cell.lock() {
+        *guard = Some(pair.clone());
+    }
+    pair
+}
+
+#[cfg(windows)]
+fn windows_search_dirs() -> Vec<PathBuf> {
+    let mut raw_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path_var) = env::var_os("PATH") {
+        raw_dirs.extend(env::split_paths(&path_var));
+    }
+    let (user_path, machine_path) = cached_windows_registry_paths();
+    for reg_val in [user_path, machine_path].into_iter().flatten() {
+        let expanded = expand_windows_env_vars(&reg_val);
+        raw_dirs.extend(env::split_paths(&expanded));
+    }
+    if let Some(home) = user_home_dir() {
+        for rel in [
+            ".local/bin",
+            ".bun/bin",
+            ".cargo/bin",
+            ".npm-global/bin",
+            "AppData/Roaming/npm",
+        ] {
+            raw_dirs.push(home.join(rel));
+        }
+    }
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut normal: Vec<PathBuf> = Vec::new();
+    let mut windows_apps: Vec<PathBuf> = Vec::new();
+    for dir in raw_dirs {
+        let s = dir.to_string_lossy();
+        let trimmed = s.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let pb = PathBuf::from(trimmed);
+        if key.contains("\\windowsapps") || key.ends_with("windowsapps") {
+            windows_apps.push(pb);
+        } else {
+            normal.push(pb);
+        }
+    }
+    normal.extend(windows_apps);
+    normal
+}
+
+#[cfg(not(windows))]
+fn posix_login_shell_env() -> Option<BTreeMap<String, String>> {
+    let cell = PRIMED_POSIX_ENV.get_or_init(|| Mutex::new(None));
+    let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(cached) = guard.as_ref() {
+        return cached.clone();
+    }
+    let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+    let home = user_home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+    const START_MARKER: &str = "__PORACODE_ENV_START__";
+    const END_MARKER: &str = "__PORACODE_ENV_END__";
+    let script = format!("printf '{START_MARKER}\\n'; env; printf '\\n{END_MARKER}\\n'");
+    let out = run_raw_command_with_timeout(
+        Path::new(&shell),
+        &["-l", "-i", "-c", &script],
+        &BTreeMap::new(),
+        Some(&home),
+        Duration::from_secs(5),
+    );
+    let parsed = if out.ok {
+        let mut map = BTreeMap::new();
+        let mut in_block = false;
+        for line in out.stdout.lines() {
+            let trimmed = line.trim_end_matches('\r');
+            if trimmed == START_MARKER {
+                in_block = true;
+                continue;
+            }
+            if trimmed == END_MARKER {
+                break;
+            }
+            if !in_block {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=')
+                && !k.is_empty()
+                && !k.contains(char::is_whitespace)
+                && !k.starts_with("BASH_FUNC_")
+            {
+                map.insert(k.to_owned(), v.to_owned());
+            }
+        }
+        if map.is_empty() { None } else { Some(map) }
+    } else {
+        None
+    };
+    *guard = Some(parsed.clone());
+    parsed
+}
+
+#[cfg(not(windows))]
+fn is_executable_regular_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn is_executable_regular_file(path: &Path) -> bool {
+    path.is_file()
+}
+
+pub fn resolve_binary_with_search(name: &str, custom_dirs: Option<&[PathBuf]>) -> Option<PathBuf> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let direct = Path::new(trimmed);
+    if direct.is_absolute() && is_executable_regular_file(direct) {
+        return Some(unwrap_resolved_binary(direct));
+    }
+
+    if let Some(dirs) = custom_dirs {
+        return find_in_dirs(trimmed, dirs);
+    }
+    resolve_binary(trimmed)
+}
+
+pub fn resolve_binary(name: &str) -> Option<PathBuf> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let direct = Path::new(trimmed);
+    if direct.is_absolute() && is_executable_regular_file(direct) {
+        return Some(unwrap_resolved_binary(direct));
+    }
+
+    #[cfg(windows)]
+    {
+        let dirs = windows_search_dirs();
+        find_in_dirs(trimmed, &dirs)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut push_path_str = |path_str: &str| {
+            for dir in env::split_paths(path_str) {
+                let key = dir.to_string_lossy().into_owned();
+                if !key.is_empty() && seen.insert(key) {
+                    dirs.push(dir);
+                }
+            }
+        };
+        if let Some(ambient) = env::var_os("PATH") {
+            push_path_str(&ambient.to_string_lossy());
+        }
+        if let Some(login_env) = posix_login_shell_env()
+            && let Some(login_path) = login_env.get("PATH")
+        {
+            push_path_str(login_path);
+        }
+        if let Some(home) = user_home_dir() {
+            for rel in [
+                ".local/bin".to_owned(),
+                format!(".{trimmed}/bin"),
+                ".bun/bin".to_owned(),
+                ".cargo/bin".to_owned(),
+                ".npm-global/bin".to_owned(),
+                "go/bin".to_owned(),
+                "bin".to_owned(),
+            ] {
+                let dir = home.join(rel);
+                let key = dir.to_string_lossy().into_owned();
+                if seen.insert(key) {
+                    dirs.push(dir);
+                }
+            }
+        }
+        for sys in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
+            if seen.insert(sys.to_owned()) {
+                dirs.push(PathBuf::from(sys));
+            }
+        }
+        find_in_dirs(trimmed, &dirs)
+    }
+}
+
+fn find_in_dirs(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let lower = name.to_ascii_lowercase();
+        let has_known_ext = WINDOWS_EXE_EXTENSIONS
+            .iter()
+            .any(|ext| lower.ends_with(ext));
+        for dir in dirs {
+            if has_known_ext {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(unwrap_resolved_binary(&candidate));
+                }
+            } else {
+                for ext in WINDOWS_EXE_EXTENSIONS {
+                    let candidate = dir.join(format!("{name}{ext}"));
+                    if candidate.is_file() {
+                        return Some(unwrap_resolved_binary(&candidate));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(not(windows))]
+    {
+        for dir in dirs {
+            let candidate = dir.join(name);
+            if is_executable_regular_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+}
+
+fn unwrap_resolved_binary(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(target) = resolve_windows_scoop_shim(path) {
+            return target;
+        }
+        if let Some(target) = resolve_windows_cmd_exe_target(path) {
+            return target;
+        }
+        path.to_path_buf()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+#[cfg(windows)]
+fn resolve_windows_scoop_shim(path: &Path) -> Option<PathBuf> {
+    let ext = path.extension()?.to_str()?;
+    if !ext.eq_ignore_ascii_case("exe") {
+        return None;
+    }
+    let shim_path = path.with_extension("shim");
+    let body = fs::read_to_string(shim_path).ok()?;
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.to_ascii_lowercase().starts_with("args")
+            && trimmed[4..].trim_start().starts_with('=')
+        {
+            return None;
+        }
+    }
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("path").or_else(|| {
+            trimmed
+                .get(..4)
+                .filter(|p| p.eq_ignore_ascii_case("path"))
+                .map(|_| &trimmed[4..])
+        }) {
+            let rest = rest.trim_start();
+            if let Some(val) = rest.strip_prefix('=') {
+                let target = val.trim().trim_matches('"');
+                let lower = target.to_ascii_lowercase();
+                if (lower.ends_with(".exe") || lower.ends_with(".com"))
+                    && Path::new(target).is_file()
+                {
+                    return Some(PathBuf::from(target));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extract the `%dp0%`-relative Node script entry from an npm/pnpm `.cmd` shim.
+pub fn extract_windows_cmd_shim_script(body: &str) -> Option<String> {
+    // Search line-by-line or across body for `%~dp0\...` / `%dp0%\...` followed by `%*`.
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('@') && trimmed.to_ascii_lowercase().starts_with("@echo")
+        {
+            continue;
+        }
+        if let Some(rel) = find_dp0_script_in_invocation(trimmed) {
+            return Some(rel);
+        }
+    }
+    // Check variable-indirected shims (e.g. SET "CLI_JS=%~dp0\..." then "%NODE_EXE%" "%CLI_JS%" %*).
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if !trimmed.contains("%*") {
+            continue;
+        }
+        let tokens = split_cmd_tokens(trimmed);
+        if tokens.len() >= 3 && tokens.last().is_some_and(|t| t == "%*") {
+            let script_tok = tokens[tokens.len() - 2].trim_matches(|c| c == '"' || c == '\'');
+            if script_tok.starts_with('%') && script_tok.ends_with('%') && script_tok.len() > 2 {
+                let var_name = &script_tok[1..script_tok.len() - 1];
+                if let Some(rel) = find_dp0_var_assignment(body, var_name)
+                    && !has_windows_native_ext(&rel)
+                {
+                    return Some(rel);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn split_cmd_tokens(line: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    for ch in line.chars() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            cur.push(ch);
+        } else if !in_quotes && ch.is_whitespace() {
+            if !cur.is_empty() {
+                tokens.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    tokens
+}
+
+fn strip_dp0_prefix(token: &str) -> Option<&str> {
+    let unquoted = token.trim_matches(|c| c == '"' || c == '\'');
+    let lower = unquoted.to_ascii_lowercase();
+    for prefix in ["%~dp0\\", "%~dp0/", "%dp0%\\", "%dp0%/"] {
+        if lower.starts_with(prefix) {
+            return Some(&unquoted[prefix.len()..]);
+        }
+    }
+    None
+}
+
+fn has_windows_native_ext(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".exe", ".cmd", ".bat", ".com", ".ps1"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+fn find_dp0_script_in_invocation(line: &str) -> Option<String> {
+    let tokens = split_cmd_tokens(line);
+    let star_idx = tokens.iter().position(|t| t == "%*")?;
+    if star_idx < 2 {
+        return None;
+    }
+    let script_tok = tokens[star_idx - 1].as_str();
+    let rel = strip_dp0_prefix(script_tok)?;
+    let lower = rel.to_ascii_lowercase();
+    if lower.ends_with(".js") || lower.ends_with(".cjs") || lower.ends_with(".mjs") {
+        return Some(rel.to_owned());
+    }
+    let prog = tokens[star_idx - 2]
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_ascii_lowercase();
+    let is_node_prog = prog == "%_prog%"
+        || prog == "node"
+        || prog == "node.exe"
+        || prog.ends_with("\\node.exe")
+        || prog.ends_with("/node.exe")
+        || prog.ends_with("\\node")
+        || prog.ends_with("/node");
+    if is_node_prog && !has_windows_native_ext(rel) {
+        return Some(rel.to_owned());
+    }
+    None
+}
+
+fn find_dp0_var_assignment(body: &str, var_name: &str) -> Option<String> {
+    for line in body.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if !lower.starts_with("set") {
+            continue;
+        }
+        let rest = trimmed[3..].trim_start();
+        let rest = rest.strip_prefix('"').unwrap_or(rest);
+        let Some((lhs, rhs)) = rest.split_once('=') else {
+            continue;
+        };
+        if !lhs.trim().eq_ignore_ascii_case(var_name) {
+            continue;
+        }
+        let rhs_clean = rhs.trim().trim_end_matches('"').trim();
+        if let Some(rel) = strip_dp0_prefix(rhs_clean) {
+            return Some(rel.to_owned());
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn resolve_windows_cmd_exe_target(path: &Path) -> Option<PathBuf> {
+    let ext = path.extension()?.to_str()?;
+    if !ext.eq_ignore_ascii_case("cmd") {
+        return None;
+    }
+    let body = fs::read_to_string(path).ok()?;
+    if extract_windows_cmd_shim_script(&body).is_some() {
+        return None;
+    }
+    for line in body.lines() {
+        for token in split_cmd_tokens(line.trim()) {
+            let clean = token
+                .trim_start_matches('@')
+                .trim_matches(|c| c == '"' || c == '\'');
+            if let Some(rel) = strip_dp0_prefix(clean)
+                && rel.to_ascii_lowercase().ends_with(".exe")
+                && let Some(parent) = path.parent()
+            {
+                let candidate = parent.join(rel);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn resolve_windows_node_cmd_shim(bin: &Path) -> Option<(PathBuf, PathBuf)> {
+    let ext = bin.extension()?.to_str()?;
+    if !ext.eq_ignore_ascii_case("cmd") {
+        return None;
+    }
+    let body = fs::read_to_string(bin).ok()?;
+    let rel = extract_windows_cmd_shim_script(&body)?;
+    let base_dir = bin.parent()?;
+    let mut script = base_dir.to_path_buf();
+    for seg in rel.split(['/', '\\']) {
+        if !seg.is_empty() {
+            script.push(seg);
+        }
+    }
+    if !script.is_file() {
+        return None;
+    }
+    let local_node = base_dir.join("node.exe");
+    let node_bin = if local_node.is_file() {
+        local_node
+    } else {
+        resolve_binary("node").unwrap_or_else(|| PathBuf::from("node"))
+    };
+    Some((node_bin, script))
+}
+
+#[cfg(windows)]
+fn quote_cmd_token(token: &str) -> String {
+    if token.is_empty()
+        || token.contains([
+            ' ', '\t', '"', '&', '|', '<', '>', '(', ')', '^', '%', '!', ';', ',',
+        ])
+    {
+        format!("\"{}\"", token.replace('"', "\"\""))
+    } else {
+        token.to_owned()
+    }
+}
+
+pub fn build_probe_command(
+    bin: &Path,
+    args: &[&str],
+    env_overrides: &BTreeMap<String, String>,
+    cwd: Option<&Path>,
+) -> Command {
+    #[cfg(windows)]
+    let mut cmd = {
+        let ext = bin
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let mut c = if let Some((node_bin, script)) = resolve_windows_node_cmd_shim(bin) {
+            let mut inner = Command::new(node_bin);
+            inner.arg(script);
+            inner.args(args);
+            inner
+        } else if ext == "cmd" || ext == "bat" {
+            let mut inner = Command::new("cmd.exe");
+            inner.args(["/d", "/s", "/c"]);
+            let mut line = format!("\"{}\"", bin.to_string_lossy());
+            for arg in args {
+                line.push(' ');
+                line.push_str(&quote_cmd_token(arg));
+            }
+            inner.raw_arg(format!("\"{line}\""));
+            inner
+        } else if ext == "ps1" {
+            let mut inner = Command::new("powershell.exe");
+            inner.args([
+                "-NoLogo",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ]);
+            inner.arg(bin);
+            inner.args(args);
+            inner
+        } else {
+            let mut inner = Command::new(bin);
+            inner.args(args);
+            inner
+        };
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+
+    #[cfg(not(windows))]
+    let mut cmd = {
+        use std::os::unix::process::CommandExt;
+        let mut c = Command::new(bin);
+        c.args(args);
+        if let Some(login_env) = posix_login_shell_env() {
+            for (k, v) in login_env {
+                if env::var_os(&k).is_none() {
+                    c.env(k, v);
+                } else if k == "PATH" {
+                    let ambient = env::var("PATH").unwrap_or_default();
+                    if !ambient.is_empty() && v != ambient {
+                        c.env("PATH", format!("{ambient}:{v}"));
+                    }
+                }
+            }
+        }
+        c.process_group(0);
+        c
+    };
+
+    if let Some(dir) = cwd
+        && dir.is_dir()
+    {
+        cmd.current_dir(dir);
+    }
+    for (k, v) in env_overrides {
+        cmd.env(k, v);
+    }
+    cmd
+}
+
+#[cfg(not(windows))]
+fn run_raw_command_with_timeout(
+    bin: &Path,
+    args: &[&str],
+    env_overrides: &BTreeMap<String, String>,
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> CommandOutput {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    if let Some(dir) = cwd
+        && dir.is_dir()
+    {
+        cmd.current_dir(dir);
+    }
+    for (k, v) in env_overrides {
+        cmd.env(k, v);
+    }
+    wait_child_output(cmd, timeout)
+}
+
+pub fn run_command_with_timeout(
+    bin: &Path,
+    args: &[&str],
+    env_overrides: &BTreeMap<String, String>,
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> CommandOutput {
+    let mut cmd = build_probe_command(bin, args, env_overrides, cwd);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    wait_child_output(cmd, timeout)
+}
+
+fn wait_child_output(mut cmd: Command, timeout: Duration) -> CommandOutput {
+    let Ok(mut child) = cmd.spawn() else {
+        return CommandOutput::default();
+    };
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
+    let (err_tx, err_rx) = mpsc::channel::<Vec<u8>>();
+    if let Some(mut r) = stdout {
+        let _ = thread::Builder::new()
+            .name("probe-stdout".to_owned())
+            .spawn(move || {
+                let mut buf = Vec::new();
+                let _ = r.read_to_end(&mut buf);
+                let _ = out_tx.send(buf);
+            });
+    } else {
+        let _ = out_tx.send(Vec::new());
+    }
+    if let Some(mut r) = stderr {
+        let _ = thread::Builder::new()
+            .name("probe-stderr".to_owned())
+            .spawn(move || {
+                let mut buf = Vec::new();
+                let _ = r.read_to_end(&mut buf);
+                let _ = err_tx.send(buf);
+            });
+    } else {
+        let _ = err_tx.send(Vec::new());
+    }
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    kill_and_wait(&mut child);
+                    let stdout_bytes = out_rx
+                        .recv_timeout(Duration::from_millis(150))
+                        .unwrap_or_default();
+                    let stderr_bytes = err_rx
+                        .recv_timeout(Duration::from_millis(150))
+                        .unwrap_or_default();
+                    return CommandOutput {
+                        ok: false,
+                        status_code: None,
+                        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+                        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+                        timed_out: true,
+                    };
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => break None,
+        }
+    };
+
+    let stdout_bytes = out_rx
+        .recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default();
+    let stderr_bytes = err_rx
+        .recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default();
+    let ok = status.is_some_and(|s| s.success());
+    let status_code = status.and_then(|s| s.code());
+    CommandOutput {
+        ok,
+        status_code,
+        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+        timed_out: false,
+    }
+}
+
+pub fn kill_and_wait(child: &mut Child) {
+    if child.try_wait().ok().flatten().is_some() {
+        return;
+    }
+    let pid = child.id();
+    #[cfg(windows)]
+    {
+        let mut killer = Command::new("taskkill");
+        killer
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = killer.status();
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(pgid) = libc::pid_t::try_from(pid)
+            && pgid > 0
+        {
+            // Safety: negative PID targets the child's process group created via `process_group(0)`.
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub fn read_binary_version_bounded(
+    bin: &Path,
+    version_args: &[&str],
+    env_overrides: &BTreeMap<String, String>,
+    timeout: Duration,
+) -> Option<String> {
+    let out = run_command_with_timeout(bin, version_args, env_overrides, None, timeout);
+    if !out.ok {
+        return None;
+    }
+    let combined = format!("{} {}", out.stdout, out.stderr);
+    extract_semver_like(&combined)
+}
+
+pub fn extract_semver_like(text: &str) -> Option<String> {
+    for token in text.split_whitespace() {
+        let cleaned = token
+            .trim_start_matches('v')
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-');
+        let parts: Vec<&str> = cleaned.split('.').collect();
+        if parts.len() >= 2 && !parts[0].is_empty() && parts[0].chars().all(|c| c.is_ascii_digit())
+        {
+            return Some(cleaned.to_owned());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_npm_and_pnpm_cmd_shim_scripts() {
+        let npm_shim = r#"@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+IF EXIST "%dp0%\node.exe" (
+  SET "_prog=%dp0%\node.exe"
+) ELSE (
+  SET "_prog=node"
+)
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*
+"#;
+        assert_eq!(
+            extract_windows_cmd_shim_script(npm_shim).as_deref(),
+            Some("node_modules\\@openai\\codex\\bin\\codex.js")
+        );
+
+        let extensionless = r#""%_prog%"  "%dp0%\node_modules\@xai-official\grok\bin\grok" %*"#;
+        assert_eq!(
+            extract_windows_cmd_shim_script(extensionless).as_deref(),
+            Some("node_modules\\@xai-official\\grok\\bin\\grok")
+        );
+
+        let indirect = r#"
+SET "CLI_JS=%~dp0\node_modules\demo\bin\cli.js"
+"%NODE_EXE%" "%CLI_JS%" %*
+"#;
+        assert_eq!(
+            extract_windows_cmd_shim_script(indirect).as_deref(),
+            Some("node_modules\\demo\\bin\\cli.js")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolves_cmd_shim_in_custom_search_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cmd_path = dir.path().join("command-code.cmd");
+        let script_dir = dir.path().join("node_modules/command-code/bin");
+        fs::create_dir_all(&script_dir).unwrap();
+        let script_path = script_dir.join("cli.js");
+        fs::write(&script_path, "console.log('1.0.0');\n").unwrap();
+        fs::write(
+            &cmd_path,
+            "\"%_prog%\" \"%dp0%\\node_modules\\command-code\\bin\\cli.js\" %*\r\n",
+        )
+        .unwrap();
+
+        let resolved =
+            resolve_binary_with_search("command-code", Some(&[dir.path().to_path_buf()]))
+                .expect("should resolve .cmd");
+        assert_eq!(resolved, cmd_path);
+        let (_node, unwrapped_script) =
+            resolve_windows_node_cmd_shim(&resolved).expect("should unwrap node script");
+        assert_eq!(unwrapped_script, script_path);
+    }
+}

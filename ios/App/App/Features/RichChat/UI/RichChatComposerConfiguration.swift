@@ -53,6 +53,8 @@ struct RichChatComposerControlCatalog {
   /// capability inventory stays the authority for edit resolution, so a
   /// hidden configured member keeps its controls.
   let rawModels: [RichChatComposerOption]
+  let advertisedModels: [RichChatComposerOption]
+  let rowAuthority: Set<String>
   /// The chooser rows: the visible inventory with every represented family
   /// member collapsed into one labeled family row (no descriptor → identical
   /// list).
@@ -161,6 +163,8 @@ struct RichChatComposerControlCatalog {
       Set(live.values.map(\.value).filter { visibleSet.contains($0) })
     }
     let rowAuthority = liveIDs ?? visibleSet
+    self.advertisedModels = advertised
+    self.rowAuthority = rowAuthority
     let familyRowIDs = Set(
       ModelFamilies.project(capabilities, accepted: rowAuthority).map(\.model))
     let acceptedPairs = visibleAdvertised.map { (id: $0.id, label: $0.label) }
@@ -183,17 +187,18 @@ struct RichChatComposerControlCatalog {
       !ModelFamilies.pickerRepresents(
         configuration.model,
         capabilities: capabilities,
-        acceptedIDs: liveIDs
+        acceptedIDs: rowAuthority
       )
     {
       options.insert(
         RichChatComposerOption(
           id: configuration.model,
-          label: HomeComposerCatalog.normalizedLabel(
-            agentKind: agentStatus?.kind ?? "",
-            modelID: configuration.model,
-            advertisedLabel: configuration.model
-          )
+          label: advertised.first(where: { $0.id == configuration.model })?.label
+            ?? HomeComposerCatalog.normalizedLabel(
+              agentKind: agentStatus?.kind ?? "",
+              modelID: configuration.model,
+              advertisedLabel: configuration.model
+            )
         ),
         at: 0
       )

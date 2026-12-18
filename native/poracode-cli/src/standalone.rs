@@ -1139,6 +1139,7 @@ fn spawn_upgraded_daemon(release_dir: &Path) -> Result<Option<u32>, String> {
             "--root".into(),
             root.into_os_string(),
             "--host-control".into(),
+            "--server-banner".into(),
         ];
         if let Some(host) = non_empty_env("PORACODE_REMOTE_ACCESS_HOST") {
             args.push("--host".into());
@@ -1154,6 +1155,23 @@ fn spawn_upgraded_daemon(release_dir: &Path) -> Result<Option<u32>, String> {
         if renderer.join("index.html").is_file() {
             args.push("--web-root".into());
             args.push(renderer.into_os_string());
+        }
+        if let Some(ver) = release_version() {
+            args.push("--build-version".into());
+            args.push(ver.into());
+        }
+        let roots = resources_roots(Some(release_dir));
+        for (name, flag) in [
+            ("poracode-hostdb-writer", "--hostdb-writer"),
+            ("poracode-execd", "--execd"),
+            ("poracode-mcp-relay", "--mcp-relay"),
+        ] {
+            if let Some(spec) = HELPERS.iter().find(|s| s.name == name)
+                && let Some(path) = resolve_helper(spec, &roots)
+            {
+                args.push(flag.into());
+                args.push(path.into_os_string());
+            }
         }
         let child = spawn_detached(&hostd, &args, release_dir)?;
         return Ok(Some(child.id()));

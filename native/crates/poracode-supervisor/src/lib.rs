@@ -102,6 +102,7 @@ pub use hook_coordinator::{
     MIN_PROTOCOL_VERSION as MIN_AGENT_EVENT_PROTOCOL_VERSION,
     PROTOCOL_VERSION as AGENT_EVENT_PROTOCOL_VERSION,
 };
+pub use json_lines::OobResponseWaiters;
 pub use muse_client::{
     MSP_SCHEMA_FINGERPRINT, MSP_SCHEMA_VERSION, MUSE_CONTRIBUTOR_MODE_ENV, MuseApprovalMode,
     MuseClient, MuseClientError, MuseContentDelta, MuseDeltaStream, MuseEvent, MuseInitialize,

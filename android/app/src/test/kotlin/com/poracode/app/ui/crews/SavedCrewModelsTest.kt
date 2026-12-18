@@ -246,6 +246,17 @@ class SavedCrewModelsTest {
         )
     }
 
+    @Test
+    fun boundedModelOptionsKeepSelectedModelPastLimitAndSummaryResolvesLabels() {
+        val options = (0 until 10).map { "m-$it" to "Model $it" }
+        val bounded = boundedModelOptions(options, selectedId = "m-9", limit = 6)
+        assertEquals(6, bounded.size)
+        assertEquals("m-9", bounded.last().first)
+
+        val codex = agent("codex", "gpt-5" to "GPT 5 Display")
+        assertEquals("codex/GPT 5 Display", crewMemberDisplaySummary("codex", "gpt-5", listOf(codex)))
+    }
+
     private fun crew(roles: Int, parallel: Int = 1): SavedCrew = SavedCrew(
         id = "crew-wide",
         name = "Wide Crew",

@@ -16,13 +16,13 @@ describe("decodeAgentStatusCache", () => {
       const unaffected = { ...cached, kind: "unaffected", label: "Unaffected" };
       expect(
         decodeAgentStatusCache({
-          version: 72,
+          version: 92,
           windows: [cached, unaffected],
           wsl: [{ ...cached, envKind: "wsl", envDistro: "Ubuntu" }],
         }),
       ).toEqual({
         state: "available",
-        version: 72,
+        version: 92,
         statuses: { windows: [unaffected], wsl: [], fromCache: false },
       });
     },
@@ -40,10 +40,10 @@ describe("decodeAgentStatusCache", () => {
       };
       const unaffected = { ...cached, kind: "unaffected", label: "Unaffected" };
       expect(
-        decodeAgentStatusCache({ version: 73, windows: [cached, unaffected], wsl: [] }),
+        decodeAgentStatusCache({ version: 93, windows: [cached, unaffected], wsl: [] }),
       ).toEqual({
         state: "available",
-        version: 73,
+        version: 93,
         statuses: { windows: [cached, unaffected], wsl: [], fromCache: true },
       });
     },

@@ -5,7 +5,9 @@
 //! static `AGENT_DETECTION_SPECS` table. Every handler operates uniformly over
 //! `&AgentDetectionSpec` with zero `kind == "<provider>"` branches.
 
-use std::collections::{BTreeSet, HashMap};
+use poracode_forge_http::tls_config;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -15,29 +17,26 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-use base64::Engine as _;
-use poracode_forge_http::tls_config;
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::binary_exec::{
-    command_for_binary, resolve_binary, resolve_binary_with_search, run_command_with_timeout,
-    user_home_dir,
+use super::binary_exec::{command_for_binary, run_command_with_timeout};
+use super::detection::binary::{
+    invalidate_binary_caches, read_binary_version_bounded, resolve_binary,
+    resolve_binary_with_search, user_home_dir,
 };
+use super::detection::capabilities::apply_status_overlay;
+use super::detection::providers::{
+    ConfiguredAgentInstance, parse_configured_agent_instances, probe_acp_generic,
+    probe_provider_runtime,
+};
+use super::detection::status_cache::{read_status_cache_at, write_status_cache_atomic};
+use super::usage::UsageService;
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
-
-const STATUS_CACHE_VERSION: u32 = 91;
-const MIN_COMPAT_STATUS_CACHE_VERSION: u32 = 67;
-use super::usage::UsageService;
 const ACP_REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
-const MAX_HTTP_BYTES: usize = 8 * 1024 * 1024;
 const MAX_LSP_FRAME_BYTES: usize = 16 * 1024 * 1024;
-const HEX_ENGINE_VERSION: &str = "0.2.0";
-const HEX_MAX_AUDIO_BYTES: usize = 16_000 * 2 * 300 + 44;
+pub(super) const HEX_MAX_AUDIO_BYTES: usize = 16_000 * 2 * 300 + 44;
 const HEX_JOBS_MAX_ENTRIES: usize = 16;
 const HEX_JOB_TERMINAL_TTL_MS: u128 = 300_000;
 const ACCOUNT_CACHE_TTL_MS: u128 = 60_000;
@@ -80,13 +79,6 @@ const HANDLED_METHODS: &[&str] = &[
 
 // ── Declarative Provider Detection Registry ────────────────────────────────
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ModelProbeStrategy {
-    None,
-    CodexAppServer,
-    OpenCodeModelsCli,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct AgentDetectionSpec {
     pub kind: &'static str,
@@ -119,6 +111,7 @@ pub struct AgentDetectionSpec {
     pub supports_resume: bool,
     pub presentation_mode: &'static str,
     pub presentation_modes: &'static [&'static str],
+    pub wsl_presentation_modes: Option<&'static [&'static str]>,
     pub mcp_scope_terminal: &'static str,
     pub mcp_scope_gui: &'static str,
     pub default_models: &'static [(&'static str, &'static str)],
@@ -126,7 +119,6 @@ pub struct AgentDetectionSpec {
     pub default_effort: Option<&'static str>,
     pub default_approval_policies: &'static [(&'static str, &'static str)],
     pub default_sandbox_modes: &'static [(&'static str, &'static str)],
-    pub model_probe: ModelProbeStrategy,
 }
 
 pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
@@ -161,9 +153,14 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "always",
         default_models: &[
+            ("claude-opus-5-5", "Opus 5.5"),
+            ("claude-sonnet-5-5", "Sonnet 5.5"),
+            ("claude-haiku-5-5", "Haiku 5.5"),
+            ("claude-fable-5-2", "Fable 5.2"),
             ("claude-fable-5-1", "Fable 5.1"),
             ("claude-fable-5", "Fable 5"),
             ("claude-opus-5", "Opus 5"),
@@ -173,7 +170,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
             ("claude-sonnet-5", "Sonnet 5"),
             ("haiku", "Haiku"),
         ],
-        default_efforts: &["low", "medium", "high", "xhigh", "max"],
+        default_efforts: &["low", "medium", "high", "xHigh", "max"],
         default_effort: Some("medium"),
         default_approval_policies: &[
             ("default", "Default"),
@@ -183,7 +180,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
             ("bypassPermissions", "Trusted"),
         ],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "codex",
@@ -216,6 +212,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[
@@ -235,7 +232,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
             ("read-only", "Read Only"),
             ("danger-full-access", "Full Access"),
         ],
-        model_probe: ModelProbeStrategy::CodexAppServer,
     },
     AgentDetectionSpec {
         kind: "gemini",
@@ -272,17 +268,17 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[
-            ("gemini-2.5-pro", "Gemini 2.5 Pro"),
-            ("gemini-2.5-flash", "Gemini 2.5 Flash"),
+            ("gemini-2.5-pro", "2.5 Pro"),
+            ("gemini-2.5-flash", "2.5 Flash"),
         ],
         default_efforts: &[],
         default_effort: None,
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "copilot",
@@ -290,7 +286,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["copilot"],
         version_args: &["--version"],
         auth_env_vars: &["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"],
-        auth_files: &[".copilot/config.json", ".config/gh/hosts.yml"],
+        auth_files: &[],
         config_files: &[".copilot/config.json"],
         login_command: Some("copilot login"),
         base_spawn_env: &[],
@@ -307,30 +303,37 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
-        hook_plugin_bundled_version: "0.0.0",
+        hook_plugin_dir_name: Some("copilot-hook"),
+        hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
-        default_models: &[("default", "Default")],
-        default_efforts: &[],
-        default_effort: None,
+        default_models: &[],
+        default_efforts: &["low", "medium", "high", "xhigh"],
+        default_effort: Some("high"),
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "qwen",
         label: "Qwen Code",
         binaries: &["qwen"],
         version_args: &["--version"],
-        auth_env_vars: &["DASHSCOPE_API_KEY", "OPENAI_API_KEY"],
-        auth_files: &[".qwen/oauth_creds.json"],
+        auth_env_vars: &[
+            "DASHSCOPE_API_KEY",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+            "BAILIAN_CODING_PLAN_API_KEY",
+            "QWEN_API_KEY",
+        ],
+        auth_files: &[],
         config_files: &[".qwen/settings.json"],
         login_command: Some("qwen -i /auth"),
         base_spawn_env: &[],
@@ -355,22 +358,22 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
-        default_models: &[("qwen3.8-max", "Qwen 3.8 Max")],
+        default_models: &[("qwen3.8-max", "Qwen3.8 Max")],
         default_efforts: &[],
         default_effort: None,
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "qoder",
         label: "Qoder",
         binaries: &["qodercli"],
         version_args: &["--version"],
-        auth_env_vars: &["QODER_PERSONAL_ACCESS_TOKEN", "QODER_API_KEY"],
-        auth_files: &[".qoder/.auth/user", ".qoder/auth.json"],
+        auth_env_vars: &["QODER_PERSONAL_ACCESS_TOKEN"],
+        auth_files: &[".qoder/.auth/user"],
         config_files: &[".qoder/settings.json"],
         login_command: Some("qodercli login"),
         base_spawn_env: &[],
@@ -387,22 +390,22 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
-        hook_plugin_bundled_version: "0.0.0",
+        hook_plugin_dir_name: Some("qoder-hook"),
+        hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
-        default_models: &[("default", "Default")],
+        default_models: &[("auto", "Auto")],
         default_efforts: &[],
         default_effort: None,
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "grok",
@@ -430,14 +433,15 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         ],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
-        hook_plugin_bundled_version: "0.0.0",
+        hook_plugin_dir_name: Some("grok-hook"),
+        hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[("default", "Default")],
@@ -445,7 +449,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         default_effort: None,
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "kimi",
@@ -454,10 +457,10 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         version_args: &["--version"],
         auth_env_vars: &["KIMI_API_KEY", "MOONSHOT_API_KEY"],
         auth_files: &[
-            ".kimi/credentials/kimi-code.json",
             ".kimi-code/credentials/kimi-code.json",
+            ".kimi/credentials/kimi-code.json",
         ],
-        config_files: &[".kimi/config.toml"],
+        config_files: &[".kimi-code/config.toml", ".kimi/config.toml"],
         login_command: Some("kimi acp --login"),
         base_spawn_env: &[],
         built_in_update: None,
@@ -496,6 +499,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[("default", "Default")],
@@ -503,7 +507,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         default_effort: None,
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "muse",
@@ -511,8 +514,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["muse"],
         version_args: &["--version"],
         auth_env_vars: &["META_API_KEY", "MUSE_API_KEY"],
-        auth_files: &[".muse/credentials.json", ".muse/auth.json"],
-        config_files: &[".muse/config.json"],
+        auth_files: &[
+            ".config/muse/auth.json",
+            ".muse/credentials.json",
+            ".muse/auth.json",
+        ],
+        config_files: &[".config/muse/config.json", ".muse/config.json"],
         login_command: Some("muse login"),
         base_spawn_env: &[("MUSE_NO_AUTO_UPDATE", "1")],
         built_in_update: None,
@@ -548,14 +555,14 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
-        default_models: &[("default", "Default")],
+        default_models: &[("muse-spark-1.3", "Muse Spark 1.3")],
         default_efforts: &[],
         default_effort: None,
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "antigravity",
@@ -563,7 +570,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["agy"],
         version_args: &["--version"],
         auth_env_vars: &["AGY_API_KEY"],
-        auth_files: &[".gemini/antigravity/auth.json", ".agy/auth.json"],
+        auth_files: &[
+            ".gemini/antigravity-cli",
+            ".gemini/antigravity/auth.json",
+            ".agy/auth.json",
+        ],
         config_files: &[".gemini/antigravity/settings.json"],
         login_command: Some("agy"),
         base_spawn_env: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
@@ -590,6 +601,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[("default", "Default")],
@@ -597,7 +609,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         default_effort: None,
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "commandcode",
@@ -630,6 +641,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
         default_models: &[("default", "Default")],
@@ -637,7 +649,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         default_effort: None,
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "opencode",
@@ -681,23 +692,32 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
-        presentation_mode: "terminal",
+        presentation_mode: "gui",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
-        mcp_scope_gui: "launch",
+        mcp_scope_gui: "always",
         default_models: &[("anthropic/claude-sonnet-4-5", "Claude Sonnet 4.5")],
         default_efforts: &[],
         default_effort: None,
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::OpenCodeModelsCli,
     },
     AgentDetectionSpec {
         kind: "pi",
         label: "Pi",
         binaries: &["pi"],
         version_args: &["--version"],
-        auth_env_vars: &["ANTHROPIC_API_KEY", "OPENAI_API_KEY"],
+        auth_env_vars: &[
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "OPENROUTER_API_KEY",
+            "XAI_API_KEY",
+            "GROQ_API_KEY",
+            "MISTRAL_API_KEY",
+        ],
         auth_files: &[".pi/agent/auth.json"],
         config_files: &[".pi/agent/settings.json"],
         login_command: Some("pi"),
@@ -730,14 +750,14 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
+        wsl_presentation_modes: Some(&["terminal"]),
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
-        default_models: &[("default", "Default")],
+        default_models: &[],
         default_efforts: &[],
-        default_effort: None,
+        default_effort: Some("medium"),
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "factory",
@@ -768,16 +788,16 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
-        presentation_mode: "terminal",
-        presentation_modes: &["terminal", "gui"],
-        mcp_scope_terminal: "launch",
+        presentation_mode: "gui",
+        presentation_modes: &["gui"],
+        wsl_presentation_modes: None,
+        mcp_scope_terminal: "none",
         mcp_scope_gui: "launch",
         default_models: &[("default", "Default")],
         default_efforts: &[],
         default_effort: None,
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "devin",
@@ -822,14 +842,14 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
-        mcp_scope_terminal: "launch",
+        wsl_presentation_modes: None,
+        mcp_scope_terminal: "none",
         mcp_scope_gui: "launch",
         default_models: &[("default", "Default")],
         default_efforts: &[],
         default_effort: None,
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "deepseek",
@@ -837,7 +857,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["dsh"],
         version_args: &["--version"],
         auth_env_vars: &["DEEPSEEK_API_KEY"],
-        auth_files: &[".deepseek/auth.json", ".dsh/auth.json"],
+        auth_files: &[
+            ".dsh/.credentials.yaml",
+            ".dsh/.env",
+            ".deepseek/auth.json",
+            ".dsh/auth.json",
+        ],
         config_files: &[".deepseek/config.json"],
         login_command: Some("dsh web --port 0"),
         base_spawn_env: &[],
@@ -860,27 +885,27 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         session_ext: None,
         supports_one_shot: true,
         supports_resume: true,
-        presentation_mode: "terminal",
-        presentation_modes: &["terminal", "gui"],
-        mcp_scope_terminal: "launch",
+        presentation_mode: "gui",
+        presentation_modes: &["gui"],
+        wsl_presentation_modes: None,
+        mcp_scope_terminal: "none",
         mcp_scope_gui: "launch",
         default_models: &[(
-            "[\"deepseek-account\",\"deepseek-flash\"]",
-            "DeepSeek Flash",
+            "[\"deepseek-official\",\"deepseek-flash\"]",
+            "DeepSeek V4.1 Flash",
         )],
         default_efforts: &[],
         default_effort: None,
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
     AgentDetectionSpec {
         kind: "fx",
         label: "fx",
         binaries: &["fx"],
         version_args: &["--version"],
-        auth_env_vars: &["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN", "FX_API_KEY"],
-        auth_files: &[".fx/auth.json"],
+        auth_env_vars: &["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
+        auth_files: &[],
         config_files: &[".fx/config.json"],
         login_command: Some("fx login"),
         base_spawn_env: &[("FX_AUTO_UPGRADE", "0")],
@@ -905,14 +930,14 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
-        mcp_scope_terminal: "launch",
+        wsl_presentation_modes: None,
+        mcp_scope_terminal: "none",
         mcp_scope_gui: "launch",
-        default_models: &[("default", "Default")],
+        default_models: &[],
         default_efforts: &[],
         default_effort: None,
         default_approval_policies: &[],
         default_sandbox_modes: &[],
-        model_probe: ModelProbeStrategy::None,
     },
 ];
 
@@ -997,19 +1022,21 @@ impl LspSession {
 }
 
 #[derive(Clone, Debug)]
-struct HexVoiceJob {
-    id: String,
-    model: String,
-    language: String,
-    phase: String,
-    audio_bytes: Vec<u8>,
-    transcript: Option<String>,
-    cancelled: bool,
-    updated_at_ms: u128,
+pub(super) struct HexVoiceJob {
+    pub(super) id: String,
+    pub(super) model: String,
+    pub(super) language: String,
+    pub(super) phase: String,
+    pub(super) progress: Option<u8>,
+    pub(super) error: Option<String>,
+    pub(super) audio_bytes: Vec<u8>,
+    pub(super) transcript: Option<String>,
+    pub(super) cancelled: bool,
+    pub(super) updated_at_ms: u128,
 }
 
 impl HexVoiceJob {
-    fn is_terminal(&self) -> bool {
+    pub(super) fn is_terminal(&self) -> bool {
         self.cancelled
             || matches!(
                 self.phase.as_str(),
@@ -1017,7 +1044,7 @@ impl HexVoiceJob {
             )
     }
 
-    fn release_audio_bytes(&mut self) -> bool {
+    pub(super) fn release_audio_bytes(&mut self) -> bool {
         let had_alloc = self.audio_bytes.capacity() > 0;
         self.audio_bytes.clear();
         self.audio_bytes.shrink_to_fit();
@@ -1026,7 +1053,7 @@ impl HexVoiceJob {
     }
 }
 
-fn prune_hex_jobs(jobs: &mut HashMap<String, HexVoiceJob>, now: u128) {
+pub(super) fn prune_hex_jobs(jobs: &mut HashMap<String, HexVoiceJob>, now: u128) {
     jobs.retain(|_, job| {
         !job.is_terminal() || now.saturating_sub(job.updated_at_ms) < HEX_JOB_TERMINAL_TTL_MS
     });
@@ -1096,13 +1123,46 @@ fn insert_acp_auth_op(
     ops.insert(op_id, (now, flag));
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct StatusCacheFile {
-    version: u32,
-    windows: Vec<Value>,
-    wsl: Vec<Value>,
+#[derive(Default)]
+struct StartupDiscoveryState {
+    native_started: bool,
+    wsl_distros: BTreeSet<String>,
 }
 
+struct RefreshScopeSelection {
+    is_scoped: bool,
+    agent_kinds: Option<BTreeSet<String>>,
+    include_native: bool,
+    scope_envs_explicit: bool,
+    wsl_distros: Option<Vec<String>>,
+}
+
+fn status_wsl_distro(status: &Value) -> Option<&str> {
+    status["envDistro"]
+        .as_str()
+        .or_else(|| status["wslDistro"].as_str())
+}
+
+fn normalize_cached_wsl_status(mut item: Value) -> Value {
+    if let Some(obj) = item.as_object_mut()
+        && let Some(distro) = obj.remove("wslDistro")
+        && matches!(obj.get("envDistro"), None | Some(Value::Null))
+    {
+        obj.insert("envDistro".into(), distro);
+    }
+    item
+}
+
+fn filter_wsl_statuses(statuses: &[Value], allowed: Option<&[String]>) -> Vec<Value> {
+    match allowed {
+        Some(distros) => statuses
+            .iter()
+            .filter(|s| status_wsl_distro(s).is_some_and(|d| distros.iter().any(|want| want == d)))
+            .cloned()
+            .collect(),
+        None => statuses.to_vec(),
+    }
+}
 pub struct DetectionUsageService {
     base_dir: PathBuf,
     db: Arc<EmbeddedDb>,
@@ -1112,14 +1172,18 @@ pub struct DetectionUsageService {
     acp_registry_url: String,
     discovery_cancelled: Arc<AtomicBool>,
     discovery_epoch: Arc<AtomicU64>,
-    startup_discovery_started: Arc<AtomicBool>,
+    startup_state: Arc<Mutex<StartupDiscoveryState>>,
     accepted_statuses: Arc<Mutex<(Vec<Value>, Vec<Value>)>>,
+    sweep_commit_lock: Arc<Mutex<()>>,
     usage: UsageService,
     acp_auth_ops: Mutex<HashMap<String, (u128, Arc<AtomicBool>)>>,
     lsp_sessions: Mutex<HashMap<String, LspSession>>,
-    hex_jobs: Mutex<HashMap<String, HexVoiceJob>>,
+    hex_jobs: Arc<Mutex<HashMap<String, HexVoiceJob>>>,
+    hex_voice: super::hex_voice::HexVoiceRuntime,
     account_cache: Mutex<HashMap<String, (u128, Value)>>,
     latest_version_cache: Mutex<HashMap<String, (Instant, Value)>>,
+    search_path_override: Option<Vec<PathBuf>>,
+    acp_skip_warm_probe: bool,
 }
 
 impl DetectionUsageService {
@@ -1140,6 +1204,7 @@ impl DetectionUsageService {
                 .into(),
         };
         let usage = UsageService::new(base_dir.clone(), Arc::clone(&db), None, Arc::clone(&events));
+        let hex_voice = super::hex_voice::HexVoiceRuntime::new(&base_dir);
         let mut svc = Self {
             base_dir,
             db,
@@ -1149,24 +1214,35 @@ impl DetectionUsageService {
             acp_registry_url: ACP_REGISTRY_URL.to_owned(),
             discovery_cancelled: Arc::new(AtomicBool::new(false)),
             discovery_epoch: Arc::new(AtomicU64::new(0)),
-            startup_discovery_started: Arc::new(AtomicBool::new(false)),
+            startup_state: Arc::new(Mutex::new(StartupDiscoveryState::default())),
             accepted_statuses: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
+            sweep_commit_lock: Arc::new(Mutex::new(())),
             usage,
             acp_auth_ops: Mutex::new(HashMap::new()),
             lsp_sessions: Mutex::new(HashMap::new()),
-            hex_jobs: Mutex::new(HashMap::new()),
+            hex_jobs: Arc::new(Mutex::new(HashMap::new())),
+            hex_voice,
             account_cache: Mutex::new(HashMap::new()),
             latest_version_cache: Mutex::new(HashMap::new()),
+            search_path_override: None,
+            acp_skip_warm_probe: false,
         };
         svc.preload_caches();
         svc
     }
 
+    #[cfg(test)]
+    pub fn with_search_path_override(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.search_path_override = Some(dirs);
+        self
+    }
+
     fn preload_caches(&mut self) {
-        if let Some((w, l)) = self.read_status_cache_from_disk()
+        if let Some(decoded) = self.read_status_cache_from_disk()
+            && !decoded.future_version
             && let Ok(mut guard) = self.accepted_statuses.lock()
         {
-            *guard = (w, l);
+            *guard = (decoded.windows, decoded.wsl);
         }
     }
 
@@ -1207,6 +1283,7 @@ impl DetectionUsageService {
                 session.terminate();
             }
         }
+        self.hex_voice.clean_shutdown();
         if let Ok(mut jobs) = self.hex_jobs.lock() {
             jobs.clear();
         }
@@ -1253,17 +1330,16 @@ impl DetectionUsageService {
 
     // ── Agent Detection & Status Cache ─────────────────────────────────
 
-    fn status_cache_path(&self) -> PathBuf {
-        status_cache_path_for(&self.base_dir)
-    }
-
-    fn read_status_cache_from_disk(&self) -> Option<(Vec<Value>, Vec<Value>)> {
-        let text = fs::read_to_string(self.status_cache_path()).ok()?;
-        let cache: StatusCacheFile = serde_json::from_str(&text).ok()?;
-        if cache.version < MIN_COMPAT_STATUS_CACHE_VERSION || cache.version > STATUS_CACHE_VERSION {
-            return None;
-        }
-        Some((cache.windows, cache.wsl))
+    fn read_status_cache_from_disk(
+        &self,
+    ) -> Option<super::detection::status_cache::DecodedStatusCache> {
+        let mut decoded = read_status_cache_at(&self.base_dir)?;
+        decoded.wsl = decoded
+            .wsl
+            .into_iter()
+            .map(normalize_cached_wsl_status)
+            .collect();
+        Some(decoded)
     }
 
     fn parse_wsl_distros(params: &Value) -> Option<Vec<String>> {
@@ -1271,42 +1347,160 @@ impl DetectionUsageService {
             .get("wslDistros")
             .and_then(|v| v.as_array())
             .map(|arr| {
+                let mut seen = BTreeSet::new();
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && super::wsl::is_valid_distro_name(s))
+                    .filter(|s| seen.insert((*s).to_owned()))
+                    .map(str::to_owned)
+                    .collect()
+            })
+    }
+
+    fn parse_refresh_scope(params: &Value) -> (RefreshScopeSelection, Option<Vec<String>>) {
+        let param_wsl = Self::parse_wsl_distros(params);
+        let Some(scope_obj) = params.get("scope").and_then(Value::as_object) else {
+            return (
+                RefreshScopeSelection {
+                    is_scoped: false,
+                    agent_kinds: None,
+                    include_native: true,
+                    scope_envs_explicit: false,
+                    wsl_distros: param_wsl.clone(),
+                },
+                param_wsl,
+            );
+        };
+
+        let agent_kinds = scope_obj
+            .get("agentKinds")
+            .and_then(Value::as_array)
+            .map(|arr| {
                 arr.iter()
                     .filter_map(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
                     .collect()
-            })
+            });
+
+        let envs_arr = scope_obj
+            .get("envs")
+            .and_then(Value::as_array)
+            .filter(|arr| !arr.is_empty());
+
+        let selection = if let Some(envs) = envs_arr {
+            let include_native = envs.iter().any(|e| e["kind"].as_str() == Some("native"));
+            let mut seen = BTreeSet::new();
+            let scope_wsl: Vec<String> = envs
+                .iter()
+                .filter(|e| e["kind"].as_str() == Some("wsl"))
+                .filter_map(|e| e["distro"].as_str())
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && super::wsl::is_valid_distro_name(d))
+                .filter(|d| seen.insert((*d).to_owned()))
+                .map(str::to_owned)
+                .collect();
+            RefreshScopeSelection {
+                is_scoped: true,
+                agent_kinds,
+                include_native,
+                scope_envs_explicit: true,
+                wsl_distros: if scope_wsl.is_empty() {
+                    None
+                } else {
+                    Some(scope_wsl)
+                },
+            }
+        } else {
+            RefreshScopeSelection {
+                is_scoped: true,
+                agent_kinds,
+                include_native: true,
+                scope_envs_explicit: false,
+                wsl_distros: param_wsl.clone(),
+            }
+        };
+        (selection, param_wsl)
     }
 
     fn get_agent_statuses(&self, params: &Value) -> Result<Value, String> {
         let wsl_distros = Self::parse_wsl_distros(params);
-        let result = if let Some((w, l)) = self.read_status_cache_from_disk() {
-            if let Ok(mut guard) = self.accepted_statuses.lock() {
-                *guard = (w.clone(), l.clone());
+        let result = if let Some(decoded) = self.read_status_cache_from_disk() {
+            if decoded.future_version {
+                json!({
+                    "windows": [],
+                    "wsl": [],
+                    "fromCache": false,
+                })
+            } else {
+                if let Ok(mut guard) = self.accepted_statuses.lock() {
+                    *guard = (decoded.windows.clone(), decoded.wsl.clone());
+                }
+                let filtered_wsl = filter_wsl_statuses(&decoded.wsl, wsl_distros.as_deref());
+                json!({
+                    "windows": decoded.windows,
+                    "wsl": filtered_wsl,
+                    "fromCache": decoded.from_cache,
+                })
             }
-            json!({
-                "windows": w,
-                "wsl": l,
-                "fromCache": true,
-            })
         } else {
             let guard = self
                 .accepted_statuses
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            let filtered_wsl = filter_wsl_statuses(&guard.1, wsl_distros.as_deref());
             json!({
                 "windows": guard.0,
-                "wsl": guard.1,
-                "fromCache": !guard.0.is_empty() || !guard.1.is_empty(),
+                "wsl": filtered_wsl,
+                "fromCache": !guard.0.is_empty() || !filtered_wsl.is_empty(),
             })
         };
 
-        if !self.discovery_cancelled.load(Ordering::Acquire)
-            && !self.startup_discovery_started.swap(true, Ordering::AcqRel)
-        {
-            let epoch = self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let pending_sweep = if !self.discovery_cancelled.load(Ordering::Acquire) {
+            let mut startup = self.startup_state.lock().unwrap_or_else(|p| p.into_inner());
+            if self.discovery_cancelled.load(Ordering::Acquire) {
+                None
+            } else {
+                let start_native = !startup.native_started;
+                if start_native {
+                    startup.native_started = true;
+                }
+                let new_wsl_distros: Vec<String> = if let Some(ref distros) = wsl_distros {
+                    distros
+                        .iter()
+                        .filter(|d| startup.wsl_distros.insert((*d).clone()))
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+
+                if start_native || !new_wsl_distros.is_empty() {
+                    // Read or bump discovery_epoch under startup_state so concurrent
+                    // getAgentStatuses calls cannot race and abort each other.
+                    let epoch = if start_native {
+                        self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1
+                    } else {
+                        self.discovery_epoch.load(Ordering::Acquire)
+                    };
+                    let sweep_wsl =
+                        if start_native && new_wsl_distros.is_empty() && wsl_distros.is_none() {
+                            None
+                        } else {
+                            Some(new_wsl_distros)
+                        };
+                    Some((start_native, sweep_wsl, epoch))
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        if let Some((start_native, sweep_wsl, epoch)) = pending_sweep {
             let base_dir = self.base_dir.clone();
             let db = Arc::clone(&self.db);
             let settings = self.settings.clone();
@@ -1314,6 +1508,8 @@ impl DetectionUsageService {
             let discovery_cancelled = Arc::clone(&self.discovery_cancelled);
             let discovery_epoch = Arc::clone(&self.discovery_epoch);
             let accepted_statuses = Arc::clone(&self.accepted_statuses);
+            let sweep_commit_lock = Arc::clone(&self.sweep_commit_lock);
+            let search_path_override = self.search_path_override.clone();
             let _ = thread::Builder::new()
                 .name("poracode-agent-discovery".to_owned())
                 .spawn(move || {
@@ -1325,10 +1521,14 @@ impl DetectionUsageService {
                         &discovery_cancelled,
                         &discovery_epoch,
                         &accepted_statuses,
+                        &sweep_commit_lock,
+                        start_native,
+                        true,
                         None,
-                        wsl_distros,
+                        sweep_wsl,
                         epoch,
                         "agent-detected",
+                        search_path_override.as_deref(),
                     );
                 });
         }
@@ -1344,7 +1544,45 @@ impl DetectionUsageService {
         let agent_kind = params["agentKind"]
             .as_str()
             .ok_or_else(|| "agentKind is required".to_owned())?;
-        let status = find_detection_spec(agent_kind).map(|spec| probe_spec_native(spec, None));
+        invalidate_binary_caches();
+
+        let is_mock = DetectionUsageService::is_mock_agents_mode();
+        let configured_instances = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(&self.db),
+        )
+        .ok()
+        .map(|(shared, _)| parse_configured_agent_instances(&shared))
+        .unwrap_or_default();
+
+        let status = if let Some(instance) = configured_instances
+            .iter()
+            .find(|inst| inst.kind == agent_kind)
+        {
+            if instance.driver == "acp-generic" {
+                if is_mock {
+                    None
+                } else {
+                    Some(probe_acp_generic(instance))
+                }
+            } else {
+                find_detection_spec(&instance.driver)
+                    .map(|spec| probe_spec_instance(spec, Some(instance), None))
+            }
+        } else if let Some(spec) = find_detection_spec(agent_kind) {
+            Some(probe_spec_native(spec, None))
+        } else if let Some((driver, _)) = agent_kind.split_once(':') {
+            find_detection_spec(driver).map(|spec| {
+                let mut status = probe_spec_native(spec, None);
+                if let Some(obj) = status.as_object_mut() {
+                    obj.insert("kind".into(), json!(agent_kind));
+                }
+                status
+            })
+        } else {
+            None
+        };
+
         Ok(json!({
             "version": 1,
             "agentKind": agent_kind,
@@ -1355,9 +1593,12 @@ impl DetectionUsageService {
 
     fn cancel_agent_discovery(&self) -> Result<Value, String> {
         self.discovery_cancelled.store(true, Ordering::Release);
-        self.startup_discovery_started
-            .store(false, Ordering::Release);
-        self.discovery_epoch.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut startup = self.startup_state.lock().unwrap_or_else(|p| p.into_inner());
+            startup.native_started = false;
+            startup.wsl_distros.clear();
+            self.discovery_epoch.fetch_add(1, Ordering::SeqCst);
+        }
         let guard = self
             .accepted_statuses
             .lock()
@@ -1370,16 +1611,41 @@ impl DetectionUsageService {
     }
 
     fn refresh_agent_statuses(&self, params: &Value) -> Result<Value, String> {
+        invalidate_binary_caches();
+        let (scope, param_wsl) = Self::parse_refresh_scope(params);
         self.discovery_cancelled.store(false, Ordering::Release);
-        let epoch = self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let epoch = if scope.is_scoped {
+            // Keep in-flight startup discovery sweeps alive across targeted single-card refreshes.
+            self.discovery_epoch.load(Ordering::Acquire)
+        } else {
+            let mut startup = self.startup_state.lock().unwrap_or_else(|p| p.into_inner());
+            if scope.include_native {
+                startup.native_started = true;
+            }
+            if let Some(ref distros) = scope.wsl_distros {
+                for distro in distros {
+                    startup.wsl_distros.insert(distro.clone());
+                }
+            }
+            self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1
+        };
 
-        let scope_kinds: Option<BTreeSet<String>> =
-            params["scope"]["agentKinds"].as_array().map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            });
-        let wsl_distros = Self::parse_wsl_distros(params);
+        let incremental_event_type = if scope.is_scoped {
+            "agent-status-updated"
+        } else {
+            "agent-detected"
+        };
+        let publish_wsl_bulk = !scope.scope_envs_explicit
+            || scope
+                .wsl_distros
+                .as_ref()
+                .is_some_and(|distros| !distros.is_empty());
+
+        let response_wsl_filter = if scope.scope_envs_explicit && scope.wsl_distros.is_some() {
+            scope.wsl_distros.clone()
+        } else {
+            param_wsl
+        };
 
         let (windows_out, wsl_out) = run_native_discovery_sweep(
             &self.base_dir,
@@ -1389,15 +1655,21 @@ impl DetectionUsageService {
             &self.discovery_cancelled,
             &self.discovery_epoch,
             &self.accepted_statuses,
-            scope_kinds,
-            wsl_distros,
+            &self.sweep_commit_lock,
+            scope.include_native,
+            publish_wsl_bulk,
+            scope.agent_kinds,
+            scope.wsl_distros,
             epoch,
-            "agent-status-updated",
+            incremental_event_type,
+            self.search_path_override.as_deref(),
         );
+
+        let filtered_wsl = filter_wsl_statuses(&wsl_out, response_wsl_filter.as_deref());
 
         Ok(json!({
             "windows": windows_out,
-            "wsl": wsl_out,
+            "wsl": filtered_wsl,
             "fromCache": false,
         }))
     }
@@ -1414,136 +1686,37 @@ impl DetectionUsageService {
 
     // ── ACP Registry & Agent Lifecycle ─────────────────────────────────
 
-    fn acp_registry_cache_path(&self) -> PathBuf {
-        self.base_dir.join("cache").join("acp-registry.json")
+    fn acp_registry_ctx(&self) -> super::acp_registry::AcpRegistryContext<'_> {
+        super::acp_registry::AcpRegistryContext {
+            base_dir: &self.base_dir,
+            db: &self.db,
+            settings: self.settings.as_deref(),
+            events: &self.events,
+            http_agent: &self.http_agent,
+            registry_url: &self.acp_registry_url,
+            search_path_override: self.search_path_override.as_deref(),
+            skip_warm_probe: self.acp_skip_warm_probe,
+        }
     }
 
     fn list_acp_registry(&self) -> Result<Value, String> {
-        let cache_path = self.acp_registry_cache_path();
-        if let Ok(resp) = self
-            .http_agent
-            .get(&self.acp_registry_url)
-            .header("Accept", "application/json")
-            .call()
-            && resp.status().as_u16() == 200
-        {
-            let mut raw = Vec::new();
-            if resp
-                .into_body()
-                .as_reader()
-                .take(MAX_HTTP_BYTES as u64)
-                .read_to_end(&mut raw)
-                .is_ok()
-                && let Ok(parsed) = serde_json::from_slice::<Value>(&raw)
-                && parsed["agents"].is_array()
-            {
-                if let Some(parent) = cache_path.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let _ = fs::write(&cache_path, &raw);
-                return Ok(parsed);
-            }
-        }
-        if let Ok(text) = fs::read_to_string(&cache_path)
-            && let Ok(parsed) = serde_json::from_str::<Value>(&text)
-        {
-            return Ok(parsed);
-        }
-        Ok(json!({ "version": "1.0.0", "agents": [] }))
+        super::acp_registry::list_registry(&self.acp_registry_ctx())
     }
 
     fn install_acp_registry_agent(&self, params: &Value) -> Result<Value, String> {
-        let agent_id = params["agentId"]
-            .as_str()
-            .ok_or_else(|| "agentId is required".to_owned())?;
-        let registry = self.list_acp_registry()?;
-        let entry = registry["agents"]
-            .as_array()
-            .and_then(|arr| arr.iter().find(|a| a["id"].as_str() == Some(agent_id)))
-            .ok_or_else(|| format!("ACP registry agent not found: {agent_id}"))?;
-        let name = entry["name"].as_str().unwrap_or(agent_id);
-        let version = entry["version"].as_str().unwrap_or("0.0.0");
-        let first_class = AGENT_DETECTION_SPECS
-            .iter()
-            .find(|s| s.first_class_acp_registry_id == Some(agent_id));
-        let adapter_kind = first_class
-            .map(|s| s.kind.to_owned())
-            .unwrap_or_else(|| format!("acp-generic:{agent_id}"));
-        let install_kind = if first_class.is_some() {
-            "first-class"
-        } else {
-            "generic"
-        };
-
-        let install_dir = self.base_dir.join("acp-registry").join(agent_id);
-        fs::create_dir_all(&install_dir)
-            .map_err(|e| format!("Failed creating ACP install dir: {e}"))?;
-
-        let record = json!({
-            "id": agent_id,
-            "name": name,
-            "version": version,
-            "installedAt": iso_now(),
-            "adapterKind": adapter_kind,
-            "installKind": install_kind,
-        });
-        let mut installed = self.read_installed_acp_agents();
-        installed.retain(|a| a["id"].as_str() != Some(agent_id));
-        installed.push(record);
-        self.write_installed_acp_agents(&installed)?;
-        Ok(json!({ "installed": installed }))
+        super::acp_registry::install_agent(&self.acp_registry_ctx(), params)
     }
 
     fn update_acp_registry_agent(&self, params: &Value) -> Result<Value, String> {
-        self.install_acp_registry_agent(params)
+        super::acp_registry::update_agent(&self.acp_registry_ctx(), params)
     }
 
     fn remove_acp_registry_agent(&self, params: &Value) -> Result<Value, String> {
-        let agent_id = params["agentId"]
-            .as_str()
-            .ok_or_else(|| "agentId is required".to_owned())?;
-        let install_dir = self.base_dir.join("acp-registry").join(agent_id);
-        if install_dir.exists() {
-            let _ = fs::remove_dir_all(&install_dir);
-        }
-        let mut installed = self.read_installed_acp_agents();
-        installed.retain(|a| a["id"].as_str() != Some(agent_id));
-        self.write_installed_acp_agents(&installed)?;
-        Ok(json!({ "installed": installed }))
+        super::acp_registry::remove_agent(&self.acp_registry_ctx(), params)
     }
 
     fn set_acp_registry_agent_auth(&self, params: &Value) -> Result<Value, String> {
-        let agent_id = params["agentId"]
-            .as_str()
-            .ok_or_else(|| "agentId is required".to_owned())?;
-        let env_obj = params["environment"]
-            .as_object()
-            .ok_or_else(|| "environment object is required".to_owned())?;
-        let auth_dir = self.base_dir.join("acp-registry").join(agent_id);
-        fs::create_dir_all(&auth_dir).map_err(|e| e.to_string())?;
-        let encoded = serde_json::to_string_pretty(&Value::Object(env_obj.clone()))
-            .map_err(|e| e.to_string())?;
-        fs::write(auth_dir.join("auth-env.json"), encoded).map_err(|e| e.to_string())?;
-        Ok(json!({ "installed": self.read_installed_acp_agents() }))
-    }
-
-    fn read_installed_acp_agents(&self) -> Vec<Value> {
-        let path = self.base_dir.join("acp-registry-installed.json");
-        fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v["installed"].as_array().cloned())
-            .unwrap_or_default()
-    }
-
-    fn write_installed_acp_agents(&self, installed: &[Value]) -> Result<(), String> {
-        let path = self.base_dir.join("acp-registry-installed.json");
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let encoded = serde_json::to_string_pretty(&json!({ "installed": installed }))
-            .map_err(|e| e.to_string())?;
-        fs::write(&path, encoded).map_err(|e| e.to_string())
+        super::acp_registry::set_agent_auth(&self.acp_registry_ctx(), params)
     }
 
     fn find_cached_status(
@@ -1563,7 +1736,7 @@ impl DetectionUsageService {
                 entry["kind"].as_str() == Some(agent_kind)
                     && (env_kind != "wsl"
                         || wsl_distro.is_none()
-                        || entry["wslDistro"].as_str() == wsl_distro)
+                        || status_wsl_distro(entry) == wsl_distro)
             })
             .cloned()
     }
@@ -1751,7 +1924,7 @@ impl DetectionUsageService {
             if env_kind == "wsl" {
                 guard.1.retain(|s| {
                     !(s["kind"].as_str() == Some(spec.kind)
-                        && (wsl_distro.is_none() || s["wslDistro"].as_str() == wsl_distro))
+                        && (wsl_distro.is_none() || status_wsl_distro(s) == wsl_distro))
                 });
                 guard.1.push(status.clone());
             } else {
@@ -1761,7 +1934,7 @@ impl DetectionUsageService {
             (guard.0.clone(), guard.1.clone())
         };
 
-        write_status_cache_to_disk_at(&self.base_dir, &windows_out, &wsl_out);
+        write_status_cache_atomic(&self.base_dir, &windows_out, &wsl_out);
         self.events.publish(json!({
             "type": "agent-status-updated",
             "status": status,
@@ -2763,224 +2936,82 @@ impl DetectionUsageService {
     // ── HexVoice ───────────────────────────────────────────────────────
 
     fn hex_voice(&self, params: &Value) -> Result<Value, String> {
-        let Some(action) = params["action"].as_str() else {
-            return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-        };
-        let engine_bin = resolve_binary("hex");
-        match action {
-            "setup" => {
-                let engine_state = if engine_bin.is_some() {
-                    "installed"
-                } else if cfg!(target_os = "macos") {
-                    "missing"
-                } else {
-                    "unsupported"
-                };
-                Ok(json!({
-                    "kind": "setup",
-                    "setup": {
-                        "hostName": "localhost",
-                        "platform": crate::platform_name(),
-                        "arch": crate::arch_name(),
-                        "engine": {
-                            "state": engine_state,
-                            "source": engine_bin.as_ref().map(|_| "external"),
-                            "version": engine_bin.as_ref().map(|_| HEX_ENGINE_VERSION),
-                            "availableVersion": HEX_ENGINE_VERSION,
-                            "downloadBytes": Value::Null,
-                        },
-                        "preparation": Value::Null,
-                    }
-                }))
-            }
-            "install" | "cancel_install" | "remove_engine" => {
-                self.hex_voice(&json!({ "action": "setup" }))
-            }
-            "list" => {
-                let _lang = params["language"].as_str().unwrap_or("en");
-                Ok(json!({ "kind": "catalog", "models": [] }))
-            }
-            "prepare" => {
-                let id = params["id"].as_str().unwrap_or("");
-                Ok(json!({
-                    "kind": "job",
-                    "job": {
-                        "id": id,
-                        "phase": "done",
-                        "progress": 100,
-                    }
-                }))
-            }
-            "begin" => {
-                let id = params["id"]
-                    .as_str()
-                    .ok_or_else(|| "id is required".to_owned())?
-                    .to_owned();
-                let model = params["model"].as_str().unwrap_or("default").to_owned();
-                let language = params["language"].as_str().unwrap_or("en").to_owned();
-                let now = now_ms();
-                let job = HexVoiceJob {
-                    id: id.clone(),
-                    model,
-                    language,
-                    phase: "uploading".to_owned(),
-                    audio_bytes: Vec::new(),
-                    transcript: None,
-                    cancelled: false,
-                    updated_at_ms: now,
-                };
-                if let Ok(mut jobs) = self.hex_jobs.lock() {
-                    jobs.insert(id.clone(), job);
-                    prune_hex_jobs(&mut jobs, now);
-                }
-                Ok(json!({
-                    "kind": "job",
-                    "job": { "id": id, "phase": "uploading", "supportsWait": true }
-                }))
-            }
-            "append" => {
-                let id = params["id"].as_str().unwrap_or("");
-                let offset = params["offset"].as_u64().unwrap_or(0) as usize;
-                let b64 = params["audioBase64"].as_str().unwrap_or("");
-                let Ok(chunk) = base64::engine::general_purpose::STANDARD.decode(b64) else {
-                    return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                };
-                let mut jobs = self.hex_jobs.lock().unwrap_or_else(|p| p.into_inner());
-                let Some(job) = jobs.get_mut(id) else {
-                    return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                };
-                if job.cancelled
-                    || job.phase != "uploading"
-                    || offset != job.audio_bytes.len()
-                    || job.audio_bytes.len() + chunk.len() > HEX_MAX_AUDIO_BYTES
-                {
-                    return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                }
-                job.audio_bytes.extend_from_slice(&chunk);
-                job.updated_at_ms = now_ms();
-                Ok(json!({
-                    "kind": "job",
-                    "job": { "id": id, "phase": "uploading", "supportsWait": true }
-                }))
-            }
-            "finish" => {
-                let id = params["id"].as_str().unwrap_or("");
-                let now = now_ms();
-                let (outcome, should_trim) = {
-                    let mut jobs = self.hex_jobs.lock().unwrap_or_else(|p| p.into_inner());
-                    let Some(job) = jobs.get_mut(id) else {
-                        return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                    };
-                    if job.cancelled {
-                        let freed = job.release_audio_bytes();
-                        job.updated_at_ms = now;
-                        prune_hex_jobs(&mut jobs, now);
-                        (Ok(json!({ "kind": "cancelled" })), freed)
-                    } else if !is_valid_wav_16khz(&job.audio_bytes) {
-                        job.phase = "error".to_owned();
-                        job.updated_at_ms = now;
-                        let freed = job.release_audio_bytes();
-                        prune_hex_jobs(&mut jobs, now);
-                        (
-                            Ok(json!({ "kind": "error", "code": "invalid_request" })),
-                            freed,
-                        )
-                    } else if let Some(hex_path) = engine_bin {
-                        let _ = (&hex_path, &job.model, &job.language);
-                        job.phase = "done".to_owned();
-                        job.transcript = Some(String::new());
-                        job.updated_at_ms = now;
-                        let freed = job.release_audio_bytes();
-                        let resp = json!({
-                            "kind": "job",
-                            "job": {
-                                "id": job.id,
-                                "phase": "done",
-                                "progress": 100,
-                                "transcript": "",
-                                "supportsWait": true,
-                            }
-                        });
-                        prune_hex_jobs(&mut jobs, now);
-                        (Ok(resp), freed)
-                    } else {
-                        job.phase = "error".to_owned();
-                        job.updated_at_ms = now;
-                        let freed = job.release_audio_bytes();
-                        prune_hex_jobs(&mut jobs, now);
-                        (Ok(json!({ "kind": "error", "code": "unavailable" })), freed)
-                    }
-                };
-                if should_trim {
-                    crate::allocator::trim_memory();
-                }
-                outcome
-            }
-            "status" | "wait" => {
-                let id = params["id"].as_str().unwrap_or("");
-                let jobs = self.hex_jobs.lock().unwrap_or_else(|p| p.into_inner());
-                let Some(job) = jobs.get(id) else {
-                    return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                };
-                if job.cancelled {
-                    return Ok(json!({ "kind": "cancelled" }));
-                }
-                Ok(json!({
-                    "kind": "job",
-                    "job": {
-                        "id": job.id,
-                        "phase": job.phase,
-                        "transcript": job.transcript,
-                        "supportsWait": true,
-                    }
-                }))
-            }
-            "cancel" => {
-                let id = params["id"].as_str().unwrap_or("");
-                let now = now_ms();
-                let should_trim = if let Ok(mut jobs) = self.hex_jobs.lock() {
-                    let freed = if let Some(job) = jobs.get_mut(id) {
-                        job.cancelled = true;
-                        job.phase = "cancelled".to_owned();
-                        job.updated_at_ms = now;
-                        job.release_audio_bytes()
-                    } else {
-                        false
-                    };
-                    prune_hex_jobs(&mut jobs, now);
-                    freed
-                } else {
-                    false
-                };
-                if should_trim {
-                    crate::allocator::trim_memory();
-                }
-                Ok(json!({ "kind": "cancelled" }))
-            }
-            _ => Ok(json!({ "kind": "error", "code": "invalid_request" })),
-        }
+        self.hex_voice
+            .handle(params, &self.hex_jobs, self.search_path_override.as_deref())
     }
 }
 
 // ── Generic Spec-Driven Probing & Helpers ──────────────────────────────────
 
-fn status_cache_path_for(base_dir: &Path) -> PathBuf {
-    base_dir.join("cache").join("agent-status-cache.json")
+const SWEEP_MAX_CONCURRENCY: usize = 6;
+
+enum SweepTarget {
+    Builtin(&'static AgentDetectionSpec),
+    Profile(&'static AgentDetectionSpec, ConfiguredAgentInstance),
+    AcpGeneric(ConfiguredAgentInstance),
 }
 
-fn write_status_cache_to_disk_at(base_dir: &Path, windows: &[Value], wsl: &[Value]) {
-    let path = status_cache_path_for(base_dir);
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+impl SweepTarget {
+    fn kind(&self) -> &str {
+        match self {
+            Self::Builtin(spec) => spec.kind,
+            Self::Profile(_, inst) | Self::AcpGeneric(inst) => &inst.kind,
+        }
     }
-    let payload = StatusCacheFile {
-        version: STATUS_CACHE_VERSION,
-        windows: windows.to_vec(),
-        wsl: wsl.to_vec(),
-    };
-    if let Ok(encoded) = serde_json::to_string(&payload) {
-        let _ = fs::write(&path, encoded);
+
+    fn label(&self) -> &str {
+        match self {
+            Self::Builtin(spec) => spec.label,
+            Self::Profile(_, inst) | Self::AcpGeneric(inst) => &inst.label,
+        }
     }
+
+    fn spec(&self) -> Option<&'static AgentDetectionSpec> {
+        match self {
+            Self::Builtin(spec) | Self::Profile(spec, _) => Some(*spec),
+            Self::AcpGeneric(_) => None,
+        }
+    }
+}
+
+fn disabled_stub_status(kind: &str, label: &str, spec: Option<&AgentDetectionSpec>) -> Value {
+    let caps = spec.map_or_else(
+        || {
+            json!({
+                "models": [],
+                "efforts": [],
+                "modelEfforts": {},
+                "modes": [],
+                "approvalPolicies": [],
+                "sandboxModes": [],
+                "supportsResume": false,
+                "supportsDirectInput": false,
+                "supportsOneShot": false,
+                "liveInputMode": "acp",
+                "presentationMode": "gui",
+                "presentationModes": ["gui"],
+                "mcpScope": { "terminal": "none", "gui": "launch" },
+                "settingDefs": [],
+            })
+        },
+        build_spec_capabilities,
+    );
+    json!({
+        "kind": kind,
+        "label": label,
+        "installed": true,
+        "authState": "unknown",
+        "capabilities": caps,
+        "envKind": if cfg!(windows) { "windows" } else { "posix" },
+    })
+}
+
+fn is_sweep_aborted(
+    discovery_cancelled: &AtomicBool,
+    discovery_epoch: &AtomicU64,
+    epoch: u64,
+) -> bool {
+    discovery_cancelled.load(Ordering::Acquire) || discovery_epoch.load(Ordering::Acquire) != epoch
 }
 
 fn build_unsupported_update_result() -> Value {
@@ -3565,11 +3596,11 @@ fn probe_wsl_distro_batch(
     specs: &[&'static AgentDetectionSpec],
     disabled_agents: &BTreeSet<String>,
 ) -> Vec<Value> {
-    if specs.is_empty() {
+    if specs.is_empty() || super::wsl::validate_distro_name(distro).is_err() {
         return Vec::new();
     }
     let mut script = String::from(
-        "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin:$HOME/.kimi-code/bin:$HOME/.grok/bin:$HOME/.opencode2/node_modules/@opencode/cli/bin:/usr/local/bin:/usr/bin:/bin:$PATH\"; export PATH\n",
+        "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin:$HOME/.pnpm:$HOME/.volta/bin:$HOME/.asdf/shims:$HOME/.local/share/mise/shims:$HOME/.fnm/aliases/default/bin:$HOME/.kimi-code/bin:$HOME/.grok/bin:$HOME/.opencode2/node_modules/@opencode/cli/bin:/usr/local/bin:/usr/bin:/bin:$PATH\"; for d in \"$HOME/.nvm/versions/node/\"*/bin; do [ -d \"$d\" ] && PATH=\"$d:$PATH\"; done; export PATH\n",
     );
     let mut out = Vec::with_capacity(specs.len());
     let mut active_indices = Vec::new();
@@ -3583,7 +3614,7 @@ fn probe_wsl_distro_batch(
             obj.insert("authState".into(), json!("unknown"));
             obj.insert("capabilities".into(), build_spec_capabilities(spec));
             obj.insert("envKind".into(), json!("wsl"));
-            obj.insert("wslDistro".into(), json!(distro));
+            obj.insert("envDistro".into(), json!(distro));
             out.push((idx, Value::Object(obj)));
             continue;
         }
@@ -3623,9 +3654,10 @@ fn probe_wsl_distro_batch(
             ));
         }
         script.push_str(&format!(
-            "  printf '__PORA_{idx}|1|%s|%s|%s\\n' \"$p\" \"$v\" \"$a\"\nelse\n  printf '__PORA_{idx}|0|||unknown\\n'\nfi\n"
+            "  printf '__PORA_{idx}|1|%s|%s|%s\\n' \"$p\" \"$v\" \"$a\"\nelse\n  printf '__PORA_{idx}|0|||missing\\n'\nfi\n"
         ));
     }
+    script.push_str("exit 0\n");
 
     let mut parsed_rows: HashMap<usize, (bool, Option<String>, Option<String>, String)> =
         HashMap::new();
@@ -3666,12 +3698,15 @@ fn probe_wsl_distro_batch(
         let (installed, exec_path, version, auth_state) =
             parsed_rows
                 .remove(&idx)
-                .unwrap_or((false, None, None, "unknown".to_owned()));
+                .unwrap_or((false, None, None, "missing".to_owned()));
         let mut caps = build_spec_capabilities(spec);
-        if spec.auth_logout_supported
+        if let Some(wsl_modes) = spec.wsl_presentation_modes
             && let Some(cap_obj) = caps.as_object_mut()
         {
-            cap_obj.insert("authLogoutSupported".into(), json!(true));
+            cap_obj.insert(
+                "presentationModes".into(),
+                Value::Array(wsl_modes.iter().map(|m| json!(m)).collect()),
+            );
         }
         let update_val = build_update_value(spec);
         let mut obj = Map::new();
@@ -3685,6 +3720,9 @@ fn probe_wsl_distro_batch(
             obj.insert("version".into(), json!(ver));
         }
         obj.insert("authState".into(), json!(auth_state));
+        if spec.auth_logout_supported {
+            obj.insert("authLogoutSupported".into(), json!(true));
+        }
         if let Some(login) = spec.login_command {
             obj.insert("loginCommand".into(), json!(login));
         }
@@ -3693,7 +3731,7 @@ fn probe_wsl_distro_batch(
         }
         obj.insert("capabilities".into(), caps);
         obj.insert("envKind".into(), json!("wsl"));
-        obj.insert("wslDistro".into(), json!(distro));
+        obj.insert("envDistro".into(), json!(distro));
         out.push((idx, Value::Object(obj)));
     }
 
@@ -3710,21 +3748,32 @@ fn run_native_discovery_sweep(
     discovery_cancelled: &AtomicBool,
     discovery_epoch: &AtomicU64,
     accepted_statuses: &Mutex<(Vec<Value>, Vec<Value>)>,
+    sweep_commit_lock: &Mutex<()>,
+    include_native: bool,
+    publish_wsl_bulk: bool,
     scope_kinds: Option<BTreeSet<String>>,
     wsl_distros: Option<Vec<String>>,
     epoch: u64,
     incremental_event_type: &str,
+    path_override: Option<&[PathBuf]>,
 ) -> (Vec<Value>, Vec<Value>) {
-    let disabled_agents: BTreeSet<String> =
-        crate::settings_authority::read_compat_shared_object(settings, Some(db))
-            .ok()
-            .and_then(|(s, _)| s.get("disabledAgents").and_then(Value::as_array).cloned())
-            .map(|arr| {
-                arr.into_iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
+    let shared_settings = crate::settings_authority::read_compat_shared_object(settings, Some(db))
+        .ok()
+        .map(|(s, _)| s)
+        .unwrap_or_else(|| json!({}));
+
+    let disabled_agents: BTreeSet<String> = shared_settings
+        .get("disabledAgents")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let configured_instances = parse_configured_agent_instances(&shared_settings);
+    let is_mock = DetectionUsageService::is_mock_agents_mode();
 
     let filtered_specs: Vec<&'static AgentDetectionSpec> = AGENT_DETECTION_SPECS
         .iter()
@@ -3735,67 +3784,104 @@ fn run_native_discovery_sweep(
         })
         .collect();
 
-    let worker_count = filtered_specs.len().clamp(1, 6);
-    let next_idx = AtomicUsize::new(0);
-    let results: Mutex<Vec<Option<Value>>> = Mutex::new(vec![None; filtered_specs.len()]);
+    let mut windows_probed: Vec<Value> = Vec::new();
+    if include_native {
+        let mut targets: Vec<SweepTarget> = Vec::new();
+        for &spec in &filtered_specs {
+            targets.push(SweepTarget::Builtin(spec));
+        }
+        for instance in configured_instances {
+            if let Some(filter) = &scope_kinds
+                && !filter.contains(&instance.kind)
+            {
+                continue;
+            }
+            if instance.driver == "acp-generic" {
+                if !is_mock {
+                    targets.push(SweepTarget::AcpGeneric(instance));
+                }
+            } else if let Some(spec) = find_detection_spec(&instance.driver) {
+                targets.push(SweepTarget::Profile(spec, instance));
+            }
+        }
 
-    thread::scope(|s| {
-        for _ in 0..worker_count {
-            s.spawn(|| {
-                loop {
-                    if discovery_cancelled.load(Ordering::Acquire)
-                        || discovery_epoch.load(Ordering::Acquire) != epoch
-                    {
-                        break;
-                    }
-                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                    let Some(&spec) = filtered_specs.get(idx) else {
-                        break;
-                    };
-                    let status = if disabled_agents.contains(spec.kind) {
-                        json!({
-                            "kind": spec.kind,
-                            "label": spec.label,
-                            "installed": true,
-                            "authState": "unknown",
-                            "capabilities": build_spec_capabilities(spec),
-                            "envKind": if cfg!(windows) { "windows" } else { "posix" },
-                        })
-                    } else {
-                        probe_spec_native(spec, None)
-                    };
-                    events.publish(json!({
-                        "type": incremental_event_type,
-                        "status": status,
-                    }));
-                    if let Ok(mut guard) = results.lock() {
-                        guard[idx] = Some(status);
-                    }
+        if !targets.is_empty() {
+            let count = targets.len();
+            let slots: Vec<Mutex<Option<Value>>> = (0..count).map(|_| Mutex::new(None)).collect();
+            let next_index = AtomicUsize::new(0);
+            let workers = count.clamp(1, SWEEP_MAX_CONCURRENCY);
+
+            thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| {
+                        loop {
+                            if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {
+                                break;
+                            }
+                            let idx = next_index.fetch_add(1, Ordering::Relaxed);
+                            if idx >= count {
+                                break;
+                            }
+                            let target = &targets[idx];
+                            let status = if disabled_agents.contains(target.kind()) {
+                                disabled_stub_status(target.kind(), target.label(), target.spec())
+                            } else {
+                                match target {
+                                    SweepTarget::Builtin(spec) => {
+                                        probe_spec_native(spec, path_override)
+                                    }
+                                    SweepTarget::Profile(spec, inst) => {
+                                        probe_spec_instance(spec, Some(inst), path_override)
+                                    }
+                                    SweepTarget::AcpGeneric(inst) => probe_acp_generic(inst),
+                                }
+                            };
+                            if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {
+                                break;
+                            }
+                            events.publish(json!({
+                                "type": incremental_event_type,
+                                "status": status,
+                            }));
+                            if let Ok(mut guard) = slots[idx].lock() {
+                                *guard = Some(status);
+                            }
+                        }
+                    });
                 }
             });
-        }
-    });
 
-    let mut windows_out: Vec<Value> = results
-        .into_inner()
-        .unwrap_or_else(|p| p.into_inner())
-        .into_iter()
-        .flatten()
-        .collect();
+            windows_probed.reserve(count);
+            for slot in &slots {
+                if let Ok(mut guard) = slot.lock()
+                    && let Some(status) = guard.take()
+                {
+                    windows_probed.push(status);
+                }
+            }
+        }
+    }
 
     let mut wsl_probed: Vec<Value> = Vec::new();
+    let mut probed_distros: BTreeSet<String> = BTreeSet::new();
     #[cfg(windows)]
-    if !DetectionUsageService::is_mock_agents_mode()
+    if !is_mock
+        && path_override.is_none()
         && let Some(distros) = &wsl_distros
     {
         for distro in distros {
-            if discovery_cancelled.load(Ordering::Acquire)
-                || discovery_epoch.load(Ordering::Acquire) != epoch
-            {
+            if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {
                 break;
             }
+            if super::wsl::validate_distro_name(distro).is_err() {
+                continue;
+            }
+            probed_distros.insert(distro.clone());
             let batch = probe_wsl_distro_batch(distro, &filtered_specs, &disabled_agents);
             for status in batch {
+                if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {
+                    break;
+                }
                 events.publish(json!({
                     "type": incremental_event_type,
                     "status": status,
@@ -3805,42 +3891,62 @@ fn run_native_discovery_sweep(
         }
     }
     #[cfg(not(windows))]
-    let _ = (&wsl_distros, &mut wsl_probed);
+    let _ = (&wsl_distros, &mut wsl_probed, &mut probed_distros);
 
-    let wsl_out = {
+    let _commit_guard = sweep_commit_lock.lock().unwrap_or_else(|p| p.into_inner());
+    let aborted = is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch);
+
+    let (windows_out, wsl_out) = {
         let mut guard = accepted_statuses.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(filter) = &scope_kinds {
-            guard
-                .0
-                .retain(|s| s["kind"].as_str().is_none_or(|k| !filter.contains(k)));
-            guard.0.extend(windows_out);
-            windows_out = guard.0.clone();
+        if !aborted {
+            let had_windows_before = !guard.0.is_empty();
+            if include_native {
+                if let Some(filter) = &scope_kinds {
+                    guard
+                        .0
+                        .retain(|s| s["kind"].as_str().is_none_or(|k| !filter.contains(k)));
+                    guard.0.extend(windows_probed);
+                } else {
+                    guard.0 = windows_probed;
+                }
+            }
 
-            if !wsl_probed.is_empty() {
-                guard
-                    .1
-                    .retain(|s| s["kind"].as_str().is_none_or(|k| !filter.contains(k)));
+            if !probed_distros.is_empty() {
+                guard.1.retain(|s| {
+                    let same_distro =
+                        status_wsl_distro(s).is_some_and(|d| probed_distros.contains(d));
+                    let same_kind = scope_kinds.as_ref().is_none_or(|filter| {
+                        s["kind"].as_str().is_some_and(|k| filter.contains(k))
+                    });
+                    !(same_distro && same_kind)
+                });
                 guard.1.extend(wsl_probed);
             }
-            guard.1.clone()
-        } else {
-            guard.0 = windows_out.clone();
-            if wsl_distros.is_some() {
-                guard.1 = wsl_probed;
+
+            let should_persist_cache = (include_native
+                && (scope_kinds.is_none() || had_windows_before))
+                || (!include_native && had_windows_before);
+            if should_persist_cache {
+                write_status_cache_atomic(base_dir, &guard.0, &guard.1);
             }
-            guard.1.clone()
         }
+        (guard.0.clone(), guard.1.clone())
     };
 
-    write_status_cache_to_disk_at(base_dir, &windows_out, &wsl_out);
-    events.publish(json!({
-        "type": "windows-agent-statuses",
-        "statuses": windows_out,
-    }));
-    events.publish(json!({
-        "type": "wsl-agent-statuses",
-        "statuses": wsl_out,
-    }));
+    if !aborted {
+        if include_native {
+            events.publish(json!({
+                "type": "windows-agent-statuses",
+                "statuses": windows_out,
+            }));
+        }
+        if publish_wsl_bulk {
+            events.publish(json!({
+                "type": "wsl-agent-statuses",
+                "statuses": wsl_out,
+            }));
+        }
+    }
 
     (windows_out, wsl_out)
 }
@@ -3849,14 +3955,10 @@ pub fn find_detection_spec(kind: &str) -> Option<&'static AgentDetectionSpec> {
     AGENT_DETECTION_SPECS.iter().find(|s| s.kind == kind)
 }
 
-#[derive(Default, Debug)]
-struct ProbedCapabilities {
-    models: Vec<Value>,
-    efforts: Vec<String>,
-    default_effort: Option<String>,
-    model_efforts: Map<String, Value>,
-    approval_policies: Vec<Value>,
-    sandbox_modes: Vec<Value>,
+pub(super) fn is_first_class_acp_registry_id(id: &str) -> bool {
+    AGENT_DETECTION_SPECS
+        .iter()
+        .any(|s| s.first_class_acp_registry_id == Some(id))
 }
 
 fn labeled_options_to_values(items: &[(&str, &str)]) -> Vec<Value> {
@@ -3906,398 +4008,78 @@ pub fn build_spec_capabilities(spec: &AgentDetectionSpec) -> Value {
     Value::Object(cap)
 }
 
-fn apply_probed_capabilities(base: &mut Value, probed: ProbedCapabilities) {
-    let Some(obj) = base.as_object_mut() else {
-        return;
-    };
-    if !probed.models.is_empty() {
-        obj.insert("models".into(), Value::Array(probed.models));
-    }
-    if !probed.efforts.is_empty() {
-        obj.insert(
-            "efforts".into(),
-            Value::Array(probed.efforts.into_iter().map(Value::String).collect()),
-        );
-    }
-    if let Some(default_effort) = probed.default_effort {
-        obj.insert("defaultEffort".into(), Value::String(default_effort));
-    }
-    if !probed.model_efforts.is_empty() {
-        obj.insert("modelEfforts".into(), Value::Object(probed.model_efforts));
-    }
-    if !probed.approval_policies.is_empty() {
-        obj.insert(
-            "approvalPolicies".into(),
-            Value::Array(probed.approval_policies),
-        );
-    }
-    if !probed.sandbox_modes.is_empty() {
-        obj.insert("sandboxModes".into(), Value::Array(probed.sandbox_modes));
-    }
-}
-
-fn probe_models_for_strategy(
-    strategy: ModelProbeStrategy,
-    bin: &Path,
-) -> Option<ProbedCapabilities> {
-    match strategy {
-        ModelProbeStrategy::None => None,
-        ModelProbeStrategy::CodexAppServer => probe_codex_app_server_capabilities(bin),
-        ModelProbeStrategy::OpenCodeModelsCli => probe_opencode_models_cli(bin),
-    }
-}
-
-fn humanize_codex_model_name(id: &str, display_name: &str) -> String {
-    let trimmed = display_name.trim();
-    if !trimmed.is_empty() {
-        let collapsed: String = trimmed
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join("-")
-            .to_lowercase();
-        if collapsed != id.to_lowercase() {
-            return trimmed.to_owned();
-        }
-    }
-    let stripped = id
-        .strip_prefix("gpt-")
-        .or_else(|| id.strip_prefix("GPT-"))
-        .unwrap_or(id);
-    stripped
-        .split('-')
-        .map(|seg| {
-            let mut chars = seg.chars();
-            match (chars.next(), chars.as_str()) {
-                (Some(first), rest) if !rest.is_empty() => {
-                    format!("{}{}", first.to_ascii_uppercase(), rest)
-                }
-                _ => seg.to_owned(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn effort_rank(effort: &str) -> usize {
-    match effort {
-        "none" => 0,
-        "minimal" => 1,
-        "low" => 2,
-        "medium" => 3,
-        "high" => 4,
-        "xhigh" => 5,
-        _ => 99,
-    }
-}
-
-fn parse_codex_model_list_response(data: &[Value]) -> ProbedCapabilities {
-    let mut visible: Vec<&Value> = data
-        .iter()
-        .filter(|entry| entry["hidden"].as_bool() != Some(true))
-        .filter(|entry| entry["id"].as_str().is_some_and(|s| !s.is_empty()))
-        .collect();
-    if visible.is_empty() {
-        return ProbedCapabilities::default();
-    }
-    visible.sort_by_key(|entry| i32::from(entry["id"].as_str() != Some("gpt-5.5")));
-
-    let mut models = Vec::with_capacity(visible.len());
-    let mut all_efforts = BTreeSet::<String>::new();
-    let mut per_model_efforts = Vec::<(String, Vec<String>)>::new();
-    for entry in &visible {
-        let id = entry["id"].as_str().unwrap_or_default();
-        let display_name = entry["displayName"].as_str().unwrap_or(id);
-        models.push(json!({
-            "id": id,
-            "label": humanize_codex_model_name(id, display_name),
-        }));
-        let mut efforts: Vec<String> = entry["supportedReasoningEfforts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e["reasoningEffort"].as_str().map(str::to_owned))
-            .collect();
-        efforts.sort_by_key(|e| effort_rank(e));
-        for e in &efforts {
-            all_efforts.insert(e.clone());
-        }
-        per_model_efforts.push((id.to_owned(), efforts));
-    }
-
-    let mut sorted_efforts: Vec<String> = all_efforts.into_iter().collect();
-    sorted_efforts.sort_by_key(|e| effort_rank(e));
-
-    let default_entry = visible
-        .iter()
-        .find(|e| e["id"].as_str() == Some("gpt-5.5"))
-        .or_else(|| {
-            visible
-                .iter()
-                .find(|e| e["isDefault"].as_bool() == Some(true))
-        })
-        .or_else(|| visible.first())
-        .copied();
-    let default_effort = default_entry.and_then(|entry| {
-        let id = entry["id"].as_str()?;
-        let model_efforts = per_model_efforts
-            .iter()
-            .find(|(m, _)| m == id)
-            .map(|(_, eff)| eff);
-        if model_efforts.is_some_and(|eff| eff.iter().any(|e| e == "high")) {
-            Some("high".to_owned())
-        } else {
-            entry["defaultReasoningEffort"].as_str().map(str::to_owned)
-        }
-    });
-
-    let global_key = sorted_efforts.join(",");
-    let mut model_efforts = Map::new();
-    for (id, efforts) in per_model_efforts {
-        if efforts.join(",") != global_key {
-            model_efforts.insert(
-                id,
-                Value::Array(efforts.into_iter().map(Value::String).collect()),
-            );
-        }
-    }
-
-    ProbedCapabilities {
-        models,
-        efforts: sorted_efforts,
-        default_effort,
-        model_efforts,
-        approval_policies: Vec::new(),
-        sandbox_modes: Vec::new(),
-    }
-}
-
-fn approval_policy_label(id: &str) -> &str {
-    match id {
-        "on-request" => "On Request",
-        "never" => "Trusted",
-        "untrusted" => "Untrusted",
-        other => other,
-    }
-}
-
-fn sandbox_mode_label(id: &str) -> &str {
-    match id {
-        "workspace-write" => "Workspace Write",
-        "read-only" => "Read Only",
-        "danger-full-access" => "Full Access",
-        other => other,
-    }
-}
-
-fn probe_codex_app_server_capabilities(bin: &Path) -> Option<ProbedCapabilities> {
-    let mut cmd = command_for_binary(bin, &["app-server".to_owned()]);
-    cmd.env("TERM", "xterm-256color")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
-
-    let (tx, rx) = mpsc::channel::<Value>();
-    let _reader = thread::Builder::new()
-        .name("codex-probe-stdout".to_owned())
-        .spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
-                if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-                    let _ = tx.send(val);
-                }
-                line.clear();
-            }
-        });
-
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let wait_for_id = |target_id: u64| -> Option<Value> {
-        loop {
-            let rem = deadline.saturating_duration_since(std::time::Instant::now());
-            if rem.is_zero() {
-                return None;
-            }
-            let msg = rx.recv_timeout(rem).ok()?;
-            if msg["id"].as_u64() == Some(target_id) {
-                return Some(msg);
-            }
-        }
-    };
-
-    let init_req = serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "clientInfo": { "name": "poracode-probe", "version": "0.1.0" },
-            "capabilities": { "experimentalApi": true, "requestAttestation": false }
-        }
-    }))
-    .ok()?;
-    if writeln!(stdin, "{init_req}").is_err() || stdin.flush().is_err() {
-        drop(stdin);
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    }
-    if wait_for_id(1).is_none() {
-        drop(stdin);
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    }
-
-    let initialized_notif = r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#;
-    let model_req =
-        r#"{"jsonrpc":"2.0","id":2,"method":"model/list","params":{"includeHidden":false}}"#;
-    let reqs_req = r#"{"jsonrpc":"2.0","id":3,"method":"configRequirements/read","params":{}}"#;
-    let _ = writeln!(stdin, "{initialized_notif}");
-    let _ = writeln!(stdin, "{model_req}");
-    let _ = writeln!(stdin, "{reqs_req}");
-    let _ = stdin.flush();
-
-    let mut model_msg = None;
-    let mut reqs_msg = None;
-    while model_msg.is_none() || reqs_msg.is_none() {
-        let rem = deadline.saturating_duration_since(std::time::Instant::now());
-        if rem.is_zero() {
-            break;
-        }
-        let Ok(msg) = rx.recv_timeout(rem) else {
-            break;
-        };
-        match msg["id"].as_u64() {
-            Some(2) => model_msg = Some(msg),
-            Some(3) => reqs_msg = Some(msg),
-            _ => {}
-        }
-    }
-
-    drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
-
-    let mut probed = model_msg
-        .and_then(|msg| msg["result"]["data"].as_array().cloned())
-        .map(|data| parse_codex_model_list_response(&data))
-        .unwrap_or_default();
-
-    if let Some(reqs) = reqs_msg.and_then(|msg| msg["result"]["requirements"].as_object().cloned())
-    {
-        if let Some(policies) = reqs
-            .get("allowedApprovalPolicies")
-            .and_then(Value::as_array)
-        {
-            probed.approval_policies = policies
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|id| json!({ "id": id, "label": approval_policy_label(id) }))
-                .collect();
-        }
-        if let Some(modes) = reqs.get("allowedSandboxModes").and_then(Value::as_array) {
-            probed.sandbox_modes = modes
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|id| json!({ "id": id, "label": sandbox_mode_label(id) }))
-                .collect();
-        }
-    }
-
-    Some(probed)
-}
-
-fn probe_opencode_models_cli(bin: &Path) -> Option<ProbedCapabilities> {
-    let mut cmd = command_for_binary(bin, &["models".to_owned()]);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
-    let (tx, rx) = mpsc::channel::<String>();
-    let _reader = thread::Builder::new()
-        .name("opencode-models-probe".to_owned())
-        .spawn(move || {
-            let mut text = String::new();
-            let _ = stdout.read_to_string(&mut text);
-            let _ = tx.send(text);
-        });
-    let output = match rx.recv_timeout(Duration::from_secs(3)) {
-        Ok(text) => {
-            let _ = child.wait();
-            text
-        }
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-    };
-    let models: Vec<Value> = output
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && line.contains('/'))
-        .take(100)
-        .map(|id| json!({ "id": id, "label": id }))
-        .collect();
-    if models.is_empty() {
-        None
-    } else {
-        Some(ProbedCapabilities {
-            models,
-            ..ProbedCapabilities::default()
-        })
-    }
-}
-
 pub fn probe_spec_native(spec: &AgentDetectionSpec, path_override: Option<&[PathBuf]>) -> Value {
+    probe_spec_instance(spec, None, path_override)
+}
+
+fn probe_spec_instance(
+    spec: &AgentDetectionSpec,
+    instance: Option<&ConfiguredAgentInstance>,
+    path_override: Option<&[PathBuf]>,
+) -> Value {
     let is_mock = path_override.is_none() && DetectionUsageService::is_mock_agents_mode();
+    let custom_bin = instance.and_then(|inst| inst.binary.as_deref());
     let resolved_bin = if is_mock {
         None
+    } else if let Some(bin_override) = custom_bin {
+        resolve_binary_with_search(bin_override, path_override).or_else(|| {
+            spec.binaries
+                .iter()
+                .find_map(|b| resolve_binary_with_search(b, path_override))
+        })
     } else {
         spec.binaries
             .iter()
             .find_map(|b| resolve_binary_with_search(b, path_override))
     };
     let installed = resolved_bin.is_some();
-    let version = resolved_bin
-        .as_ref()
-        .and_then(|bin| read_binary_version(bin, spec.version_args, spec.base_spawn_env));
+    let mut probe_env = BTreeMap::new();
+    for (k, v) in spec.base_spawn_env {
+        probe_env.insert((*k).to_owned(), (*v).to_owned());
+    }
+    if let Some(inst) = instance {
+        for (k, v) in &inst.env {
+            probe_env.insert(k.clone(), v.clone());
+        }
+    }
+    let version_timeout = if path_override.is_none() {
+        Duration::from_secs(3)
+    } else {
+        Duration::from_secs(2)
+    };
+    let version = resolved_bin.as_ref().and_then(|bin| {
+        read_binary_version_bounded(bin, spec.version_args, &probe_env, version_timeout)
+    });
     let auth_state = if is_mock {
         "unknown"
     } else {
         detect_auth_state_from_spec(spec)
     };
 
-    let mut capabilities = build_spec_capabilities(spec);
-    if !is_mock
-        && path_override.is_none()
-        && let Some(bin) = resolved_bin.as_deref()
-        && let Some(probed) = probe_models_for_strategy(spec.model_probe, bin)
-    {
-        apply_probed_capabilities(&mut capabilities, probed);
-    }
-    if spec.auth_logout_supported
-        && let Some(cap_obj) = capabilities.as_object_mut()
-    {
-        cap_obj.insert("authLogoutSupported".into(), json!(true));
-    }
+    let capabilities = build_spec_capabilities(spec);
 
     let update_val = build_update_value(spec);
 
     let mut obj = Map::new();
-    obj.insert("kind".into(), json!(spec.kind));
-    obj.insert("label".into(), json!(spec.label));
+    obj.insert(
+        "kind".into(),
+        json!(instance.map_or(spec.kind, |inst| inst.kind.as_str())),
+    );
+    obj.insert(
+        "label".into(),
+        json!(instance.map_or(spec.label, |inst| inst.label.as_str())),
+    );
     obj.insert("installed".into(), json!(installed));
     if let Some(bin) = &resolved_bin {
         obj.insert("executablePath".into(), json!(bin.to_string_lossy()));
     }
-    if let Some(ver) = version {
+    if let Some(ver) = &version {
         obj.insert("version".into(), json!(ver));
     }
     obj.insert("authState".into(), json!(auth_state));
+    if spec.auth_logout_supported {
+        obj.insert("authLogoutSupported".into(), json!(true));
+    }
     if let Some(login) = spec.login_command {
         obj.insert("loginCommand".into(), json!(login));
     }
@@ -4309,7 +4091,27 @@ pub fn probe_spec_native(spec: &AgentDetectionSpec, path_override: Option<&[Path
         "envKind".into(),
         json!(if cfg!(windows) { "windows" } else { "posix" }),
     );
-    Value::Object(obj)
+    let mut status = Value::Object(obj);
+
+    if !is_mock
+        && path_override.is_none()
+        && let Some(overlay) = probe_provider_runtime(
+            spec.kind,
+            resolved_bin.as_deref(),
+            version.as_deref(),
+            instance.map(|inst| &inst.env),
+        )
+    {
+        apply_status_overlay(&mut status, overlay);
+        if let Some(inst) = instance
+            && let Some(status_obj) = status.as_object_mut()
+        {
+            status_obj.insert("kind".into(), json!(inst.kind));
+            status_obj.insert("label".into(), json!(inst.label));
+        }
+    }
+
+    status
 }
 
 fn detect_auth_state_from_spec(spec: &AgentDetectionSpec) -> &'static str {
@@ -4494,6 +4296,18 @@ fn resolve_lsp_command(
             && let Some(cwd) = project_cwd
         {
             let local = cwd.join(cmd);
+            #[cfg(windows)]
+            for ext in ["cmd", "exe", "bat", ""] {
+                let candidate = if ext.is_empty() {
+                    local.clone()
+                } else {
+                    local.with_extension(ext)
+                };
+                if candidate.is_file() {
+                    return Some((candidate, *args));
+                }
+            }
+            #[cfg(not(windows))]
             if local.is_file() {
                 return Some((local, *args));
             }
@@ -4631,7 +4445,7 @@ fn read_transcript_messages(path: &Path) -> Vec<(String, String)> {
     messages
 }
 
-fn is_valid_wav_16khz(audio: &[u8]) -> bool {
+pub(super) fn is_valid_wav_16khz(audio: &[u8]) -> bool {
     if audio.len() < 44 {
         return false;
     }
@@ -4666,13 +4480,13 @@ fn sha256_hex_str(text: &str) -> String {
     hex
 }
 
-fn now_ms() -> u128 {
+pub(super) fn now_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis())
 }
 
-fn iso_now() -> String {
+pub(super) fn iso_now() -> String {
     iso_from_ms(now_ms())
 }
 
@@ -4702,6 +4516,7 @@ fn iso_from_ms(ms: u128) -> String {
 mod tests {
     use super::*;
     use crate::native_supervisor::usage::USAGE_CACHE_VERSION;
+    use base64::Engine as _;
     use std::io::Cursor;
 
     fn test_service() -> (tempfile::TempDir, DetectionUsageService) {
@@ -4806,6 +4621,7 @@ mod tests {
     fn acp_registry_reads_cached_manifest_when_offline() {
         let (dir, mut svc) = test_service();
         svc.acp_registry_url = "http://127.0.0.1:1/offline-registry.json".to_owned();
+        svc.acp_skip_warm_probe = true;
         let cache = dir.path().join("cache/acp-registry.json");
         fs::create_dir_all(cache.parent().unwrap()).unwrap();
         fs::write(
@@ -4817,7 +4633,9 @@ mod tests {
                     "name": "Demo ACP",
                     "version": "0.5.0",
                     "description": "Demo agent",
-                    "distribution": {}
+                    "distribution": {
+                        "npx": { "package": "@demo/acp" }
+                    }
                 }]
             }))
             .unwrap(),
@@ -4897,6 +4715,8 @@ mod tests {
     #[test]
     fn get_agent_statuses_triggers_background_discovery_and_publishes_events() {
         let (_dir, svc) = test_service();
+        let empty_path_dir = tempfile::tempdir().expect("tempdir");
+        let svc = svc.with_search_path_override(vec![empty_path_dir.path().to_path_buf()]);
         let (_sub_id, rx) = svc.events.subscribe_v3(true);
         let initial = svc
             .dispatch("getAgentStatuses", &json!({ "wslDistros": [] }))
@@ -4943,11 +4763,19 @@ mod tests {
             let models = status["capabilities"]["models"]
                 .as_array()
                 .expect("models array");
-            assert!(
-                !models.is_empty(),
-                "expected non-empty models for {}",
-                spec.kind
-            );
+            if spec.default_models.is_empty() {
+                assert!(
+                    models.is_empty(),
+                    "expected dynamic-only uninstalled spec {} to omit placeholder models",
+                    spec.kind
+                );
+            } else {
+                assert!(
+                    !models.is_empty(),
+                    "expected non-empty models for {}",
+                    spec.kind
+                );
+            }
             for model in models {
                 assert!(
                     model["id"].as_str().is_some_and(|s| !s.is_empty()),
@@ -4960,12 +4788,16 @@ mod tests {
                     spec.kind
                 );
             }
+            if spec.auth_logout_supported {
+                assert_eq!(status["authLogoutSupported"], json!(true));
+                assert!(status["capabilities"].get("authLogoutSupported").is_none());
+            }
         }
     }
 
     #[test]
     fn parse_codex_model_list_response_filters_humanizes_and_sorts_efforts() {
-        let parsed = parse_codex_model_list_response(&[
+        let parsed = super::super::detection::providers::codex::parse_codex_model_list_response(&[
             json!({
                 "id": "gpt-hidden",
                 "displayName": "Hidden Model",
@@ -5000,22 +4832,64 @@ mod tests {
             }),
         ]);
 
-        assert_eq!(parsed.models.len(), 2);
+        let models = parsed.models;
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0]["id"], json!("gpt-5.5"));
+        assert_eq!(models[0]["label"], json!("Codex Next"));
+        assert_eq!(models[1]["id"], json!("gpt-5.4-mini"));
+        assert_eq!(models[1]["label"], json!("5.4 Mini"));
         assert_eq!(
-            parsed.models[0],
-            json!({ "id": "gpt-5.5", "label": "Codex Next" })
+            parsed.efforts.as_deref(),
+            Some(
+                ["low", "medium", "high", "xhigh"]
+                    .map(str::to_owned)
+                    .as_slice()
+            )
         );
-        assert_eq!(
-            parsed.models[1],
-            json!({ "id": "gpt-5.4-mini", "label": "5.4 Mini" })
-        );
-        assert_eq!(parsed.efforts, vec!["low", "medium", "high", "xhigh"]);
         assert_eq!(parsed.default_effort.as_deref(), Some("high"));
+        let model_efforts = parsed.model_efforts.as_ref().expect("modelEfforts");
         assert_eq!(
-            parsed.model_efforts.get("gpt-5.4-mini"),
+            model_efforts.get("gpt-5.4-mini"),
             Some(&json!(["low", "high"]))
         );
-        assert!(!parsed.model_efforts.contains_key("gpt-5.5"));
+        assert!(!model_efforts.contains_key("gpt-5.5"));
+    }
+
+    #[test]
+    fn cancelled_discovery_sweep_does_not_overwrite_cache_or_accepted_statuses() {
+        let (_dir, svc) = test_service();
+        let sentinel = vec![json!({
+            "kind": "claude",
+            "label": "Claude Code",
+            "installed": true,
+            "capabilities": { "models": [] },
+        })];
+        {
+            let mut guard = svc.accepted_statuses.lock().expect("lock");
+            *guard = (sentinel.clone(), Vec::new());
+        }
+        svc.discovery_cancelled.store(true, Ordering::Release);
+        let (win, _wsl) = run_native_discovery_sweep(
+            &svc.base_dir,
+            &svc.db,
+            svc.settings.as_deref(),
+            &svc.events,
+            &svc.discovery_cancelled,
+            &svc.discovery_epoch,
+            &svc.accepted_statuses,
+            &svc.sweep_commit_lock,
+            true,
+            true,
+            None,
+            None,
+            1,
+            "agent-detected",
+            None,
+        );
+        assert_eq!(win, sentinel);
+        assert!(
+            !super::super::detection::status_cache::status_cache_path_for(&svc.base_dir).exists()
+        );
     }
 
     #[test]
@@ -5513,5 +5387,235 @@ mod tests {
             assert_eq!(ops.len(), 1);
             assert!(ops.contains_key("op-fresh"));
         }
+    }
+
+    #[test]
+    fn get_agent_statuses_filters_cached_wsl_distros_and_normalizes_legacy_field() {
+        let (dir, svc) = test_service();
+        let ubuntu_status = json!({
+            "kind": "claude",
+            "label": "Claude Code",
+            "installed": true,
+            "authState": "unknown",
+            "capabilities": { "models": [{ "id": "default", "label": "Default" }] },
+            "envKind": "wsl",
+            "envDistro": "Ubuntu",
+        });
+        let legacy_debian_status = json!({
+            "kind": "codex",
+            "label": "Codex",
+            "installed": true,
+            "authState": "unknown",
+            "capabilities": { "models": [{ "id": "default", "label": "Default" }] },
+            "envKind": "wsl",
+            "wslDistro": "Debian",
+        });
+        write_status_cache_atomic(dir.path(), &[], &[ubuntu_status, legacy_debian_status]);
+
+        let ubuntu_only = svc
+            .dispatch("getAgentStatuses", &json!({ "wslDistros": ["Ubuntu"] }))
+            .expect("getAgentStatuses Ubuntu");
+        let wsl_ubuntu = ubuntu_only["wsl"].as_array().expect("wsl array");
+        assert_eq!(wsl_ubuntu.len(), 1);
+        assert_eq!(wsl_ubuntu[0]["envDistro"], json!("Ubuntu"));
+
+        let empty_wsl = svc
+            .dispatch("getAgentStatuses", &json!({ "wslDistros": [] }))
+            .expect("getAgentStatuses empty");
+        assert_eq!(empty_wsl["wsl"].as_array().expect("wsl array").len(), 0);
+
+        let cached_debian = svc
+            .find_cached_status("codex", "wsl", Some("Debian"))
+            .expect("legacy normalized debian entry");
+        assert_eq!(cached_debian["envDistro"], json!("Debian"));
+    }
+
+    #[test]
+    fn refresh_agent_statuses_emits_agent_detected_for_full_and_updated_for_scoped() {
+        let (_dir, svc) = test_service();
+        {
+            let mut guard = svc.accepted_statuses.lock().unwrap();
+            guard.1.push(json!({
+                "kind": "claude",
+                "label": "Claude Code",
+                "installed": true,
+                "authState": "unknown",
+                "capabilities": { "models": [{ "id": "default", "label": "Default" }] },
+                "envKind": "wsl",
+                "envDistro": "Ubuntu",
+            }));
+        }
+
+        let (_sub_id, rx) = svc.events.subscribe_v3(true);
+
+        // Full (unscoped) refresh must emit "agent-detected" and preserve cached WSL statuses
+        // when wslDistros is empty.
+        let full_resp = svc
+            .dispatch("refreshAgentStatuses", &json!({ "wslDistros": [] }))
+            .expect("unscoped refreshAgentStatuses");
+        assert_eq!(full_resp["wsl"].as_array().expect("wsl").len(), 0);
+        assert_eq!(
+            svc.accepted_statuses.lock().unwrap().1.len(),
+            1,
+            "unscoped windows-only refresh must not wipe cached WSL distros"
+        );
+
+        let mut saw_detected = false;
+        let mut saw_unexpected_updated = false;
+        let mut saw_windows_bulk = false;
+        let mut saw_wsl_bulk = false;
+        while let Ok(msg) = rx.try_recv() {
+            let val = match msg {
+                crate::events::BusMessage::Shared(_, v)
+                | crate::events::BusMessage::Desktop(_, v) => v,
+                crate::events::BusMessage::TerminalOutput(_) => continue,
+            };
+            match val["type"].as_str() {
+                Some("agent-detected") => saw_detected = true,
+                Some("agent-status-updated") => saw_unexpected_updated = true,
+                Some("windows-agent-statuses") => saw_windows_bulk = true,
+                Some("wsl-agent-statuses") => saw_wsl_bulk = true,
+                _ => {}
+            }
+        }
+        assert!(saw_detected, "expected agent-detected events");
+        assert!(
+            !saw_unexpected_updated,
+            "unscoped refreshAgentStatuses must not emit agent-status-updated"
+        );
+        assert!(saw_windows_bulk, "expected windows-agent-statuses");
+        assert!(saw_wsl_bulk, "expected wsl-agent-statuses");
+
+        // Scoped native-only refresh must emit "agent-status-updated" and omit "wsl-agent-statuses".
+        let scoped_resp = svc
+            .dispatch(
+                "refreshAgentStatuses",
+                &json!({
+                    "wslDistros": [],
+                    "scope": {
+                        "agentKinds": ["claude"],
+                        "envs": [{ "kind": "native" }],
+                    },
+                }),
+            )
+            .expect("scoped refreshAgentStatuses");
+        assert!(scoped_resp["windows"].is_array());
+
+        let mut saw_updated = false;
+        let mut saw_unexpected_detected = false;
+        let mut saw_scoped_windows = false;
+        let mut saw_unexpected_wsl = false;
+        while let Ok(msg) = rx.try_recv() {
+            let val = match msg {
+                crate::events::BusMessage::Shared(_, v)
+                | crate::events::BusMessage::Desktop(_, v) => v,
+                crate::events::BusMessage::TerminalOutput(_) => continue,
+            };
+            match val["type"].as_str() {
+                Some("agent-status-updated") => {
+                    assert_eq!(val["status"]["kind"], json!("claude"));
+                    saw_updated = true;
+                }
+                Some("agent-detected") => saw_unexpected_detected = true,
+                Some("windows-agent-statuses") => saw_scoped_windows = true,
+                Some("wsl-agent-statuses") => saw_unexpected_wsl = true,
+                _ => {}
+            }
+        }
+        assert!(saw_updated, "expected agent-status-updated event");
+        assert!(
+            !saw_unexpected_detected,
+            "scoped refreshAgentStatuses must not emit agent-detected"
+        );
+        assert!(saw_scoped_windows, "expected windows-agent-statuses");
+        assert!(
+            !saw_unexpected_wsl,
+            "native-only scoped refresh must not emit wsl-agent-statuses"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn probe_wsl_distro_batch_emits_env_distro_and_rejects_invalid_distro() {
+        let claude = find_detection_spec("claude").expect("claude spec");
+        let disabled: BTreeSet<String> = ["claude".to_owned()].into_iter().collect();
+
+        let invalid = probe_wsl_distro_batch("-invalid", &[claude], &disabled);
+        assert!(invalid.is_empty());
+
+        let valid = probe_wsl_distro_batch("Ubuntu", &[claude], &disabled);
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0]["envKind"], json!("wsl"));
+        assert_eq!(valid[0]["envDistro"], json!("Ubuntu"));
+        assert!(valid[0].get("wslDistro").is_none());
+    }
+
+    #[test]
+    fn scoped_refresh_does_not_bump_epoch_or_poison_startup_wsl_state() {
+        let (_dir, svc) = test_service();
+        let initial_epoch = svc.discovery_epoch.load(Ordering::Acquire);
+        let _ = svc
+            .dispatch(
+                "refreshAgentStatuses",
+                &json!({
+                    "wslDistros": [],
+                    "scope": {
+                        "agentKinds": ["claude"],
+                        "envs": [{ "kind": "native" }, { "kind": "wsl", "distro": "Ubuntu" }],
+                    },
+                }),
+            )
+            .expect("scoped refreshAgentStatuses");
+
+        assert_eq!(svc.discovery_epoch.load(Ordering::Acquire), initial_epoch);
+        let startup = svc.startup_state.lock().unwrap();
+        assert!(!startup.native_started);
+        assert!(!startup.wsl_distros.contains("Ubuntu"));
+    }
+
+    #[test]
+    fn wsl_only_sweep_skips_writing_empty_windows_disk_cache() {
+        let (dir, svc) = test_service();
+        let cache_path = dir.path().join("cache").join("agent-status-cache.json");
+        assert!(!cache_path.exists());
+
+        let (windows_out, wsl_out) = run_native_discovery_sweep(
+            &svc.base_dir,
+            &svc.db,
+            svc.settings.as_deref(),
+            &svc.events,
+            &svc.discovery_cancelled,
+            &svc.discovery_epoch,
+            &svc.accepted_statuses,
+            &svc.sweep_commit_lock,
+            false,
+            true,
+            None,
+            Some(Vec::new()),
+            0,
+            "agent-detected",
+            None,
+        );
+        assert!(windows_out.is_empty());
+        assert!(wsl_out.is_empty());
+        assert!(!cache_path.exists());
+    }
+
+    #[test]
+    fn normalize_cached_wsl_status_migrates_legacy_key_and_removes_it() {
+        let legacy = json!({ "kind": "claude", "envKind": "wsl", "wslDistro": "Ubuntu" });
+        let norm = normalize_cached_wsl_status(legacy);
+        assert_eq!(norm["envDistro"], json!("Ubuntu"));
+        assert!(norm.get("wslDistro").is_none());
+
+        let null_env = json!({
+            "kind": "codex",
+            "envKind": "wsl",
+            "envDistro": null,
+            "wslDistro": "Debian",
+        });
+        let norm_null = normalize_cached_wsl_status(null_env);
+        assert_eq!(norm_null["envDistro"], json!("Debian"));
+        assert!(norm_null.get("wslDistro").is_none());
     }
 }

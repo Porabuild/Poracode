@@ -59,7 +59,7 @@ extension RichChatComposerControlCatalog {
   /// intent, so the picker dispatches the row's own origin at the event
   /// boundary instead of re-deriving it from the id.
   func isProjectedFamilyRow(_ modelID: String) -> Bool {
-    ModelFamilies.project(capabilities, accepted: familyAcceptedIDs)
+    ModelFamilies.project(capabilities, accepted: rowAuthority)
       .contains { $0.model == modelID }
   }
 
@@ -82,10 +82,16 @@ extension RichChatComposerControlCatalog {
   /// retained, otherwise the declared default is adopted atomically (inert
   /// encoded seeds; config-bound carriers untouched).
   func applyFamilyRowSelection(_ representativeID: String, to configuration: inout ThreadConfig) {
+    if let currentFamily = ModelFamilies.family(
+      for: configuration.model, in: capabilities, accepted: familyAcceptedIDs),
+      currentFamily.members.contains(where: { $0.model == representativeID })
+    {
+      return
+    }
     guard
       let patch = ModelFamilies.apply(
         .family(representativeID), to: configuration, capabilities: capabilities,
-        accepted: familyAcceptedIDs)
+        accepted: rowAuthority)
     else { return }
     applySelectionPatch(patch, to: &configuration)
   }

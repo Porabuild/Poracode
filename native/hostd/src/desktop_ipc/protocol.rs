@@ -1255,6 +1255,7 @@ pub struct NativeRequestManager {
 struct NativeRequestState {
     pending: HashMap<String, Sender<Result<Value, String>>>,
     cancelled: Option<String>,
+    sender: Option<DesktopIpcSender>,
 }
 
 impl Default for NativeRequestManager {
@@ -1270,6 +1271,7 @@ impl NativeRequestManager {
             state: Mutex::new(NativeRequestState {
                 pending: HashMap::new(),
                 cancelled: None,
+                sender: None,
             }),
             timeout_override: None,
         }
@@ -1281,9 +1283,28 @@ impl NativeRequestManager {
             state: Mutex::new(NativeRequestState {
                 pending: HashMap::new(),
                 cancelled: None,
+                sender: None,
             }),
             timeout_override: Some(timeout),
         }
+    }
+
+    /// Attach or detach the active outbound IPC sender used by HTTP handlers.
+    pub fn set_sender(&self, sender: Option<DesktopIpcSender>) {
+        lock_unpoisoned(&self.state).sender = sender;
+    }
+
+    /// Send a named native request using the currently attached outbound IPC sender.
+    pub fn request_operation(
+        &self,
+        operation: &str,
+        payload: Value,
+    ) -> Result<Value, DesktopIpcError> {
+        let req = BackendNativeRequest::new(operation, payload)?;
+        let sender = lock_unpoisoned(&self.state).sender.clone().ok_or_else(|| {
+            DesktopIpcError::Closed("Desktop IPC channel is not attached.".to_owned())
+        })?;
+        self.request(&sender, req)
     }
 
     /// Send a `native-request` and block until `resolve-native-request` arrives or times out.
@@ -1349,6 +1370,7 @@ impl NativeRequestManager {
     /// Fail all in-flight native requests and reject subsequent requests on shutdown.
     pub fn cancel_all(&self, reason: &str) {
         let mut state = lock_unpoisoned(&self.state);
+        state.sender = None;
         if state.cancelled.is_none() {
             state.cancelled = Some(reason.to_owned());
         }

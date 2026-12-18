@@ -10,6 +10,7 @@ import {
 } from "@/renderer/components/common";
 import type { ProviderModelMenuProvider } from "@/renderer/components/common/ProviderModelMenu/parts/buildItems";
 import { formatEffortLabel } from "@/renderer/components/common/effortLabel";
+import { withModelVisible } from "@/shared/agentSelection";
 import { resolveModelSelectionEdit } from "@/renderer/components/thread/buildModelPickerControls";
 import { EffortIcon } from "@/renderer/components/providers/EffortIcon";
 import { normalizeProviderModelConfig } from "@/renderer/components/providers/modelConfig";
@@ -75,6 +76,13 @@ function MemoryModelPicker(props: {
     (agent) =>
       agent.kind === agentKind && agent.capabilities.models.some((item) => item.id === model),
   )?.capabilities;
+  const providers = props.providers.map((provider) => {
+    if (provider.kind !== agentKind) return provider;
+    const source = props.agents.find((agent) => agent.kind === provider.kind)?.capabilities;
+    return source
+      ? { ...provider, capabilities: withModelVisible(provider.capabilities, source, model) }
+      : provider;
+  });
   const config = { model, effort: props.effort, fast: props.fast };
   const efforts = capabilities ? modelFamilyEfforts(capabilities, config) : [];
   const family = capabilities && modelFamilyForModel(capabilities, model);
@@ -108,13 +116,13 @@ function MemoryModelPicker(props: {
           <ProviderModelMenu
             triggerAppearance="field"
             menuLabel={props.title}
-            providers={[...props.providers]}
+            providers={providers}
             currentAgentKind={agentKind}
             currentModel={model}
             isDisabled={props.isDisabled ?? false}
             onChange={(next) => {
               const targetModels =
-                props.providers.find((provider) => provider.kind === next.agentKind)?.capabilities
+                providers.find((provider) => provider.kind === next.agentKind)?.capabilities
                   .models ?? [];
               const picked = normalizeProviderModelConfig(
                 next.agentKind,

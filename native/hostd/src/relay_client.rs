@@ -1412,6 +1412,17 @@ mod tests {
                         self.position = 0;
                     }
                     Err(error)
+                        if filled == 0
+                            && matches!(
+                                error.kind(),
+                                io::ErrorKind::ConnectionReset
+                                    | io::ErrorKind::ConnectionAborted
+                                    | io::ErrorKind::UnexpectedEof
+                            ) =>
+                    {
+                        return false;
+                    }
+                    Err(error)
                         if error.kind() == io::ErrorKind::WouldBlock
                             || error.kind() == io::ErrorKind::TimedOut =>
                     {

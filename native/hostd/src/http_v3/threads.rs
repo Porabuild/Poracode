@@ -1,17 +1,12 @@
 //! Remote-v3 thread, history, terminal, runtime-gap, and thread-transfer route handlers.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::path::PathBuf;
 
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::auth::AuthenticatedSession;
-use poracode_hostdb_writer::export_session::export_session;
-use poracode_hostdb_writer::transfer_import::{ImportMode, import_transfer};
 use poracode_hostdb_writer::writer::now_iso;
 
 use super::session::{map_catalog_read_result, resolve_catalog_caps, strip_null_keys};
@@ -20,7 +15,6 @@ use super::{
     V3Request, V3Response,
 };
 
-const MAX_TRANSFER_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 const HISTORY_RESUME_REPLAY_MAX_WIRE_BYTES: usize = 1024 * 1024;
 
 fn encode_completed_turn_cursor(idx: i64) -> String {
@@ -131,7 +125,7 @@ fn handle_thread_list(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
             "read_catalog_thread_page",
             &json!({
                 "negotiation": negotiation,
-                "projection": { "gitSummaries": {} },
+                "projection": { "gitSummaries": ctx.all_git_summaries() },
                 "cursor": cursor,
             }),
         ) {
@@ -171,18 +165,14 @@ fn handle_thread_list(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let next_cursor = val.get("nextCursor").cloned().unwrap_or(Value::Null);
-            let git_summaries = if let Some(durable) = ctx.durable {
-                let ids: Vec<&str> = threads
-                    .iter()
-                    .filter_map(|t| t.get("id").and_then(Value::as_str))
-                    .collect();
-                if ids.is_empty() {
-                    json!({})
-                } else {
-                    durable.git_summaries_for(&ids)
-                }
-            } else {
+            let ids: Vec<&str> = threads
+                .iter()
+                .filter_map(|t| t.get("id").and_then(Value::as_str))
+                .collect();
+            let git_summaries = if ids.is_empty() {
                 json!({})
+            } else {
+                ctx.supplemental_git_summaries(&ids)
             };
             V3Response::json(
                 200,
@@ -282,6 +272,12 @@ fn handle_agent_vision(
     if let Some(service) = cu
         && let Some(val) = service.read_vision(thread_id, preview, streaming)
     {
+        return V3Response::json(200, val);
+    }
+    if let Some(Ok(val)) = ctx.call_native_request(
+        "agent-vision",
+        json!({ "threadId": thread_id, "preview": preview, "streaming": streaming }),
+    ) {
         return V3Response::json(200, val);
     }
     if let Some(Ok(val)) = ctx.call_supervisor_opt(
@@ -2825,140 +2821,7 @@ fn handle_runtime_gap_ack(
 }
 
 fn handle_transfer_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
-    let db = match ctx.require_db() {
-        Ok(d) => d,
-        Err(resp) => return resp,
-    };
-    let body = match req.json_body() {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let Some(action) = body
-        .get("kind")
-        .or_else(|| body.get("action"))
-        .and_then(Value::as_str)
-    else {
-        return V3Response::error(400, "invalid_request", "Transfer command kind is required.");
-    };
-    match action {
-        "describe" => {
-            let thread_id = body.get("threadId").and_then(Value::as_str).unwrap_or("");
-            match db.execute_op("read_transfer_source", &json!({ "threadId": thread_id })) {
-                Ok(val) => V3Response::json(200, val),
-                Err(err) => V3Response::error(404, &err.code, &err.message),
-            }
-        }
-        "export" => {
-            let Some(base_dir) = ctx.base_dir else {
-                return V3Response::error(
-                    503,
-                    "transfer_unavailable",
-                    "Host base directory is not configured.",
-                );
-            };
-            let thread_id = body.get("threadId").and_then(Value::as_str).unwrap_or("");
-            if !db.thread_exists(thread_id) {
-                return V3Response::error(404, "thread_not_found", "Thread not found.");
-            }
-            let db_path = base_dir.join("state.sqlite");
-            let transfer_id = uuid::Uuid::new_v4().to_string();
-            let export_dir = base_dir.join("transfers");
-            if std::fs::create_dir_all(&export_dir).is_err() {
-                return V3Response::error(
-                    500,
-                    "transfer_failed",
-                    "Cannot create transfers directory.",
-                );
-            }
-            let out_path = export_dir.join(format!("{transfer_id}.json"));
-            let Ok(mut file) = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&out_path)
-            else {
-                return V3Response::error(
-                    500,
-                    "transfer_failed",
-                    "Cannot create transfer export file.",
-                );
-            };
-            let mut stderr_sink = std::io::sink();
-            match export_session(&db_path, thread_id, None, &mut file, &mut stderr_sink) {
-                Ok(summary) => V3Response::json(
-                    200,
-                    json!({
-                        "transferId": transfer_id,
-                        "bytes": summary.bytes,
-                        "sha256": summary.sha256,
-                    }),
-                ),
-                Err(err) => V3Response::error(400, &err.code, &err.message),
-            }
-        }
-        "commit" => {
-            let Some(base_dir) = ctx.base_dir else {
-                return V3Response::error(
-                    503,
-                    "transfer_unavailable",
-                    "Host base directory is not configured.",
-                );
-            };
-            let Some(transfer_id) = body.get("transferId").and_then(Value::as_str) else {
-                return V3Response::error(400, "invalid_request", "transferId is required.");
-            };
-            let pkg_path = transfer_package_path(base_dir, transfer_id);
-            let Ok(pkg_path) = pkg_path else {
-                return V3Response::error(400, "invalid_request", "Invalid transferId.");
-            };
-            let db_path = base_dir.join("state.sqlite");
-            let thread_file = base_dir
-                .join("transfers")
-                .join(format!("{transfer_id}.thread.json"));
-            let thread_json = body.get("thread").cloned().unwrap_or_else(|| json!({}));
-            if std::fs::write(&thread_file, thread_json.to_string()).is_err() {
-                return V3Response::error(
-                    500,
-                    "transfer_failed",
-                    "Failed writing transfer thread metadata.",
-                );
-            }
-            let mut out_sink = std::io::sink();
-            let res = import_transfer(
-                &pkg_path,
-                ImportMode::Database {
-                    database: &db_path,
-                    thread_file: &thread_file,
-                },
-                &mut out_sink,
-            );
-            let _ = std::fs::remove_file(&thread_file);
-            match res {
-                Ok(summary) => {
-                    ctx.events.publish(json!({
-                        "type": "remote-threads-changed",
-                        "kind": "remote-threads-changed",
-                        "threadIds": [],
-                    }));
-                    V3Response::json(200, summary.to_json())
-                }
-                Err(err) => V3Response::error(400, err.code, &err.message),
-            }
-        }
-        "abort" | "release" => {
-            if let Some(base_dir) = ctx.base_dir
-                && let Some(transfer_id) = body.get("transferId").and_then(Value::as_str)
-                && let Ok(path) = transfer_package_path(base_dir, transfer_id)
-            {
-                let _ = std::fs::remove_file(path);
-            }
-            V3Response::json(200, json!({ "ok": true }))
-        }
-        _ => V3Response::error(
-            400,
-            "invalid_request",
-            "Unsupported thread transfer command.",
-        ),
-    }
+    crate::thread_transfer::handle_command(req, ctx)
 }
 
 fn handle_transfer_upload(
@@ -2966,76 +2829,7 @@ fn handle_transfer_upload(
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
 ) -> V3Response {
-    let Some(base_dir) = ctx.base_dir else {
-        return V3Response::error(
-            503,
-            "transfer_unavailable",
-            "Host base directory is not configured.",
-        );
-    };
-    let transfer_id = match V3DispatchContext::path_param(params, "transferId") {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    let Ok(pkg_path) = transfer_package_path(base_dir, transfer_id) else {
-        return V3Response::error(400, "invalid_request", "Invalid transferId.");
-    };
-    if req.body.len() > MAX_TRANSFER_CHUNK_BYTES {
-        return V3Response::error(
-            413,
-            "thread_transfer_chunk_too_large",
-            "Upload chunk is too large.",
-        );
-    }
-    let offset = req.query_i64("offset").unwrap_or(0);
-    if offset < 0 {
-        return V3Response::error(400, "invalid_request", "Invalid upload offset.");
-    }
-    if let Some(expected_sha) = req.query_param("sha256") {
-        let actual_sha: String = Sha256::digest(req.body)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        if !actual_sha.eq_ignore_ascii_case(expected_sha) {
-            return V3Response::error(400, "checksum_mismatch", "Chunk SHA-256 mismatch.");
-        }
-    }
-    if let Some(parent) = pkg_path.parent()
-        && std::fs::create_dir_all(parent).is_err()
-    {
-        return V3Response::error(500, "transfer_failed", "Cannot create transfers directory.");
-    }
-    use std::io::Seek;
-    let Ok(mut file) = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&pkg_path)
-    else {
-        return V3Response::error(500, "transfer_failed", "Cannot open transfer package file.");
-    };
-    let Ok(off_u64) = u64::try_from(offset) else {
-        return V3Response::error(400, "invalid_request", "Invalid upload offset.");
-    };
-    if file.seek(std::io::SeekFrom::Start(off_u64)).is_err() || file.write_all(req.body).is_err() {
-        return V3Response::error(500, "transfer_failed", "Failed writing transfer chunk.");
-    }
-    let received = off_u64.saturating_add(u64::try_from(req.body.len()).unwrap_or(0));
-    V3Response::json(200, json!({ "received": received }))
-}
-
-fn transfer_package_path(base_dir: &std::path::Path, transfer_id: &str) -> Result<PathBuf, ()> {
-    if transfer_id.is_empty()
-        || transfer_id.len() > 128
-        || !transfer_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        return Err(());
-    }
-    Ok(base_dir
-        .join("transfers")
-        .join(format!("{transfer_id}.pkg")))
+    crate::thread_transfer::handle_upload(req, ctx, params)
 }
 
 fn run_receipted_supervisor_call(
@@ -3253,6 +3047,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
 
@@ -3502,6 +3299,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
 
@@ -3782,6 +3582,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
 
@@ -4025,6 +3828,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: Some(&service),
         };
         let headers = vec![("authorization".to_owned(), format!("Bearer {token}"))];

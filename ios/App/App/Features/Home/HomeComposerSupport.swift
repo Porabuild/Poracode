@@ -48,14 +48,19 @@ extension HomeQuickComposeView {
   func modelOptions(for agent: AgentStatusRecord, runtime: HomeComposerRuntime? = nil) -> [HomeComposerModel] {
     let mode = runtime?.presentationMode ?? draft.presentationMode
     let variant = runtime == nil ? draft.configuredConfiguration?.runtimeVariant ?? launchSeed?.initialConfiguration?.runtimeVariant : runtime?.variant
+    let selectedKind = draft.selectedAgentKind ?? defaults?.agentKind
+    let effectiveVariant = (draft.configuredConfiguration ?? defaults?.configuration)?.runtimeVariant
+      ?? launchSeed?.initialConfiguration?.runtimeVariant
+    let matchesSelection = agent.kind == selectedKind && (
+      runtime == nil
+        || (mode == draft.presentationMode && runtime?.variant == effectiveVariant)
+    )
     let options = HomeComposerCatalog.pickerModels(
       for: agent,
       presentationMode: mode,
       runtimeVariant: variant,
       userHiddenModels: draft.hiddenModels,
-      currentModelID: runtime == nil || (mode == draft.presentationMode &&
-        runtime?.variant == (draft.configuredConfiguration ?? defaults?.configuration)?.runtimeVariant)
-        ? draft.selectedModel ?? defaults?.configuration.model : nil
+      currentModelID: matchesSelection ? (draft.selectedModel ?? defaults?.configuration.model) : nil
     )
     if !options.isEmpty || runtime != nil {
       return options.map { model in
@@ -67,11 +72,14 @@ extension HomeQuickComposeView {
     guard agent.kind == defaults?.agentKind, let model = defaults?.configuration.model else {
       return []
     }
+    let advertisedLabel = HomeComposerCatalog.models(
+      for: agent, presentationMode: draft.presentationMode, runtimeVariant: variant
+    ).first(where: { $0.modelID == model })?.label
     return [
       HomeComposerModel(
         agentKind: agent.kind,
         modelID: model,
-        label: HomeComposerCatalog.normalizedLabel(
+        label: advertisedLabel ?? HomeComposerCatalog.normalizedLabel(
           agentKind: agent.kind, modelID: model, advertisedLabel: model),
         providerLabel: HomeComposerCatalog.pickerProviderLabel(for: agent, presentationMode: draft.presentationMode)
       )
@@ -208,7 +216,7 @@ extension HomeQuickComposeView {
       return advertised
     }
     let models = HomeComposerCatalog.pickerModels(for: agent, presentationMode: draft.presentationMode,
-      runtimeVariant: runtimeVariant)
+      runtimeVariant: runtimeVariant, userHiddenModels: draft.hiddenModels)
     if let preferredID = preferredID?.nilIfBlank {
       return HomeComposerModel(agentKind: agent.kind, modelID: preferredID,
         label: HomeComposerCatalog.normalizedLabel(agentKind: agent.kind, modelID: preferredID,

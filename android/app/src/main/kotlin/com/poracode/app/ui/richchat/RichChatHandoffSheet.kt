@@ -82,6 +82,7 @@ internal fun RichChatHandoffSheet(
     onOpenThread: (String) -> Unit,
 ) {
     val showAllPermissionModes = LocalShowAllPermissionModes.current
+    val userHiddenModels = com.poracode.app.ui.components.LocalUserHiddenModels.current
     val colors = PoracodeTheme.colors
     val scope = rememberCoroutineScope()
     val candidates = agents.filter { isHandoffCandidate(thread, it) }
@@ -198,10 +199,15 @@ internal fun RichChatHandoffSheet(
                                 summary,
                                 instruction,
                             )
-                            val seed = ThreadConfig(runtimeVariant = runtime?.id)
-                            val config = if (runtime != null && target != null) {
-                                HomeQuickComposeCatalog(target, mode, seed, showAllPermissionModes = showAllPermissionModes)
-                                    .normalize(seed)
+                            val seed = ThreadConfig(runtimeVariant = runtime?.variant)
+                            val config = if (target != null) {
+                                HomeQuickComposeCatalog(
+                                    target,
+                                    mode,
+                                    seed,
+                                    userHiddenModels = userHiddenModels,
+                                    showAllPermissionModes = showAllPermissionModes,
+                                ).normalize(seed)
                             } else seed
                             val started = controller.execute(
                                 ThreadLifecycleCommand.Start(

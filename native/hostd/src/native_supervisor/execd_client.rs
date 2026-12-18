@@ -450,6 +450,22 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[cfg(windows)]
+fn terminate_windows_pid(pid: u32) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    if pid == 0 {
+        return;
+    }
+    // SAFETY: `pid` belongs to the live direct child process spawned by this instance.
+    unsafe {
+        if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+            let _ = TerminateProcess(handle, 1);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Portable DirectProcessExecution (POSIX openpty / piped child)
 // ---------------------------------------------------------------------------
@@ -550,11 +566,18 @@ impl DirectProcessExecution {
         }
         #[cfg(not(unix))]
         {
-            let guard = lock_unpoisoned(&self.state.0);
+            let mut guard = lock_unpoisoned(&self.state.0);
             if guard.closing || guard.exited {
                 return Err("Terminal execution has already closed or exited.".to_owned());
             }
-            Err("Direct input write requires Unix or execd.".to_owned())
+            let writer = guard
+                .writer
+                .as_mut()
+                .ok_or_else(|| "Execution input writer is unavailable.".to_owned())?;
+            writer
+                .write_all(data)
+                .and_then(|()| writer.flush())
+                .map_err(|e| format!("Failed to write to execution input: {e}"))
         }
     }
 
@@ -617,6 +640,14 @@ impl DirectProcessExecution {
         }
         #[cfg(not(unix))]
         {
+            #[cfg(windows)]
+            if sig != 0 {
+                let pid = lock_unpoisoned(&self.state.0).pid;
+                if let Some(pid) = pid {
+                    terminate_windows_pid(pid);
+                }
+            }
+            #[cfg(not(windows))]
             let _ = sig;
             Ok(())
         }
@@ -626,10 +657,7 @@ impl DirectProcessExecution {
         let already_exited = {
             let mut guard = lock_unpoisoned(&self.state.0);
             guard.closing = true;
-            #[cfg(unix)]
-            {
-                guard.writer.take();
-            }
+            guard.writer.take();
             guard.exited
         };
         if !already_exited {
@@ -653,6 +681,8 @@ impl DirectProcessExecution {
                 drop(guard);
                 #[cfg(unix)]
                 let _ = self.signal(libc::SIGKILL);
+                #[cfg(windows)]
+                let _ = self.signal(1);
                 let kill_deadline = Instant::now() + Duration::from_secs(2);
                 let mut guard = lock_unpoisoned(&self.state.0);
                 while !guard.exited {
@@ -1275,7 +1305,7 @@ struct ExecdManagedExecution {
     next_input_seq: AtomicU64,
     exited: AtomicBool,
     retired: AtomicBool,
-    retired_cv: (Mutex<bool>, Condvar),
+    retired_cv: (Mutex<Option<bool>>, Condvar),
 }
 
 impl ExecdManagedExecution {
@@ -1360,12 +1390,21 @@ impl ExecdManagedExecution {
     fn mark_retired(&self) {
         self.retired.store(true, Ordering::Release);
         let mut guard = lock_unpoisoned(&self.retired_cv.0);
-        *guard = true;
+        *guard = Some(true);
         self.retired_cv.1.notify_all();
     }
 
+    fn mark_retirement_unconfirmed(&self) {
+        let mut guard = lock_unpoisoned(&self.retired_cv.0);
+        if guard.is_none() {
+            *guard = Some(false);
+            self.retired_cv.1.notify_all();
+        }
+    }
+
     fn close(&self) -> Result<bool, String> {
-        if !self.retired.load(Ordering::Acquire) {
+        let outcome_known = lock_unpoisoned(&self.retired_cv.0).is_some();
+        if !outcome_known && !self.retired.load(Ordering::Acquire) {
             let mut frame = self.execution_fields();
             if let Some(obj) = frame.as_object_mut() {
                 obj.insert("type".to_owned(), json!("close"));
@@ -1373,7 +1412,7 @@ impl ExecdManagedExecution {
             let _ = self.client.send_json_line(&frame);
             let deadline = Instant::now() + SHUTDOWN_DRAIN_TIMEOUT;
             let mut guard = lock_unpoisoned(&self.retired_cv.0);
-            while !*guard {
+            while guard.is_none() {
                 let now = Instant::now();
                 if now >= deadline {
                     break;
@@ -1716,23 +1755,30 @@ impl ExecdConnection {
                 }
                 "renewed" => return Ok(()),
                 "error" => {
+                    let code = value.get("code").and_then(Value::as_str).unwrap_or("");
                     let detail = value
                         .get("detail")
                         .and_then(Value::as_str)
                         .unwrap_or("executor execution error")
                         .to_owned();
-                    let (start_w, readopt_w, on_err) = {
+                    let (exec, start_w, readopt_w, on_err) = {
                         let mut map = lock_unpoisoned(&self.executions);
                         if let Some(slot) = map.get_mut(&key) {
                             (
+                                Some(Arc::clone(&slot.execution)),
                                 slot.start_waiter.take(),
                                 slot.readopt_waiter.take(),
                                 slot.callbacks.on_error.clone(),
                             )
                         } else {
-                            (None, None, None)
+                            (None, None, None, None)
                         }
                     };
+                    if code == "retirement"
+                        && let Some(exec) = exec
+                    {
+                        exec.mark_retirement_unconfirmed();
+                    }
                     if let Some(tx) = start_w {
                         let _ = tx.send(Err(detail.clone()));
                     }
@@ -1785,6 +1831,7 @@ enum ClientBackend {
 pub struct ExecdClient {
     config: ExecdClientConfig,
     backend: ClientBackend,
+    extra_env: Mutex<BTreeMap<String, String>>,
     closed: AtomicBool,
 }
 
@@ -1859,6 +1906,7 @@ impl ExecdClient {
                 backend: ClientBackend::Direct {
                     executions: Mutex::new(HashMap::new()),
                 },
+                extra_env: Mutex::new(BTreeMap::new()),
                 closed: AtomicBool::new(false),
             });
         }
@@ -1872,6 +1920,7 @@ impl ExecdClient {
             return Ok(Self {
                 config,
                 backend: ClientBackend::Execd(conn),
+                extra_env: Mutex::new(BTreeMap::new()),
                 closed: AtomicBool::new(false),
             });
         }
@@ -1882,6 +1931,7 @@ impl ExecdClient {
                 backend: ClientBackend::Direct {
                     executions: Mutex::new(HashMap::new()),
                 },
+                extra_env: Mutex::new(BTreeMap::new()),
                 closed: AtomicBool::new(false),
             });
         };
@@ -1890,8 +1940,17 @@ impl ExecdClient {
         Ok(Self {
             config,
             backend: ClientBackend::Execd(conn),
+            extra_env: Mutex::new(BTreeMap::new()),
             closed: AtomicBool::new(false),
         })
+    }
+
+    /// Merge supervisor environment overrides applied to spawned executions.
+    pub fn merge_extra_env(&self, extra_env: &BTreeMap<String, String>) {
+        let mut guard = lock_unpoisoned(&self.extra_env);
+        for (key, value) in extra_env {
+            guard.insert(key.clone(), value.clone());
+        }
     }
 
     pub fn is_execd_connected(&self) -> bool {
@@ -1933,11 +1992,17 @@ impl ExecdClient {
 
     pub fn open_execution(
         &self,
-        params: ExecdStartParams,
+        mut params: ExecdStartParams,
         callbacks: ExecutionCallbacks,
     ) -> Result<Arc<ExecdExecutionHandle>, String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("ExecdClient is shut down.".to_owned());
+        }
+        {
+            let env_guard = lock_unpoisoned(&self.extra_env);
+            for (k, v) in env_guard.iter() {
+                params.env.entry(k.clone()).or_insert_with(|| v.clone());
+            }
         }
         let execution_generation_id = Uuid::new_v4().to_string();
         match &self.backend {
@@ -1969,7 +2034,7 @@ impl ExecdClient {
                     next_input_seq: AtomicU64::new(1),
                     exited: AtomicBool::new(false),
                     retired: AtomicBool::new(false),
-                    retired_cv: (Mutex::new(false), Condvar::new()),
+                    retired_cv: (Mutex::new(None), Condvar::new()),
                 });
 
                 let (start_tx, start_rx) = mpsc::channel();
@@ -2073,7 +2138,7 @@ impl ExecdClient {
             next_input_seq: AtomicU64::new(1),
             exited: AtomicBool::new(false),
             retired: AtomicBool::new(false),
-            retired_cv: (Mutex::new(false), Condvar::new()),
+            retired_cv: (Mutex::new(None), Condvar::new()),
         });
 
         let (tx, rx) = mpsc::channel();
@@ -3704,5 +3769,86 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn execd_retirement_error_unblocks_close_immediately_as_unconfirmed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = Arc::new(ExecdConnection {
+            root_id: "root-ret".to_owned(),
+            authority: ExecdAuthority {
+                root_id: "root-ret".to_owned(),
+                root_epoch: 1,
+                authority_instance_id: "auth-ret".to_owned(),
+            },
+            identity: ServiceIdentity {
+                from_service_ready: true,
+                endpoint: dir.path().join("sock").display().to_string(),
+                control_key: [9u8; 32],
+                executor_store_id: "store-ret".to_owned(),
+                pid: 1,
+                creation_ticks: "1".to_owned(),
+                boot_id: "boot-ret".to_owned(),
+                executor_instance_id: "inst-ret".to_owned(),
+                highest_accepted_epoch: 0,
+                highest_admitted_operation_seq: 0,
+            },
+            barrier_items: Mutex::new(Vec::new()),
+            next_op_seq: AtomicU64::new(1),
+            cmd_tx: Mutex::new(None),
+            pending_global: Mutex::new(None),
+            executions: Mutex::new(HashMap::new()),
+            child: Mutex::new(None),
+            worker: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+        });
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        *lock_unpoisoned(&conn.cmd_tx) = Some(cmd_tx);
+        let gen_id = "00000000-0000-4000-8000-000000000001".to_owned();
+        let exec = Arc::new(ExecdManagedExecution {
+            client: Arc::clone(&conn),
+            operation_id: gen_id.clone(),
+            operation_seq: 1,
+            execution_generation_id: gen_id.clone(),
+            lease_id: "00000000-0000-4000-8000-000000000002".to_owned(),
+            stream_generation_id: "00000000-0000-4000-8000-000000000003".to_owned(),
+            scope_key: "scope".to_owned(),
+            mode: StartMode::Pty,
+            pid: AtomicU64::new(42),
+            next_input_seq: AtomicU64::new(1),
+            exited: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
+            retired_cv: (Mutex::new(None), Condvar::new()),
+        });
+        lock_unpoisoned(&conn.executions).insert(
+            gen_id.to_ascii_lowercase(),
+            ExecutionSlot {
+                execution: Arc::clone(&exec),
+                callbacks: ExecutionCallbacks::new(|_| {}, |_| {}),
+                start_waiter: None,
+                readopt_waiter: None,
+                output_cursor: 0,
+            },
+        );
+        let exec_close = Arc::clone(&exec);
+        let started = Instant::now();
+        let handle = thread::spawn(move || exec_close.close());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+        let _ = rt.block_on(async { cmd_rx.recv().await });
+        conn.handle_json_value(&json!({
+            "type": "error",
+            "rootId": "root-ret",
+            "executionGenerationId": gen_id,
+            "code": "retirement",
+            "detail": "retirement unconfirmed",
+        }))
+        .expect("handle retirement error");
+        let confirmed = handle.join().expect("close thread").expect("close ok");
+        assert!(!confirmed);
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

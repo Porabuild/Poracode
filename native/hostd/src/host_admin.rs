@@ -17,7 +17,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::hmac;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -60,7 +59,7 @@ const HOST_RUN_IDLE_TTL_MS: u128 = 5 * 60 * 1_000;
 pub const HOST_ADMIN_PAIRING_DEFAULT_TTL_MS: u64 = 10 * 60 * 1_000;
 pub const HOST_ADMIN_PAIRING_MAX_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const CUSTOM_ACP_AGENTS_VERSION: u64 = 1;
-const STATUS_CACHE_VERSION: u64 = 91;
+const STATUS_CACHE_VERSION: u64 = 93;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION: u64 = 67;
 const ENCRYPTED_SECRET_PREFIXES: [&str; 3] = ["safe:", "lc-safe:v1:", "plaintext:"];
 
@@ -169,9 +168,10 @@ struct AuthSessionState {
     closed: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct IntegrationOpState {
     cancelled: bool,
+    flow_id: Option<String>,
 }
 
 pub struct HostAdminService {
@@ -530,29 +530,14 @@ impl HostAdminService {
         if let Ok(env_b64) = std::env::var("PORACODE_SECRET_STORAGE_KEY") {
             let trimmed = env_b64.trim();
             if !trimmed.is_empty() {
-                let decoded = STANDARD
-                    .decode(trimmed)
-                    .map_err(|_| "PORACODE_SECRET_STORAGE_KEY is not valid base64.".to_owned())?;
-                if decoded.len() != 32 {
-                    return Err("PORACODE_SECRET_STORAGE_KEY must decode to 32 bytes.".to_owned());
-                }
-                let mut key = [0u8; 32];
-                key.copy_from_slice(&decoded);
-                return Ok(key);
+                return crate::managed_secret::decode_secret_storage_key(trimmed);
             }
         }
 
         let key_path = self.config.base_dir.join("secret-key.headless");
         if let Ok(raw) = fs::read_to_string(&key_path) {
-            let decoded = STANDARD
-                .decode(raw.trim())
-                .map_err(|_| "Headless secret key file is corrupted.".to_owned())?;
-            if decoded.len() != 32 {
-                return Err("Headless secret key file must be 32 bytes.".to_owned());
-            }
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&decoded);
-            return Ok(key);
+            return crate::managed_secret::decode_secret_storage_key(&raw)
+                .map_err(|err| format!("Headless secret key file invalid: {err}"));
         }
 
         let mut cache = lock_mutex(&self.secret_key_cache);
@@ -594,22 +579,7 @@ impl HostAdminService {
     fn seal_secret(&self, plaintext: &str) -> Result<String, String> {
         self.assert_can_persist_secrets()?;
         let key_bytes = self.resolve_secret_key()?;
-        let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
-            .map_err(|_| "Failed to initialize secret encryption key.".to_owned())?;
-        let sealing_key = LessSafeKey::new(unbound);
-        let mut iv = [0u8; 12];
-        getrandom::fill(&mut iv)
-            .map_err(|err| format!("Failed to generate secret nonce: {err}"))?;
-        let mut buf = plaintext.as_bytes().to_vec();
-        let tag = sealing_key
-            .seal_in_place_separate_tag(Nonce::assume_unique_for_key(iv), Aad::empty(), &mut buf)
-            .map_err(|_| "Failed to encrypt secret value.".to_owned())?;
-        Ok(format!(
-            "lc-safe:v1:{}:{}:{}",
-            STANDARD.encode(iv),
-            STANDARD.encode(tag.as_ref()),
-            STANDARD.encode(&buf)
-        ))
+        crate::managed_secret::seal_secret_with_key(&key_bytes, plaintext)
     }
 
     fn call_bridge(&self, method: &str, payload: Value) -> Result<Value, String> {
@@ -1135,12 +1105,8 @@ impl HostAdminService {
     }
 
     fn retire_thread_runtime(&self, thread_id: &str) -> bool {
-        if let Some(bridge) = &self.supervisor_bridge {
-            return bridge
-                .request("retireThread", json!({ "threadId": thread_id }))
-                .is_ok();
-        }
-        false
+        self.call_bridge("closeThread", json!({ "threadId": thread_id }))
+            .is_ok()
     }
 
     fn handle_sessions_export_start(
@@ -2321,8 +2287,8 @@ impl HostAdminService {
     fn handle_plugin_accounts_list(&self, command: &Map<String, Value>) -> Result<Value, String> {
         let plugin_name = req_nonempty_str(command, "pluginName", 200)?;
         let resp = self.call_bridge(
-            "listPluginServiceAccounts",
-            json!({ "pluginName": plugin_name }),
+            "pluginAccounts",
+            json!({ "action": "list", "pluginName": plugin_name }),
         )?;
         let accounts = resp
             .get("accounts")
@@ -2343,17 +2309,14 @@ impl HostAdminService {
         let server_name = req_nonempty_str(command, "serverName", 200)?;
         let account_id = req_nonempty_str(command, "accountId", 200)?;
         self.assert_can_persist_secrets()?;
-        let _ = self.call_bridge(
-            "selectPluginServiceAccount",
+        let list = self.call_bridge(
+            "pluginAccounts",
             json!({
+                "action": "select",
                 "pluginName": plugin_name,
                 "serverName": server_name,
                 "accountId": account_id,
             }),
-        )?;
-        let list = self.call_bridge(
-            "listPluginServiceAccounts",
-            json!({ "pluginName": plugin_name }),
         )?;
         let accounts = list
             .get("accounts")
@@ -2373,17 +2336,14 @@ impl HostAdminService {
         let plugin_name = req_nonempty_str(command, "pluginName", 200)?;
         let server_name = req_nonempty_str(command, "serverName", 200)?;
         let account_id = req_nonempty_str(command, "accountId", 200)?;
-        let _ = self.call_bridge(
-            "disconnectPluginServiceAccount",
+        let list = self.call_bridge(
+            "pluginAccounts",
             json!({
+                "action": "logout",
                 "pluginName": plugin_name,
                 "serverName": server_name,
                 "accountId": account_id,
             }),
-        )?;
-        let list = self.call_bridge(
-            "listPluginServiceAccounts",
-            json!({ "pluginName": plugin_name }),
         )?;
         let accounts = list
             .get("accounts")
@@ -2405,17 +2365,22 @@ impl HostAdminService {
         let (server, shared_ids) = require_oauth_mcp_server(&settings, server_id)?;
         let rev = self.mcp_revision(&server)?;
         let header_auth = has_authorization_header(&server);
-        let status = self.call_bridge(
-            "getMcpAuthStatus",
-            json!({
-                "serverId": server_id,
-                "sharedServerIds": shared_ids,
-            }),
-        )?;
+        let status = self.call_bridge("getMcpOauthStatus", json!({}))?;
+        let server_url = server
+            .pointer("/transport/url")
+            .and_then(Value::as_str)
+            .map(str::trim);
         let usable = status
             .get("usableCredentials")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or_else(|| {
+                server_url.is_some_and(|url| {
+                    status
+                        .get("authenticatedUrls")
+                        .and_then(Value::as_array)
+                        .is_some_and(|urls| urls.iter().any(|u| u.as_str() == Some(url)))
+                })
+            });
         Ok(json!({
             "formatVersion": HOST_ADMIN_INTEGRATION_ACCOUNT_FORMAT_VERSION,
             "scope": "saved-user-oauth",
@@ -2436,11 +2401,14 @@ impl HostAdminService {
         if actual_rev != expected_rev {
             return Err("MCP server configuration changed since inspection. Retry.".to_owned());
         }
+        let server_url = server
+            .pointer("/transport/url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "MCP server URL is required for OAuth logout.".to_owned())?;
         let header_auth = has_authorization_header(&server);
-        let _ = self.call_bridge(
-            "logoutMcpServer",
-            json!({ "serverId": server_id, "sharedServerIds": shared_ids }),
-        )?;
+        let _ = self.call_bridge("clearMcpServerOauth", json!({ "url": server_url }))?;
         Ok(json!({
             "formatVersion": HOST_ADMIN_INTEGRATION_ACCOUNT_FORMAT_VERSION,
             "scope": "saved-user-oauth",
@@ -2458,42 +2426,44 @@ impl HostAdminService {
         let expected_rev = req_sha256_hex(command, "expectedServerRevision")?;
         self.assert_can_persist_secrets()?;
         let settings = self.read_settings_map()?;
-        let (server, shared_ids) = require_oauth_mcp_server(&settings, server_id)?;
+        let (server, _shared_ids) = require_oauth_mcp_server(&settings, server_id)?;
         let actual_rev = self.mcp_revision(&server)?;
         if actual_rev != expected_rev {
             return Err("MCP server configuration changed since inspection. Retry.".to_owned());
         }
-        lock_mutex(&self.integration_ops)
-            .insert(op_id.to_owned(), IntegrationOpState { cancelled: false });
-        self.call_bridge(
-            "startMcpOAuthLogin",
-            json!({
-                "operationId": op_id,
-                "serverId": server_id,
-                "sharedServerIds": shared_ids,
-            }),
-        )
+        lock_mutex(&self.integration_ops).insert(
+            op_id.to_owned(),
+            IntegrationOpState {
+                cancelled: false,
+                flow_id: None,
+            },
+        );
+        let res = self.call_bridge("beginMcpServerOauth", json!({ "server": server }))?;
+        if let Some(flow_id) = res.get("flowId").and_then(Value::as_str)
+            && let Some(op) = lock_mutex(&self.integration_ops).get_mut(op_id)
+        {
+            op.flow_id = Some(flow_id.to_owned());
+        }
+        Ok(res)
     }
 
     fn handle_mcp_auth_wait(&self, command: &Map<String, Value>) -> Result<Value, String> {
         let op_id = req_nonempty_str(command, "operationId", 64)?;
         validate_uuid(op_id, "operationId")?;
-        let server_id = req_nonempty_str(command, "serverId", 256)?;
-        let expected_rev = req_sha256_hex(command, "expectedServerRevision")?;
-        if lock_mutex(&self.integration_ops)
-            .get(op_id)
-            .is_some_and(|op| op.cancelled)
-        {
-            return Err("Integration authentication was cancelled.".to_owned());
-        }
-        self.call_bridge(
-            "waitMcpOAuthLogin",
-            json!({
-                "operationId": op_id,
-                "serverId": server_id,
-                "expectedServerRevision": expected_rev,
-            }),
-        )
+        let _server_id = req_nonempty_str(command, "serverId", 256)?;
+        let _expected_rev = req_sha256_hex(command, "expectedServerRevision")?;
+        let flow_id = {
+            let ops = lock_mutex(&self.integration_ops);
+            if let Some(op) = ops.get(op_id) {
+                if op.cancelled {
+                    return Err("Integration authentication was cancelled.".to_owned());
+                }
+                op.flow_id.clone().unwrap_or_else(|| op_id.to_owned())
+            } else {
+                op_id.to_owned()
+            }
+        };
+        self.call_bridge("waitMcpServerOauth", json!({ "flowId": flow_id }))
     }
 
     fn handle_plugin_account_start(&self, command: &Map<String, Value>) -> Result<Value, String> {
@@ -2504,8 +2474,7 @@ impl HostAdminService {
         let account_id = opt_str(command, "accountId");
         let label = opt_str(command, "label");
         self.assert_can_persist_secrets()?;
-        lock_mutex(&self.integration_ops)
-            .insert(op_id.to_owned(), IntegrationOpState { cancelled: false });
+        lock_mutex(&self.integration_ops).insert(op_id.to_owned(), IntegrationOpState::default());
         self.call_bridge(
             "startPluginAccountLogin",
             json!({
@@ -2954,10 +2923,11 @@ impl HostAdminService {
             "catalogs-refresh" => {
                 let catalog_id = req_nonempty_str(command, "catalogId", 64)?;
                 validate_uuid(catalog_id, "catalogId")?;
-                if let Some(bridge) = &self.supervisor_bridge {
-                    let _ = bridge
-                        .request("refreshPluginCatalog", json!({ "catalogId": catalog_id }))
-                        .map_err(|err| err.to_string())?;
+                if self.native_supervisor.is_some() || self.supervisor_bridge.is_some() {
+                    let _ = self.call_bridge(
+                        "pluginCatalog",
+                        json!({ "action": "refresh", "catalogId": catalog_id }),
+                    )?;
                 } else {
                     let snap = authority.read_full().map_err(|e| e.to_string())?;
                     let mut catalogs = snap
@@ -3832,10 +3802,11 @@ impl HostAdminService {
         };
 
         let _ = self.call_bridge(
-            "respondServerRequest",
+            "resolveThreadServerRequest",
             json!({
                 "threadId": thread_id,
                 "requestId": pending.server_request_id,
+                "method": pending.request_type,
                 "incarnation": pending.incarnation,
                 "response": response,
             }),
@@ -5857,5 +5828,87 @@ mod tests {
             json!({ "action": "run-read", "runId": run_id, "cursor": 0 }),
         );
         assert_eq!(read2["finished"], json!(true));
+    }
+
+    #[test]
+    fn mcp_oauth_and_plugin_account_dispatch_matches_native_supervisor_methods() {
+        let dir = TempDir::new().expect("tempdir");
+        let base_dir = dir.path().to_path_buf();
+        let db_path = base_dir.join("state.sqlite");
+        let db = Arc::new(EmbeddedDb::open(&db_path).expect("db"));
+        let settings = Arc::new(SettingsAuthority::open(&base_dir).expect("settings"));
+        let auth = Arc::new(AuthStore::open(&base_dir.join("remote-access-auth.json")));
+        let events = Arc::new(EventBus::new());
+        let scrollback = Arc::new(crate::scrollback::TerminalScrollbackPersistence::new(
+            Arc::clone(&db),
+            crate::scrollback::TerminalScrollbackOptions::default(),
+        ));
+        let sessions = Arc::new(poracode_supervisor::SupervisorSessionRegistry::new());
+        let native = Arc::new(crate::native_supervisor::NativeSupervisor::new(
+            base_dir.clone(),
+            Arc::clone(&db),
+            Arc::clone(&events),
+            scrollback,
+            sessions,
+        ));
+        let service = HostAdminService::new(
+            HostAdminConfig {
+                base_dir,
+                database_path: db_path,
+                profile_namespace: "test-profile".to_owned(),
+                http_base_url: Some("http://127.0.0.1:43123".to_owned()),
+            },
+            Arc::clone(&db),
+            Some(Arc::clone(&settings)),
+            Some(auth),
+            events,
+            None,
+        )
+        .with_native_supervisor(native);
+
+        // Seed an OAuth-capable HTTP MCP server in settings.
+        let snap = settings.read_full().expect("settings");
+        let mut patch = Map::new();
+        patch.insert(
+            "mcpServers".to_owned(),
+            json!([{
+                "id": "srv1",
+                "name": "Test OAuth",
+                "transport": {
+                    "type": "http",
+                    "url": "https://mcp.example.com/mcp",
+                    "auth": { "type": "oauth" }
+                }
+            }]),
+        );
+        settings
+            .patch(
+                patch,
+                Some(snap.sequence),
+                crate::settings_authority::SettingsWriteOptions::user_ui(),
+            )
+            .expect("patch mcp");
+
+        // getMcpOauthStatus + clearMcpServerOauth dispatch through NativeSupervisor without unknown-method error.
+        let status = exec_ok(
+            &service,
+            10,
+            json!({ "action": "mcp-auth-status", "serverId": "srv1" }),
+        );
+        assert_eq!(status["usableCredentials"], json!(false));
+        let rev = status["serverRevision"].as_str().expect("rev").to_owned();
+        let logout = exec_ok(
+            &service,
+            10,
+            json!({
+                "action": "mcp-auth-logout",
+                "serverId": "srv1",
+                "expectedServerRevision": rev
+            }),
+        );
+        assert_eq!(logout["loggedOut"], json!(true));
+
+        // retire_thread_runtime invokes closeThread cleanly against NativeSupervisor.
+        assert!(service.retire_thread_runtime("nonexistent-thread"));
     }
 }

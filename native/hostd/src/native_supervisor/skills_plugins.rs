@@ -1995,7 +1995,7 @@ fn resolve_bundled_plugins_dir_from(exe: Option<&Path>, cwd: Option<&Path>) -> O
         }
     }
     if let Some(cwd_path) = cwd {
-        for ancestor in cwd_path.ancestors().take(4) {
+        for ancestor in cwd_path.ancestors() {
             candidates.push(ancestor.join("resources").join("plugins"));
         }
     }

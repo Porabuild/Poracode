@@ -15,13 +15,17 @@
 //! - `poracode_supervisor` shared core (`SupervisorSessionRegistry`,
 //!   `RuntimeEventBuffer`, `HookCoordinator`, `ProviderRuntimeDispatcher`)
 
+pub mod acp_registry;
 pub mod binary_exec;
+pub mod detection;
 pub mod detection_usage;
 pub mod execd_client;
 pub mod forges;
+mod forges_bitbucket_azure;
 pub mod generation;
 pub mod git_admission;
 pub mod git_workspace;
+mod hex_voice;
 pub mod mcp;
 pub mod providers;
 pub mod sessions;
@@ -472,6 +476,18 @@ impl NativeSupervisor {
     /// Borrow the provider runtime dispatcher.
     pub fn dispatcher(&self) -> &Arc<ProviderRuntimeDispatcher> {
         &self.dispatcher
+    }
+
+    /// Merge updated environment overrides (forwarded on `start-supervisor` /
+    /// `restart-supervisor`) into the native execution launcher.
+    pub fn merge_extra_env(&self, extra_env: &std::collections::BTreeMap<String, String>) {
+        self.execd.merge_extra_env(extra_env);
+    }
+
+    /// Drain and close active sessions on `restart-supervisor` without
+    /// permanently shutting down the native supervisor.
+    pub fn reset_sessions(&self) {
+        self.sessions_service.reset_sessions();
     }
 
     /// Cleanly shut down all native supervisor subsystems, shells, sessions,

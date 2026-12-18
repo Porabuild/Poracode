@@ -124,4 +124,33 @@ describe("ExperimentJudgeDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Crown with AI" }));
     expect(onConfirm).toHaveBeenCalledOnce();
   });
+
+  it("keeps a default-hidden selected judge model labeled in the picker", () => {
+    const withHidden = agent("claude", ["sonnet", "opus"]);
+    withHidden.capabilities.defaultHiddenModels = ["opus"];
+    withHidden.capabilities.models = [
+      { id: "sonnet", label: "Sonnet Display" },
+      { id: "opus", label: "Opus Display" },
+    ];
+    render(
+      <ExperimentJudgeDialog
+        agents={[withHidden]}
+        config={{
+          agentKind: "claude",
+          model: "opus",
+          effort: "high",
+          fast: false,
+          mode: "changes",
+        }}
+        onChange={() => undefined}
+        onConfirm={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    const controls = composerSpy.mock.lastCall?.[0] ?? [];
+    const modelControl = controls.find((c) => c.kind === "provider-model");
+    const providers =
+      modelControl && "providers" in modelControl ? modelControl.providers : undefined;
+    expect(providers?.[0]?.capabilities.models.map((m) => m.id)).toEqual(["sonnet", "opus"]);
+  });
 });

@@ -135,7 +135,7 @@ struct CrewRosterSheet: View {
 
   private func select(_ crew: SavedCrew) {
     state.binding = crew.binding
-    if catalog.leads.contains(where: { $0.agent.kind == crew.lead.agentKind && $0.model == crew.lead.model }) {
+    if catalog.supportsLead(crew.lead) {
       state.updateLead(crew.lead, catalog: catalog, exact: true)
     } else { notice = CrewStrings.unavailableLead(crew.lead.agentKind, catalog.label(for: state.lead)) }
     state.navigation = []

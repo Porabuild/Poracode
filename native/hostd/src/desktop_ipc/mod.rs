@@ -58,6 +58,33 @@ pub trait BrowserEventSink: Send + Sync {
     fn on_browser_event(&self, event: &BackendBrowserEvent) -> Result<(), String>;
 }
 
+/// Callback invoked once during `initialize` to propagate host config.
+pub type OnInitializeHook =
+    Arc<dyn Fn(&BackendHostInitializePayload) -> Result<(), String> + Send + Sync>;
+
+struct EventBridgeHandle {
+    sub_id: String,
+    events: Arc<EventBus>,
+    stop: Arc<AtomicBool>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl EventBridgeHandle {
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.events.unsubscribe(&self.sub_id);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for EventBridgeHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// Optional configuration for [`DesktopHostRouter`].
 #[derive(Clone, Debug, Default)]
 pub struct DesktopRouterOptions {
@@ -85,7 +112,10 @@ pub struct DesktopHostRouter {
     initialized: Mutex<Option<BackendHostInitializePayload>>,
     memory_hook: Option<Arc<dyn MemoryCommandHook>>,
     browser_sink: Option<Arc<dyn BrowserEventSink>>,
+    on_initialize: Option<OnInitializeHook>,
     on_dispose: Option<Arc<dyn Fn() + Send + Sync>>,
+    enable_event_bridge: bool,
+    event_bridge: Mutex<Option<EventBridgeHandle>>,
     disposed: AtomicBool,
 }
 
@@ -111,9 +141,24 @@ impl DesktopHostRouter {
             initialized: Mutex::new(None),
             memory_hook: None,
             browser_sink: None,
+            on_initialize: None,
             on_dispose: None,
+            enable_event_bridge: false,
+            event_bridge: Mutex::new(None),
             disposed: AtomicBool::new(false),
         }
+    }
+
+    /// Register a callback invoked once during `initialize`.
+    pub fn with_on_initialize(mut self, callback: OnInitializeHook) -> Self {
+        self.on_initialize = Some(callback);
+        self
+    }
+
+    /// Forward `EventBus` native events and native thread-activity deltas over desktop IPC.
+    pub fn with_event_bridge(mut self) -> Self {
+        self.enable_event_bridge = true;
+        self
     }
 
     /// Register a callback invoked when `dispose` completes.
@@ -190,6 +235,7 @@ impl DesktopHostRouter {
         };
 
         self.supervisor.set_outbound_sender(Some(sender.clone()));
+        self.native_requests.set_sender(Some(sender.clone()));
         if let Some(native) = self.supervisor.native_supervisor()
             && !payload.supervisor.secret_storage_key.trim().is_empty()
         {
@@ -223,6 +269,10 @@ impl DesktopHostRouter {
                 &payload.supervisor,
             ));
         }
+        if let Some(hook) = &self.on_initialize {
+            hook(&payload)?;
+        }
+        self.ensure_event_bridge(sender);
 
         let activity_sender = sender.clone();
         self.computer_use
@@ -279,6 +329,96 @@ impl DesktopHostRouter {
             None => Ok(Value::Null),
         }
     }
+
+    fn ensure_event_bridge(&self, sender: &DesktopIpcSender) {
+        if !self.enable_event_bridge || self.disposed.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut guard = self
+            .event_bridge
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_some() {
+            return;
+        }
+        let (sub_id, receiver) = self.events.subscribe_v3(true);
+        let events = Arc::clone(&self.events);
+        let supervisor = Arc::clone(&self.supervisor);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let sender_thread = sender.clone();
+        let join = std::thread::Builder::new()
+            .name("hostd-desktop-event-bridge".to_owned())
+            .spawn(move || {
+                while !stop_thread.load(Ordering::Acquire) {
+                    let Ok(msg) = receiver.recv() else {
+                        break;
+                    };
+                    if stop_thread.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let crate::events::BusMessage::Shared(_, event) = msg else {
+                        continue;
+                    };
+                    if supervisor.native_supervisor().is_some() {
+                        supervisor.activity_projection().observe_event(&event);
+                    }
+                    if let Some(native_event) = map_bus_event_to_native_event(&event) {
+                        let _ = sender_thread.send(&BackendHostOutboundMessage::NativeEvent {
+                            event: native_event,
+                        });
+                    }
+                }
+            })
+            .ok();
+        *guard = Some(EventBridgeHandle {
+            sub_id,
+            events,
+            stop,
+            join,
+        });
+    }
+}
+
+fn map_bus_event_to_native_event(event: &Value) -> Option<BackendNativeEvent> {
+    let event_type = event.get("type").and_then(Value::as_str)?;
+    match event_type {
+        "settings-changed" => {
+            let settings = event.get("settings")?.clone();
+            let plugin_inventory_changed = event
+                .get("pluginInventoryChanged")
+                .and_then(Value::as_bool)
+                .filter(|b| *b);
+            Some(BackendNativeEvent::SharedSettingsChanged {
+                settings,
+                plugin_inventory_changed,
+            })
+        }
+        "remote-access-pairing-changed" => {
+            let info = event.get("info")?.clone();
+            Some(BackendNativeEvent::RemoteAccessPairingChanged { info })
+        }
+        "pr-watch-status" => {
+            let payload = event.get("event").cloned().unwrap_or_else(|| event.clone());
+            Some(BackendNativeEvent::PrWatchStatus { event: payload })
+        }
+        "pr-watch-merged" => {
+            let payload = event.get("event").cloned().unwrap_or_else(|| event.clone());
+            Some(BackendNativeEvent::PrWatchMerged { event: payload })
+        }
+        "git-state-changed" | "remote-git-state" => {
+            let patch = event.get("patch").cloned().unwrap_or_else(|| event.clone());
+            Some(BackendNativeEvent::GitStateChanged { patch })
+        }
+        "user-notification" | "remote-user-notification" => {
+            let notification = event
+                .get("notification")
+                .cloned()
+                .unwrap_or_else(|| event.clone());
+            Some(BackendNativeEvent::UserNotification { notification })
+        }
+        _ => None,
+    }
 }
 
 impl DesktopIpcRequestHandler for DesktopHostRouter {
@@ -291,6 +431,8 @@ impl DesktopIpcRequestHandler for DesktopHostRouter {
             return Err("Backend host is shutting down.".to_owned());
         }
         self.supervisor.set_outbound_sender(Some(sender.clone()));
+        self.native_requests.set_sender(Some(sender.clone()));
+        self.ensure_event_bridge(sender);
 
         match request {
             BackendHostRequest::Initialize { payload, .. } => {
@@ -365,9 +507,18 @@ impl DesktopIpcRequestHandler for DesktopHostRouter {
         if self.disposed.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
+        self.native_requests.set_sender(None);
         self.managed_ssh.begin_shutdown();
         self.native_requests
             .cancel_all("Backend host is disposing.");
+        let bridge = self
+            .event_bridge
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(mut handle) = bridge {
+            handle.stop();
+        }
         self.supervisor.clean_shutdown();
         self.computer_use.dispose();
         self.managed_ssh.clean_shutdown();

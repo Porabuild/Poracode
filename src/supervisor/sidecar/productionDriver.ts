@@ -2,15 +2,27 @@ import {
   DEFAULT_MAX_CONCURRENT_SESSIONS,
   SIDECAR_CANCELLED_STOP_REASON,
   type SidecarCancelRequest,
+  type SidecarCreateRevertAnchorRequest,
   type SidecarEvent,
+  type SidecarResolveServerRequest,
+  type SidecarRestoreRevertAnchorRequest,
+  type SidecarRollbackRequest,
   type SidecarSendPromptRequest,
   type SidecarSessionDriver,
   type SidecarStartSessionRequest,
+  type SidecarSteerTurnRequest,
   type SidecarToolCallStatus,
   type SidecarTurnContext,
   type SidecarTurnResult,
 } from "./sidecarEntry";
-import type { ProjectLocation, RuntimeEvent, SessionRef, ThreadConfig } from "@/shared/contracts";
+import type {
+  ProjectLocation,
+  ProviderRevertAnchor,
+  RuntimeEvent,
+  SessionRef,
+  ThreadConfig,
+  ThreadServerRequestId,
+} from "@/shared/contracts";
 import type { CreateStructuredSessionInput, StructuredSessionHandle } from "../agents/base";
 
 const CLAUDE_MODULE_SPECIFIER = "@/supervisor/agents/claude/sdkSession";
@@ -170,6 +182,15 @@ export function createProductionSidecarDriver(
   const loaders = options.loaders ?? createDefaultLoaders();
   const sessions = new Map<string, ManagedSession>();
   let shuttingDown = false;
+  let globalEmit: ((event: SidecarEvent) => void) | undefined;
+
+  const emitSessionEvent = (session: ManagedSession, event: SidecarEvent): void => {
+    if (session.activeTurn && !session.activeTurn.settled) {
+      session.activeTurn.context.emit(event);
+      return;
+    }
+    globalEmit?.(event);
+  };
 
   const settleTurnSuccess = (session: ManagedSession, result: SidecarTurnResult): void => {
     const turn = session.activeTurn;
@@ -205,6 +226,25 @@ export function createProductionSidecarDriver(
   };
 
   const handleRuntimeEvent = (session: ManagedSession, event: RuntimeEvent): void => {
+    if (event.type === "request.opened") {
+      emitSessionEvent(session, {
+        type: "request_opened",
+        sessionId: session.sessionId,
+        requestId: String(event.requestId),
+        method: event.requestType,
+        params: event.payload,
+      });
+      return;
+    }
+    if (event.type === "request.resolved") {
+      emitSessionEvent(session, {
+        type: "request_resolved",
+        sessionId: session.sessionId,
+        requestId: String(event.requestId),
+      });
+      return;
+    }
+
     const turn = session.activeTurn;
     if (!turn || turn.settled) return;
 
@@ -292,6 +332,10 @@ export function createProductionSidecarDriver(
   };
 
   return {
+    setEmitter(emit: (event: SidecarEvent) => void): void {
+      globalEmit = emit;
+    },
+
     async startSession(request: SidecarStartSessionRequest): Promise<void> {
       if (shuttingDown) {
         throw new Error("Sidecar driver is shutting down.");
@@ -341,9 +385,24 @@ export function createProductionSidecarDriver(
           await handle.dispose().catch(() => {});
           throw new Error("Sidecar session was shut down before activation.");
         }
-        session.handle = handle;
-        handle.setListener({
-          onUpdate: () => {},
+        const activeHandle = handle;
+        session.handle = activeHandle;
+        activeHandle.setListener({
+          onUpdate: (update) => {
+            if (session.disposed) return;
+            const currentRef = activeHandle.getSessionRef?.();
+            if (update.status !== undefined || update.attention !== undefined || currentRef) {
+              emitSessionEvent(session, {
+                type: "session_status",
+                sessionId: session.sessionId,
+                status: update.status ?? "idle",
+                ...(update.attention !== undefined ? { attention: update.attention } : {}),
+                ...(currentRef?.providerSessionId
+                  ? { providerSessionId: currentRef.providerSessionId }
+                  : {}),
+              });
+            }
+          },
           onError: (errorMessage) => {
             settleTurnFailure(session, new Error(errorMessage));
           },
@@ -449,6 +508,69 @@ export function createProductionSidecarDriver(
       } finally {
         settleTurnSuccess(session, { stopReason: SIDECAR_CANCELLED_STOP_REASON });
       }
+    },
+
+    async resolveServerRequest(request: SidecarResolveServerRequest): Promise<void> {
+      const session = sessions.get(request.sessionId);
+      if (!session?.handle || session.disposed) {
+        throw new Error(`No live sidecar session ${request.sessionId}`);
+      }
+      if (!session.handle.resolveServerRequest) {
+        throw new Error("Provider session does not support resolveServerRequest.");
+      }
+      await session.handle.resolveServerRequest(
+        request.requestId as ThreadServerRequestId,
+        request.response,
+      );
+    },
+
+    async steerTurn(request: SidecarSteerTurnRequest): Promise<void> {
+      const session = sessions.get(request.sessionId);
+      if (!session?.handle || session.disposed) {
+        throw new Error(`No live sidecar session ${request.sessionId}`);
+      }
+      if (!session.handle.steerTurn) {
+        throw new Error("Provider session does not support native steerTurn.");
+      }
+      await session.handle.steerTurn(request.prompt, session.config, undefined, {
+        userMessageItemId: request.turnId,
+      });
+    },
+
+    async rollback(request: SidecarRollbackRequest): Promise<unknown> {
+      const session = sessions.get(request.sessionId);
+      if (!session?.handle || session.disposed) {
+        throw new Error(`No live sidecar session ${request.sessionId}`);
+      }
+      if (!session.handle.rollbackThread) {
+        throw new Error("Provider session does not support rollback.");
+      }
+      return session.handle.rollbackThread(request.numTurns, session.config);
+    },
+
+    async createRevertAnchor(request: SidecarCreateRevertAnchorRequest): Promise<unknown> {
+      const session = sessions.get(request.sessionId);
+      if (!session?.handle || session.disposed) {
+        throw new Error(`No live sidecar session ${request.sessionId}`);
+      }
+      if (!session.handle.createRevertAnchor) {
+        return null;
+      }
+      return session.handle.createRevertAnchor(request.numTurns, session.config);
+    },
+
+    async restoreRevertAnchor(request: SidecarRestoreRevertAnchorRequest): Promise<unknown> {
+      const session = sessions.get(request.sessionId);
+      if (!session?.handle || session.disposed) {
+        throw new Error(`No live sidecar session ${request.sessionId}`);
+      }
+      if (!session.handle.restoreToRevertAnchor) {
+        throw new Error("Provider session does not support restoreToRevertAnchor.");
+      }
+      return session.handle.restoreToRevertAnchor(
+        request.anchor as ProviderRevertAnchor,
+        session.config,
+      );
     },
 
     async shutdown(): Promise<void> {

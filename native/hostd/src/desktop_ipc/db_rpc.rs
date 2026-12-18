@@ -322,9 +322,8 @@ pub fn dispatch_db_rpc(
                 &json!({ "project": payload, "sortOrder": 0 }),
             )?;
             events.publish(json!({
-                "type": "project-upserted",
-                "kind": "project-upserted",
-                "project": payload,
+                "type": "remote-projects-changed",
+                "kind": "remote-projects-changed",
             }));
             Ok(ok_with_projection(Value::Null, true))
         }
@@ -335,9 +334,8 @@ pub fn dispatch_db_rpc(
                 &json!({ "thread": payload, "sortOrder": 0, "replica": true }),
             )?;
             events.publish(json!({
-                "type": "thread-upserted",
-                "kind": "thread-upserted",
-                "thread": payload,
+                "type": "remote-threads-changed",
+                "kind": "remote-threads-changed",
             }));
             Ok(ok_with_projection(Value::Null, true))
         }
@@ -350,9 +348,8 @@ pub fn dispatch_db_rpc(
             let receipt = db.execute_op("delete_thread_reviewed", &params)?;
             check_blocked_receipt(&receipt)?;
             events.publish(json!({
-                "type": "thread-deleted",
-                "kind": "thread-deleted",
-                "threadId": thread_id,
+                "type": "remote-threads-changed",
+                "kind": "remote-threads-changed",
             }));
             Ok(ok_with_projection(Value::Null, true))
         }
@@ -365,9 +362,8 @@ pub fn dispatch_db_rpc(
             let receipt = db.execute_op("delete_project_reviewed", &params)?;
             check_blocked_receipt(&receipt)?;
             events.publish(json!({
-                "type": "project-deleted",
-                "kind": "project-deleted",
-                "projectId": project_id,
+                "type": "remote-projects-changed",
+                "kind": "remote-projects-changed",
             }));
             Ok(ok_with_projection(Value::Null, true))
         }
@@ -631,22 +627,123 @@ fn dispatch_memory_command(
         }
         "suggestions" => Ok(ok(db.execute_op("read_memory_suggestions", payload)?)),
         "suggestion" => {
-            let decision = payload.get("decision").and_then(Value::as_str);
-            if decision == Some("dismiss") {
-                let id = require_str(payload, "id")?;
+            let id = require_str(payload, "id")?;
+            let decision = require_str(payload, "decision")?;
+            if decision == "dismiss" {
                 db.execute_op("delete_memory_suggestion", &json!({ "id": id }))?;
                 Ok(ok(json!({ "ok": true })))
+            } else if decision == "approve" {
+                let existing = db
+                    .execute_op("read_memory_suggestions", &json!({ "id": id }))?
+                    .as_array()
+                    .and_then(|arr| arr.first())
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .ok_or_else(|| {
+                        DbRpcError::InvalidPayload(format!(
+                            "Memory skill suggestion not found: {id}"
+                        ))
+                    })?;
+                let mut suggestion = existing;
+                for field in [
+                    "name",
+                    "description",
+                    "body",
+                    "scope",
+                    "availability",
+                    "projectId",
+                ] {
+                    if let Some(val) = payload.get(field) {
+                        suggestion.insert(field.to_owned(), val.clone());
+                    }
+                }
+                suggestion.insert("status".to_owned(), json!("approved"));
+                suggestion.insert("updatedAt".to_owned(), json!(now));
+                db.execute_op(
+                    "upsert_memory_suggestion",
+                    &json!({ "suggestion": Value::Object(suggestion.clone()) }),
+                )?;
+                Ok(ok(
+                    json!({ "ok": true, "suggestion": Value::Object(suggestion) }),
+                ))
             } else {
-                Ok(ok(db.execute_op("upsert_memory_suggestion", payload)?))
+                Err(DbRpcError::InvalidPayload(format!(
+                    "unsupported memory suggestion decision: {decision}"
+                )))
             }
         }
-        "undo" => Ok(ok(db.execute_op("undo_memory_dream", payload)?)),
-        "dream" => Ok(ok(db.execute_op("consolidate_memory", payload)?)),
-        "sync-export" => {
-            let entries = db.execute_op("read_memory_entries", &json!({}))?;
-            Ok(ok(json!({ "entries": entries, "tombstones": [] })))
+        "undo" => {
+            let id = payload
+                .get("id")
+                .or_else(|| payload.get("runId"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    DbRpcError::InvalidPayload("memoryCommand undo requires id or runId".into())
+                })?;
+            let now_val = payload
+                .get("now")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&now);
+            Ok(ok(db.execute_op(
+                "undo_memory_dream",
+                &json!({ "id": id, "now": now_val }),
+            )?))
         }
-        "sync-merge" => Ok(ok(db.execute_op("sync_memory", payload)?)),
+        "dream" => {
+            let mut params = payload.as_object().cloned().unwrap_or_default();
+            params
+                .entry("runId".to_owned())
+                .or_insert_with(|| json!(uuid::Uuid::new_v4().to_string()));
+            params.entry("now".to_owned()).or_insert_with(|| json!(now));
+            params
+                .entry("projectRepoKeys".to_owned())
+                .or_insert_with(|| json!({}));
+            params
+                .entry("consolidated".to_owned())
+                .or_insert_with(|| json!([]));
+            params
+                .entry("retireIds".to_owned())
+                .or_insert_with(|| json!([]));
+            params
+                .entry("reviewedCandidateIds".to_owned())
+                .or_insert_with(|| json!([]));
+            params
+                .entry("suggestSkills".to_owned())
+                .or_insert_with(|| json!(true));
+            params
+                .entry("skillThreshold".to_owned())
+                .or_insert_with(|| json!(3));
+            params
+                .entry("archiveUnusedDays".to_owned())
+                .or_insert_with(|| json!(90));
+            Ok(ok(db.execute_op(
+                "consolidate_memory",
+                &Value::Object(params),
+            )?))
+        }
+        "sync-export" => {
+            let repo_keys = payload
+                .get("projectRepoKeys")
+                .filter(|v| v.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let res = db.execute_op(
+                "sync_memory",
+                &json!({ "projectRepoKeys": repo_keys, "state": Value::Null }),
+            )?;
+            let state = res.get("state").cloned().unwrap_or(res);
+            Ok(ok(state))
+        }
+        "sync-merge" => {
+            let mut params = payload.as_object().cloned().unwrap_or_default();
+            params
+                .entry("projectRepoKeys".to_owned())
+                .or_insert_with(|| json!({}));
+            let res = db.execute_op("sync_memory", &Value::Object(params))?;
+            Ok(ok(res))
+        }
         other => Err(DbRpcError::InvalidPayload(format!(
             "unsupported memoryCommand action: {other}"
         ))),

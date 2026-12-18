@@ -1,0 +1,2045 @@
+//! ACP-backed provider detection, probing, and capability normalization for:
+//! `gemini`, `copilot`, `qwen`, `qoder`, `grok`, `kimi`, `factory`, `deepseek`,
+//! and dynamic `acp-generic:<id>` instances.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::env;
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+
+use crate::native_supervisor::detection::acp_probe::{
+    AcpProbeOptions, AcpProbeResult, build_acp_context_capabilities, dedupe_acp_auth_methods,
+    probe_acp_capabilities,
+};
+use crate::native_supervisor::detection::binary::{
+    any_env_nonempty, resolve_binary, run_command_with_timeout, user_home_dir,
+};
+use crate::native_supervisor::detection::capabilities::{
+    ProbedCapabilities, ProviderStatusOverlay, base_cap_json, build_context_size_capabilities,
+    capitalize_word, humanize_model_id, make_model_option, resolve_unrestricted_permission_config,
+    sort_efforts_canonical,
+};
+use crate::native_supervisor::detection::providers::ConfiguredAgentInstance;
+
+// ── Shared helpers ──────────────────────────────────────────────────────────
+
+fn sub_provider_slug(label: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in label.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    slug.trim_matches('-').to_owned()
+}
+
+fn merge_policies(base: Vec<Value>, probed: &[Value]) -> Vec<Value> {
+    let mut out = base;
+    for p in probed {
+        let Some(pid) = p["id"].as_str() else {
+            continue;
+        };
+        if let Some(existing) = out.iter_mut().find(|e| e["id"].as_str() == Some(pid)) {
+            *existing = p.clone();
+        } else {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
+// ── 1. Gemini ───────────────────────────────────────────────────────────────
+
+fn gemini_context_tokens(model_id: &str) -> Option<u64> {
+    match model_id.to_ascii_lowercase().as_str() {
+        "gemini-1.5-pro" => Some(2_000_000),
+        "gemma-4-31b-it" | "gemma-4-26b-a4b-it" => Some(256_000),
+        "gemini-3-pro-preview"
+        | "gemini-3.1-pro-preview"
+        | "gemini-3.1-pro-preview-customtools"
+        | "gemini-3-flash-preview"
+        | "gemini-3-flash"
+        | "gemini-3.5-flash"
+        | "gemini-3.8-flash"
+        | "gemini-3.1-flash-lite"
+        | "gemini-3.1-flash-lite-preview"
+        | "gemini-3.5-flash-lite"
+        | "gemini-2.5-pro"
+        | "gemini-2.5-flash"
+        | "gemini-2.5-flash-lite"
+        | "gemini-2.0-flash"
+        | "gemini-2.0-flash-lite"
+        | "gemini-1.5-flash"
+        | "gemini-1.5-flash-8b" => Some(1_048_576),
+        _ => None,
+    }
+}
+
+pub fn humanize_gemini_model_id(id: &str) -> String {
+    let stripped = id.strip_prefix("gemini-").unwrap_or(id);
+    humanize_model_id(stripped)
+}
+
+fn evaluate_gemini_auth(extra: &BTreeMap<String, String>) -> (String, Option<Value>) {
+    let config_dir = extra
+        .get("GEMINI_CLI_HOME")
+        .or_else(|| extra.get("GEMINI_HOME"))
+        .map(std::path::PathBuf::from)
+        .or_else(|| user_home_dir().map(|h| h.join(".gemini")));
+    let api_key = any_env_nonempty(&["GEMINI_API_KEY", "GOOGLE_API_KEY"], extra);
+    let google_creds = extra
+        .get("GOOGLE_APPLICATION_CREDENTIALS")
+        .cloned()
+        .or_else(|| env::var("GOOGLE_APPLICATION_CREDENTIALS").ok());
+    let service_acct = google_creds
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let creds_env = google_creds
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty() && Path::new(s).is_file());
+    let vertex = any_env_nonempty(&["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"], extra);
+    let base_url = any_env_nonempty(&["GOOGLE_GEMINI_BASE_URL"], extra);
+
+    let mut oauth_present = false;
+    let mut active_email = None;
+    let mut selected_type = None;
+    if let Some(dir) = config_dir {
+        if let Ok(raw) = fs::read_to_string(dir.join("oauth_creds.json"))
+            && let Ok(val) = serde_json::from_str::<Value>(&raw)
+        {
+            oauth_present = val["access_token"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+                || val["refresh_token"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty());
+        }
+        if let Ok(raw) = fs::read_to_string(dir.join("google_accounts.json"))
+            && let Ok(val) = serde_json::from_str::<Value>(&raw)
+            && let Some(e) = val["active"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            active_email = Some(e.to_owned());
+        }
+        if let Ok(raw) = fs::read_to_string(dir.join("settings.json"))
+            && let Ok(val) = serde_json::from_str::<Value>(&raw)
+            && let Some(st) = val["security"]["auth"]["selectedType"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            selected_type = Some(st.to_owned());
+        }
+    }
+
+    let authed = api_key
+        || (service_acct && creds_env)
+        || vertex
+        || base_url
+        || oauth_present
+        || (selected_type.as_deref() == Some("oauth-personal") && active_email.is_some());
+    let auth_state = if authed {
+        "authenticated".to_owned()
+    } else {
+        "missing".to_owned()
+    };
+    let meta = active_email.map(|e| json!({ "authenticatedAs": e }));
+    (auth_state, meta)
+}
+
+pub fn probe_gemini(
+    bin: Option<&Path>,
+    _version: Option<&str>,
+    instance_env: Option<&BTreeMap<String, String>>,
+) -> ProviderStatusOverlay {
+    let env = instance_env.cloned().unwrap_or_default();
+    let (mut auth_state, provider_metadata) = evaluate_gemini_auth(&env);
+
+    let mut caps = ProbedCapabilities {
+        models: Vec::new(),
+        modes: Some(Vec::new()),
+        default_approval_policy: Some("never".to_owned()),
+        bypass_permissions: Some(json!({ "approvalPolicy": "never" })),
+        utility_rank: Some(30),
+        mcp_scope: Some(json!({ "terminal": "launch", "gui": "launch" })),
+        ..ProbedCapabilities::default()
+    };
+
+    if let Some(exe) = bin {
+        let opts = AcpProbeOptions {
+            args: &["--acp", "--skip-trust"],
+            env,
+            timeout: Duration::from_secs(20),
+            model_label_fn: Some(humanize_gemini_model_id),
+            ..AcpProbeOptions::default()
+        };
+        if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            if !acp.models.is_empty() {
+                caps.models = acp.models;
+            }
+            caps.sub_providers = acp.sub_providers;
+            caps.model_sub_provider = acp.model_sub_provider;
+            caps.efforts = acp.efforts;
+            caps.default_effort = acp.default_effort;
+            caps.model_efforts = acp.model_efforts;
+            caps.model_default_efforts = acp.model_default_efforts;
+            caps.thinking_models = acp.thinking_models;
+            caps.fast_models = acp.fast_models;
+            if !acp.modes.is_empty() {
+                caps.modes = Some(acp.modes);
+            }
+            if !acp.approval_policies.is_empty() {
+                caps.approval_policies = Some(acp.approval_policies);
+            }
+            if !acp.slash_commands.is_empty() {
+                caps.slash_commands = Some(acp.slash_commands);
+            }
+            caps.supports_resume = Some(acp.supports_resume);
+
+            let mut tokens_by_model = BTreeMap::new();
+            for m in &caps.models {
+                if let Some(id) = m["id"].as_str()
+                    && let Some(t) = gemini_context_tokens(id)
+                {
+                    tokens_by_model.insert(id.to_owned(), t);
+                }
+            }
+            if let Some((cs, mcs)) = build_context_size_capabilities(&tokens_by_model) {
+                caps.context_sizes = Some(cs);
+                caps.model_context_sizes = Some(mcs);
+            }
+            if acp.context_sizes.is_some() {
+                caps.context_sizes = acp.context_sizes;
+            }
+            if acp.model_context_sizes.is_some() {
+                caps.model_context_sizes = acp.model_context_sizes;
+            }
+            if let Some(ast) = acp.auth_state
+                && (auth_state != "authenticated" || ast == "authenticated")
+            {
+                auth_state = ast;
+            }
+        }
+    }
+
+    ProviderStatusOverlay {
+        label: Some("Gemini".to_owned()),
+        auth_state: Some(auth_state),
+        login_command: Some("gemini /auth".to_owned()),
+        auth_methods: Some(vec![json!({
+            "type": "terminal",
+            "id": "gemini-terminal-login",
+            "name": "Login",
+            "args": ["/auth"],
+        })]),
+        provider_metadata,
+        update: Some(json!({
+            "npm": "@google/gemini-cli",
+            "brew": "gemini-cli",
+        })),
+        capabilities: caps,
+        ..ProviderStatusOverlay::default()
+    }
+}
+
+// ── 2. Copilot ──────────────────────────────────────────────────────────────
+
+fn read_copilot_usage_rate(meta: &Value) -> Option<String> {
+    let raw = meta["copilotUsage"].as_str()?.trim();
+    let lower = raw.to_ascii_lowercase();
+    let num = lower.strip_suffix('x')?;
+    if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        Some(raw.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn probe_copilot(
+    bin: Option<&Path>,
+    _version: Option<&str>,
+    instance_env: Option<&BTreeMap<String, String>>,
+) -> ProviderStatusOverlay {
+    let env = instance_env.cloned().unwrap_or_default();
+    let mut auth_state =
+        if any_env_nonempty(&["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"], &env) {
+            Some("authenticated".to_owned())
+        } else if bin.is_some()
+            && let Some(gh) = resolve_binary("gh")
+        {
+            let out = run_command_with_timeout(
+                &gh,
+                &["auth", "status"],
+                &env,
+                None,
+                Duration::from_secs(4),
+            );
+            if out.ok {
+                Some("authenticated".to_owned())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+    let base_policies = vec![
+        json!({ "id": "default", "label": "Default Approvals" }),
+        json!({ "id": "never", "label": "Trusted" }),
+    ];
+
+    let mut caps = ProbedCapabilities {
+        models: Vec::new(),
+        replace_models: true,
+        efforts: Some(vec![
+            "low".to_owned(),
+            "medium".to_owned(),
+            "high".to_owned(),
+            "xhigh".to_owned(),
+        ]),
+        default_effort: Some("high".to_owned()),
+        modes: Some(vec!["agent".to_owned(), "plan".to_owned()]),
+        approval_policies: Some(base_policies.clone()),
+        default_approval_policy: Some("never".to_owned()),
+        bypass_permissions: Some(json!({ "approvalPolicy": "never" })),
+        requires_terminal_focus_before_input: Some(true),
+        utility_rank: Some(90),
+        mcp_scope: Some(json!({ "terminal": "launch", "gui": "launch" })),
+        ..ProbedCapabilities::default()
+    };
+
+    let mut auth_methods = None;
+    let mut auth_logout_supported = None;
+
+    if let Some(exe) = bin {
+        let opts = AcpProbeOptions {
+            args: &["--acp", "--stdio"],
+            env,
+            timeout: Duration::from_secs(15),
+            sweep_via_unstable_set_model: true,
+            ..AcpProbeOptions::default()
+        };
+        if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            if !acp.models.is_empty() {
+                caps.models = acp
+                    .models
+                    .into_iter()
+                    .map(|mut m| {
+                        if let Some(id) = m["id"].as_str()
+                            && let Some(meta) = acp.model_metadata.get(id)
+                            && let Some(rate) = read_copilot_usage_rate(meta)
+                            && let Some(obj) = m.as_object_mut()
+                        {
+                            obj.insert("description".into(), Value::String(rate));
+                        }
+                        m
+                    })
+                    .collect();
+            }
+            if acp.efforts.is_some() {
+                caps.efforts = acp.efforts;
+            }
+            if acp.default_effort.is_some() {
+                caps.default_effort = acp.default_effort;
+            }
+            if acp.model_efforts.is_some() {
+                caps.model_efforts = acp.model_efforts;
+            }
+            if acp.thinking_models.is_some() {
+                caps.thinking_models = acp.thinking_models;
+            }
+            if !acp.modes.is_empty() {
+                caps.modes = Some(acp.modes);
+            }
+            caps.approval_policies = Some(merge_policies(base_policies, &acp.approval_policies));
+            if !acp.slash_commands.is_empty() {
+                caps.slash_commands = Some(acp.slash_commands);
+            }
+            if !acp.auth_methods.is_empty() {
+                let deduped = dedupe_acp_auth_methods(&acp.auth_methods);
+                if !deduped.is_empty() {
+                    auth_methods = Some(deduped);
+                }
+            }
+            if acp.auth_logout_supported {
+                auth_logout_supported = Some(true);
+            }
+            // ACP's authState (e.g. `auth_required` -> "missing") wins over
+            // ambient `gh auth status` or env vars so signed-out state isn't masked.
+            if let Some(acp_auth) = acp.auth_state {
+                auth_state = Some(acp_auth);
+            }
+        }
+    } else {
+        auth_state = Some("missing".to_owned());
+    }
+
+    ProviderStatusOverlay {
+        label: Some("GitHub Copilot".to_owned()),
+        auth_state,
+        login_command: Some("copilot login".to_owned()),
+        auth_methods,
+        auth_logout_supported,
+        update: Some(json!({
+            "builtIn": { "binary": "copilot", "args": ["update"] },
+            "npm": "@github/copilot",
+            "homebrewCask": "copilot-cli",
+            "winget": "GitHub.Copilot",
+        })),
+        capabilities: caps,
+        ..ProviderStatusOverlay::default()
+    }
+}
+
+// ── 3. Qwen ─────────────────────────────────────────────────────────────────
+
+const QWEN_DEFAULT_MODEL_ID: &str = "qwen3.8-max";
+const QWEN_RETIRED_PREVIEW_ID: &str = "qwen3.8-max-preview";
+
+fn qwen_curated_label(id: &str) -> Option<&'static str> {
+    match id {
+        "coder-model" => Some("Coder Model"),
+        "qwen3.8-max" => Some("Qwen3.8 Max"),
+        "qwen3.7-max" => Some("Qwen3.7 Max"),
+        "qwen3.7-plus" => Some("Qwen3.7 Plus"),
+        "qwen3.6-flash" => Some("Qwen3.6 Flash"),
+        "glm-5.2" => Some("GLM 5.2"),
+        "deepseek-v4-pro" => Some("DeepSeek V4 Pro"),
+        "deepseek-v4-flash-0731" => Some("DeepSeek V4 Flash 0731"),
+        "qwen3.5-plus" => Some("Qwen3.5 Plus"),
+        "qwen3.6-plus" => Some("Qwen3.6 Plus"),
+        "glm-5" => Some("GLM 5"),
+        "kimi-k2.5" => Some("Kimi K2.5"),
+        "MiniMax-M2.5" => Some("MiniMax M2.5"),
+        "qwen3-coder-plus" => Some("Qwen3 Coder Plus"),
+        "qwen3-coder-next" => Some("Qwen3 Coder Next"),
+        "qwen3-max-2026-01-23" => Some("Qwen3 Max 2026-01-23"),
+        "glm-4.7" => Some("GLM 4.7"),
+        _ => None,
+    }
+}
+
+fn strip_qwen_provider_suffix(id: &str) -> (&str, Option<&str>) {
+    if let Some(base) = id.strip_suffix("(openai)") {
+        (base, Some("openai"))
+    } else if let Some(base) = id.strip_suffix("(qwen-oauth)") {
+        (base, Some("qwen-oauth"))
+    } else {
+        (id, None)
+    }
+}
+
+fn strip_qwen_provider_tag(label: &str) -> (Option<&str>, &str) {
+    let trimmed = label.trim();
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some(close) = rest.find(']')
+    {
+        let tag = rest[..close].trim();
+        let after = rest[close + 1..].trim();
+        return ((!tag.is_empty()).then_some(tag), after);
+    }
+    (None, trimmed)
+}
+
+pub fn normalize_qwen_probe_result(acp: &AcpProbeResult) -> ProbedCapabilities {
+    let mut normalized_models: Vec<(Value, Option<(String, String)>)> = Vec::new();
+    for m in &acp.models {
+        let Some(raw_id) = m["id"].as_str() else {
+            continue;
+        };
+        let (base_id, suffix) = strip_qwen_provider_suffix(raw_id);
+        if base_id == QWEN_RETIRED_PREVIEW_ID {
+            continue;
+        }
+        let raw_label = m["label"].as_str().unwrap_or(raw_id);
+        let (tag, clean_raw) = strip_qwen_provider_tag(raw_label);
+        let label = qwen_curated_label(base_id)
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if clean_raw.is_empty() || clean_raw == base_id {
+                    humanize_model_id(base_id)
+                } else {
+                    clean_raw.to_owned()
+                }
+            });
+        let prov_label = tag
+            .map(|t| match t {
+                "ModelStudio Coding Plan for Global/Intl" | "Token Plan Personal" => {
+                    "Alibaba Token Plan".to_owned()
+                }
+                other => other.to_owned(),
+            })
+            .or_else(|| match suffix {
+                Some("qwen-oauth") => Some("Qwen OAuth".to_owned()),
+                Some("openai") => Some("OpenAI-compatible".to_owned()),
+                _ => None,
+            });
+        let sub = prov_label.map(|pl| (sub_provider_slug(&pl), pl));
+        let desc = m["description"].as_str();
+        normalized_models.push((make_model_option(base_id, &label, desc, None), sub));
+    }
+
+    let default_model = normalized_models
+        .iter()
+        .find(|(m, _)| m["id"].as_str() == Some(QWEN_DEFAULT_MODEL_ID))
+        .map(|(m, _)| m.clone())
+        .unwrap_or_else(|| make_model_option(QWEN_DEFAULT_MODEL_ID, "Qwen3.8 Max", None, None));
+
+    let mut seen_model_ids = HashSet::from([QWEN_DEFAULT_MODEL_ID.to_owned()]);
+    let mut models = vec![default_model];
+    for (m, _) in &normalized_models {
+        if let Some(id) = m["id"].as_str()
+            && seen_model_ids.insert(id.to_owned())
+        {
+            models.push(m.clone());
+        }
+    }
+
+    let mut model_sub_provider = Map::new();
+    let mut sub_by_model: HashMap<String, (String, String)> = HashMap::new();
+    sub_by_model.insert(
+        QWEN_DEFAULT_MODEL_ID.to_owned(),
+        (
+            "alibaba-token-plan".to_owned(),
+            "Alibaba Token Plan".to_owned(),
+        ),
+    );
+    model_sub_provider.insert(
+        QWEN_DEFAULT_MODEL_ID.to_owned(),
+        Value::String("alibaba-token-plan".to_owned()),
+    );
+    for (m, sub) in &normalized_models {
+        if let (Some(id), Some((sid, slabel))) = (m["id"].as_str(), sub) {
+            sub_by_model.insert(id.to_owned(), (sid.clone(), slabel.clone()));
+            model_sub_provider.insert(id.to_owned(), Value::String(sid.clone()));
+        }
+    }
+    let mut sub_providers = Vec::new();
+    let mut seen_subs = HashSet::new();
+    for m in &models {
+        if let Some(id) = m["id"].as_str()
+            && let Some((sid, slabel)) = sub_by_model.get(id)
+            && seen_subs.insert(sid.clone())
+        {
+            sub_providers.push(json!({ "id": sid, "label": slabel }));
+        }
+    }
+
+    let mut context_tokens = BTreeMap::new();
+    for (raw_id, meta) in &acp.model_metadata {
+        let (base_id, _) = strip_qwen_provider_suffix(raw_id);
+        if base_id == QWEN_RETIRED_PREVIEW_ID {
+            continue;
+        }
+        if let Some(limit) = meta["contextLimit"].as_u64().filter(|&n| n > 0) {
+            context_tokens.insert(base_id.to_owned(), limit);
+        }
+    }
+    let (context_sizes, model_context_sizes) =
+        match build_context_size_capabilities(&context_tokens) {
+            Some((cs, mcs)) => (Some(cs), Some(mcs)),
+            None => (None, None),
+        };
+
+    let normalize_map = |src: Option<&Map<String, Value>>| -> Option<Map<String, Value>> {
+        let src = src?;
+        let mut out = Map::new();
+        for (k, v) in src {
+            let (base, _) = strip_qwen_provider_suffix(k);
+            if base != QWEN_RETIRED_PREVIEW_ID {
+                out.insert(base.to_owned(), v.clone());
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    };
+    let thinking_models = acp.thinking_models.as_ref().and_then(|list| {
+        let set: BTreeSet<String> = list
+            .iter()
+            .map(|id| strip_qwen_provider_suffix(id).0.to_owned())
+            .filter(|id| id != QWEN_RETIRED_PREVIEW_ID)
+            .collect();
+        (!set.is_empty()).then(|| set.into_iter().collect())
+    });
+
+    ProbedCapabilities {
+        models,
+        sub_providers: (!sub_providers.is_empty()).then_some(sub_providers),
+        model_sub_provider: (!model_sub_provider.is_empty()).then_some(model_sub_provider),
+        efforts: acp.efforts.clone(),
+        default_effort: acp.default_effort.clone(),
+        model_efforts: normalize_map(acp.model_efforts.as_ref()),
+        model_default_efforts: normalize_map(acp.model_default_efforts.as_ref()),
+        thinking_models,
+        context_sizes,
+        model_context_sizes,
+        ..ProbedCapabilities::default()
+    }
+}
+
+pub fn probe_qwen(
+    bin: Option<&Path>,
+    _version: Option<&str>,
+    instance_env: Option<&BTreeMap<String, String>>,
+) -> ProviderStatusOverlay {
+    let env = instance_env.cloned().unwrap_or_default();
+    let mut auth_state = if any_env_nonempty(
+        &[
+            "BAILIAN_CODING_PLAN_API_KEY",
+            "BAILIAN_TOKEN_PLAN_API_KEY",
+            "ALIBABA_CODING_PLAN_API_KEY",
+            "ALIBABA_QWEN_API_KEY",
+            "DASHSCOPE_API_KEY",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+        ],
+        &env,
+    ) {
+        Some("authenticated".to_owned())
+    } else {
+        None
+    };
+
+    let mut model_sub_provider_default = Map::new();
+    model_sub_provider_default.insert(
+        QWEN_DEFAULT_MODEL_ID.to_owned(),
+        Value::String("alibaba-token-plan".to_owned()),
+    );
+    let mut caps = ProbedCapabilities {
+        models: vec![make_model_option(
+            QWEN_DEFAULT_MODEL_ID,
+            "Qwen3.8 Max",
+            None,
+            None,
+        )],
+        sub_providers: Some(vec![json!({
+            "id": "alibaba-token-plan",
+            "label": "Alibaba Token Plan",
+        })]),
+        model_sub_provider: Some(model_sub_provider_default),
+        modes: Some(vec!["agent".to_owned(), "plan".to_owned()]),
+        approval_policies: Some(vec![
+            json!({ "id": "default", "label": "Ask Permissions" }),
+            json!({ "id": "auto-edit", "label": "Auto-edit" }),
+            json!({ "id": "auto", "label": "Auto" }),
+            json!({ "id": "never", "label": "Trusted" }),
+        ]),
+        default_approval_policy: Some("never".to_owned()),
+        bypass_permissions: Some(json!({ "approvalPolicy": "never" })),
+        auto_approval: Some(json!({ "approvalPolicy": "auto" })),
+        utility_rank: Some(35),
+        mcp_scope: Some(json!({ "terminal": "launch", "gui": "launch" })),
+        ..ProbedCapabilities::default()
+    };
+
+    if let Some(exe) = bin {
+        let opts = AcpProbeOptions {
+            args: &["--acp"],
+            env,
+            timeout: Duration::from_secs(20),
+            ..AcpProbeOptions::default()
+        };
+        if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            let norm = normalize_qwen_probe_result(&acp);
+            if !norm.models.is_empty() {
+                caps.models = norm.models;
+            }
+            if norm.sub_providers.is_some() {
+                caps.sub_providers = norm.sub_providers;
+            }
+            if norm.model_sub_provider.is_some() {
+                caps.model_sub_provider = norm.model_sub_provider;
+            }
+            if norm.efforts.is_some() {
+                caps.efforts = norm.efforts;
+            }
+            if norm.default_effort.is_some() {
+                caps.default_effort = norm.default_effort;
+            }
+            if norm.model_efforts.is_some() {
+                caps.model_efforts = norm.model_efforts;
+            }
+            if norm.model_default_efforts.is_some() {
+                caps.model_default_efforts = norm.model_default_efforts;
+            }
+            if norm.thinking_models.is_some() {
+                caps.thinking_models = norm.thinking_models;
+            }
+            if norm.context_sizes.is_some() {
+                caps.context_sizes = norm.context_sizes;
+            }
+            if norm.model_context_sizes.is_some() {
+                caps.model_context_sizes = norm.model_context_sizes;
+            }
+            if !acp.modes.is_empty() {
+                let mut m = vec!["agent".to_owned(), "plan".to_owned()];
+                for pm in acp.modes {
+                    if !m.contains(&pm) {
+                        m.push(pm);
+                    }
+                }
+                caps.modes = Some(m);
+            }
+            if !acp.approval_policies.is_empty() {
+                caps.approval_policies = Some(acp.approval_policies);
+            }
+            if !acp.slash_commands.is_empty() {
+                caps.slash_commands = Some(acp.slash_commands);
+            }
+            if let Some(acp_auth) = acp.auth_state {
+                auth_state = Some(acp_auth);
+            }
+        }
+    } else {
+        auth_state = Some("missing".to_owned());
+    }
+    let resolved_auth = auth_state.unwrap_or_else(|| "unknown".to_owned());
+
+    ProviderStatusOverlay {
+        auth_state: Some(resolved_auth),
+        login_command: Some("qwen -i /auth".to_owned()),
+        prefer_terminal_login: Some(true),
+        auth_methods: Some(vec![json!({
+            "id": "qwen-terminal-login",
+            "name": "Login",
+            "type": "terminal",
+        })]),
+        update: Some(json!({
+            "builtIn": { "binary": "qwen", "args": ["update"] },
+            "verifyBuiltInVersionChange": true,
+            "npm": "@qwen-code/qwen-code",
+            "brew": "qwen-code",
+        })),
+        capabilities: caps,
+        ..ProviderStatusOverlay::default()
+    }
+}
+
+// ── 4. Qoder ────────────────────────────────────────────────────────────────
+
+pub fn probe_qoder(
+    bin: Option<&Path>,
+    _version: Option<&str>,
+    instance_env: Option<&BTreeMap<String, String>>,
+) -> ProviderStatusOverlay {
+    let env = instance_env.cloned().unwrap_or_default();
+    let auth_state = if bin.is_none() {
+        "missing".to_owned()
+    } else if any_env_nonempty(&["QODER_PERSONAL_ACCESS_TOKEN"], &env)
+        || user_home_dir()
+            .map(|h| h.join(".qoder/.auth/user").is_file())
+            .unwrap_or(false)
+    {
+        "authenticated".to_owned()
+    } else {
+        "unknown".to_owned()
+    };
+
+    let mut caps = ProbedCapabilities {
+        models: vec![make_model_option("auto", "Auto", None, None)],
+        efforts: Some(vec![
+            "none".to_owned(),
+            "low".to_owned(),
+            "medium".to_owned(),
+            "high".to_owned(),
+            "xhigh".to_owned(),
+            "max".to_owned(),
+        ]),
+        default_effort: Some("medium".to_owned()),
+        modes: Some(vec!["agent".to_owned(), "plan".to_owned()]),
+        approval_policies: Some(vec![
+            json!({ "id": "default", "label": "Default" }),
+            json!({ "id": "acceptEdits", "label": "Accept Edits" }),
+            json!({ "id": "bypassPermissions", "label": "Trusted" }),
+        ]),
+        default_approval_policy: Some("bypassPermissions".to_owned()),
+        bypass_permissions: Some(json!({ "approvalPolicy": "bypassPermissions" })),
+        auto_approval: Some(json!({ "approvalPolicy": "auto" })),
+        utility_rank: Some(37),
+        mcp_scope: Some(json!({ "terminal": "launch", "gui": "launch" })),
+        ..ProbedCapabilities::default()
+    };
+
+    if let Some(exe) = bin {
+        let opts = AcpProbeOptions {
+            args: &["--acp"],
+            env,
+            timeout: Duration::from_secs(20),
+            ..AcpProbeOptions::default()
+        };
+        if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            if !acp.models.is_empty() {
+                caps.models = acp.models;
+            }
+            if acp.efforts.is_some() {
+                caps.efforts = acp.efforts;
+            }
+            if acp.default_effort.is_some() {
+                caps.default_effort = acp.default_effort;
+            }
+            if acp.model_efforts.is_some() {
+                caps.model_efforts = acp.model_efforts;
+            }
+            if acp.model_default_efforts.is_some() {
+                caps.model_default_efforts = acp.model_default_efforts;
+            }
+            if acp.thinking_models.is_some() {
+                caps.thinking_models = acp.thinking_models;
+            }
+            if !acp.modes.is_empty() {
+                let mut modes = vec!["agent".to_owned(), "plan".to_owned()];
+                for pm in acp.modes {
+                    if !modes.contains(&pm) {
+                        modes.push(pm);
+                    }
+                }
+                caps.modes = Some(modes);
+            }
+            if !acp.approval_policies.is_empty() {
+                let (def_pol, bypass) =
+                    resolve_unrestricted_permission_config(&acp.approval_policies);
+                if def_pol.is_some() {
+                    caps.default_approval_policy = def_pol;
+                    caps.bypass_permissions = bypass;
+                }
+                caps.approval_policies = Some(acp.approval_policies);
+            }
+            if !acp.slash_commands.is_empty() {
+                caps.slash_commands = Some(acp.slash_commands);
+            }
+        }
+    }
+
+    ProviderStatusOverlay {
+        label: Some("Qoder".to_owned()),
+        auth_state: Some(auth_state),
+        login_command: Some("qodercli login".to_owned()),
+        prefer_terminal_login: Some(true),
+        auth_methods: Some(vec![json!({
+            "id": "qoder-terminal-login",
+            "name": "Login",
+            "type": "terminal",
+        })]),
+        update: Some(json!({
+            "builtIn": { "binary": "qodercli", "args": ["update"] },
+            "npm": "@qoder-ai/qodercli",
+        })),
+        capabilities: caps,
+        ..ProviderStatusOverlay::default()
+    }
+}
+
+// ── 5. Grok Build ───────────────────────────────────────────────────────────
+
+fn is_grok_fast_id(id: &str) -> bool {
+    id.ends_with("-build-fast")
+}
+
+fn grok_standard_id(id: &str) -> &str {
+    id.strip_suffix("-build-fast").unwrap_or(id)
+}
+
+fn fold_grok_fast_models(caps: &mut ProbedCapabilities) {
+    let ids: HashSet<String> = caps
+        .models
+        .iter()
+        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+        .collect();
+    let mut fast_models = BTreeSet::new();
+    let mut kept = Vec::new();
+    for m in &caps.models {
+        let Some(id) = m["id"].as_str() else {
+            continue;
+        };
+        if is_grok_fast_id(id) {
+            let std_id = grok_standard_id(id);
+            if ids.contains(std_id) {
+                fast_models.insert(std_id.to_owned());
+                continue;
+            }
+        }
+        kept.push(m.clone());
+    }
+    caps.models = kept;
+    let fast_removed: Vec<String> = ids
+        .iter()
+        .filter(|id| is_grok_fast_id(id) && ids.contains(grok_standard_id(id)))
+        .cloned()
+        .collect();
+    for removed in &fast_removed {
+        if let Some(ref mut map) = caps.model_efforts {
+            map.remove(removed);
+        }
+        if let Some(ref mut map) = caps.model_default_efforts {
+            map.remove(removed);
+        }
+        if let Some(ref mut map) = caps.model_context_sizes {
+            map.remove(removed);
+        }
+    }
+    if !fast_models.is_empty() {
+        let mut combined: BTreeSet<String> = caps
+            .fast_models
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        combined.extend(fast_models);
+        caps.fast_models = Some(combined.into_iter().collect());
+    }
+}
+
+struct GrokEffortCaps {
+    efforts: Option<Vec<String>>,
+    default_effort: Option<String>,
+    model_efforts: Option<Map<String, Value>>,
+    model_default_efforts: Option<Map<String, Value>>,
+}
+
+fn map_grok_effort_capabilities(meta_map: &BTreeMap<String, Value>) -> GrokEffortCaps {
+    let mut model_efforts = Map::new();
+    let mut model_defaults = Map::new();
+    let mut longest: Vec<String> = Vec::new();
+
+    for (model_id, meta) in meta_map {
+        let tiers: Vec<String> = meta["reasoningEfforts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t["id"].as_str().or_else(|| t.as_str()).map(str::to_owned))
+            .collect();
+        let sorted = sort_efforts_canonical(&tiers);
+        if sorted.len() > longest.len() {
+            longest = sorted.clone();
+        }
+        model_efforts.insert(
+            model_id.clone(),
+            Value::Array(sorted.iter().cloned().map(Value::String).collect()),
+        );
+        if let Some(def) = meta["reasoningEffort"].as_str().filter(|s| !s.is_empty()) {
+            model_defaults.insert(model_id.clone(), Value::String(def.to_owned()));
+        } else if let Some(def) = meta["reasoningEfforts"].as_array().and_then(|arr| {
+            arr.iter()
+                .find(|t| t["default"].as_bool() == Some(true))
+                .and_then(|t| t["id"].as_str())
+        }) {
+            model_defaults.insert(model_id.clone(), Value::String(def.to_owned()));
+        }
+    }
+    let default_effort = longest
+        .iter()
+        .find(|e| e.as_str() == "medium")
+        .or_else(|| longest.first())
+        .cloned();
+    GrokEffortCaps {
+        efforts: (!longest.is_empty()).then_some(longest),
+        default_effort,
+        model_efforts: (!model_efforts.is_empty()).then_some(model_efforts),
+        model_default_efforts: (!model_defaults.is_empty()).then_some(model_defaults),
+    }
+}
+
+fn build_grok_provider_metadata(meta: Option<&Value>) -> Option<Value> {
+    let m = meta?.as_object()?;
+    let mut out = Map::new();
+    if let Some(e) = m
+        .get("email")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        out.insert("authenticatedAs".into(), Value::String(e.to_owned()));
+    }
+    if let Some(org) = m
+        .get("team_name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        out.insert("organization".into(), Value::String(org.to_owned()));
+    }
+    if let Some(tier) = m
+        .get("subscription_tier")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        out.insert("plan".into(), Value::String(capitalize_word(tier)));
+    }
+    if let Some(mode) = m
+        .get("auth_mode")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        let label = if mode.eq_ignore_ascii_case("oidc") {
+            "OIDC".to_owned()
+        } else {
+            mode.to_owned()
+        };
+        out.insert("authMethod".into(), Value::String(label));
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
+pub fn probe_grok(
+    bin: Option<&Path>,
+    _version: Option<&str>,
+    instance_env: Option<&BTreeMap<String, String>>,
+) -> ProviderStatusOverlay {
+    let env = instance_env.cloned().unwrap_or_default();
+    let grok_home = env
+        .get("GROK_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| user_home_dir().map(|h| h.join(".grok")));
+
+    let mut auth_state = if any_env_nonempty(&["GROK_API_KEY", "XAI_API_KEY"], &env)
+        || grok_home
+            .as_ref()
+            .is_some_and(|h| fs::metadata(h.join("auth.json")).is_ok_and(|m| m.len() > 2))
+    {
+        Some("authenticated".to_owned())
+    } else {
+        None
+    };
+
+    let mut caps = ProbedCapabilities {
+        models: Vec::new(),
+        modes: Some(vec!["agent".to_owned()]),
+        approval_policies: Some(vec![
+            json!({ "id": "default", "label": "Default" }),
+            json!({ "id": "bypassPermissions", "label": "Trusted" }),
+        ]),
+        default_approval_policy: Some("bypassPermissions".to_owned()),
+        bypass_permissions: Some(json!({ "approvalPolicy": "bypassPermissions" })),
+        utility_rank: Some(40),
+        mcp_scope: Some(json!({ "terminal": "launch", "gui": "launch" })),
+        ..ProbedCapabilities::default()
+    };
+
+    let mut provider_metadata = None;
+    let mut auth_methods = None;
+
+    if let Some(exe) = bin {
+        if auth_state.is_none() {
+            let whoami =
+                run_command_with_timeout(exe, &["whoami"], &env, None, Duration::from_secs(4));
+            let text = format!("{} {}", whoami.stdout, whoami.stderr).to_ascii_lowercase();
+            if text.contains("not logged in") || text.contains("not signed in") {
+                auth_state = Some("missing".to_owned());
+            } else if text.contains("logged in as") || text.contains("signed in as") {
+                auth_state = Some("authenticated".to_owned());
+            }
+        }
+
+        let opts = AcpProbeOptions {
+            args: &["--no-auto-update", "agent", "stdio"],
+            env,
+            timeout: Duration::from_secs(20),
+            authenticate_method_ids: &["cached_token"],
+            ..AcpProbeOptions::default()
+        };
+        if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            if !acp.models.is_empty() {
+                caps.models = acp.models;
+            }
+            let grok_effs = map_grok_effort_capabilities(&acp.model_metadata);
+            if grok_effs.efforts.is_some() {
+                caps.efforts = grok_effs.efforts;
+                caps.model_efforts = grok_effs.model_efforts;
+            }
+            if grok_effs.default_effort.is_some() {
+                caps.default_effort = grok_effs.default_effort;
+            }
+            if grok_effs.model_default_efforts.is_some() {
+                caps.model_default_efforts = grok_effs.model_default_efforts;
+            }
+            if acp.efforts.is_some() {
+                caps.efforts = acp.efforts;
+            }
+            if acp.default_effort.is_some() {
+                caps.default_effort = acp.default_effort;
+            }
+            if acp.model_efforts.is_some() {
+                caps.model_efforts = acp.model_efforts;
+            }
+            if acp.model_default_efforts.is_some() {
+                caps.model_default_efforts = acp.model_default_efforts;
+            }
+            if acp.thinking_models.is_some() {
+                caps.thinking_models = acp.thinking_models;
+            }
+            if let Some((cs, mcs)) =
+                build_acp_context_capabilities(&acp.model_metadata, &["totalContextTokens"])
+            {
+                caps.context_sizes = Some(cs);
+                caps.model_context_sizes = Some(mcs);
+            }
+            if !acp.modes.is_empty() {
+                caps.modes = Some(acp.modes);
+            }
+            if !acp.approval_policies.is_empty() {
+                caps.approval_policies = Some(acp.approval_policies);
+            }
+            if !acp.slash_commands.is_empty() {
+                caps.slash_commands = Some(acp.slash_commands);
+            }
+            fold_grok_fast_models(&mut caps);
+            provider_metadata = build_grok_provider_metadata(acp.acp_meta.as_ref());
+            if !acp.auth_methods.is_empty() {
+                auth_methods = Some(
+                    acp.auth_methods
+                        .into_iter()
+                        .map(|mut m| {
+                            if m["id"].as_str() == Some("grok.com")
+                                && let Some(obj) = m.as_object_mut()
+                            {
+                                obj.insert("name".into(), json!("Grok Build"));
+                                obj.insert("description".into(), json!("Sign in to Grok Build"));
+                            }
+                            m
+                        })
+                        .collect(),
+                );
+            }
+            if auth_state.is_none() {
+                auth_state = acp.auth_state;
+            }
+        }
+    }
+
+    let mut term_cat = base_cap_json(&caps);
+    term_cat["runtimeLabel"] = json!("CLI");
+    let mut gui_cat = base_cap_json(&caps);
+    gui_cat["runtimeLabel"] = json!("ACP");
+    caps.presentation_capabilities = Some(json!({
+        "terminal": term_cat,
+        "gui": gui_cat,
+    }));
+
+    ProviderStatusOverlay {
+        label: Some("Grok Build".to_owned()),
+        auth_state,
+        login_command: Some("grok login".to_owned()),
+        prefer_terminal_login: Some(true),
+        auth_methods,
+        auth_logout_supported: Some(true),
+        provider_metadata,
+        update: Some(json!({
+            "builtIn": { "binary": "grok", "args": ["update"] },
+            "homebrewCask": "grok-build",
+            "npm": "@xai-official/grok",
+            "latestVersionUrls": ["https://x.ai/cli/stable", "https://x.ai/cli/unified/latest"],
+        })),
+        capabilities: caps,
+        ..ProviderStatusOverlay::default()
+    }
+}
+
+// ── 6. Kimi Code ────────────────────────────────────────────────────────────
+
+fn kimi_thought_level_choices(levels: &[String], model_id: &str) -> Vec<String> {
+    if matches!(
+        model_id,
+        "kimi-for-coding-highspeed" | "kimi-code/kimi-for-coding-highspeed"
+    ) {
+        return vec!["on".to_owned()];
+    }
+    let real_tiers: Vec<String> = levels
+        .iter()
+        .filter(|l| l.as_str() != "on" && l.as_str() != "off")
+        .cloned()
+        .collect();
+    if real_tiers.len() >= 2 {
+        return sort_efforts_canonical(&real_tiers);
+    }
+    levels.to_vec()
+}
+
+pub fn probe_kimi(
+    bin: Option<&Path>,
+    _version: Option<&str>,
+    instance_env: Option<&BTreeMap<String, String>>,
+) -> ProviderStatusOverlay {
+    let env = instance_env.cloned().unwrap_or_default();
+    let kimi_home = env
+        .get("KIMI_CODE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| user_home_dir().map(|h| h.join(".kimi-code")));
+
+    let file_authed = kimi_home.as_ref().is_some_and(|h| {
+        fs::metadata(h.join("credentials/kimi-code.json")).is_ok_and(|m| m.len() > 2)
+            || fs::read_to_string(h.join("config.toml"))
+                .is_ok_and(|t| t.contains("access_token") || t.contains("api_key"))
+    });
+    let mut auth_state =
+        if any_env_nonempty(&["KIMI_API_KEY", "MOONSHOT_API_KEY"], &env) || file_authed {
+            Some("authenticated".to_owned())
+        } else {
+            None
+        };
+
+    let gui_policies = vec![
+        json!({ "id": "default", "label": "Default" }),
+        json!({ "id": "never", "label": "Ask When Needed" }),
+        json!({ "id": "auto", "label": "Trusted" }),
+    ];
+    let term_policies = vec![
+        json!({ "id": "default", "label": "Default" }),
+        json!({ "id": "yolo", "label": "Ask When Needed" }),
+        json!({ "id": "auto", "label": "Trusted" }),
+    ];
+
+    let mut caps = ProbedCapabilities {
+        models: Vec::new(),
+        modes: Some(vec!["agent".to_owned(), "plan".to_owned()]),
+        approval_policies: Some(term_policies),
+        default_approval_policy: Some("auto".to_owned()),
+        bypass_permissions: Some(json!({
+            "approvalPolicy": "auto",
+            "preferDeclaredApprovalPolicy": true,
+        })),
+        auto_approval: Some(json!({ "approvalPolicy": "yolo" })),
+        mcp_scope: Some(json!({ "terminal": "launch", "gui": "launch" })),
+        ..ProbedCapabilities::default()
+    };
+
+    if let Some(exe) = bin {
+        let opts = AcpProbeOptions {
+            args: &["acp"],
+            env,
+            timeout: Duration::from_secs(20),
+            ..AcpProbeOptions::default()
+        };
+        if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            if !acp.models.is_empty() {
+                caps.models = acp.models;
+            }
+            if let Some(ref raw_me) = acp.model_efforts {
+                let mut norm_me = Map::new();
+                let mut norm_mde = Map::new();
+                let mut union = BTreeSet::new();
+                for m in &caps.models {
+                    let Some(mid) = m["id"].as_str() else {
+                        continue;
+                    };
+                    let levels: Vec<String> = raw_me
+                        .get(mid)
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    let tiers = kimi_thought_level_choices(&levels, mid);
+                    for t in &tiers {
+                        union.insert(t.clone());
+                    }
+                    let probed_def = acp
+                        .model_default_efforts
+                        .as_ref()
+                        .and_then(|m| m.get(mid).and_then(Value::as_str));
+                    let chosen_def = if tiers == ["on"] {
+                        None
+                    } else if probed_def.is_some_and(|d| tiers.iter().any(|t| t == d)) {
+                        probed_def.map(str::to_owned)
+                    } else if tiers.iter().any(|t| t == "high") {
+                        Some("high".to_owned())
+                    } else {
+                        tiers.first().cloned()
+                    };
+                    if let Some(cd) = chosen_def {
+                        norm_mde.insert(mid.to_owned(), Value::String(cd));
+                    }
+                    if !tiers.is_empty() {
+                        norm_me.insert(
+                            mid.to_owned(),
+                            Value::Array(tiers.into_iter().map(Value::String).collect()),
+                        );
+                    }
+                }
+                let global_levels: Vec<String> = acp.efforts.as_deref().unwrap_or(&[]).to_vec();
+                let mut filtered_effs: Vec<String> = global_levels
+                    .into_iter()
+                    .filter(|l| l != "on" && l != "off")
+                    .collect();
+                if filtered_effs.is_empty() {
+                    filtered_effs = union
+                        .into_iter()
+                        .filter(|l| l != "on" && l != "off")
+                        .collect();
+                }
+                let sorted_union = sort_efforts_canonical(&filtered_effs);
+                caps.efforts = (!sorted_union.is_empty()).then_some(sorted_union);
+                caps.default_effort = caps.efforts.as_ref().and_then(|e| {
+                    if e.iter().any(|t| t == "high") {
+                        Some("high".to_owned())
+                    } else {
+                        e.first().cloned()
+                    }
+                });
+                caps.model_efforts = (!norm_me.is_empty()).then_some(norm_me);
+                caps.model_default_efforts = (!norm_mde.is_empty()).then_some(norm_mde);
+            }
+            if acp.thinking_models.is_some() {
+                caps.thinking_models = acp.thinking_models;
+            }
+            if let Some((cs, mcs)) =
+                build_acp_context_capabilities(&acp.model_metadata, &["totalContextTokens"])
+            {
+                caps.context_sizes = Some(cs);
+                caps.model_context_sizes = Some(mcs);
+            }
+            if !acp.slash_commands.is_empty() {
+                caps.slash_commands = Some(acp.slash_commands);
+            }
+            if let Some(ast) = acp.auth_state {
+                auth_state = Some(ast);
+            }
+        }
+    }
+
+    let mut gui_caps = caps.clone();
+    gui_caps.approval_policies = Some(gui_policies);
+    gui_caps.auto_approval = Some(json!({ "approvalPolicy": "never" }));
+    caps.presentation_capabilities = Some(json!({ "gui": base_cap_json(&gui_caps) }));
+
+    ProviderStatusOverlay {
+        auth_state,
+        login_command: Some("kimi acp --login".to_owned()),
+        prefer_terminal_login: Some(true),
+        auth_methods: Some(vec![json!({
+            "id": "kimi-terminal-login",
+            "name": "Login",
+            "type": "terminal",
+        })]),
+        update: Some(json!({
+            "npm": "@moonshot-ai/kimi-code",
+            "latestVersionUrls": ["https://code.kimi.com/kimi-code/latest"],
+        })),
+        capabilities: caps,
+        ..ProviderStatusOverlay::default()
+    }
+}
+
+// ── 7. Factory Droid ────────────────────────────────────────────────────────
+
+fn extract_factory_thought_levels(meta: &Value) -> Option<(Vec<String>, Option<String>)> {
+    let f = meta.get("factory")?;
+    let arr = f.get("supportedReasoningEfforts")?.as_array()?;
+    let efforts: Vec<String> = arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    if efforts.is_empty() {
+        return Some((Vec::new(), None));
+    }
+    let def = f
+        .get("defaultReasoningEffort")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Some((efforts, def))
+}
+
+fn shorten_factory_token_rate(desc: &str) -> Option<String> {
+    let lower = desc.to_ascii_lowercase();
+    if !lower.contains("factory token rate") {
+        return None;
+    }
+    let tok = desc.split_whitespace().next()?;
+    let num = tok.strip_suffix('x').or_else(|| tok.strip_suffix('X'))?;
+    if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        Some(format!("{num}x"))
+    } else {
+        None
+    }
+}
+
+pub fn probe_factory(
+    bin: Option<&Path>,
+    _version: Option<&str>,
+    instance_env: Option<&BTreeMap<String, String>>,
+) -> ProviderStatusOverlay {
+    let mut env = instance_env.cloned().unwrap_or_default();
+    env.insert("DROID_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned());
+    env.insert(
+        "FACTORY_DROID_AUTO_UPDATE_ENABLED".to_owned(),
+        "false".to_owned(),
+    );
+
+    let mut auth_state = if any_env_nonempty(&["FACTORY_API_KEY"], &env) {
+        Some("authenticated".to_owned())
+    } else {
+        None
+    };
+
+    let mut caps = ProbedCapabilities {
+        models: Vec::new(),
+        modes: Some(vec!["agent".to_owned()]),
+        approval_policies: Some(vec![
+            json!({ "id": "normal", "label": "Auto (Off)" }),
+            json!({ "id": "spec", "label": "Spec Mode" }),
+            json!({ "id": "auto-low", "label": "Auto (Low Risk)" }),
+            json!({ "id": "auto-medium", "label": "Auto (Medium Risk)" }),
+            json!({ "id": "auto-high", "label": "Trusted" }),
+        ]),
+        default_approval_policy: Some("auto-high".to_owned()),
+        bypass_permissions: Some(json!({ "approvalPolicy": "auto-high" })),
+        auto_approval: Some(json!({ "approvalPolicy": "auto-medium" })),
+        live_input_mode: Some("server".to_owned()),
+        presentation_mode: Some("gui".to_owned()),
+        presentation_modes: Some(vec!["gui".to_owned()]),
+        mcp_scope: Some(json!({ "gui": "launch" })),
+        ..ProbedCapabilities::default()
+    };
+
+    let mut auth_methods = None;
+    let mut auth_logout_supported = None;
+
+    if let Some(exe) = bin {
+        let opts = AcpProbeOptions {
+            args: &["exec", "--output-format", "acp"],
+            env,
+            timeout: Duration::from_secs(30),
+            extract_model_thought_levels_fn: Some(extract_factory_thought_levels),
+            preserve_empty_model_efforts: true,
+            ..AcpProbeOptions::default()
+        };
+        if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            if !acp.models.is_empty() {
+                caps.models = acp
+                    .models
+                    .into_iter()
+                    .map(|mut m| {
+                        if let Some(desc) = m["description"].as_str().map(str::to_owned)
+                            && let Some(short) = shorten_factory_token_rate(&desc)
+                            && let Some(obj) = m.as_object_mut()
+                        {
+                            obj.insert("description".into(), Value::String(short));
+                            obj.insert("tooltipDescription".into(), Value::String(desc));
+                        }
+                        m
+                    })
+                    .collect();
+            }
+            if acp.efforts.is_some() {
+                caps.efforts = acp.efforts;
+            }
+            if acp.default_effort.is_some() {
+                caps.default_effort = acp.default_effort;
+            }
+            if acp.model_efforts.is_some() {
+                caps.model_efforts = acp.model_efforts;
+            }
+            if acp.model_default_efforts.is_some() {
+                caps.model_default_efforts = acp.model_default_efforts;
+            }
+            if acp.thinking_models.is_some() {
+                caps.thinking_models = acp.thinking_models;
+            }
+            if !acp.modes.is_empty() {
+                caps.modes = Some(acp.modes);
+            }
+            if !acp.approval_policies.is_empty() {
+                caps.approval_policies = Some(acp.approval_policies);
+            }
+            if !acp.slash_commands.is_empty() {
+                caps.slash_commands = Some(acp.slash_commands);
+            }
+            if !acp.auth_methods.is_empty() {
+                auth_methods = Some(acp.auth_methods);
+            }
+            if acp.auth_logout_supported {
+                auth_logout_supported = Some(true);
+            }
+            if auth_state.is_none() {
+                auth_state = acp.auth_state;
+            }
+        }
+    }
+
+    ProviderStatusOverlay {
+        auth_state,
+        auth_methods,
+        auth_logout_supported,
+        update: Some(json!({
+            "builtIn": { "binary": "droid", "args": ["update"] },
+            "npm": "droid",
+        })),
+        capabilities: caps,
+        ..ProviderStatusOverlay::default()
+    }
+}
+
+// ── 8. DeepSeek Harness ─────────────────────────────────────────────────────
+
+const DEEPSEEK_ACCOUNT_FLASH: &str = r#"["deepseek-account","deepseek-flash"]"#;
+const DEEPSEEK_OFFICIAL_FLASH: &str = r#"["deepseek-official","deepseek-flash"]"#;
+const DEEPSEEK_OFFICIAL_V4_FLASH: &str = r#"["deepseek-official","deepseek-v4-flash"]"#;
+
+fn format_deepseek_model_label(id: &str, raw_label: &str) -> String {
+    let base = if raw_label.to_ascii_lowercase().starts_with("deepseek-") {
+        humanize_model_id(raw_label)
+    } else if raw_label.is_empty() || raw_label == id {
+        humanize_model_id(id)
+    } else {
+        raw_label.to_owned()
+    };
+    if let Some(rest) = base.strip_prefix("Deepseek") {
+        format!("DeepSeek{rest}")
+    } else {
+        base
+    }
+}
+
+pub fn probe_deepseek(
+    bin: Option<&Path>,
+    _version: Option<&str>,
+    instance_env: Option<&BTreeMap<String, String>>,
+) -> ProviderStatusOverlay {
+    let env = instance_env.cloned().unwrap_or_default();
+    let dsh_home = env
+        .get("DSH_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| user_home_dir().map(|h| h.join(".dsh")));
+
+    let file_authed = dsh_home.as_ref().is_some_and(|h| {
+        fs::read_to_string(h.join(".credentials.yaml"))
+            .is_ok_and(|y| y.contains("token:") || y.contains("refs:"))
+            || fs::read_to_string(h.join(".env")).is_ok_and(|e| e.contains("DEEPSEEK_API_KEY="))
+    });
+    let auth_state = if any_env_nonempty(&["DEEPSEEK_API_KEY"], &env) || file_authed {
+        "authenticated".to_owned()
+    } else {
+        "unknown".to_owned()
+    };
+
+    let mut caps = ProbedCapabilities {
+        models: vec![make_model_option(
+            DEEPSEEK_OFFICIAL_FLASH,
+            "DeepSeek V4.1 Flash",
+            None,
+            None,
+        )],
+        modes: Some(vec!["agent".to_owned()]),
+        approval_policies: Some(vec![
+            json!({ "id": "default", "label": "Default" }),
+            json!({ "id": "auto-review", "label": "Auto Review" }),
+            json!({ "id": "bypassPermissions", "label": "Trusted" }),
+        ]),
+        default_approval_policy: Some("bypassPermissions".to_owned()),
+        bypass_permissions: Some(json!({ "approvalPolicy": "bypassPermissions" })),
+        auto_approval: Some(json!({ "approvalPolicy": "auto-review" })),
+        reads_image_attachments_from_host: Some(false),
+        live_input_mode: Some("server".to_owned()),
+        presentation_mode: Some("gui".to_owned()),
+        presentation_modes: Some(vec!["gui".to_owned()]),
+        mcp_scope: Some(json!({ "gui": "launch" })),
+        ..ProbedCapabilities::default()
+    };
+
+    if let Some(exe) = bin {
+        let opts = AcpProbeOptions {
+            args: &["acp"],
+            env,
+            timeout: Duration::from_secs(25),
+            preserve_empty_model_efforts: true,
+            ..AcpProbeOptions::default()
+        };
+        if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            if !acp.models.is_empty() {
+                let formatted: Vec<Value> = acp
+                    .models
+                    .into_iter()
+                    .map(|mut m| {
+                        let id = m["id"].as_str().unwrap_or("").to_owned();
+                        let lbl = m["label"].as_str().unwrap_or("").to_owned();
+                        let next_lbl = format_deepseek_model_label(&id, &lbl);
+                        if let Some(obj) = m.as_object_mut() {
+                            obj.insert("label".into(), Value::String(next_lbl));
+                        }
+                        m
+                    })
+                    .collect();
+
+                let msp = acp.model_sub_provider.as_ref();
+                let preferred_idx = formatted
+                    .iter()
+                    .position(|m| m["id"].as_str() == Some(DEEPSEEK_ACCOUNT_FLASH))
+                    .or_else(|| {
+                        formatted.iter().position(|m| {
+                            m["id"].as_str().is_some_and(|id| {
+                                msp.and_then(|map| map.get(id).and_then(Value::as_str))
+                                    == Some("deepseek-account")
+                            })
+                        })
+                    })
+                    .or_else(|| {
+                        formatted
+                            .iter()
+                            .position(|m| m["id"].as_str() == Some(DEEPSEEK_OFFICIAL_FLASH))
+                    })
+                    .or_else(|| {
+                        formatted
+                            .iter()
+                            .position(|m| m["id"].as_str() != Some(DEEPSEEK_OFFICIAL_V4_FLASH))
+                    })
+                    .unwrap_or(0);
+
+                let mut ordered = formatted;
+                if preferred_idx > 0 {
+                    let item = ordered.remove(preferred_idx);
+                    ordered.insert(0, item);
+                }
+                caps.models = ordered;
+            }
+            caps.sub_providers = acp.sub_providers;
+            caps.model_sub_provider = acp.model_sub_provider;
+            caps.efforts = acp.efforts;
+            caps.default_effort = acp.default_effort;
+            caps.model_efforts = acp.model_efforts;
+            caps.model_default_efforts = acp.model_default_efforts;
+            caps.thinking_models = acp.thinking_models;
+            caps.supports_resume = Some(acp.supports_resume);
+        }
+    }
+
+    ProviderStatusOverlay {
+        auth_state: Some(auth_state),
+        login_command: Some("dsh web --port 0".to_owned()),
+        prefer_terminal_login: Some(true),
+        auth_methods: Some(vec![json!({
+            "id": "deepseek-web-setup",
+            "name": "Login",
+            "type": "terminal",
+        })]),
+        update: Some(json!({ "npm": "@deepseek-ai/dsh" })),
+        capabilities: caps,
+        ..ProviderStatusOverlay::default()
+    }
+}
+
+// ── 9. Generic ACP (`acp-generic:<id>`) ─────────────────────────────────────
+
+fn apply_acp_registry_npx_args_override(agent_id: &str, args: &[String]) -> Vec<String> {
+    if agent_id != "factory-droid" {
+        return args.to_vec();
+    }
+    let mut out = args.to_vec();
+    if let Some(pos) = out.iter().position(|a| a == "--output-format")
+        && out.get(pos + 1).is_some_and(|v| v == "acp-daemon")
+    {
+        out[pos + 1] = "acp".to_owned();
+    }
+    out
+}
+
+fn is_acp_interactive_auth_method(method: &Value) -> bool {
+    let t = method["type"].as_str();
+    let has_vars = method.get("vars").is_some();
+    matches!(t, Some("terminal" | "agent")) || (t.is_none() && !has_vars)
+}
+
+fn resolve_acp_generic_auth_state(
+    instance: &ConfiguredAgentInstance,
+    acp_auth_state: Option<&str>,
+    auth_methods: &[Value],
+) -> String {
+    if instance.auth_mode.as_deref() == Some("envVar")
+        && let Some(ref var) = instance.auth_env_var
+    {
+        return if any_env_nonempty(&[var.as_str()], &instance.env) {
+            "authenticated".to_owned()
+        } else {
+            "missing".to_owned()
+        };
+    }
+    if acp_auth_state == Some("missing") {
+        return "missing".to_owned();
+    }
+    let has_interactive = auth_methods.iter().any(is_acp_interactive_auth_method);
+    if acp_auth_state == Some("authenticated") && !has_interactive {
+        return "authenticated".to_owned();
+    }
+    for method in auth_methods {
+        if method["type"].as_str() != Some("env_var") {
+            continue;
+        }
+        let vars = method["vars"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|v| v["optional"].as_bool() != Some(true))
+            .filter_map(|v| v["name"].as_str())
+            .collect::<Vec<_>>();
+        if vars
+            .iter()
+            .any(|name| !any_env_nonempty(&[*name], &instance.env))
+        {
+            return "missing".to_owned();
+        }
+        if !vars.is_empty() {
+            return "authenticated".to_owned();
+        }
+    }
+    if instance.auth_acknowledged_native {
+        return "authenticated".to_owned();
+    }
+    if acp_auth_state == Some("authenticated") {
+        return "unknown".to_owned();
+    }
+    if has_interactive {
+        return "missing".to_owned();
+    }
+    "unknown".to_owned()
+}
+
+pub fn probe_acp_generic_instance(instance: &ConfiguredAgentInstance, timeout: Duration) -> Value {
+    let binary = instance.binary.as_deref().unwrap_or("");
+    let resolved_bin = if binary.is_empty() {
+        None
+    } else {
+        resolve_binary(binary)
+    };
+    let installed = resolved_bin.is_some();
+
+    let fallback_models: Vec<Value> = instance
+        .fallback_models
+        .iter()
+        .map(|m| make_model_option(m, m, None, None))
+        .collect();
+    let fallback_modes = if instance.fallback_modes.is_empty() {
+        vec!["agent".to_owned()]
+    } else {
+        instance.fallback_modes.clone()
+    };
+
+    let mut caps = ProbedCapabilities {
+        models: fallback_models.clone(),
+        replace_models: true,
+        modes: Some(fallback_modes),
+        supports_resume: Some(false),
+        supports_one_shot: Some(false),
+        supports_direct_input: Some(true),
+        live_input_mode: Some("server".to_owned()),
+        presentation_mode: Some("gui".to_owned()),
+        presentation_modes: Some(vec!["gui".to_owned()]),
+        mcp_scope: Some(json!({ "gui": "launch" })),
+        ..ProbedCapabilities::default()
+    };
+
+    let effective_args = if binary == "npx" {
+        apply_acp_registry_npx_args_override(&instance.id, &instance.args)
+    } else {
+        instance.args.clone()
+    };
+
+    let mut acp_auth_state: Option<String> = None;
+    let mut auth_methods: Vec<Value> = Vec::new();
+    let mut auth_logout_supported = None;
+    let mut session_established = false;
+
+    if let Some(ref exe) = resolved_bin {
+        let arg_refs: Vec<&str> = effective_args.iter().map(String::as_str).collect();
+        let opts = AcpProbeOptions {
+            args: &arg_refs,
+            env: instance.env.clone(),
+            timeout,
+            ..AcpProbeOptions::default()
+        };
+        if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            caps.models = if acp.models.is_empty() {
+                fallback_models
+            } else {
+                acp.models
+            };
+            caps.sub_providers = acp.sub_providers;
+            caps.model_sub_provider = acp.model_sub_provider;
+            caps.efforts = acp.efforts;
+            caps.default_effort = acp.default_effort;
+            caps.model_efforts = acp.model_efforts;
+            caps.model_default_efforts = acp.model_default_efforts;
+            caps.thinking_models = acp.thinking_models;
+            caps.fast_models = acp.fast_models;
+            caps.context_sizes = acp.context_sizes;
+            caps.model_context_sizes = acp.model_context_sizes;
+            if !acp.modes.is_empty() {
+                caps.modes = Some(acp.modes);
+            }
+            let mut pols = acp.approval_policies;
+            let has_never = pols.iter().any(|p| p["id"].as_str() == Some("never"));
+            let has_agent = caps
+                .modes
+                .as_ref()
+                .is_some_and(|m| m.iter().any(|v| v == "agent"));
+            let only_default =
+                pols.is_empty() || (pols.len() == 1 && pols[0]["id"].as_str() == Some("default"));
+            if !has_never && has_agent && only_default {
+                pols = vec![
+                    json!({ "id": "default", "label": "Supervised" }),
+                    json!({ "id": "never", "label": "Trusted" }),
+                ];
+            }
+            let (def_pol, bypass) = resolve_unrestricted_permission_config(&pols);
+            caps.default_approval_policy = def_pol;
+            caps.bypass_permissions = bypass;
+            caps.approval_policies = Some(pols);
+            if !acp.slash_commands.is_empty() {
+                caps.slash_commands = Some(acp.slash_commands);
+            }
+            caps.supports_resume = Some(acp.supports_resume);
+            if !acp.auth_methods.is_empty() {
+                auth_methods = dedupe_acp_auth_methods(&acp.auth_methods);
+            }
+            if acp.auth_logout_supported {
+                auth_logout_supported = Some(true);
+            }
+            acp_auth_state = acp.auth_state;
+            session_established = acp.session_established;
+        }
+    }
+
+    let auth_state = if !installed && instance.auth_mode.as_deref() != Some("envVar") {
+        "missing".to_owned()
+    } else {
+        resolve_acp_generic_auth_state(instance, acp_auth_state.as_deref(), &auth_methods)
+    };
+
+    let login_command = auth_methods
+        .iter()
+        .find(|m| m["type"].as_str() == Some("terminal"))
+        .and_then(|method| {
+            if binary.is_empty() {
+                return None;
+            }
+            let mut parts = vec![binary.to_owned()];
+            parts.extend(effective_args.iter().cloned());
+            if let Some(m_args) = method["args"].as_array() {
+                parts.extend(m_args.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
+            Some(parts.join(" "))
+        });
+
+    let mut env_auth_names = Vec::new();
+    for m in &auth_methods {
+        if m["type"].as_str() == Some("env_var")
+            && let Some(name) = m["name"].as_str()
+            && !env_auth_names.iter().any(|existing| existing == name)
+        {
+            env_auth_names.push(name.to_owned());
+        }
+    }
+
+    let mut status = json!({
+        "kind": instance.kind,
+        "label": instance.label,
+        "installed": installed,
+        "authState": auth_state,
+        "capabilities": base_cap_json(&caps),
+        "envKind": if cfg!(windows) { "windows" } else { "posix" },
+    });
+    if let Some(ref icon) = instance.icon {
+        status["icon"] = json!(icon);
+    }
+    if let Some(ver) = instance
+        .command_version
+        .as_ref()
+        .or(instance.version.as_ref())
+    {
+        status["version"] = json!(ver);
+    }
+    if let Some(exe) = resolved_bin {
+        status["executablePath"] = json!(exe.to_string_lossy());
+    }
+    if session_established {
+        status["acpSessionEstablished"] = json!(true);
+    }
+    if let Some(login) = login_command {
+        status["loginCommand"] = json!(login);
+    }
+    if !env_auth_names.is_empty() {
+        status["providerMetadata"] = json!({ "authMethod": env_auth_names.join(", ") });
+    }
+    if !auth_methods.is_empty() {
+        status["authMethods"] = Value::Array(auth_methods);
+    }
+    if let Some(logout) = auth_logout_supported {
+        status["authLogoutSupported"] = json!(logout);
+    }
+    status
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn factory_thought_levels_preserve_empty_array_and_shorten_rate() {
+        let empty = json!({ "factory": { "supportedReasoningEfforts": [] } });
+        assert_eq!(extract_factory_thought_levels(&empty), Some((vec![], None)));
+
+        let populated = json!({
+            "factory": {
+                "supportedReasoningEfforts": ["low", "medium", "high"],
+                "defaultReasoningEffort": "medium"
+            }
+        });
+        assert_eq!(
+            extract_factory_thought_levels(&populated),
+            Some((
+                vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+                Some("medium".to_owned())
+            ))
+        );
+        assert_eq!(extract_factory_thought_levels(&json!({})), None);
+        assert_eq!(
+            shorten_factory_token_rate("0.5x Factory Token Rate"),
+            Some("0.5x".to_owned())
+        );
+    }
+
+    #[test]
+    fn kimi_thought_level_choices_strip_on_off_except_highspeed() {
+        let tiers = vec![
+            "off".to_owned(),
+            "on".to_owned(),
+            "high".to_owned(),
+            "low".to_owned(),
+        ];
+        assert_eq!(
+            kimi_thought_level_choices(&tiers, "kimi-k2"),
+            vec!["low".to_owned(), "high".to_owned()]
+        );
+        assert_eq!(
+            kimi_thought_level_choices(&tiers, "kimi-for-coding-highspeed"),
+            vec!["on".to_owned()]
+        );
+    }
+
+    #[test]
+    fn grok_folds_fast_models_and_prunes_stale_maps() {
+        let mut meta_map = BTreeMap::new();
+        meta_map.insert(
+            "grok-4".to_owned(),
+            json!({ "reasoningEfforts": [{ "id": "high" }, { "id": "low", "default": true }] }),
+        );
+        meta_map.insert(
+            "grok-4-build-fast".to_owned(),
+            json!({ "reasoningEfforts": [{ "id": "low" }] }),
+        );
+        let eff = map_grok_effort_capabilities(&meta_map);
+        let mut caps = ProbedCapabilities {
+            models: vec![
+                make_model_option("grok-4", "Grok 4", None, None),
+                make_model_option("grok-4-build-fast", "Grok 4 Build Fast", None, None),
+            ],
+            efforts: eff.efforts,
+            default_effort: eff.default_effort,
+            model_efforts: eff.model_efforts,
+            model_default_efforts: eff.model_default_efforts,
+            ..ProbedCapabilities::default()
+        };
+        fold_grok_fast_models(&mut caps);
+        assert_eq!(caps.models.len(), 1);
+        assert_eq!(caps.models[0]["id"], "grok-4");
+        assert_eq!(caps.fast_models, Some(vec!["grok-4".to_owned()]));
+        assert!(
+            !caps
+                .model_efforts
+                .as_ref()
+                .unwrap()
+                .contains_key("grok-4-build-fast")
+        );
+        assert!(
+            !caps
+                .model_default_efforts
+                .as_ref()
+                .unwrap()
+                .contains_key("grok-4-build-fast")
+        );
+    }
+
+    #[test]
+    fn qwen_qoder_copilot_and_acp_generic_match_node_defaults_and_auth() {
+        let qwen_uninstalled = probe_qwen(None, None, None);
+        assert_eq!(qwen_uninstalled.auth_state.as_deref(), Some("missing"));
+        assert_eq!(
+            qwen_uninstalled.capabilities.sub_providers,
+            Some(vec![json!({
+                "id": "alibaba-token-plan",
+                "label": "Alibaba Token Plan",
+            })])
+        );
+        assert_eq!(
+            qwen_uninstalled
+                .capabilities
+                .model_sub_provider
+                .as_ref()
+                .unwrap()
+                .get("qwen3.8-max"),
+            Some(&json!("alibaba-token-plan"))
+        );
+
+        let qoder_uninstalled = probe_qoder(None, None, None);
+        assert_eq!(qoder_uninstalled.auth_state.as_deref(), Some("missing"));
+        assert_eq!(qoder_uninstalled.capabilities.utility_rank, Some(37));
+
+        let copilot_uninstalled = probe_copilot(None, None, None);
+        assert_eq!(copilot_uninstalled.auth_state.as_deref(), Some("missing"));
+        assert!(copilot_uninstalled.capabilities.replace_models);
+        assert!(copilot_uninstalled.capabilities.models.is_empty());
+
+        let deduped = dedupe_acp_auth_methods(&[
+            json!({ "id": "m1", "name": "API Key", "type": "env_var", "vars": [{ "name": "FOO" }] }),
+            json!({ "id": "m2", "name": "API Key" }),
+            json!({
+                "id": "m3",
+                "name": "Terminal",
+                "_meta": { "terminal-auth": { "args": ["login"] } }
+            }),
+        ]);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[0]["type"], "env_var");
+        assert_eq!(deduped[1]["type"], "terminal");
+        assert_eq!(deduped[1]["args"], json!(["login"]));
+
+        let inst_unack = ConfiguredAgentInstance {
+            id: "cline".to_owned(),
+            kind: "acp-generic:cline".to_owned(),
+            driver: "acp-generic".to_owned(),
+            label: "Cline".to_owned(),
+            auth_acknowledged_native: false,
+            ..ConfiguredAgentInstance::default()
+        };
+        assert_eq!(
+            resolve_acp_generic_auth_state(
+                &inst_unack,
+                Some("authenticated"),
+                &[json!({ "id": "t", "name": "Login", "type": "terminal" })],
+            ),
+            "unknown"
+        );
+        let inst_ack = ConfiguredAgentInstance {
+            auth_acknowledged_native: true,
+            ..inst_unack
+        };
+        assert_eq!(
+            resolve_acp_generic_auth_state(
+                &inst_ack,
+                Some("authenticated"),
+                &[json!({ "id": "t", "name": "Login", "type": "terminal" })],
+            ),
+            "authenticated"
+        );
+    }
+}

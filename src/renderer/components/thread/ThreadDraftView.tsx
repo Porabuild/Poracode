@@ -36,6 +36,7 @@ import {
   filterHiddenModels,
   resolveComposerPresentationMode,
   supportsWorkflowMode,
+  withModelVisible,
 } from "@/shared/agentSelection";
 import type { ProviderModelPreference } from "@/shared/settings";
 import {
@@ -1071,6 +1072,16 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
             : resolveComposerPresentationMode(agent, lastPresentationModeByAgent);
         },
         hiddenModelsByAgent: allHiddenModels,
+        ...(selectedAgent && model
+          ? {
+              visibleModelSelection: {
+                agentKind: selectedAgent.kind,
+                model,
+                presentationMode,
+                ...(selectedRuntimeVariant ? { runtimeVariant: selectedRuntimeVariant } : {}),
+              },
+            }
+          : {}),
       }),
     [
       installedAgents,
@@ -1078,6 +1089,9 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
       lastPresentationModeByAgent,
       allHiddenModels,
       props.chatOnly,
+      selectedAgent,
+      model,
+      selectedRuntimeVariant,
     ],
   );
   // Deliberate family surface switches (presentation button, or picker rows
@@ -1501,6 +1515,18 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
     presentationMode,
     includeRuntimeVariants: true,
     hiddenModelsByAgent: allHiddenModels,
+    ...(selectedAgent && model
+      ? {
+          visibleModelSelection: {
+            agentKind: selectedAgent.kind,
+            model,
+            presentationMode,
+            ...(presentationMode === "gui" && selectedRuntimeVariant
+              ? { runtimeVariant: selectedRuntimeVariant }
+              : {}),
+          },
+        }
+      : {}),
   }).filter((provider) => canLeadCrew(provider.capabilities, presentationMode));
   const leadRuntimeVariant =
     presentationMode === "gui"
@@ -1634,7 +1660,11 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
 
   const baseDraftControls = useMemo(() => {
     if (!selectedAgent || !selectedAgentForConfig) return [];
-    const filteredCaps = selectedAgentFilteredCapabilities ?? selectedAgentForConfig.capabilities;
+    const filteredCaps = withModelVisible(
+      selectedAgentFilteredCapabilities ?? selectedAgentForConfig.capabilities,
+      selectedAgentForConfig.capabilities,
+      model,
+    );
     return buildModelPickerControls({
       providers: providerModelProviders,
       selectedAgentKind: selectedAgent.kind,
@@ -1672,7 +1702,11 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
 
   const draftControls = (() => {
     if (!selectedAgent || !selectedAgentForConfig) return [];
-    const filteredCaps = selectedAgentFilteredCapabilities ?? selectedAgentForConfig.capabilities;
+    const filteredCaps = withModelVisible(
+      selectedAgentFilteredCapabilities ?? selectedAgentForConfig.capabilities,
+      selectedAgentForConfig.capabilities,
+      model,
+    );
     const composed = appendProviderComposerControls(baseDraftControls, {
       agentKind: selectedAgent.kind,
       capabilities: filteredCaps,

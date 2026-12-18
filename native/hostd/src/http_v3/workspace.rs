@@ -1524,39 +1524,7 @@ fn handle_schedules_read(ctx: &V3DispatchContext<'_>) -> V3Response {
 }
 
 fn compute_next_schedule_run_at(task: &Map<String, Value>, now: u64) -> Value {
-    let enabled = task.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-    if !enabled {
-        return Value::Null;
-    }
-    let Some(rec) = task.get("recurrence").and_then(Value::as_object) else {
-        return Value::Null;
-    };
-    match rec.get("kind").and_then(Value::as_str) {
-        Some("once") => rec
-            .get("runAt")
-            .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
-            .cloned()
-            .unwrap_or(Value::Null),
-        Some("interval") => {
-            let interval_ms = if let Some(mins) = rec.get("everyMinutes").and_then(Value::as_u64) {
-                mins.max(1).saturating_mul(60_000)
-            } else if let Some(every) = rec.get("every").and_then(Value::as_u64) {
-                let unit_ms = match rec.get("unit").and_then(Value::as_str) {
-                    Some("hours") => 3_600_000,
-                    Some("days") => 86_400_000,
-                    _ => 60_000,
-                };
-                every.max(1).saturating_mul(unit_ms)
-            } else {
-                60_000
-            };
-            json!(format_iso_ms(now.saturating_add(interval_ms)))
-        }
-        Some("daily") => json!(format_iso_ms(now.saturating_add(86_400_000))),
-        Some("weekly") => json!(format_iso_ms(now.saturating_add(7 * 86_400_000))),
-        Some("hourly") | Some("cron") => json!(format_iso_ms(now.saturating_add(3_600_000))),
-        _ => Value::Null,
-    }
+    crate::durable::compute_next_run_iso(&Value::Object(task.clone()), now)
 }
 
 fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -1797,8 +1765,25 @@ fn handle_schedule_run_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
     match body.get("kind").and_then(Value::as_str) {
         Some("cancel") => {
             let id = body.get("id").and_then(Value::as_str).unwrap_or("");
-            let _ = db.execute_op("interrupt_schedule_runs", &json!({ "id": id }));
-            V3Response::json(200, json!({ "cancelled": true }))
+            if let Some(durable) = ctx.durable {
+                match durable.cancel_schedule_run(id) {
+                    Ok(cancelled) => V3Response::json(200, json!({ "cancelled": cancelled })),
+                    Err(msg) => V3Response::error(400, "invalid_schedule", &msg),
+                }
+            } else {
+                let now_iso_str = format_iso_ms(now_ms());
+                let res = db.execute_op(
+                    "update_schedule_run",
+                    &json!({
+                        "id": id,
+                        "patch": {
+                            "status": "cancelled",
+                            "completedAt": now_iso_str,
+                        }
+                    }),
+                );
+                V3Response::json(200, json!({ "cancelled": res.is_ok() }))
+            }
         }
         Some(_) => {
             let payload = body.get("payload").unwrap_or(&body);
@@ -1862,12 +1847,25 @@ fn handle_pr_watch_read(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3R
 }
 
 fn handle_pr_watch_check(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
-    let _body = match req.json_body() {
+    let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
     };
     if let Some(durable) = ctx.durable {
-        let _ = durable.tick_pr_watches_once(now_ms());
+        if let (Some(project_id), Some(pr_number)) = (
+            body.get("projectId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty()),
+            body.get("prNumber")
+                .and_then(Value::as_i64)
+                .filter(|n| *n > 0),
+        ) {
+            if let Err(err) = durable.check_pr_watch(project_id, pr_number) {
+                return V3Response::error(400, "pr_watch_check_failed", &err);
+            }
+        } else {
+            let _ = durable.tick_pr_watches_once(now_ms());
+        }
     }
     V3Response::json(200, json!({ "ok": true }))
 }
@@ -1949,6 +1947,9 @@ fn handle_pr_watch_delete(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
 }
 
 fn handle_browser_state(ctx: &V3DispatchContext<'_>) -> V3Response {
+    if let Some(Ok(val)) = ctx.call_native_request("browser-state", json!({})) {
+        return V3Response::json(200, json!({ "state": val }));
+    }
     if let Some(Ok(val)) = ctx.call_supervisor_opt("getBrowserState", json!({})) {
         return V3Response::json(200, json!({ "state": val }));
     }
@@ -1960,6 +1961,12 @@ fn handle_browser_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if let Some(res) = ctx.call_native_request("browser-command", body.clone()) {
+        return match res {
+            Ok(val) => V3Response::json(200, json!({ "state": val })),
+            Err(msg) => V3Response::error(502, "browser_command_failed", &msg),
+        };
+    }
     match ctx.call_supervisor("browserCommand", body) {
         Ok(val) => V3Response::json(200, json!({ "state": val })),
         Err(resp) => resp,
@@ -1967,10 +1974,15 @@ fn handle_browser_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
 }
 
 fn handle_ports_read(ctx: &V3DispatchContext<'_>) -> V3Response {
+    if let Some(Ok(val)) =
+        ctx.call_native_request("local-ports", json!({ "command": { "action": "list" } }))
+    {
+        return V3Response::json(200, val);
+    }
     if let Some(Ok(val)) = ctx.call_supervisor_opt("listPorts", json!({})) {
         return V3Response::json(200, val);
     }
-    V3Response::json(200, json!({ "detected": [], "forwards": [] }))
+    crate::environment_proxy::handle_port_mutation("listPorts", &json!({}), ctx.base_dir)
 }
 
 fn handle_port_forward(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -1978,9 +1990,10 @@ fn handle_port_forward(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Re
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match ctx.call_supervisor("forwardPort", body) {
-        Ok(val) => V3Response::json(200, val),
-        Err(resp) => resp,
+    match ctx.call_supervisor_opt("forwardPort", body.clone()) {
+        Some(Ok(val)) => V3Response::json(200, val),
+        Some(Err(resp)) => resp,
+        None => crate::environment_proxy::handle_port_mutation("forwardPort", &body, ctx.base_dir),
     }
 }
 
@@ -1989,9 +2002,12 @@ fn handle_port_enter(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Resp
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match ctx.call_supervisor("enterPortForward", body) {
-        Ok(val) => V3Response::json(200, val),
-        Err(resp) => resp,
+    match ctx.call_supervisor_opt("enterPortForward", body.clone()) {
+        Some(Ok(val)) => V3Response::json(200, val),
+        Some(Err(resp)) => resp,
+        None => {
+            crate::environment_proxy::handle_port_mutation("enterPortForward", &body, ctx.base_dir)
+        }
     }
 }
 
@@ -2000,9 +2016,12 @@ fn handle_port_unforward(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match ctx.call_supervisor("unforwardPort", body) {
-        Ok(_) => V3Response::json(200, json!({ "ok": true })),
-        Err(resp) => resp,
+    match ctx.call_supervisor_opt("unforwardPort", body.clone()) {
+        Some(Ok(_)) => V3Response::json(200, json!({ "ok": true })),
+        Some(Err(resp)) => resp,
+        None => {
+            crate::environment_proxy::handle_port_mutation("unforwardPort", &body, ctx.base_dir)
+        }
     }
 }
 
@@ -3301,15 +3320,16 @@ fn handle_project_settings(
 }
 
 fn handle_push_config(ctx: &V3DispatchContext<'_>) -> V3Response {
-    let db = match ctx.require_db() {
-        Ok(d) => d,
-        Err(resp) => return resp,
+    let public_key = if let Some(base_dir) = ctx.base_dir {
+        crate::web_push::ensure_vapid_public_key(base_dir).unwrap_or_default()
+    } else if let Some(db) = ctx.db {
+        db.execute_op("get_state", &json!({ "key": "web-push-public-key" }))
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    } else {
+        String::new()
     };
-    let public_key = db
-        .execute_op("get_state", &json!({ "key": "web-push-public-key" }))
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default();
     V3Response::json(200, json!({ "publicKey": public_key }))
 }
 
@@ -3331,16 +3351,26 @@ fn handle_push_register(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3R
             "Push registration targets a different desktop.",
         );
     }
-    let _ = db.execute_op(
-        "set_state",
-        &json!({
-            "key": format!(
-                "push-reg:{}",
-                body.get("deviceId").and_then(Value::as_str).unwrap_or("default")
-            ),
-            "value": body.to_string(),
-        }),
-    );
+    if let Some(base_dir) = ctx.base_dir {
+        if let Err(err) = crate::managed_push::dispatch(
+            base_dir,
+            "host.push.upsert",
+            &json!({ "registration": body }),
+        ) {
+            return V3Response::error(400, "invalid_push_registration", &err);
+        }
+    } else {
+        let _ = db.execute_op(
+            "set_state",
+            &json!({
+                "key": format!(
+                    "push-reg:{}",
+                    body.get("deviceId").and_then(Value::as_str).unwrap_or("default")
+                ),
+                "value": body.to_string(),
+            }),
+        );
+    }
     if let Some(ver) = body.pointer("/routing/version").cloned() {
         V3Response::json(200, json!({ "ok": true, "routing": { "version": ver } }))
     } else {
@@ -3370,10 +3400,25 @@ fn handle_push_unregister(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
         .get("deviceId")
         .and_then(Value::as_str)
         .unwrap_or("default");
-    let _ = db.execute_op(
-        "set_state",
-        &json!({ "key": format!("push-reg:{device_id}"), "value": Value::Null }),
-    );
+    if let Some(base_dir) = ctx.base_dir {
+        let mut params = serde_json::Map::new();
+        params.insert("deviceId".to_owned(), json!(device_id));
+        if let Some(routing) = body.get("routing")
+            && !routing.is_null()
+        {
+            params.insert("routing".to_owned(), routing.clone());
+        }
+        if let Err(err) =
+            crate::managed_push::dispatch(base_dir, "host.push.remove", &Value::Object(params))
+        {
+            return V3Response::error(400, "invalid_push_unregister", &err);
+        }
+    } else {
+        let _ = db.execute_op(
+            "set_state",
+            &json!({ "key": format!("push-reg:{device_id}"), "value": Value::Null }),
+        );
+    }
     V3Response::json(200, json!({ "ok": true }))
 }
 
@@ -3505,6 +3550,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
 
@@ -3634,6 +3682,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
 
@@ -3816,6 +3867,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
 
@@ -4090,6 +4144,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
 
@@ -4226,6 +4283,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
         let headers = vec![("authorization".to_owned(), format!("Bearer {read_token}"))];
@@ -4321,5 +4381,158 @@ mod tests {
             let link_resp = read_local_image_fallback(&link_png);
             assert_eq!(link_resp.status, 403);
         }
+    }
+
+    #[test]
+    fn push_config_register_and_unregister_use_vapid_and_managed_push() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&dir.path().join("auth.json"));
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: vec!["session:operate".to_owned()],
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .expect("mint");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+        let events = EventBus::new();
+        let headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                crate::http_v3::REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Test",
+            host_mode: "desktop",
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            db: Some(&db),
+            auth: Some(&auth),
+            events: &events,
+            native_supervisor: None,
+            supervisor_bridge: None,
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            settings: None,
+            base_dir: Some(dir.path()),
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            child_media: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
+            computer_use: None,
+        };
+
+        let cfg = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/push/config",
+                query: &[],
+                headers: &headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("push-config");
+        assert_eq!(cfg.status, 200);
+        let cfg_json: Value = serde_json::from_slice(&cfg.body).expect("json");
+        assert!(!cfg_json["publicKey"].as_str().unwrap_or("").is_empty());
+
+        let reg_body = serde_json::to_vec(&json!({
+            "deviceId": "web-device-1234",
+            "platform": "web",
+            "webPushSubscription": {
+                "endpoint": "https://push.example/send/1",
+                "expirationTime": Value::Null,
+                "keys": {
+                    "p256dh": "BTestKey",
+                    "auth": "TestAuth",
+                }
+            },
+            "webAppBasePath": "/",
+        }))
+        .expect("body");
+        let reg_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/push/register",
+                query: &[],
+                headers: &headers,
+                body: &reg_body,
+            },
+            &ctx,
+        )
+        .expect("register");
+        assert_eq!(reg_resp.status, 200);
+        let list =
+            crate::managed_push::dispatch(dir.path(), "host.push.list", &json!({})).expect("list");
+        assert_eq!(list.as_array().expect("arr").len(), 1);
+
+        let wrong_body = serde_json::to_vec(&json!({
+            "deviceId": "ios-device-1234",
+            "platform": "ios",
+            "deviceToken": "tok-1",
+            "activityTokens": {},
+            "routing": {
+                "version": 1,
+                "clientConnectionId": "abcdefab-1234-4123-8123-123456789abc",
+                "desktopId": "wrong-desktop",
+            }
+        }))
+        .expect("wrong body");
+        let wrong_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/push/register",
+                query: &[],
+                headers: &headers,
+                body: &wrong_body,
+            },
+            &ctx,
+        )
+        .expect("mismatch");
+        assert_eq!(wrong_resp.status, 409);
+
+        let unreg_body =
+            serde_json::to_vec(&json!({ "deviceId": "web-device-1234" })).expect("unreg");
+        let unreg_resp = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/push/unregister",
+                query: &[],
+                headers: &headers,
+                body: &unreg_body,
+            },
+            &ctx,
+        )
+        .expect("unregister");
+        assert_eq!(unreg_resp.status, 200);
+        let list_after = crate::managed_push::dispatch(dir.path(), "host.push.list", &json!({}))
+            .expect("list after");
+        assert_eq!(list_after.as_array().expect("arr").len(), 0);
     }
 }

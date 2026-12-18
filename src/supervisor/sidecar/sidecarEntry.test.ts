@@ -438,4 +438,137 @@ describe("runSidecarLoop", () => {
     expect(shutdown).toHaveBeenCalledTimes(1);
     harness.dispose();
   });
+
+  it("dispatches interactive RPCs and emits correlated rpc_result frames", async () => {
+    const resolveServerRequest = vi.fn<NonNullable<SidecarSessionDriver["resolveServerRequest"]>>(
+      async () => {},
+    );
+    const steerTurn = vi.fn<NonNullable<SidecarSessionDriver["steerTurn"]>>(async () => {});
+    const rollback = vi.fn<NonNullable<SidecarSessionDriver["rollback"]>>(async () => ({
+      providerSessionId: "s-1",
+      messages: [],
+    }));
+    const createRevertAnchor = vi.fn<NonNullable<SidecarSessionDriver["createRevertAnchor"]>>(
+      async () => ({ version: 1, data: { turn: 2 } }),
+    );
+    const restoreRevertAnchor = vi.fn<NonNullable<SidecarSessionDriver["restoreRevertAnchor"]>>(
+      async () => ({ providerSessionId: "s-1", messages: [] }),
+    );
+    let emitOutOfBand: ((event: SidecarEvent) => void) | undefined;
+
+    const driver: SidecarSessionDriver = {
+      setEmitter(emit) {
+        emitOutOfBand = emit;
+      },
+      startSession: vi.fn<SidecarSessionDriver["startSession"]>(async () => {}),
+      sendPrompt: vi.fn<SidecarSessionDriver["sendPrompt"]>(async () => {}),
+      cancel: vi.fn<SidecarSessionDriver["cancel"]>(async () => {}),
+      resolveServerRequest,
+      steerTurn,
+      rollback,
+      createRevertAnchor,
+      restoreRevertAnchor,
+    };
+
+    const harness = createHarness(driver, { policy: TEST_POLICY });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "hello" });
+    harness.send(HELLO_REQUEST);
+    harness.send({
+      type: "start_session",
+      sessionId: "s-rpc",
+      threadId: "t-rpc",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    await expect(harness.nextEvent()).resolves.toEqual({
+      type: "session_started",
+      sessionId: "s-rpc",
+    });
+
+    emitOutOfBand?.({
+      type: "request_opened",
+      sessionId: "s-rpc",
+      requestId: "req-1",
+      method: "item/tool/requestUserInput",
+      params: { question: "Allow?" },
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "request_opened",
+      sessionId: "s-rpc",
+      requestId: "req-1",
+    });
+
+    harness.send({
+      type: "resolve_server_request",
+      rpcId: "rpc-1",
+      sessionId: "s-rpc",
+      requestId: "req-1",
+      response: { approved: true },
+    });
+    await expect(harness.nextEvent()).resolves.toEqual({
+      type: "rpc_result",
+      rpcId: "rpc-1",
+      sessionId: "s-rpc",
+      ok: true,
+    });
+    expect(resolveServerRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: "req-1", response: { approved: true } }),
+    );
+
+    harness.send({
+      type: "steer_turn",
+      rpcId: "rpc-2",
+      sessionId: "s-rpc",
+      turnId: "turn-2",
+      prompt: "new focus",
+    });
+    await expect(harness.nextEvent()).resolves.toEqual({
+      type: "rpc_result",
+      rpcId: "rpc-2",
+      sessionId: "s-rpc",
+      ok: true,
+    });
+
+    harness.send({
+      type: "create_revert_anchor",
+      rpcId: "rpc-3",
+      sessionId: "s-rpc",
+      numTurns: 1,
+    });
+    await expect(harness.nextEvent()).resolves.toEqual({
+      type: "rpc_result",
+      rpcId: "rpc-3",
+      sessionId: "s-rpc",
+      ok: true,
+      result: { version: 1, data: { turn: 2 } },
+    });
+
+    harness.send({
+      type: "restore_revert_anchor",
+      rpcId: "rpc-4",
+      sessionId: "s-rpc",
+      anchor: { version: 1, data: { turn: 2 } },
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "rpc_result",
+      rpcId: "rpc-4",
+      ok: true,
+    });
+
+    harness.send({
+      type: "rollback",
+      rpcId: "rpc-5",
+      sessionId: "s-rpc",
+      numTurns: 1,
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "rpc_result",
+      rpcId: "rpc-5",
+      ok: true,
+    });
+
+    harness.send({ type: "shutdown" });
+    await expect(harness.loop).resolves.toEqual({ reason: "shutdown" });
+    harness.dispose();
+  });
 });

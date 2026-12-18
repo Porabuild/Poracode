@@ -78,6 +78,10 @@ internal class HomeQuickComposeCatalog(
     val agentLabel: String = if (status.label.isBlank()) humanized(status.kind)
     else homeQuickComposeAgentLabel(status, presentationMode)
 
+    private val advertisedModels: List<HomeQuickComposeOption> = options(capabilities["models"])
+
+    private val pickerFamilies: ProjectedModelFamilies
+
     /**
      * Raw choices with the hidden ids removed (user override, then provider
      * defaults; the current selection is re-admitted so a configured model
@@ -85,7 +89,7 @@ internal class HomeQuickComposeCatalog(
      * member collapsed into one row per family.
      */
     val models: List<HomeQuickComposeOption> = buildList {
-        val raw = options(capabilities["models"])
+        val raw = advertisedModels
         val hidden = ModelVisibility.hiddenModelIds(
             capabilities,
             userHiddenModels,
@@ -103,7 +107,7 @@ internal class HomeQuickComposeCatalog(
         // hidden representative substitutes, so collapsed rows track what the
         // menu can actually show. The full projection above keeps resolving
         // edits and controls for the configured model.
-        val pickerFamilies = ProjectedModelFamilies.project(
+        pickerFamilies = ProjectedModelFamilies.project(
             capabilities["modelFamilies"],
             visible.map(HomeQuickComposeOption::id),
         )
@@ -135,10 +139,10 @@ internal class HomeQuickComposeCatalog(
         val ref = families.familyForModel(modelId)
         if (ref != null && ref.family.effortEncoded) {
             return EffortOrder.sortIds(families.encodedEfforts(ref))
-                .map { HomeQuickComposeOption(it, humanized(it)) }
+                .map { HomeQuickComposeOption(it, formatEffortLabel(it)) }
         }
         val modelEfforts = capabilities["modelEfforts"] as? JsonObject
-        return options(modelEfforts?.get(modelId) ?: capabilities["efforts"])
+        return options(modelEfforts?.get(modelId) ?: capabilities["efforts"], ::formatEffortLabel)
     }
 
     fun contextOptions(modelId: String): List<HomeQuickComposeOption> {
@@ -176,8 +180,19 @@ internal class HomeQuickComposeCatalog(
      */
     fun applyModel(configuration: ThreadConfig, modelId: String): ThreadConfig {
         val next = when {
-            families.isFamilyRow(modelId) ->
-                families.applyFamilyRowEdit(configuration, modelId) ?: configuration
+            pickerFamilies.isFamilyRow(modelId) -> {
+                val activeFamily = families.familyForModel(configuration.model)?.family
+                val pickedFamily = pickerFamilies.familyForModel(modelId)?.family
+                if (activeFamily != null && pickedFamily != null && activeFamily.label == pickedFamily.label &&
+                    activeFamily.members.any { it.model == modelId }
+                ) {
+                    configuration
+                } else {
+                    pickerFamilies.applyFamilyRowEdit(configuration, modelId)
+                        ?: families.applyFamilyRowEdit(configuration, modelId)
+                        ?: configuration
+                }
+            }
             families.containsModel(modelId) ->
                 families.applyModelEdit(configuration, modelId) ?: configuration
             else -> applyRawModel(configuration, modelId)
@@ -197,12 +212,14 @@ internal class HomeQuickComposeCatalog(
     /** Membership-resolved label: a family member reads its family row label. */
     fun modelLabel(modelId: String): String {
         families.familyForModel(modelId)?.let { return it.family.label }
-        return models.firstOrNull { it.id == modelId }?.label ?: humanized(modelId)
+        return models.firstOrNull { it.id == modelId }?.label
+            ?: advertisedModels.firstOrNull { it.id == modelId }?.label
+            ?: humanized(modelId)
     }
 
     fun effortLabel(modelId: String, effort: String): String =
         effortOptions(modelId).firstOrNull { it.id == effort }?.label
-            ?: humanized(effort)
+            ?: formatEffortLabel(effort)
 
     /**
      * The family-derived display for the current selection — encoded
@@ -260,7 +277,11 @@ internal class HomeQuickComposeCatalog(
     }
 
     fun normalize(configuration: ThreadConfig): ThreadConfig {
-        val model = if (models.any { it.id == configuration.model } || families.containsModel(configuration.model)) {
+        val model = if (
+            models.any { it.id == configuration.model } ||
+            advertisedModels.any { it.id == configuration.model } ||
+            families.containsModel(configuration.model)
+        ) {
             configuration.model
         } else {
             models.firstOrNull()?.id
@@ -344,7 +365,7 @@ internal class HomeQuickComposeCatalog(
     private fun stringArray(key: String): Set<String> =
         (capabilities[key] as? JsonArray).orEmpty().mapNotNull(JsonElement::stringOrNull).toSet()
 
-    private companion object {
+    internal companion object {
         private val scopedKeys = setOf(
             "models",
             "efforts",
@@ -396,17 +417,20 @@ internal class HomeQuickComposeCatalog(
             return runtimeCapabilities ?: JsonObject(resolved)
         }
 
-        fun options(value: JsonElement?): List<HomeQuickComposeOption> =
+        fun options(
+            value: JsonElement?,
+            formatId: (String) -> String = ::humanized,
+        ): List<HomeQuickComposeOption> =
             (value as? JsonArray).orEmpty().mapNotNull { element ->
                 val direct = element.stringOrNull()
                 if (!direct.isNullOrBlank()) {
-                    HomeQuickComposeOption(direct, humanized(direct))
+                    HomeQuickComposeOption(direct, formatId(direct))
                 } else {
                     val objectValue = element.asObjectOrNull() ?: return@mapNotNull null
                     val id = objectValue["id"]?.stringOrNull()?.takeIf(String::isNotBlank)
                         ?: return@mapNotNull null
                     val label = objectValue["label"]?.stringOrNull()?.takeIf(String::isNotBlank)
-                        ?: humanized(id)
+                        ?: formatId(id)
                     HomeQuickComposeOption(
                         id,
                         label,
@@ -414,6 +438,9 @@ internal class HomeQuickComposeCatalog(
                     )
                 }
             }.distinctBy(HomeQuickComposeOption::id)
+
+        fun formatEffortLabel(value: String): String =
+            if (value.equals("xhigh", ignoreCase = true)) "Extra High" else humanized(value)
 
         fun slashCommands(value: JsonElement?): List<HomeQuickComposeSlashCommand> =
             (value as? JsonArray).orEmpty().mapNotNull { element ->
