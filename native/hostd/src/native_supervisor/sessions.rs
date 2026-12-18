@@ -1317,6 +1317,19 @@ impl ThreadSessionService {
         if self.inner.disposed.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.drain_sessions();
+    }
+
+    /// Retire all currently active sessions on supervisor restart without
+    /// permanently disposing the session service.
+    pub fn reset_sessions(&self) {
+        if self.inner.disposed.load(Ordering::SeqCst) {
+            return;
+        }
+        self.drain_sessions();
+    }
+
+    fn drain_sessions(&self) {
         struct DrainedSession {
             thread_id: String,
             generation: ExecutionGeneration,

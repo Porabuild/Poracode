@@ -1,0 +1,1285 @@
+//! Desktop Remote Access controller for `poracode-hostd --desktop-ipc`.
+//!
+//! Owns the desktop HTTP/WebSocket listener lifecycle, settings hydration and
+//! persistence (`remoteAccessEnabled`, `remoteAccessLanEnabled`,
+//! `remoteAccessTailscaleHttps`, `remoteAccessAdvertisedUrl`), port memory
+//! (`remote-access-port.json`), optional TLS termination (`managed_tls`),
+//! Tailscale Serve HTTPS (`managed_supervisor::tailscale`), mDNS discovery
+//! (`mdns::MdnsAdvertiser`), and `remote-access-pairing-changed` broadcasts.
+
+use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use poracode_hostdb_writer::stdio::HostReply;
+use poracode_supervisor::{ProviderRuntimeDispatcher, SupervisorSessionRegistry};
+use serde_json::{Value, json};
+use url::Url;
+
+use crate::app_controls::AppControlsMcpServer;
+use crate::auth::AuthStore;
+use crate::child_media::ChildMedia;
+use crate::db::EmbeddedDb;
+use crate::desktop_ipc::protocol::NativeRequestManager;
+use crate::desktop_ipc::service_rpc::{EmbeddedServiceSupport, ServiceRpcError};
+use crate::durable::DurableServices;
+use crate::events::EventBus;
+use crate::http::{HttpServer, ServerState};
+use crate::image_store::ImageStore;
+use crate::local_image::LocalImages;
+use crate::managed_upload::Uploads;
+use crate::mdns::MdnsAdvertiser;
+use crate::native_supervisor::NativeSupervisor;
+use crate::remote_profile;
+use crate::settings_authority::{SettingsAuthority, SettingsWriteOptions};
+use crate::shutdown::ShutdownSignal;
+use crate::static_web::StaticWeb;
+
+const DEFAULT_REMOTE_ACCESS_PORT: u16 = 49152;
+const REMOTE_ACCESS_PORT_RANGE_END: u16 = 49252;
+const PREFERRED_PORT_RETRY_ATTEMPTS: usize = 6;
+const PREFERRED_PORT_RETRY_DELAY: Duration = Duration::from_millis(40);
+
+/// Dependencies needed to bind and rebind the desktop HTTP/WS listener.
+#[derive(Clone)]
+pub struct DesktopHttpRuntimeDeps {
+    pub base_dir: PathBuf,
+    pub owner_generation: String,
+    pub db: Arc<EmbeddedDb>,
+    pub auth: Arc<AuthStore>,
+    pub settings: Arc<SettingsAuthority>,
+    pub events: Arc<EventBus>,
+    pub durable: Arc<DurableServices>,
+    pub native_supervisor: Arc<NativeSupervisor>,
+    pub supervisor_sessions: Arc<SupervisorSessionRegistry>,
+    pub provider_dispatcher: Arc<ProviderRuntimeDispatcher>,
+    pub uploads: Arc<Mutex<Uploads>>,
+    pub local_images: Arc<Mutex<LocalImages>>,
+    pub image_store: Arc<Mutex<ImageStore>>,
+    pub child_media: Arc<Mutex<ChildMedia>>,
+    pub web: Option<Arc<StaticWeb>>,
+    pub app_controls: Option<Arc<AppControlsMcpServer>>,
+    pub hook_secret: Option<String>,
+    pub app_version: String,
+    pub service_support: Option<Arc<EmbeddedServiceSupport>>,
+    pub native_requests: Option<Arc<NativeRequestManager>>,
+    pub host_capabilities: Arc<Mutex<Option<Value>>>,
+    pub computer_use: Option<Arc<crate::computer_use::ComputerUseService>>,
+}
+
+struct ActiveDesktopListener {
+    addr: SocketAddr,
+    bind_host: String,
+    tls: bool,
+    tls_fingerprint: Option<String>,
+    stop_signal: Arc<ShutdownSignal>,
+    join: Option<JoinHandle<()>>,
+    server_state: Arc<ServerState>,
+}
+
+impl ActiveDesktopListener {
+    fn stop(&mut self) {
+        self.stop_signal.trigger();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+struct ControllerState {
+    remote_enabled: bool,
+    lan_enabled: bool,
+    tailscale_https_enabled: bool,
+    advertised_url: Option<String>,
+    tailscale_serve_url: Option<String>,
+    tailscale_last_error: Option<String>,
+    pairing: Option<(String, String, u64)>,
+    channel: Option<String>,
+    dev_server_url: Option<String>,
+    app_version: String,
+    active_listener: Option<ActiveDesktopListener>,
+}
+
+/// Manages the desktop remote-access HTTP/WS listener and pairing state.
+pub struct DesktopRemoteAccessController {
+    deps: DesktopHttpRuntimeDeps,
+    state: Mutex<ControllerState>,
+    mdns: Mutex<MdnsAdvertiser>,
+    rebind_lock: Mutex<()>,
+}
+
+impl DesktopRemoteAccessController {
+    /// Construct a controller hydrated from `SettingsAuthority` without binding yet.
+    pub fn new(deps: DesktopHttpRuntimeDeps) -> Self {
+        let hydrated = read_hydrated_remote_settings(&deps.settings, &deps.db);
+        let app_version = deps.app_version.clone();
+        Self {
+            deps,
+            state: Mutex::new(ControllerState {
+                remote_enabled: hydrated.remote_enabled,
+                lan_enabled: hydrated.lan_enabled,
+                tailscale_https_enabled: hydrated.tailscale_https_enabled,
+                advertised_url: hydrated.advertised_url,
+                tailscale_serve_url: None,
+                tailscale_last_error: None,
+                pairing: None,
+                channel: None,
+                dev_server_url: None,
+                app_version,
+                active_listener: None,
+            }),
+            mdns: Mutex::new(MdnsAdvertiser::default()),
+            rebind_lock: Mutex::new(()),
+        }
+    }
+
+    /// Start the initial HTTP/WS listener based on persisted settings.
+    pub fn start_initial(&self) -> Result<SocketAddr, String> {
+        let _rebind = lock_unpoisoned(&self.rebind_lock);
+        self.rebind_locked(false)
+            .map_err(|err| format!("desktop remote access start failed: {err}"))
+    }
+
+    /// Apply desktop initialization metadata (`channel`, `devServerUrl`, `appVersion`).
+    pub fn configure_desktop_init(
+        &self,
+        channel: Option<&str>,
+        dev_server_url: Option<&str>,
+        app_version: Option<&str>,
+    ) {
+        let mut guard = lock_unpoisoned(&self.state);
+        if let Some(ch) = channel.map(str::trim).filter(|s| !s.is_empty()) {
+            guard.channel = Some(ch.to_owned());
+        }
+        guard.dev_server_url = dev_server_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let Some(ver) = app_version.map(str::trim).filter(|s| !s.is_empty()) {
+            guard.app_version = ver.to_owned();
+        }
+    }
+
+    /// Current bound socket address, if listening.
+    pub fn listen_addr(&self) -> Option<SocketAddr> {
+        lock_unpoisoned(&self.state)
+            .active_listener
+            .as_ref()
+            .map(|l| l.addr)
+    }
+
+    /// Local loopback HTTP URL (`http(s)://127.0.0.1:<port>`) when listening.
+    pub fn local_http_base_url(&self) -> Option<String> {
+        let guard = lock_unpoisoned(&self.state);
+        let listener = guard.active_listener.as_ref()?;
+        Some(local_http_url_for(listener.addr, listener.tls))
+    }
+
+    /// Stop the active HTTP/WS listener and mDNS advertiser cleanly on shutdown.
+    /// Intentionally leaves `tailscale serve` configured across app restarts.
+    pub fn shutdown(&self) {
+        let _rebind = lock_unpoisoned(&self.rebind_lock);
+        let previous = {
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.active_listener.take()
+        };
+        if let Some(mut listener) = previous {
+            listener.stop();
+        }
+        lock_unpoisoned(&self.mdns).stop();
+    }
+
+    /// Current user-facing pairing snapshot (`disabled` / `starting` / `ready`).
+    pub fn pairing_info_json(&self) -> Result<Value, ServiceRpcError> {
+        let snapshot = {
+            let mut guard = lock_unpoisoned(&self.state);
+            if !guard.remote_enabled {
+                return Ok(json!({ "status": "disabled" }));
+            }
+            let Some(listener) = &guard.active_listener else {
+                return Ok(json!({ "status": "starting" }));
+            };
+            let local_http_base_url = local_http_url_for(listener.addr, listener.tls);
+            let lan_http_base_url = if guard.lan_enabled || is_wildcard_host(&listener.bind_host) {
+                advertised_lan_ip(&listener.bind_host)
+                    .map(|ip| origin_url(listener.tls, &ip, listener.addr.port()))
+            } else {
+                None
+            };
+            let connected = listener.server_state.connected_session_ids();
+            let http_base_url = resolve_primary_http_base_url(
+                listener.tls,
+                listener.addr.port(),
+                guard.tailscale_https_enabled,
+                guard.tailscale_serve_url.as_deref(),
+                guard.advertised_url.as_deref(),
+                lan_http_base_url.as_deref(),
+                &local_http_base_url,
+            );
+            let pairing_app_url =
+                resolve_pairing_app_url(guard.channel.as_deref(), guard.dev_server_url.as_deref());
+            let tls_fingerprint = listener.tls_fingerprint.clone();
+            let existing_pairing = guard.pairing.clone();
+            let now = now_ms();
+            let (token, expires_at) = match existing_pairing {
+                Some((token, expires_at, expires_at_ms)) if now < expires_at_ms => {
+                    (token, expires_at)
+                }
+                _ => {
+                    drop(guard);
+                    let minted = self.mint_pairing_internal(None)?;
+                    guard = lock_unpoisoned(&self.state);
+                    guard.pairing = Some(minted.clone());
+                    (minted.0, minted.1)
+                }
+            };
+            PairingRenderSnapshot {
+                http_base_url,
+                local_http_base_url,
+                lan_http_base_url,
+                tailscale_http_base_url: guard
+                    .tailscale_https_enabled
+                    .then(|| guard.tailscale_serve_url.clone())
+                    .flatten(),
+                pairing_app_url,
+                tls_fingerprint,
+                token,
+                expires_at,
+                connected,
+            }
+        };
+        Ok(self.build_pairing_json(snapshot))
+    }
+
+    /// Mint a fresh pairing credential for Remote Access UI (`operator` or `viewer`).
+    pub fn refresh_pairing(&self, preset: Option<&str>) -> Result<Value, ServiceRpcError> {
+        let enabled = lock_unpoisoned(&self.state).remote_enabled;
+        if !enabled {
+            return Ok(json!({ "status": "disabled" }));
+        }
+        let minted = self.mint_pairing_internal(preset)?;
+        {
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.pairing = Some(minted);
+        }
+        let info = self.pairing_info_json()?;
+        self.publish_pairing_changed(&info);
+        Ok(info)
+    }
+
+    /// Mint a short-lived single-use loopback credential for the co-located desktop renderer.
+    pub fn get_managed_loopback_bootstrap(
+        &self,
+        browser_extension: bool,
+    ) -> Result<Value, ServiceRpcError> {
+        let (addr, tls) = {
+            let guard = lock_unpoisoned(&self.state);
+            let Some(listener) = &guard.active_listener else {
+                return Ok(Value::Null);
+            };
+            (listener.addr, listener.tls)
+        };
+        let label = if browser_extension {
+            "Chrome Extension Sidebar"
+        } else {
+            "Desktop Loopback"
+        };
+        let options = crate::auth::PairingOptions {
+            scopes: crate::auth::OPERATOR_SCOPES
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            label: Some(label.to_owned()),
+            ttl_ms: 60_000,
+            ephemeral: true,
+            session_ttl_ms: None,
+        };
+        let (pairing_token, _, _) = self
+            .deps
+            .auth
+            .mint_pairing_with_options(options, true)
+            .map_err(|e| ServiceRpcError::Failed(e.message))?;
+        let base = local_http_url_for(addr, tls);
+        let encoded = crate::durable::encode_pairing_token_component(&pairing_token);
+        Ok(json!({
+            "endpoint": format!("{base}/"),
+            "pairingUrl": format!("{base}/#token={encoded}"),
+        }))
+    }
+
+    /// Enable or disable discoverable Remote Access, persisting to settings and rebinding.
+    pub fn set_enabled(&self, enabled: bool) -> Result<Value, ServiceRpcError> {
+        let _rebind = lock_unpoisoned(&self.rebind_lock);
+        let had_tailscale = {
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.remote_enabled = enabled;
+            if !enabled {
+                guard.pairing = None;
+            }
+            guard.tailscale_serve_url.is_some()
+        };
+        self.persist_setting("remoteAccessEnabled", json!(enabled))?;
+        if !enabled && had_tailscale {
+            disable_tailscale_serve();
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.tailscale_serve_url = None;
+            guard.tailscale_last_error = None;
+        }
+        self.rebind_locked(!enabled)?;
+        let info = self.pairing_info_json()?;
+        self.publish_pairing_changed(&info);
+        Ok(info)
+    }
+
+    /// Enable or disable LAN (`0.0.0.0`) binding, persisting to settings and rebinding.
+    pub fn set_lan_enabled(&self, enabled: bool) -> Result<Value, ServiceRpcError> {
+        let _rebind = lock_unpoisoned(&self.rebind_lock);
+        let remote_enabled = {
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.lan_enabled = enabled;
+            guard.remote_enabled
+        };
+        self.persist_setting("remoteAccessLanEnabled", json!(enabled))?;
+        if remote_enabled {
+            self.rebind_locked(false)?;
+        }
+        let info = self.pairing_info_json()?;
+        self.publish_pairing_changed(&info);
+        Ok(info)
+    }
+
+    /// Enable or disable Tailscale Serve HTTPS proxying, persisting and reconfiguring.
+    pub fn set_tailscale_https(&self, enabled: bool) -> Result<Value, ServiceRpcError> {
+        let _rebind = lock_unpoisoned(&self.rebind_lock);
+        let (remote_enabled, port, had_serve) = {
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.tailscale_https_enabled = enabled;
+            let port = guard.active_listener.as_ref().map(|l| l.addr.port());
+            let had_serve = guard.tailscale_serve_url.is_some();
+            if !enabled {
+                guard.tailscale_serve_url = None;
+                guard.tailscale_last_error = None;
+            }
+            (guard.remote_enabled, port, had_serve)
+        };
+        self.persist_setting("remoteAccessTailscaleHttps", json!(enabled))?;
+        if enabled {
+            if remote_enabled && let Some(port) = port {
+                self.configure_tailscale_serve(port);
+            }
+        } else if had_serve {
+            disable_tailscale_serve();
+        }
+        let info = self.pairing_info_json()?;
+        self.publish_pairing_changed(&info);
+        Ok(info)
+    }
+
+    /// Validate and persist a custom origin-only public URL (`""` clears it).
+    pub fn set_advertised_url(&self, raw: &str) -> Result<Value, ServiceRpcError> {
+        let normalized = normalize_advertised_url_input(raw)?;
+        let _rebind = lock_unpoisoned(&self.rebind_lock);
+        let stored = normalized.as_deref().unwrap_or("").to_owned();
+        {
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.advertised_url = normalized;
+        }
+        self.persist_setting("remoteAccessAdvertisedUrl", json!(stored))?;
+        self.update_listener_advertised_url();
+        let info = self.pairing_info_json()?;
+        self.publish_pairing_changed(&info);
+        Ok(info)
+    }
+
+    /// Probe Tailscale daemon and current `tailscale serve` state as `RemoteAccessTailscaleStatus`.
+    pub fn get_tailscale_status(&self) -> Result<Value, ServiceRpcError> {
+        let (enabled, remote_enabled, serve_url, last_error) = {
+            let guard = lock_unpoisoned(&self.state);
+            (
+                guard.tailscale_https_enabled,
+                guard.remote_enabled,
+                guard.tailscale_serve_url.clone(),
+                guard.tailscale_last_error.clone(),
+            )
+        };
+        let probe = probe_tailscale_status();
+        let serve_active = remote_enabled && enabled && serve_url.is_some();
+        let mut out = json!({
+            "enabled": enabled,
+            "daemon": probe.daemon,
+            "serveActive": serve_active,
+        });
+        if let Some(obj) = out.as_object_mut() {
+            if let Some(dns) = probe.dns_name {
+                obj.insert("dnsName".to_owned(), json!(dns));
+            }
+            if let Some(https_available) = probe.https_available {
+                obj.insert("httpsAvailable".to_owned(), json!(https_available));
+            }
+            if serve_active && let Some(url) = serve_url {
+                obj.insert("httpsUrl".to_owned(), json!(url));
+            }
+            if let Some(msg) = probe.message.or(last_error) {
+                obj.insert("message".to_owned(), json!(msg));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Launch the Tailscale GUI app (`StartTailscaleResult`).
+    pub fn start_tailscale(&self) -> Result<Value, ServiceRpcError> {
+        if !matches!(std::env::consts::OS, "darwin" | "windows") {
+            return Ok(json!({
+                "ok": false,
+                "message": "Start the Tailscale daemon with: sudo systemctl start tailscaled",
+            }));
+        }
+        let reply =
+            crate::managed_supervisor::tailscale::dispatch(&json!({ "action": "launchGui" }))
+                .map_err(ServiceRpcError::Failed)?;
+        let raw = unwrap_tailscale_reply(reply)?;
+        if let Some(err_msg) = tailscale_command_error(&raw) {
+            Ok(json!({ "ok": false, "message": err_msg }))
+        } else {
+            Ok(json!({ "ok": true }))
+        }
+    }
+
+    /// Revoke a paired session, close its live WebSockets, and broadcast pairing change.
+    pub fn revoke_session(&self, session_id: &str) -> Result<Value, ServiceRpcError> {
+        let revoked = self
+            .deps
+            .auth
+            .revoke_session(session_id)
+            .map_err(|e| ServiceRpcError::Failed(e.message))?;
+        if revoked {
+            if let Some(listener) = &lock_unpoisoned(&self.state).active_listener {
+                crate::ws::revoke_ws_session(listener.server_state.ws_revocations(), session_id);
+            }
+            self.deps.events.publish(json!({
+                "type": "auth-session-revoked",
+                "kind": "auth-session-revoked",
+                "sessionId": session_id,
+            }));
+            if let Ok(info) = self.pairing_info_json() {
+                self.publish_pairing_changed(&info);
+            }
+        }
+        Ok(json!({ "revoked": revoked }))
+    }
+
+    fn persist_setting(&self, key: &str, value: Value) -> Result<(), ServiceRpcError> {
+        let mut patch = serde_json::Map::new();
+        patch.insert(key.to_owned(), value);
+        let committed = self
+            .deps
+            .settings
+            .patch(patch, None, SettingsWriteOptions::user_ui())
+            .map_err(|err| ServiceRpcError::Failed(err.to_string()))?;
+        committed.publish_to(&self.deps.events);
+        Ok(())
+    }
+
+    fn publish_pairing_changed(&self, info: &Value) {
+        self.deps.events.publish(json!({
+            "type": "remote-access-pairing-changed",
+            "info": info,
+        }));
+    }
+
+    fn mint_pairing_internal(
+        &self,
+        preset: Option<&str>,
+    ) -> Result<(String, String, u64), ServiceRpcError> {
+        let scopes = if preset == Some("viewer") {
+            vec!["session:read".to_owned()]
+        } else {
+            crate::auth::OPERATOR_SCOPES
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect()
+        };
+        let expires_at_ms = now_ms().saturating_add(crate::auth::PAIRING_TTL_MS);
+        let (token, expires_at, _) = self
+            .deps
+            .auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes,
+                    label: Some("Remote Access".to_owned()),
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .map_err(|e| ServiceRpcError::Failed(e.message))?;
+        Ok((token, expires_at, expires_at_ms))
+    }
+
+    fn build_pairing_json(&self, snapshot: PairingRenderSnapshot) -> Value {
+        let encoded = crate::durable::encode_pairing_token_component(&snapshot.token);
+        let pairing_url = build_pairing_url(
+            &snapshot.http_base_url,
+            &encoded,
+            snapshot.pairing_app_url.as_deref(),
+            snapshot.tls_fingerprint.as_deref(),
+        );
+        let ws_base_url = to_ws_url(&snapshot.http_base_url);
+        let sessions = self
+            .deps
+            .auth
+            .list_sessions(|id| snapshot.connected.contains(id));
+        let mut out = json!({
+            "status": "ready",
+            "httpBaseUrl": snapshot.http_base_url,
+            "localHttpBaseUrl": snapshot.local_http_base_url,
+            "loopbackHttpBaseUrl": snapshot.local_http_base_url,
+            "wsBaseUrl": ws_base_url,
+            "pairingUrl": pairing_url,
+            "pairingExpiresAt": snapshot.expires_at,
+            "sessions": sessions,
+        });
+        if let Some(obj) = out.as_object_mut() {
+            if let Some(lan) = snapshot.lan_http_base_url {
+                obj.insert("lanHttpBaseUrl".to_owned(), json!(lan));
+            }
+            if let Some(ts) = snapshot.tailscale_http_base_url {
+                obj.insert("tailscaleHttpBaseUrl".to_owned(), json!(ts));
+            }
+        }
+        out
+    }
+
+    fn update_listener_advertised_url(&self) {
+        let guard = lock_unpoisoned(&self.state);
+        if let Some(listener) = &guard.active_listener {
+            let local_http = local_http_url_for(listener.addr, listener.tls);
+            let lan_http = if guard.lan_enabled || is_wildcard_host(&listener.bind_host) {
+                advertised_lan_ip(&listener.bind_host)
+                    .map(|ip| origin_url(listener.tls, &ip, listener.addr.port()))
+            } else {
+                None
+            };
+            let primary = resolve_primary_http_base_url(
+                listener.tls,
+                listener.addr.port(),
+                guard.tailscale_https_enabled,
+                guard.tailscale_serve_url.as_deref(),
+                guard.advertised_url.as_deref(),
+                lan_http.as_deref(),
+                &local_http,
+            );
+            listener
+                .server_state
+                .set_advertised_http_base_url(Some(primary));
+        }
+    }
+
+    fn configure_tailscale_serve(&self, port: u16) {
+        if env_trimmed("PORACODE_REMOTE_ACCESS_ADVERTISED_HOST").is_some() {
+            return;
+        }
+        let probe = probe_tailscale_status();
+        if probe.daemon != "running" {
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.tailscale_serve_url = None;
+            guard.tailscale_last_error = if probe.daemon == "error" {
+                probe.message
+            } else {
+                None
+            };
+            return;
+        }
+        let Some(dns_name) = probe.dns_name.filter(|s| !s.is_empty()) else {
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.tailscale_serve_url = None;
+            guard.tailscale_last_error = Some("Tailscale MagicDNS name is unavailable.".to_owned());
+            return;
+        };
+        let serve_res = crate::managed_supervisor::tailscale::dispatch(&json!({
+            "action": "serveEnable",
+            "port": port,
+        }));
+        let err_msg = match serve_res {
+            Ok(reply) => match unwrap_tailscale_reply(reply) {
+                Ok(raw) => tailscale_command_error(&raw),
+                Err(err) => Some(err.to_string()),
+            },
+            Err(err) => Some(err),
+        };
+        let mut guard = lock_unpoisoned(&self.state);
+        if let Some(msg) = err_msg {
+            guard.tailscale_serve_url = None;
+            guard.tailscale_last_error = Some(msg);
+        } else {
+            guard.tailscale_serve_url = Some(format!("https://{dns_name}"));
+            guard.tailscale_last_error = None;
+        }
+        drop(guard);
+        self.update_listener_advertised_url();
+    }
+
+    fn rebind_locked(&self, loopback_only_override: bool) -> Result<SocketAddr, ServiceRpcError> {
+        let (remote_enabled, lan_enabled, tailscale_https, advertised_url, app_version) = {
+            let guard = lock_unpoisoned(&self.state);
+            (
+                guard.remote_enabled && !loopback_only_override,
+                guard.lan_enabled,
+                guard.tailscale_https_enabled,
+                guard.advertised_url.clone(),
+                guard.app_version.clone(),
+            )
+        };
+
+        // Load optional TLS material before tearing down the existing listener so
+        // an invalid TLS configuration fails cleanly without dropping service.
+        let tls_loaded = load_env_tls(&self.deps.base_dir).map_err(ServiceRpcError::Failed)?;
+        let (tls_config, tls_fingerprint) = match tls_loaded {
+            Some((cfg, fp)) => (Some(cfg), Some(fp)),
+            None => (None, None),
+        };
+
+        // Stop the previous listener and mDNS before binding the replacement port.
+        let previous = {
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.active_listener.take()
+        };
+        if let Some(mut old) = previous {
+            old.stop();
+        }
+        lock_unpoisoned(&self.mdns).stop();
+
+        let (bind_host, server) = if !remote_enabled {
+            let state = self.build_server_state(tls_config.is_some(), None, &app_version);
+            let server = HttpServer::bind_with_tls("127.0.0.1", 0, state, tls_config)
+                .map_err(|e| ServiceRpcError::Failed(format!("desktop http bind failed: {e}")))?;
+            ("127.0.0.1".to_owned(), server)
+        } else {
+            let bind_host = env_trimmed("PORACODE_REMOTE_ACCESS_HOST").unwrap_or_else(|| {
+                if lan_enabled {
+                    "0.0.0.0".to_owned()
+                } else {
+                    "127.0.0.1".to_owned()
+                }
+            });
+            let explicit_port = env_trimmed("PORACODE_REMOTE_ACCESS_PORT")
+                .and_then(|raw| raw.parse::<u16>().ok())
+                .filter(|p| *p > 0);
+            let server =
+                self.bind_remote_access_port(&bind_host, explicit_port, tls_config, &app_version)?;
+            (bind_host, server)
+        };
+
+        let addr = server
+            .local_addr()
+            .map_err(|e| ServiceRpcError::Failed(format!("desktop http addr failed: {e}")))?;
+        let tls_enabled = tls_fingerprint.is_some();
+        let server_state = Arc::clone(server.state());
+        let stop_signal = Arc::new(ShutdownSignal::new());
+        let thread_signal = Arc::clone(&stop_signal);
+        let server_arc = Arc::new(server);
+        let join = thread::Builder::new()
+            .name("hostd-desktop-http".to_owned())
+            .spawn(move || {
+                server_arc.serve_with_signal(thread_signal.flag(), &thread_signal);
+            })
+            .map_err(|e| ServiceRpcError::Failed(format!("desktop http thread failed: {e}")))?;
+
+        {
+            let mut guard = lock_unpoisoned(&self.state);
+            guard.active_listener = Some(ActiveDesktopListener {
+                addr,
+                bind_host: bind_host.clone(),
+                tls: tls_enabled,
+                tls_fingerprint: tls_fingerprint.clone(),
+                stop_signal,
+                join: Some(join),
+                server_state: Arc::clone(&server_state),
+            });
+            if !remote_enabled {
+                guard.tailscale_serve_url = None;
+                guard.tailscale_last_error = None;
+            }
+        }
+
+        if remote_enabled {
+            let _ = remote_profile::remember_port(&self.deps.base_dir, &bind_host, addr.port());
+            if tailscale_https {
+                self.configure_tailscale_serve(addr.port());
+            } else {
+                let mut guard = lock_unpoisoned(&self.state);
+                guard.tailscale_serve_url = None;
+                guard.tailscale_last_error = None;
+                drop(guard);
+            }
+            self.update_listener_advertised_url();
+            if lan_enabled && let Some(fp) = tls_fingerprint {
+                let (desktop_id, label) = desktop_identity(&self.deps.base_dir);
+                let host = advertised_lan_ip(&bind_host).unwrap_or_else(|| "127.0.0.1".to_owned());
+                let _ = lock_unpoisoned(&self.mdns).dispatch(
+                    "host.mdns.start",
+                    &json!({
+                        "desktopId": desktop_id,
+                        "label": label,
+                        "host": host,
+                        "port": addr.port(),
+                        "tlsFingerprint": fp,
+                    }),
+                );
+            }
+        } else if let Some(url) = advertised_url {
+            server_state.set_advertised_http_base_url(Some(url));
+        }
+
+        // Desktop owners intentionally keep host-control's attach endpoint as `null`
+        // so standalone attach/CLI control refuses desktop takeover (`unavailable`).
+        self.deps.durable.set_control_ready(None);
+        Ok(addr)
+    }
+
+    fn bind_remote_access_port(
+        &self,
+        bind_host: &str,
+        explicit_port: Option<u16>,
+        tls_config: Option<Arc<rustls::ServerConfig>>,
+        app_version: &str,
+    ) -> Result<HttpServer, ServiceRpcError> {
+        if let Some(port) = explicit_port {
+            let state = self.build_server_state(tls_config.is_some(), None, app_version);
+            return HttpServer::bind_with_tls(bind_host, port, state, tls_config).map_err(|err| {
+                ServiceRpcError::Failed(format!("listen {err} {bind_host}:{port}"))
+            });
+        }
+        let preferred = remote_profile::preferred_port(&self.deps.base_dir, bind_host)
+            .unwrap_or(DEFAULT_REMOTE_ACCESS_PORT);
+        for attempt in 0..PREFERRED_PORT_RETRY_ATTEMPTS {
+            let state = self.build_server_state(tls_config.is_some(), None, app_version);
+            match HttpServer::bind_with_tls(bind_host, preferred, state, tls_config.clone()) {
+                Ok(server) => return Ok(server),
+                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                    if attempt + 1 < PREFERRED_PORT_RETRY_ATTEMPTS {
+                        thread::sleep(PREFERRED_PORT_RETRY_DELAY);
+                    }
+                }
+                Err(err) => {
+                    return Err(ServiceRpcError::Failed(format!(
+                        "desktop http bind failed: {err}"
+                    )));
+                }
+            }
+        }
+        for port in DEFAULT_REMOTE_ACCESS_PORT..=REMOTE_ACCESS_PORT_RANGE_END {
+            if port == preferred {
+                continue;
+            }
+            let state = self.build_server_state(tls_config.is_some(), None, app_version);
+            match HttpServer::bind_with_tls(bind_host, port, state, tls_config.clone()) {
+                Ok(server) => return Ok(server),
+                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => continue,
+                Err(err) => {
+                    return Err(ServiceRpcError::Failed(format!(
+                        "desktop http bind failed: {err}"
+                    )));
+                }
+            }
+        }
+        Err(ServiceRpcError::Failed(format!(
+            "listen EADDRINUSE: address already in use {bind_host}:{REMOTE_ACCESS_PORT_RANGE_END}"
+        )))
+    }
+
+    fn build_server_state(
+        &self,
+        tls_enabled: bool,
+        advertised_http_base_url: Option<String>,
+        app_version: &str,
+    ) -> ServerState {
+        let mut state = ServerState::new(self.deps.owner_generation.clone(), json!([]))
+            .with_host_mode("desktop")
+            .with_app_version(app_version)
+            .with_tls_enabled(tls_enabled)
+            .with_advertised_http_base_url(advertised_http_base_url)
+            .with_db(Arc::clone(&self.deps.db))
+            .with_auth(Arc::clone(&self.deps.auth))
+            .with_base_dir(self.deps.base_dir.clone())
+            .with_events(Arc::clone(&self.deps.events))
+            .with_settings(Arc::clone(&self.deps.settings))
+            .with_media_stores(
+                Arc::clone(&self.deps.uploads),
+                Arc::clone(&self.deps.local_images),
+                Arc::clone(&self.deps.image_store),
+                Arc::clone(&self.deps.child_media),
+            )
+            .with_durable(Arc::clone(&self.deps.durable))
+            .with_native_supervisor(Arc::clone(&self.deps.native_supervisor))
+            .with_supervisor_sessions(Arc::clone(&self.deps.supervisor_sessions))
+            .with_provider_dispatcher(Arc::clone(&self.deps.provider_dispatcher))
+            .with_host_capabilities(Arc::clone(&self.deps.host_capabilities));
+        if let Some(web) = &self.deps.web {
+            state = state.with_web(Arc::clone(web));
+        }
+        if let Some(app_controls) = &self.deps.app_controls {
+            state = state.with_app_controls(Arc::clone(app_controls));
+        }
+        if let Some(computer_use) = &self.deps.computer_use {
+            state = state.with_computer_use(Arc::clone(computer_use));
+        }
+        if let Some(hook_secret) = &self.deps.hook_secret {
+            state = state.with_hook_secret(hook_secret.clone());
+        }
+        if let Some(support) = &self.deps.service_support {
+            state = state.with_service_support(Arc::clone(support));
+        }
+        if let Some(native_requests) = &self.deps.native_requests {
+            state = state.with_native_requests(Arc::clone(native_requests));
+        }
+        state
+    }
+}
+
+struct HydratedRemoteSettings {
+    remote_enabled: bool,
+    lan_enabled: bool,
+    tailscale_https_enabled: bool,
+    advertised_url: Option<String>,
+}
+
+fn read_hydrated_remote_settings(
+    settings: &SettingsAuthority,
+    db: &EmbeddedDb,
+) -> HydratedRemoteSettings {
+    let (map, _) = crate::settings_authority::read_compat_shared_object(Some(settings), Some(db))
+        .unwrap_or_else(|_| (Value::Null, 0));
+    let remote_enabled = map
+        .get("remoteAccessEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let lan_enabled = map
+        .get("remoteAccessLanEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let tailscale_https_enabled = map
+        .get("remoteAccessTailscaleHttps")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let advertised_url = map
+        .get("remoteAccessAdvertisedUrl")
+        .and_then(Value::as_str)
+        .and_then(|raw| normalize_advertised_url_input(raw).ok().flatten());
+    HydratedRemoteSettings {
+        remote_enabled,
+        lan_enabled,
+        tailscale_https_enabled,
+        advertised_url,
+    }
+}
+
+struct PairingRenderSnapshot {
+    http_base_url: String,
+    local_http_base_url: String,
+    lan_http_base_url: Option<String>,
+    tailscale_http_base_url: Option<String>,
+    pairing_app_url: Option<String>,
+    tls_fingerprint: Option<String>,
+    token: String,
+    expires_at: String,
+    connected: std::collections::HashSet<String>,
+}
+
+struct TailscaleProbe {
+    daemon: &'static str,
+    dns_name: Option<String>,
+    https_available: Option<bool>,
+    message: Option<String>,
+}
+
+fn unwrap_tailscale_reply(reply: HostReply) -> Result<Value, ServiceRpcError> {
+    match reply {
+        HostReply::Ready(val) => Ok(val),
+        HostReply::Read(work) | HostReply::Join(work) => work().map_err(ServiceRpcError::Failed),
+    }
+}
+
+fn tailscale_command_error(raw: &Value) -> Option<String> {
+    if raw.get("notFound").and_then(Value::as_bool) == Some(true) {
+        return Some(
+            raw.get("spawnError")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Tailscale is not installed.")
+                .to_owned(),
+        );
+    }
+    if let Some(err) = raw
+        .get("spawnError")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Some(err.to_owned());
+    }
+    if raw.get("outputExceeded").and_then(Value::as_bool) == Some(true) {
+        return Some("Tailscale output exceeded its 1 MiB limit.".to_owned());
+    }
+    if raw.get("timedOut").and_then(Value::as_bool) == Some(true) {
+        return Some("Tailscale command timed out.".to_owned());
+    }
+    let code = raw.get("code").and_then(Value::as_i64);
+    if code != Some(0) {
+        let stderr = raw
+            .get("stderr")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        return Some(match stderr {
+            Some(s) => s.to_owned(),
+            None => format!(
+                "Tailscale command exited with {}.",
+                code.map_or_else(|| "unknown".to_owned(), |c| c.to_string())
+            ),
+        });
+    }
+    None
+}
+
+fn parse_tailscale_status_json(raw: &str) -> TailscaleProbe {
+    let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
+        return TailscaleProbe {
+            daemon: "error",
+            dns_name: None,
+            https_available: None,
+            message: Some("Unable to parse tailscale status output.".to_owned()),
+        };
+    };
+    let Some(obj) = parsed.as_object() else {
+        return TailscaleProbe {
+            daemon: "error",
+            dns_name: None,
+            https_available: None,
+            message: Some("Unexpected tailscale status output.".to_owned()),
+        };
+    };
+    let backend_state = obj.get("BackendState").and_then(Value::as_str);
+    if matches!(backend_state, Some("NeedsLogin" | "NeedsMachineAuth")) {
+        return TailscaleProbe {
+            daemon: "needs-login",
+            dns_name: None,
+            https_available: None,
+            message: None,
+        };
+    }
+    if let Some(state) = backend_state
+        && state != "Running"
+    {
+        return TailscaleProbe {
+            daemon: "not-running",
+            dns_name: None,
+            https_available: None,
+            message: None,
+        };
+    }
+    let dns_name = obj
+        .get("Self")
+        .and_then(|s| s.get("DNSName"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().trim_end_matches('.').to_owned())
+        .filter(|s| !s.is_empty());
+    let https_available = match obj.get("CertDomains") {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(arr)) => !arr.is_empty(),
+        Some(_) => false,
+    };
+    TailscaleProbe {
+        daemon: "running",
+        dns_name,
+        https_available: Some(https_available),
+        message: None,
+    }
+}
+
+fn probe_tailscale_status() -> TailscaleProbe {
+    let reply = match crate::managed_supervisor::tailscale::dispatch(&json!({ "action": "status" }))
+    {
+        Ok(r) => r,
+        Err(err) => {
+            return TailscaleProbe {
+                daemon: "error",
+                dns_name: None,
+                https_available: None,
+                message: Some(err),
+            };
+        }
+    };
+    let raw = match unwrap_tailscale_reply(reply) {
+        Ok(v) => v,
+        Err(err) => {
+            return TailscaleProbe {
+                daemon: "error",
+                dns_name: None,
+                https_available: None,
+                message: Some(err.to_string()),
+            };
+        }
+    };
+    if raw.get("notFound").and_then(Value::as_bool) == Some(true) {
+        return TailscaleProbe {
+            daemon: "not-installed",
+            dns_name: None,
+            https_available: None,
+            message: None,
+        };
+    }
+    let stdout = raw
+        .get("stdout")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if let Some(err_msg) = tailscale_command_error(&raw) {
+        if !stdout.is_empty() {
+            return parse_tailscale_status_json(stdout);
+        }
+        let lower = err_msg.to_ascii_lowercase();
+        if lower.contains("not running")
+            || lower.contains("is stopped")
+            || lower.contains("failed to connect")
+        {
+            return TailscaleProbe {
+                daemon: "not-running",
+                dns_name: None,
+                https_available: None,
+                message: None,
+            };
+        }
+        return TailscaleProbe {
+            daemon: "error",
+            dns_name: None,
+            https_available: None,
+            message: Some(err_msg),
+        };
+    }
+    parse_tailscale_status_json(stdout)
+}
+
+fn disable_tailscale_serve() {
+    if let Ok(reply) =
+        crate::managed_supervisor::tailscale::dispatch(&json!({ "action": "serveDisable" }))
+    {
+        let _ = unwrap_tailscale_reply(reply);
+    }
+}
+
+fn load_env_tls(base_dir: &Path) -> Result<Option<(Arc<rustls::ServerConfig>, String)>, String> {
+    let cert_path = env_trimmed("PORACODE_REMOTE_TLS_CERT").unwrap_or_default();
+    let key_path = env_trimmed("PORACODE_REMOTE_TLS_KEY").unwrap_or_default();
+    if cert_path.is_empty() && key_path.is_empty() {
+        return Ok(None);
+    }
+    let loaded = crate::managed_tls::dispatch(
+        base_dir,
+        "host.tls.load",
+        &json!({ "certPath": cert_path, "keyPath": key_path }),
+    )?;
+    if loaded.is_null() {
+        return Ok(None);
+    }
+    let fingerprint = loaded
+        .get("fingerprint")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Missing TLS certificate fingerprint.".to_owned())?
+        .to_owned();
+    let config = crate::managed_tls::server_config(&loaded)?;
+    Ok(Some((config, fingerprint)))
+}
+
+fn normalize_advertised_url_input(raw: &str) -> Result<Option<String>, ServiceRpcError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let url = Url::parse(trimmed)
+        .map_err(|_| ServiceRpcError::InvalidPayload("Public URL must be a valid URL.".into()))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ServiceRpcError::InvalidPayload(
+            "Public URL must use http or https.".into(),
+        ));
+    }
+    if url.host_str().is_none() {
+        return Err(ServiceRpcError::InvalidPayload(
+            "Public URL must include a host.".into(),
+        ));
+    }
+    if (url.path() != "/" && !url.path().is_empty())
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(ServiceRpcError::InvalidPayload(
+            "Public URL must be an origin without a path, query, or fragment.".into(),
+        ));
+    }
+    let origin = url.origin().ascii_serialization();
+    Ok(Some(origin))
+}
+
+fn resolve_primary_http_base_url(
+    tls: bool,
+    port: u16,
+    tailscale_https_enabled: bool,
+    tailscale_serve_url: Option<&str>,
+    advertised_url: Option<&str>,
+    lan_http_base_url: Option<&str>,
+    local_http_base_url: &str,
+) -> String {
+    if let Some(env_host) = env_trimmed("PORACODE_REMOTE_ACCESS_ADVERTISED_HOST") {
+        return origin_url(tls, &env_host, port);
+    }
+    if tailscale_https_enabled && let Some(ts_url) = tailscale_serve_url {
+        return ts_url.trim_end_matches('/').to_owned();
+    }
+    if let Some(custom) = advertised_url {
+        return custom.trim_end_matches('/').to_owned();
+    }
+    if let Some(lan) = lan_http_base_url {
+        return lan.trim_end_matches('/').to_owned();
+    }
+    local_http_base_url.trim_end_matches('/').to_owned()
+}
+
+fn resolve_pairing_app_url(channel: Option<&str>, dev_server_url: Option<&str>) -> Option<String> {
+    if let Some(explicit) = env_trimmed("PORACODE_REMOTE_ACCESS_PAIRING_APP_URL") {
+        return Some(explicit);
+    }
+    if dev_server_url.is_some() {
+        return None;
+    }
+    match channel {
+        Some("nightly") => Some("https://app-nightly.poracode.com".to_owned()),
+        Some("stable") => Some("https://poracode.com".to_owned()),
+        _ => None,
+    }
+}
+
+fn build_pairing_url(
+    http_base_url: &str,
+    encoded_token: &str,
+    pairing_app_url: Option<&str>,
+    tls_fingerprint: Option<&str>,
+) -> String {
+    let mut fragment = format!("token={encoded_token}");
+    if let Some(fp) = tls_fingerprint {
+        fragment.push_str(&format!("&fp=sha256:{fp}"));
+    }
+    if let Some(app_url) = pairing_app_url {
+        let base = app_url.trim_end_matches('/');
+        let host_encoded = crate::durable::encode_pairing_token_component(http_base_url);
+        format!("{base}/?host={host_encoded}#{fragment}")
+    } else {
+        let base = http_base_url.trim_end_matches('/');
+        format!("{base}/#{fragment}")
+    }
+}
+
+fn to_ws_url(http_url: &str) -> String {
+    let trimmed = http_url.trim_end_matches('/');
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn local_http_url_for(addr: SocketAddr, tls: bool) -> String {
+    let host = if addr.ip().is_unspecified() {
+        "127.0.0.1".to_owned()
+    } else {
+        addr.ip().to_string()
+    };
+    origin_url(tls, &host, addr.port())
+}
+
+fn origin_url(tls: bool, host: &str, port: u16) -> String {
+    let scheme = if tls { "https" } else { "http" };
+    let host_hdr = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    format!("{scheme}://{host_hdr}:{port}")
+}
+
+fn is_wildcard_host(host: &str) -> bool {
+    matches!(host.trim(), "0.0.0.0" | "::" | "[::]")
+}
+
+fn advertised_lan_ip(bind_host: &str) -> Option<String> {
+    if let Some(explicit) = env_trimmed("PORACODE_REMOTE_ACCESS_ADVERTISED_HOST") {
+        return Some(explicit);
+    }
+    if !is_wildcard_host(bind_host) {
+        if bind_host == "127.0.0.1" || bind_host == "::1" || bind_host == "localhost" {
+            return None;
+        }
+        return Some(bind_host.to_owned());
+    }
+    detect_primary_lan_ipv4()
+}
+
+fn detect_primary_lan_ipv4() -> Option<String> {
+    for target in ["192.0.2.1:80", "10.255.255.254:1"] {
+        let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
+            continue;
+        };
+        if sock.connect(target).is_ok()
+            && let Ok(local) = sock.local_addr()
+            && let IpAddr::V4(v4) = local.ip()
+            && !v4.is_loopback()
+            && !v4.is_unspecified()
+            && !v4.is_link_local()
+        {
+            return Some(v4.to_string());
+        }
+    }
+    None
+}
+
+fn desktop_identity(base_dir: &Path) -> (String, String) {
+    match remote_profile::identity(base_dir, "Poracode Desktop") {
+        Ok(v) => (
+            v["desktopId"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            v["label"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Poracode Desktop")
+                .to_owned(),
+        ),
+        Err(_) => (
+            uuid::Uuid::new_v4().to_string(),
+            "Poracode Desktop".to_owned(),
+        ),
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn env_trimmed(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}

@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::http::HttpStream;
+
 use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
@@ -179,7 +181,7 @@ impl WsWake {
     }
 
     #[cfg(unix)]
-    fn wait_ready(&self, stream: &TcpStream, want_write: bool, timeout_ms: i32) {
+    fn wait_ready(&self, stream: &HttpStream, want_write: bool, timeout_ms: i32) {
         use std::os::fd::AsRawFd;
         let mut events = libc::POLLIN;
         if want_write {
@@ -442,7 +444,7 @@ pub(crate) fn serve_connection(
         .map(|s| (*s).to_owned())
         .collect();
     serve_connection_v3(
-        stream,
+        HttpStream::from(stream),
         leftover,
         key,
         reservation,
@@ -459,7 +461,7 @@ pub(crate) fn serve_connection(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn serve_connection_v3(
-    mut stream: TcpStream,
+    stream: HttpStream,
     leftover: Vec<u8>,
     key: &str,
     _reservation: WsReservation,
@@ -484,6 +486,7 @@ pub(crate) fn serve_connection_v3(
          Sec-WebSocket-Accept: {accept}\r\n\
          {ext_line}\r\n"
     );
+    let mut stream = stream;
     if stream.write_all(handshake.as_bytes()).is_err() {
         return;
     }
@@ -872,7 +875,7 @@ fn is_empty_runtime_event_envelope(event: &Value) -> bool {
 }
 
 struct WsOutbound {
-    stream: TcpStream,
+    stream: HttpStream,
     outbound: Vec<u8>,
     outbound_pos: usize,
     max_outbound_bytes: usize,
@@ -1626,7 +1629,7 @@ struct Frame {
 }
 
 struct FrameReader {
-    stream: TcpStream,
+    stream: HttpStream,
     buffer: Vec<u8>,
     pos: usize,
     revoked: Arc<AtomicBool>,
@@ -2572,7 +2575,7 @@ mod tests {
             let res = WsReservation::try_acquire(&active_t, 16).expect("res");
             let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
             serve_connection_v3(
-                server,
+                crate::http::HttpStream::Plain(server),
                 Vec::new(),
                 "dGhlIHNhbXBsZSBub25jZQ==",
                 res,
@@ -2698,7 +2701,7 @@ mod tests {
             let res = WsReservation::try_acquire(&active_t, 16).expect("res");
             let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
             serve_connection_v3(
-                server,
+                crate::http::HttpStream::Plain(server),
                 Vec::new(),
                 "dGhlIHNhbXBsZSBub25jZQ==",
                 res,
@@ -2763,7 +2766,7 @@ mod tests {
             let res = WsReservation::try_acquire(&active_t, 16).expect("res");
             let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
             serve_connection_v3(
-                server,
+                crate::http::HttpStream::Plain(server),
                 Vec::new(),
                 "dGhlIHNhbXBsZSBub25jZQ==",
                 res,
@@ -2940,7 +2943,7 @@ mod tests {
             }
         });
         let mut out = WsOutbound {
-            stream: server,
+            stream: crate::http::HttpStream::Plain(server),
             outbound: vec![b'x'; MAX_RETAINED_OUTBOUND_CAPACITY + 32_768],
             outbound_pos: 0,
             max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,
@@ -2993,7 +2996,7 @@ mod tests {
             let res = WsReservation::try_acquire(&active_t, 16).expect("res");
             let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
             serve_connection_v3(
-                server,
+                crate::http::HttpStream::Plain(server),
                 Vec::new(),
                 "dGhlIHNhbXBsZSBub25jZQ==",
                 res,
@@ -3070,7 +3073,7 @@ mod tests {
             ..Default::default()
         };
         let outbound = Mutex::new(WsOutbound {
-            stream: server,
+            stream: crate::http::HttpStream::Plain(server),
             outbound: Vec::new(),
             outbound_pos: 0,
             max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,

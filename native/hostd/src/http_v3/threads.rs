@@ -131,7 +131,7 @@ fn handle_thread_list(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
             "read_catalog_thread_page",
             &json!({
                 "negotiation": negotiation,
-                "projection": { "gitSummaries": {} },
+                "projection": { "gitSummaries": ctx.all_git_summaries() },
                 "cursor": cursor,
             }),
         ) {
@@ -171,18 +171,14 @@ fn handle_thread_list(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let next_cursor = val.get("nextCursor").cloned().unwrap_or(Value::Null);
-            let git_summaries = if let Some(durable) = ctx.durable {
-                let ids: Vec<&str> = threads
-                    .iter()
-                    .filter_map(|t| t.get("id").and_then(Value::as_str))
-                    .collect();
-                if ids.is_empty() {
-                    json!({})
-                } else {
-                    durable.git_summaries_for(&ids)
-                }
-            } else {
+            let ids: Vec<&str> = threads
+                .iter()
+                .filter_map(|t| t.get("id").and_then(Value::as_str))
+                .collect();
+            let git_summaries = if ids.is_empty() {
                 json!({})
+            } else {
+                ctx.supplemental_git_summaries(&ids)
             };
             V3Response::json(
                 200,
@@ -282,6 +278,12 @@ fn handle_agent_vision(
     if let Some(service) = cu
         && let Some(val) = service.read_vision(thread_id, preview, streaming)
     {
+        return V3Response::json(200, val);
+    }
+    if let Some(Ok(val)) = ctx.call_native_request(
+        "agent-vision",
+        json!({ "threadId": thread_id, "preview": preview, "streaming": streaming }),
+    ) {
         return V3Response::json(200, val);
     }
     if let Some(Ok(val)) = ctx.call_supervisor_opt(
@@ -3253,6 +3255,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
 
@@ -3502,6 +3507,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
 
@@ -3782,6 +3790,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
 
@@ -4025,6 +4036,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: Some(&service),
         };
         let headers = vec![("authorization".to_owned(), format!("Bearer {token}"))];

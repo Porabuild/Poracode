@@ -713,6 +713,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
 
@@ -790,6 +793,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         };
 

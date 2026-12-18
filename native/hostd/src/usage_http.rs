@@ -680,6 +680,8 @@ mod tests {
             while Instant::now() < deadline {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false)?;
+                        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
                         accepted += 1;
                         read_headers(&mut stream)?;
                         held.push(stream);

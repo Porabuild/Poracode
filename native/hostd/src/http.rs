@@ -50,8 +50,9 @@
 //! Connections run on a bounded thread per accepted socket (64 concurrent
 //! handlers) so one slow or upgraded connection cannot starve the rest.
 
-use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::collections::HashSet;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -91,8 +92,8 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
 
 /// Standalone control servers may run without writable profile storage.
-fn read_or_create_identity(base_dir: &Path) -> (String, String) {
-    match crate::remote_profile::identity(base_dir, "Poracode hostd") {
+fn read_or_create_identity(base_dir: &Path, default_label: &str) -> (String, String) {
+    match crate::remote_profile::identity(base_dir, default_label) {
         Ok(v) => (
             v["desktopId"]
                 .as_str()
@@ -101,19 +102,220 @@ fn read_or_create_identity(base_dir: &Path) -> (String, String) {
             v["label"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Poracode hostd")
+                .unwrap_or(default_label)
                 .to_owned(),
         ),
-        Err(_) => (
-            uuid::Uuid::new_v4().to_string(),
-            "Poracode hostd".to_owned(),
-        ),
+        Err(_) => (uuid::Uuid::new_v4().to_string(), default_label.to_owned()),
     }
 }
 
 #[cfg(test)]
 fn read_or_create_desktop_id(base_dir: &Path) -> String {
-    read_or_create_identity(base_dir).0
+    read_or_create_identity(base_dir, "Poracode hostd").0
+}
+
+/// Transport stream for HTTP and upgraded WebSocket connections: either raw
+/// loopback/LAN TCP or a `rustls::ServerConnection` over TCP.
+pub(crate) struct TlsStreamState {
+    conn: rustls::ServerConnection,
+    tcp: TcpStream,
+}
+
+pub(crate) enum HttpStream {
+    Plain(TcpStream),
+    Tls(Arc<Mutex<TlsStreamState>>),
+}
+
+impl From<TcpStream> for HttpStream {
+    fn from(stream: TcpStream) -> Self {
+        Self::Plain(stream)
+    }
+}
+
+impl HttpStream {
+    pub(crate) fn from_tls(conn: rustls::ServerConnection, tcp: TcpStream) -> Self {
+        Self::Tls(Arc::new(Mutex::new(TlsStreamState { conn, tcp })))
+    }
+
+    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        match self {
+            Self::Plain(tcp) => tcp.try_clone().map(Self::Plain),
+            Self::Tls(state) => Ok(Self::Tls(Arc::clone(state))),
+        }
+    }
+
+    pub(crate) fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.set_nodelay(nodelay),
+            Self::Tls(state) => state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tcp
+                .set_nodelay(nodelay),
+        }
+    }
+
+    pub(crate) fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.set_nonblocking(nonblocking),
+            Self::Tls(state) => state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tcp
+                .set_nonblocking(nonblocking),
+        }
+    }
+
+    pub(crate) fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.set_read_timeout(dur),
+            Self::Tls(state) => state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tcp
+                .set_read_timeout(dur),
+        }
+    }
+
+    pub(crate) fn set_write_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.set_write_timeout(dur),
+            Self::Tls(state) => state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tcp
+                .set_write_timeout(dur),
+        }
+    }
+
+    pub(crate) fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.shutdown(how),
+            Self::Tls(state) => state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tcp
+                .shutdown(how),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl std::os::fd::AsRawFd for HttpStream {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        match self {
+            Self::Plain(tcp) => tcp.as_raw_fd(),
+            Self::Tls(state) => state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tcp
+                .as_raw_fd(),
+        }
+    }
+}
+
+impl Read for HttpStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(tcp) => tcp.read(buf),
+            Self::Tls(state) => {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let inner = &mut *guard;
+                while inner.conn.wants_write() {
+                    match inner.conn.write_tls(&mut inner.tcp) {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                        Err(e) => return Err(e),
+                    }
+                }
+                loop {
+                    match inner.conn.reader().read(buf) {
+                        Ok(n) => return Ok(n),
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            let read_n = loop {
+                                match inner.conn.read_tls(&mut inner.tcp) {
+                                    Ok(n) => break n,
+                                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                                    Err(err) => return Err(err),
+                                }
+                            };
+                            if read_n == 0 {
+                                return Ok(0);
+                            }
+                            inner
+                                .conn
+                                .process_new_packets()
+                                .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Write for HttpStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(tcp) => tcp.write(buf),
+            Self::Tls(state) => {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let inner = &mut *guard;
+                while inner.conn.wants_write() {
+                    match inner.conn.write_tls(&mut inner.tcp) {
+                        Ok(0) => {
+                            return Err(io::Error::new(ErrorKind::WriteZero, "TLS write zero"));
+                        }
+                        Ok(_) => {}
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                let n = inner.conn.writer().write(buf)?;
+                while inner.conn.wants_write() {
+                    match inner.conn.write_tls(&mut inner.tcp) {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(n)
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.flush(),
+            Self::Tls(state) => {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let inner = &mut *guard;
+                inner.conn.writer().flush()?;
+                while inner.conn.wants_write() {
+                    match inner.conn.write_tls(&mut inner.tcp) {
+                        Ok(0) => {
+                            return Err(io::Error::new(ErrorKind::WriteZero, "TLS write zero"));
+                        }
+                        Ok(_) => {}
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                inner.tcp.flush()
+            }
+        }
+    }
 }
 
 /// State advertised by `/metrics` and shared by the HTTP handlers.
@@ -147,6 +349,12 @@ pub struct ServerState {
     identity: Mutex<Option<(String, String)>>,
     exchange_limits: Mutex<crate::managed_auth::ExchangeLimits>,
     host_mode: String,
+    app_version: String,
+    tls_enabled: bool,
+    advertised_http_base_url: Mutex<Option<String>>,
+    service_support: Option<Arc<crate::desktop_ipc::service_rpc::EmbeddedServiceSupport>>,
+    native_requests: Option<Arc<crate::desktop_ipc::protocol::NativeRequestManager>>,
+    host_capabilities: Arc<Mutex<Option<Value>>>,
 }
 
 impl ServerState {
@@ -184,12 +392,75 @@ impl ServerState {
             identity: Mutex::new(None),
             exchange_limits: Mutex::new(crate::managed_auth::ExchangeLimits::default()),
             host_mode: "helper".to_owned(),
+            app_version: crate::HELPER_VERSION.to_owned(),
+            tls_enabled: false,
+            advertised_http_base_url: Mutex::new(None),
+            service_support: None,
+            native_requests: None,
+            host_capabilities: Arc::new(Mutex::new(None)),
         }
     }
 
     /// Set the advertised host mode (`desktop`, `helper`, or `cli`).
     pub fn with_host_mode(mut self, host_mode: impl Into<String>) -> Self {
         self.host_mode = host_mode.into();
+        self
+    }
+
+    /// Set the advertised application version (`package.json` / desktop app version).
+    pub fn with_app_version(mut self, app_version: impl Into<String>) -> Self {
+        let trimmed = app_version.into().trim().to_owned();
+        if !trimmed.is_empty() {
+            self.app_version = trimmed;
+        }
+        self
+    }
+
+    /// Mark whether the listener terminates TLS (`https://` / `wss://` descriptors).
+    pub fn with_tls_enabled(mut self, tls_enabled: bool) -> Self {
+        self.tls_enabled = tls_enabled;
+        self
+    }
+
+    /// Override the advertised HTTP base URL returned by `descriptor_urls()`.
+    pub fn with_advertised_http_base_url(self, url: Option<String>) -> Self {
+        self.set_advertised_http_base_url(url);
+        self
+    }
+
+    /// Update the advertised HTTP base URL returned by `descriptor_urls()`.
+    pub fn set_advertised_http_base_url(&self, url: Option<String>) {
+        let normalized = url.and_then(|u| {
+            let trimmed = u.trim().trim_end_matches('/').to_owned();
+            (!trimmed.is_empty()).then_some(trimmed)
+        });
+        *self
+            .advertised_http_base_url
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = normalized;
+    }
+
+    /// Attach desktop service support (update status cache, window presence).
+    pub fn with_service_support(
+        mut self,
+        support: Arc<crate::desktop_ipc::service_rpc::EmbeddedServiceSupport>,
+    ) -> Self {
+        self.service_support = Some(support);
+        self
+    }
+
+    /// Attach desktop native request manager for main-process callbacks.
+    pub fn with_native_requests(
+        mut self,
+        native_requests: Arc<crate::desktop_ipc::protocol::NativeRequestManager>,
+    ) -> Self {
+        self.native_requests = Some(native_requests);
+        self
+    }
+
+    /// Attach shared host capabilities snapshot for `/api/host/describe`.
+    pub fn with_host_capabilities(mut self, caps: Arc<Mutex<Option<Value>>>) -> Self {
+        self.host_capabilities = caps;
         self
     }
 
@@ -203,6 +474,21 @@ impl ServerState {
 
     /// Host-and-port HTTP and WS base URLs for descriptor / v3 handlers.
     fn descriptor_urls(&self) -> (String, String) {
+        if let Some(base) = self
+            .advertised_http_base_url
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            let ws_base = if let Some(rest) = base.strip_prefix("https://") {
+                format!("wss://{rest}")
+            } else if let Some(rest) = base.strip_prefix("http://") {
+                format!("ws://{rest}")
+            } else {
+                base.clone()
+            };
+            return (base, ws_base);
+        }
         let (host, port) = match self.listen {
             Some(addr) if !addr.ip().is_unspecified() => (addr.ip().to_string(), addr.port()),
             Some(addr) => ("127.0.0.1".to_owned(), addr.port()),
@@ -213,9 +499,11 @@ impl ServerState {
         } else {
             host
         };
+        let http_scheme = if self.tls_enabled { "https" } else { "http" };
+        let ws_scheme = if self.tls_enabled { "wss" } else { "ws" };
         (
-            format!("http://{host_header}:{port}"),
-            format!("ws://{host_header}:{port}"),
+            format!("{http_scheme}://{host_header}:{port}"),
+            format!("{ws_scheme}://{host_header}:{port}"),
         )
     }
 
@@ -233,7 +521,7 @@ impl ServerState {
             desktop_id,
             host_label,
             host_mode: &self.host_mode,
-            app_version: crate::HELPER_VERSION,
+            app_version: &self.app_version,
             http_base_url,
             ws_base_url,
             direct_loopback_peer,
@@ -255,12 +543,25 @@ impl ServerState {
             requests_total: self.requests_total(),
             ws_active: self.ws_active(),
             helpers: Some(&self.helpers),
+            service_support: self.service_support.as_deref(),
+            native_requests: self.native_requests.as_deref(),
+            host_capabilities: Some(&self.host_capabilities),
             computer_use: self.computer_use.as_deref(),
         }
     }
 
+    /// Session ids currently holding at least one live WebSocket connection.
+    pub fn connected_session_ids(&self) -> HashSet<String> {
+        crate::ws::connected_session_ids(&self.ws_revocations)
+    }
+
+    /// Access the live WebSocket revocation registry for session teardowns.
+    pub(crate) fn ws_revocations(&self) -> &crate::ws::WsRevocationRegistry {
+        &self.ws_revocations
+    }
+
     /// The persisted descriptor `(desktopId, label)`, resolved once per process.
-    /// Without a base dir this falls back to the owner generation and `"Poracode hostd"`.
+    /// Without a base dir this falls back to the owner generation and default label.
     fn resolve_identity(&self) -> (String, String) {
         let mut slot = self
             .identity
@@ -269,12 +570,17 @@ impl ServerState {
         if let Some(identity) = slot.as_ref() {
             return identity.clone();
         }
+        let default_label = if self.host_mode == "desktop" {
+            "Poracode Desktop"
+        } else {
+            "Poracode hostd"
+        };
         let identity = match &self.base_dir {
-            Some(dir) => read_or_create_identity(dir),
+            Some(dir) => read_or_create_identity(dir, default_label),
             None if self.owner_generation.is_empty() => {
-                (crate::HELPER_NAME.to_owned(), "Poracode hostd".to_owned())
+                (crate::HELPER_NAME.to_owned(), default_label.to_owned())
             }
-            None => (self.owner_generation.clone(), "Poracode hostd".to_owned()),
+            None => (self.owner_generation.clone(), default_label.to_owned()),
         };
         *slot = Some(identity.clone());
         identity
@@ -483,14 +789,28 @@ pub struct HttpServer {
     listener: TcpListener,
     state: Arc<ServerState>,
     shutdown: Arc<AtomicBool>,
+    tls: Option<Arc<rustls::ServerConfig>>,
 }
 
 impl HttpServer {
     /// Bind `host:port` (port 0 picks a free port; read it back with
     /// [`HttpServer::local_addr`]).
-    pub fn bind(host: &str, port: u16, mut state: ServerState) -> std::io::Result<Self> {
+    pub fn bind(host: &str, port: u16, state: ServerState) -> std::io::Result<Self> {
+        Self::bind_with_tls(host, port, state, None)
+    }
+
+    /// Bind `host:port` with optional rustls TLS termination.
+    pub fn bind_with_tls(
+        host: &str,
+        port: u16,
+        mut state: ServerState,
+        tls: Option<Arc<rustls::ServerConfig>>,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind((host, port))?;
         state.listen = listener.local_addr().ok();
+        if tls.is_some() {
+            state.tls_enabled = true;
+        }
         // Blocking listener: accept() returns immediately when a connection
         // arrives (no 10ms poll sleep); shutdown wakes it via a loopback
         // connect in `serve`'s watcher thread.
@@ -498,7 +818,13 @@ impl HttpServer {
             listener,
             state: Arc::new(state),
             shutdown: Arc::new(AtomicBool::new(false)),
+            tls,
         })
+    }
+
+    /// Borrow the server's shared [`ServerState`].
+    pub fn state(&self) -> &Arc<ServerState> {
+        &self.state
     }
 
     /// The bound address, with the effective port when 0 was requested.
@@ -567,8 +893,9 @@ impl HttpServer {
                     let state = Arc::clone(&self.state);
                     let slots = Arc::clone(slots);
                     let shutdown_flag = Arc::clone(self.shutdown_flag());
+                    let tls = self.tls.clone();
                     std::thread::spawn(move || {
-                        handle_connection(stream, peer, state, &shutdown_flag);
+                        handle_connection(stream, peer, state, &shutdown_flag, tls);
                         slots.release();
                     });
                 }
@@ -768,17 +1095,32 @@ fn default_error_message(code: &str) -> &'static str {
 }
 
 fn handle_connection(
-    mut stream: TcpStream,
+    tcp: TcpStream,
     peer: SocketAddr,
     state: Arc<ServerState>,
     shutdown: &AtomicBool,
+    tls: Option<Arc<rustls::ServerConfig>>,
 ) {
     state.requests_total.fetch_add(1, Ordering::SeqCst);
     // Accepted sockets can inherit the listener's non-blocking mode
     // (macOS/BSD); handlers block, so clear it before any read.
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let _ = tcp.set_nonblocking(false);
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(10)));
+    let mut stream = if let Some(cfg) = tls {
+        let Ok(mut conn) = rustls::ServerConnection::new(cfg) else {
+            return;
+        };
+        let mut tcp = tcp;
+        while conn.is_handshaking() {
+            if conn.complete_io(&mut tcp).is_err() {
+                return;
+            }
+        }
+        HttpStream::from_tls(conn, tcp)
+    } else {
+        HttpStream::Plain(tcp)
+    };
     let (head, body, leftover) = match read_request_head(&mut stream, REQUEST_READ_DEADLINE) {
         HeadRead::Complete(head, body, leftover) => (head, body, leftover),
         HeadRead::Oversized => {
@@ -976,7 +1318,7 @@ fn finalize_http_response(request: &Request, response: &mut Response) {
     }
 }
 
-fn write_response(stream: &mut TcpStream, response: &Response, method: &str) {
+fn write_response(stream: &mut HttpStream, response: &Response, method: &str) {
     let reason = reason_for(response.status);
     let content_length = response.content_length.unwrap_or(response.body.len());
     let mut head = format!(
@@ -1072,7 +1414,7 @@ enum ReadStep {
 
 /// Read once, narrowing the socket timeout to the remaining total budget so a
 /// slow-drip peer cannot hold the handler past `deadline`.
-fn read_step(stream: &mut TcpStream, buffer: &mut [u8], deadline: Instant) -> ReadStep {
+fn read_step(stream: &mut HttpStream, buffer: &mut [u8], deadline: Instant) -> ReadStep {
     let now = Instant::now();
     if now >= deadline {
         return ReadStep::Timeout;
@@ -1099,7 +1441,7 @@ fn read_step(stream: &mut TcpStream, buffer: &mut [u8], deadline: Instant) -> Re
 /// Read a request head (up to `\r\n\r\n`) plus exactly `Content-Length`
 /// body bytes within a total wall-clock `deadline`. Extra bytes past the body
 /// (pipelined WS frames) are returned as `leftover` for the upgrade handler.
-fn read_request_head(stream: &mut TcpStream, deadline: Duration) -> HeadRead {
+fn read_request_head(stream: &mut HttpStream, deadline: Duration) -> HeadRead {
     let deadline = Instant::now() + deadline;
     let mut data: Vec<u8> = Vec::new();
     let mut buffer = [0u8; 8192];
@@ -1281,7 +1623,7 @@ fn hex_value(byte: u8) -> Option<u8> {
 }
 
 const CORS_ALLOW_HEADERS: &str = "authorization, content-type, x-poracode-command-id, x-poracode-environment-authorization, x-poracode-project-command-result, x-poracode-protocol-version";
-const CORS_ALLOW_METHODS: &str = "GET, POST, OPTIONS";
+const CORS_ALLOW_METHODS: &str = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const CORS_EXPOSE_HEADERS: &str = "x-poracode-environment-auth-authority";
 
 fn push_header_if_absent(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
@@ -1414,25 +1756,21 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
         }
         let schema_version = state.schema_version();
         let ws_active = state.ws_active();
-        let mut body = json!({
-            "ok": true,
-            "uptimeMs": state.uptime_ms(),
-            "ownerGeneration": state.owner_generation,
-            "requestsTotal": state.requests_total(),
-            "helpers": state.helpers.clone(),
-            "schemaVersion": schema_version,
-            "dbSchemaVersion": schema_version,
-            "activeWebSocketConnections": ws_active,
-            "websocketConnections": ws_active,
-            "wsConnections": ws_active,
-        });
-        if let Some(native) = &state.native_supervisor
-            && let Some(Ok(admission)) =
-                native.try_dispatch("getResourceAdmissionStatus", &json!({}))
-            && let Some(obj) = body.as_object_mut()
-        {
-            obj.insert("hostResourceAdmission".to_owned(), admission);
-        }
+        let admission = state
+            .native_supervisor
+            .as_ref()
+            .and_then(|native| native.try_dispatch("getResourceAdmissionStatus", &json!({})))
+            .and_then(Result::ok);
+        let body = crate::http_v3::session::build_metrics_payload(
+            state.uptime_ms(),
+            &state.owner_generation,
+            state.requests_total(),
+            &state.helpers,
+            schema_version,
+            ws_active,
+            &state.events,
+            admission,
+        );
         return Dispatch::Respond(Response::json(200, body));
     }
     if method == "GET" && route_path == "/ws" {
@@ -2228,6 +2566,24 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
         }
         ("GET", ["api", "settings"]) => {
             crate::settings_authority::read_compat_settings_doc(state.settings.as_deref(), Some(db))
+                .map(|mut doc| {
+                    if let Some(root_settings) = doc.get_mut("settings").filter(|v| v.is_object()) {
+                        *root_settings = crate::app_controls::redact_shared_settings(root_settings);
+                    }
+                    if let Some(shared) = doc
+                        .pointer_mut("/settings/shared-settings")
+                        .filter(|v| v.is_object())
+                    {
+                        *shared = crate::app_controls::redact_shared_settings(shared);
+                    }
+                    if let Some(app_shared) = doc
+                        .pointer_mut("/appState/shared-settings")
+                        .filter(|v| v.is_object())
+                    {
+                        *app_shared = crate::app_controls::redact_shared_settings(app_shared);
+                    }
+                    doc
+                })
         }
         ("GET", ["api", "schedules"]) => db.schedules(),
         ("GET", ["api", "pr-watches"]) => db.pr_watches(),
@@ -2313,8 +2669,14 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
             Ok(None) => return Response::error(404, "project_not_found"),
             Err(error) => Err(error),
         },
-        ("POST", ["api", "profile", "core-stats"]) => db.core_stats(),
-        ("POST", ["api", "profile", "token-stats"]) => db.token_stats(),
+        ("POST", ["api", "profile", "core-stats"]) => {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_else(|_| json!({}));
+            crate::profile_service::get_profile_core_stats(db, &body)
+        }
+        ("POST", ["api", "profile", "token-stats"]) => {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_else(|_| json!({}));
+            crate::profile_service::get_profile_token_stats(db, &body)
+        }
         _ => {
             let (desktop_id, host_label) = state.resolve_identity();
             let (http_base_url, ws_base_url) = state.descriptor_urls();
@@ -4326,8 +4688,9 @@ mod tests {
         let addr = listener.local_addr().expect("addr");
         let mut client = std::net::TcpStream::connect(addr).expect("connect");
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            read_request_head(&mut stream, deadline)
+            let (stream, _) = listener.accept().expect("accept");
+            let mut http_stream = HttpStream::from(stream);
+            read_request_head(&mut http_stream, deadline)
         });
         client.write_all(data).expect("write request");
         if shutdown_write {
@@ -4400,8 +4763,9 @@ mod tests {
         let addr = listener.local_addr().expect("addr");
         let mut client = std::net::TcpStream::connect(addr).expect("connect");
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            read_request_head(&mut stream, Duration::from_millis(150))
+            let (stream, _) = listener.accept().expect("accept");
+            let mut http_stream = HttpStream::from(stream);
+            read_request_head(&mut http_stream, Duration::from_millis(150))
         });
         let request = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let writer = std::thread::spawn(move || {
@@ -4992,5 +5356,84 @@ mod tests {
         let body_with: Value = serde_json::from_slice(&resp_with.body).expect("json with");
         assert!(body_with["hostResourceAdmission"]["gitProcesses"]["short"]["limit"].is_u64());
         assert!(body_with["hostResourceAdmission"]["gitProcesses"]["environments"].is_object());
+    }
+
+    #[test]
+    fn metrics_includes_process_and_remote_sections_and_legacy_settings_redacts_secrets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let events = Arc::new(EventBus::new());
+        let settings = Arc::new(
+            crate::settings_authority::SettingsAuthority::open_with_legacy_db(
+                dir.path(),
+                Some(&db),
+            )
+            .expect("settings"),
+        );
+        let (pairing, _, _) = auth.mint_pairing().expect("pairing");
+        let token = auth
+            .exchange_pairing(&pairing, None, None)
+            .expect("exchange")["accessToken"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        let state = ServerState::new("gen-metrics".to_owned(), json!({ "ok": true }))
+            .with_db(Arc::clone(&db))
+            .with_auth(Arc::clone(&auth))
+            .with_events(Arc::clone(&events))
+            .with_settings(Arc::clone(&settings));
+
+        let req = Request {
+            method: "GET".to_owned(),
+            path: "/metrics".to_owned(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let Dispatch::Respond(metrics_resp) = dispatch(&req, loopback_peer(), &state) else {
+            panic!("expected direct /metrics response");
+        };
+        assert_eq!(metrics_resp.status, 200);
+        let metrics: Value = serde_json::from_slice(&metrics_resp.body).expect("metrics JSON");
+        assert!(metrics["process"]["uptimeSeconds"].is_u64());
+        assert!(metrics["process"]["rssBytes"].is_u64());
+        assert_eq!(metrics["process"]["heapUsedBytes"], json!(0));
+        assert!(metrics["remote"]["activeWebSocketClients"].is_u64());
+        assert!(metrics["remote"]["eventBufferEntries"].is_u64());
+        assert!(metrics["remote"]["lastEventSeq"].is_u64());
+
+        // Seed an MCP server secret in shared settings and verify legacy GET /api/settings redacts it.
+        db.update_shared_settings(
+            &json!({
+                "mcpServers": [{
+                    "id": "srv1",
+                    "name": "srv1",
+                    "transport": {
+                        "type": "http",
+                        "url": "https://example.com/mcp",
+                        "headers": { "Authorization": "Bearer super-secret-token" }
+                    }
+                }]
+            }),
+            None,
+            &events,
+        )
+        .expect("seed settings");
+
+        let legacy_req = Request {
+            method: "GET".to_owned(),
+            path: "/api/settings".to_owned(),
+            query: Vec::new(),
+            headers: vec![("authorization".to_owned(), format!("Bearer {token}"))],
+            body: Vec::new(),
+        };
+        let Dispatch::Respond(legacy_resp) = dispatch(&legacy_req, loopback_peer(), &state) else {
+            panic!("expected legacy settings response");
+        };
+        assert_eq!(legacy_resp.status, 200);
+        let raw = String::from_utf8_lossy(&legacy_resp.body);
+        assert!(!raw.contains("super-secret-token"), "leaked secret: {raw}");
     }
 }

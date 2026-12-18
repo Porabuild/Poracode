@@ -339,6 +339,9 @@ pub struct V3DispatchContext<'a> {
     pub requests_total: u64,
     pub ws_active: u64,
     pub helpers: Option<&'a Value>,
+    pub service_support: Option<&'a crate::desktop_ipc::service_rpc::EmbeddedServiceSupport>,
+    pub native_requests: Option<&'a crate::desktop_ipc::protocol::NativeRequestManager>,
+    pub host_capabilities: Option<&'a Mutex<Option<Value>>>,
     pub computer_use: Option<&'a crate::computer_use::ComputerUseService>,
 }
 
@@ -422,6 +425,62 @@ impl<'a> V3DispatchContext<'a> {
         bridge
             .request(method, payload)
             .map_err(map_supervisor_error)
+    }
+
+    /// Invoke an Electron main-process `native-request` when attached (desktop mode).
+    pub(crate) fn call_native_request(
+        &self,
+        operation: &str,
+        payload: Value,
+    ) -> Option<Result<Value, String>> {
+        self.native_requests.map(|mgr| {
+            mgr.request_operation(operation, payload)
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    /// Merge supplemental git summaries from desktop IPC cache and durable `GitStateCache`.
+    pub(crate) fn supplemental_git_summaries(&self, thread_ids: &[&str]) -> Value {
+        let mut merged = serde_json::Map::new();
+        if let Some(durable) = self.durable
+            && let Some(map) = durable.git_summaries_for(thread_ids).as_object()
+        {
+            for (k, v) in map {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        if let Some(support) = self.service_support
+            && let Some(supp) = support.git_summaries()
+            && let Some(map) = supp.as_object()
+        {
+            for id in thread_ids {
+                if let Some(v) = map.get(*id) {
+                    merged.insert((*id).to_owned(), v.clone());
+                }
+            }
+        }
+        Value::Object(merged)
+    }
+
+    /// Merge all cached git summaries from durable cache and desktop IPC support.
+    pub(crate) fn all_git_summaries(&self) -> Value {
+        let mut merged = serde_json::Map::new();
+        if let Some(durable) = self.durable
+            && let Some(map) = durable.all_git_summaries().as_object()
+        {
+            for (k, v) in map {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        if let Some(support) = self.service_support
+            && let Some(supp) = support.git_summaries()
+            && let Some(map) = supp.as_object()
+        {
+            for (k, v) in map {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        Value::Object(merged)
     }
 
     /// Optional variant of [`Self::call_supervisor`] returning `None` when
@@ -1955,6 +2014,9 @@ mod tests {
             requests_total: 1,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
             computer_use: None,
         }
     }
