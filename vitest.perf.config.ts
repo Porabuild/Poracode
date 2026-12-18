@@ -15,6 +15,7 @@ export default defineConfig({
   test: {
     globals: true,
     clearMocks: true,
+    fileParallelism: false,
     testTimeout: 15_000,
     hookTimeout: 15_000,
     exclude: ["dist", "node_modules"],
