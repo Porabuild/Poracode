@@ -90,8 +90,19 @@ pub fn run_ssh_probe(port: u16) -> i32 {
 }
 
 /// Mint a one-time pairing URL from the live `HostControlServer` under `root`.
+/// Connect to the live `HostControlServer` under `root`, request a new
+/// single-use pairing token, and print its full `{ pairingUrl, ... }` JSON object.
 pub fn run_ssh_pair(root: &Path) -> Result<(), String> {
-    let resp = call_host_control(root, "issue-pairing", json!({}))?;
+    run_ssh_pair_with_preset(root, None)
+}
+
+/// Request a pairing token with an optional scope preset (`"viewer"` | `"operator"`).
+pub fn run_ssh_pair_with_preset(root: &Path, preset: Option<&str>) -> Result<(), String> {
+    let payload = match preset {
+        Some(p) => json!({ "preset": p }),
+        None => json!({}),
+    };
+    let resp = call_host_control(root, "issue-pairing", payload)?;
     let result = resp
         .get("result")
         .filter(|value| value.is_object())

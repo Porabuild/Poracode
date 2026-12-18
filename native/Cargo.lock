@@ -2387,6 +2387,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "webpki-roots",
  "windows 0.101.0",
 ]
 

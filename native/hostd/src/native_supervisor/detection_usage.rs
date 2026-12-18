@@ -2444,36 +2444,56 @@ fn run_native_discovery_sweep(
             })
             .unwrap_or_default();
 
-    let mut windows_out: Vec<Value> = Vec::new();
-    for spec in AGENT_DETECTION_SPECS {
-        if discovery_cancelled.load(Ordering::Acquire)
-            || discovery_epoch.load(Ordering::Acquire) != epoch
-        {
-            break;
-        }
-        if let Some(filter) = &scope_kinds
-            && !filter.contains(spec.kind)
-        {
-            continue;
-        }
-        let status = if disabled_agents.contains(spec.kind) {
-            json!({
-                "kind": spec.kind,
-                "label": spec.label,
-                "installed": true,
-                "authState": "unknown",
-                "capabilities": build_spec_capabilities(spec),
-                "envKind": if cfg!(windows) { "windows" } else { "posix" },
+    let specs_to_probe: Vec<&AgentDetectionSpec> = AGENT_DETECTION_SPECS
+        .iter()
+        .filter(|spec| {
+            scope_kinds
+                .as_ref()
+                .is_none_or(|filter| filter.contains(spec.kind))
+        })
+        .collect();
+    let results: Vec<Option<Value>> = std::thread::scope(|s| {
+        let handles: Vec<_> = specs_to_probe
+            .iter()
+            .map(|&spec| {
+                let is_disabled = disabled_agents.contains(spec.kind);
+                s.spawn(move || {
+                    if discovery_cancelled.load(Ordering::Acquire)
+                        || discovery_epoch.load(Ordering::Acquire) != epoch
+                    {
+                        return None;
+                    }
+                    let status = if is_disabled {
+                        json!({
+                            "kind": spec.kind,
+                            "label": spec.label,
+                            "installed": true,
+                            "authState": "unknown",
+                            "capabilities": build_spec_capabilities(spec),
+                            "envKind": if cfg!(windows) { "windows" } else { "posix" },
+                        })
+                    } else {
+                        probe_spec_native(spec, None)
+                    };
+                    if discovery_cancelled.load(Ordering::Acquire)
+                        || discovery_epoch.load(Ordering::Acquire) != epoch
+                    {
+                        return None;
+                    }
+                    events.publish(json!({
+                        "type": incremental_event_type,
+                        "status": status,
+                    }));
+                    Some(status)
+                })
             })
-        } else {
-            probe_spec_native(spec, None)
-        };
-        events.publish(json!({
-            "type": incremental_event_type,
-            "status": status,
-        }));
-        windows_out.push(status);
-    }
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or(None))
+            .collect()
+    });
+    let mut windows_out: Vec<Value> = results.into_iter().flatten().collect();
 
     if let Some(filter) = &scope_kinds {
         let mut guard = accepted_statuses.lock().unwrap_or_else(|p| p.into_inner());

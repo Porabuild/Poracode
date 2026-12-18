@@ -542,12 +542,13 @@ impl SupervisorLauncher {
             return Err(SupervisorLauncherError::Disposed);
         }
         let _guard = lock_unpoisoned(&self.lifecycle_lock);
-        if lock_unpoisoned(&self.native).is_some() {
-            if !extra_env.is_empty()
-                && let Some(cfg) = lock_unpoisoned(&self.config).as_mut()
-            {
-                for (k, v) in extra_env {
-                    cfg.extra_env.insert(k, v);
+        if let Some(native) = lock_unpoisoned(&self.native).clone() {
+            if !extra_env.is_empty() {
+                native.merge_extra_env(&extra_env);
+                if let Some(cfg) = lock_unpoisoned(&self.config).as_mut() {
+                    for (k, v) in extra_env {
+                        cfg.extra_env.insert(k, v);
+                    }
                 }
             }
             self.native_started.store(true, Ordering::SeqCst);
@@ -573,12 +574,14 @@ impl SupervisorLauncher {
             prev.stop_and_join();
         }
         self.emit_supervisor_reset();
-        if lock_unpoisoned(&self.native).is_some() {
-            if !extra_env.is_empty()
-                && let Some(cfg) = lock_unpoisoned(&self.config).as_mut()
-            {
-                for (k, v) in extra_env {
-                    cfg.extra_env.insert(k, v);
+        if let Some(native) = lock_unpoisoned(&self.native).clone() {
+            native.reset_sessions();
+            if !extra_env.is_empty() {
+                native.merge_extra_env(&extra_env);
+                if let Some(cfg) = lock_unpoisoned(&self.config).as_mut() {
+                    for (k, v) in extra_env {
+                        cfg.extra_env.insert(k, v);
+                    }
                 }
             }
             self.native_started.store(true, Ordering::SeqCst);
@@ -704,7 +707,8 @@ impl SupervisorLauncher {
         if self.disposed.load(Ordering::SeqCst) {
             return Err(SupervisorLauncherError::Disposed);
         }
-        let _thread_guard = self.lock_for_supervisor_method(&request.type_, &request.payload);
+        let thread_lock = self.lock_for_supervisor_method(&request.type_, &request.payload);
+        let _thread_guard = thread_lock.as_ref().map(|lock| lock_unpoisoned(lock));
         if let Some(native) = lock_unpoisoned(&self.native).clone() {
             if let Some(outcome) = native.try_dispatch(&request.type_, &request.payload) {
                 return outcome.map_err(|msg| {

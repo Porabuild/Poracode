@@ -449,12 +449,34 @@ impl SettingsAuthority {
     /// Existing `<root>/settings.json` is validated fail-closed on JSON syntax,
     /// regular-file status (no symlinks), and document version (`1..=5`).
     pub fn open(root: impl AsRef<Path>) -> Result<Self, SettingsAuthorityError> {
+        Self::open_with_legacy_db(root, None)
+    }
+
+    /// Open the authority for `root`, falling back to legacy SQLite
+    /// `app_state["shared-settings"]` when `<root>/settings.json` does not exist yet.
+    pub fn open_with_legacy_db(
+        root: impl AsRef<Path>,
+        legacy_db: Option<&crate::db::EmbeddedDb>,
+    ) -> Result<Self, SettingsAuthorityError> {
         let root = root.as_ref().to_path_buf();
         let settings_path = root.join("settings.json");
         let persisted_contents = read_settings_file(&settings_path)?;
         let (raw, settings, document_version) = match persisted_contents.as_deref() {
             None => {
-                let raw = Map::new();
+                let mut raw = Map::new();
+                if let Some(database) = legacy_db
+                    && let Ok(doc) = database.settings()
+                    && let Some(existing) = doc
+                        .get("settings")
+                        .and_then(|s| s.get(crate::db::SETTINGS_KEY).or(Some(s)))
+                        .and_then(Value::as_object)
+                {
+                    for (k, v) in existing {
+                        if k != SETTINGS_DOCUMENT_VERSION_KEY && k != crate::db::SETTINGS_KEY {
+                            raw.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
                 let settings = decode_settings_map(&raw)?;
                 let version = settings_document_version_for(&settings);
                 (raw, settings, version)
@@ -831,6 +853,126 @@ impl SettingsAuthority {
             changed_fields,
             affected,
         )
+    }
+
+    /// Execute a versioned transactional mutation matching `settingsMutationSchema`
+    /// and returning `settingsMutationResultSchema` (`committed` / `conflict` / `overloaded`).
+    pub fn mutate_transaction(
+        &self,
+        mutation: &Value,
+        options: SettingsWriteOptions,
+        events: Option<&EventBus>,
+    ) -> Result<Value, SettingsAuthorityError> {
+        if let Err(SettingsAuthorityError::Overloaded { reason, .. }) =
+            check_transaction_size(mutation)
+        {
+            return Ok(json!({
+                "status": "overloaded",
+                "authorityId": self.authority_id,
+                "sequence": self.sequence(),
+                "reason": reason,
+            }));
+        }
+        let parsed = parse_transaction_mutation(mutation)?;
+        for edit in &parsed.edits {
+            edit.subject.validate()?;
+            enforce_subject_policy(&edit.subject, options)?;
+        }
+
+        let (result, commit_for_bus) = {
+            let mut state = self.lock_state();
+            let declared_subjects: Vec<SettingsSubject> =
+                parsed.edits.iter().map(|e| e.subject.clone()).collect();
+            let mut conflict_revisions = build_snapshot(&self.authority_id, &state).revisions;
+            let mut current_states = Vec::with_capacity(parsed.edits.len());
+            for edit in &parsed.edits {
+                let s =
+                    build_subject_state(&state.settings, &state.subject_counters, &edit.subject);
+                conflict_revisions.insert(edit.subject.id(), s.revision.clone());
+                current_states.push(subject_state_to_wire(&s));
+            }
+
+            if parsed.authority_id != self.authority_id {
+                return Ok(json!({
+                    "status": "conflict",
+                    "authorityId": self.authority_id,
+                    "sequence": state.sequence,
+                    "reason": "authority-changed",
+                    "current": current_states,
+                    "revisions": conflict_revisions,
+                }));
+            }
+
+            for edit in &parsed.edits {
+                let current_rev = settings_subject_revision(&state.settings, &edit.subject);
+                if current_rev != edit.expected_revision {
+                    return Ok(json!({
+                        "status": "conflict",
+                        "authorityId": self.authority_id,
+                        "sequence": state.sequence,
+                        "reason": "revision-changed",
+                        "current": current_states,
+                        "revisions": conflict_revisions,
+                    }));
+                }
+            }
+
+            let mut next_raw = state.raw.clone();
+            for edit in &parsed.edits {
+                apply_subject_to_raw(&mut next_raw, &edit.subject, edit.value.as_ref())?;
+                if let SettingsSubject::AgentSetting { agent_kind, .. } = &edit.subject
+                    && edit.value.is_none()
+                    && let Some(Value::Object(agents)) = next_raw.get_mut("agentSettings")
+                    && agents
+                        .get(agent_kind)
+                        .and_then(Value::as_object)
+                        .is_some_and(Map::is_empty)
+                {
+                    agents.remove(agent_kind);
+                }
+            }
+            let next_settings = decode_settings_map(&next_raw)?;
+            assert_only_declared_subjects_changed(
+                &state.settings,
+                &next_settings,
+                &declared_subjects,
+            )?;
+
+            let prev_subjects = collect_all_subjects(&state.settings)?;
+            let next_subjects = collect_all_subjects(&next_settings)?;
+            let affected =
+                collect_affected_subjects(&declared_subjects, &prev_subjects, &next_subjects);
+
+            let committed = self.commit_state(
+                &mut state,
+                next_raw,
+                next_settings,
+                declared_subjects,
+                affected,
+            )?;
+            let wire_changes: Vec<Value> = committed
+                .changes
+                .iter()
+                .map(subject_state_to_wire)
+                .collect();
+            let mut wire_revisions = build_snapshot(&self.authority_id, &state).revisions;
+            for (k, v) in &committed.revisions {
+                wire_revisions.insert(k.clone(), v.clone());
+            }
+            let wire = json!({
+                "status": "committed",
+                "authorityId": committed.authority_id,
+                "sequence": committed.sequence,
+                "changes": wire_changes,
+                "revisions": wire_revisions,
+            });
+            (wire, committed)
+        };
+
+        if let Some(bus) = events {
+            commit_for_bus.publish_to(bus);
+        }
+        Ok(result)
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, AuthorityState> {
@@ -1253,7 +1395,10 @@ pub(crate) fn normalize_crossagent_tags(value: Option<&Value>) -> Vec<String> {
     normalized.into_iter().collect()
 }
 
-fn settings_list_entry_id(field: &str, value: &Value) -> Result<String, SettingsAuthorityError> {
+pub(crate) fn settings_list_entry_id(
+    field: &str,
+    value: &Value,
+) -> Result<String, SettingsAuthorityError> {
     let Some(obj) = value.as_object() else {
         return Err(SettingsAuthorityError::invalid(
             "Invalid settings list entry: expected JSON object.",
@@ -1712,6 +1857,143 @@ fn build_snapshot(authority_id: &str, state: &AuthorityState) -> SettingsSnapsho
         revisions,
         counters,
     }
+}
+
+struct ParsedTxEdit {
+    subject: SettingsSubject,
+    expected_revision: String,
+    value: Option<Value>,
+}
+
+struct ParsedTxMutation {
+    authority_id: String,
+    edits: Vec<ParsedTxEdit>,
+}
+
+fn subject_state_to_wire(state: &SettingsSubjectState) -> Value {
+    let mut obj = Map::new();
+    obj.insert(
+        "subject".to_owned(),
+        serde_json::to_value(&state.subject).unwrap_or(Value::Null),
+    );
+    obj.insert("revision".to_owned(), Value::String(state.revision.clone()));
+    if let Some(val) = &state.value {
+        obj.insert("value".to_owned(), val.clone());
+    }
+    Value::Object(obj)
+}
+
+fn is_valid_settings_revision(revision: &str) -> bool {
+    if revision == SETTINGS_MISSING_REVISION {
+        return true;
+    }
+    let Some(hex) = revision.strip_prefix("s1:") else {
+        return false;
+    };
+    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn parse_transaction_mutation(
+    mutation: &Value,
+) -> Result<ParsedTxMutation, SettingsAuthorityError> {
+    let Some(obj) = mutation.as_object() else {
+        return Err(SettingsAuthorityError::invalid(
+            "Settings transaction must be a JSON object.",
+        ));
+    };
+    for key in obj.keys() {
+        if !matches!(key.as_str(), "version" | "authorityId" | "edits") {
+            return Err(SettingsAuthorityError::invalid(format!(
+                "Unexpected settings transaction field '{key}'."
+            )));
+        }
+    }
+    let version = obj.get("version").and_then(Value::as_u64);
+    if version != Some(SETTINGS_TRANSACTION_VERSION) {
+        return Err(SettingsAuthorityError::invalid(
+            "Settings transaction version must be 1.",
+        ));
+    }
+    let authority_id = obj
+        .get("authorityId")
+        .and_then(Value::as_str)
+        .filter(|id| Uuid::parse_str(id).is_ok())
+        .ok_or_else(|| {
+            SettingsAuthorityError::invalid(
+                "Settings transaction authorityId must be a valid UUID.",
+            )
+        })?
+        .to_owned();
+    let edits_arr = obj.get("edits").and_then(Value::as_array).ok_or_else(|| {
+        SettingsAuthorityError::invalid("Settings transaction edits must be an array.")
+    })?;
+    if edits_arr.is_empty() || edits_arr.len() > 256 {
+        return Err(SettingsAuthorityError::invalid(
+            "Settings transaction must include between 1 and 256 edits.",
+        ));
+    }
+    let mut edits = Vec::with_capacity(edits_arr.len());
+    for raw_edit in edits_arr {
+        let Some(edit_obj) = raw_edit.as_object() else {
+            return Err(SettingsAuthorityError::invalid(
+                "Each settings edit must be a JSON object.",
+            ));
+        };
+        let operation = edit_obj
+            .get("operation")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                SettingsAuthorityError::invalid("Settings edit operation is required.")
+            })?;
+        let allowed_keys: &[&str] = match operation {
+            "set" => &["subject", "expectedRevision", "operation", "value"],
+            "delete" => &["subject", "expectedRevision", "operation"],
+            _ => {
+                return Err(SettingsAuthorityError::invalid(format!(
+                    "Unsupported settings edit operation '{operation}'."
+                )));
+            }
+        };
+        for key in edit_obj.keys() {
+            if !allowed_keys.contains(&key.as_str()) {
+                return Err(SettingsAuthorityError::invalid(format!(
+                    "Unexpected settings edit field '{key}'."
+                )));
+            }
+        }
+        let subject_val = edit_obj
+            .get("subject")
+            .ok_or_else(|| SettingsAuthorityError::invalid("Settings edit subject is required."))?;
+        let subject: SettingsSubject =
+            serde_json::from_value(subject_val.clone()).map_err(|err| {
+                SettingsAuthorityError::invalid(format!("Invalid settings subject: {err}"))
+            })?;
+        let expected_revision = edit_obj
+            .get("expectedRevision")
+            .and_then(Value::as_str)
+            .filter(|rev| is_valid_settings_revision(rev))
+            .ok_or_else(|| {
+                SettingsAuthorityError::invalid("Settings edit expectedRevision is invalid.")
+            })?
+            .to_owned();
+        let value = if operation == "set" {
+            let val = edit_obj.get("value").ok_or_else(|| {
+                SettingsAuthorityError::invalid("Settings 'set' edit requires a value.")
+            })?;
+            Some(val.clone())
+        } else {
+            None
+        };
+        edits.push(ParsedTxEdit {
+            subject,
+            expected_revision,
+            value,
+        });
+    }
+    Ok(ParsedTxMutation {
+        authority_id,
+        edits,
+    })
 }
 
 fn hex_lower(bytes: &[u8]) -> String {

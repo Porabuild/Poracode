@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::auth::AuthStore;
 use crate::db::{EmbeddedDb, SettingsUpdateError};
@@ -342,60 +342,34 @@ impl EmbeddedServiceSupport {
             .map_err(ServiceRpcError::Failed)
     }
 
-    /// Read profile identity using `crate::remote_profile::identity`.
+    /// Read profile identity via `crate::profile_service::get_profile_identity`.
     pub fn get_profile_identity(&self) -> Result<Value, ServiceRpcError> {
-        crate::remote_profile::identity(&self.base_dir, "Poracode Desktop")
+        crate::profile_service::get_profile_identity(&self.db).map_err(ServiceRpcError::Failed)
+    }
+
+    /// Read core stats rollup via `crate::profile_service::get_profile_core_stats`.
+    pub fn get_profile_core_stats(&self, request: &Value) -> Result<Value, ServiceRpcError> {
+        crate::profile_service::get_profile_core_stats(&self.db, request)
             .map_err(ServiceRpcError::Failed)
     }
 
-    /// Read core stats rollup via `read_profile_core_stats`.
-    pub fn get_profile_core_stats(&self, request: &Value) -> Result<Value, ServiceRpcError> {
-        let offset = request
-            .get("utcOffsetMinutes")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        let today_index = request
-            .get("todayIndex")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        let mut params = serde_json::Map::new();
-        params.insert("offset".to_owned(), json!(offset));
-        params.insert("todayIndex".to_owned(), json!(today_index));
-        if let Some(provider) = request.get("provider").filter(|v| !v.is_null()) {
-            params.insert("provider".to_owned(), provider.clone());
-        }
-        self.db
-            .execute_op("read_profile_core_stats", &Value::Object(params))
-            .map_err(|e| ServiceRpcError::Failed(e.message))
-    }
-
-    /// Read token stats rollup via `read_profile_token_stats`.
+    /// Read token stats rollup via `crate::profile_service::get_profile_token_stats`.
     pub fn get_profile_token_stats(&self, request: &Value) -> Result<Value, ServiceRpcError> {
-        let offset = request
-            .get("utcOffsetMinutes")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        let today_index = request
-            .get("todayIndex")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        let mut params = serde_json::Map::new();
-        params.insert("offset".to_owned(), json!(offset));
-        params.insert("todayIndex".to_owned(), json!(today_index));
-        if let Some(provider) = request.get("provider").filter(|v| !v.is_null()) {
-            params.insert("provider".to_owned(), provider.clone());
-        }
-        self.db
-            .execute_op("read_profile_token_stats", &Value::Object(params))
-            .map_err(|e| ServiceRpcError::Failed(e.message))
+        crate::profile_service::get_profile_token_stats(&self.db, request)
+            .map_err(ServiceRpcError::Failed)
     }
 
-    /// Record desktop update status (`updateStatusChanged`).
+    /// Record desktop update status (`updateStatusChanged`) and notify listeners.
     pub fn update_status_changed(&self, status: Option<&Value>) -> Result<(), ServiceRpcError> {
         *self
             .update_status
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = status.cloned();
+        self.events.publish(json!({
+            "type": "host-update-status-changed",
+            "kind": "host-update-status-changed",
+            "status": status,
+        }));
         Ok(())
     }
 
@@ -421,6 +395,100 @@ impl EmbeddedServiceSupport {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(summaries.clone());
         Ok(())
     }
+}
+
+fn is_sensitive_agent_setting(owner_kind: &str, key: &str) -> bool {
+    matches!(owner_kind, "grok" | "grok-sdk") && key == "sdkApiKey"
+}
+
+fn canonical_profile_driver(driver: &str) -> &str {
+    if driver == "cursor" { "grok" } else { driver }
+}
+
+fn is_supported_profile_driver(driver: &str) -> bool {
+    matches!(
+        driver,
+        "claude" | "codex" | "opencode" | "grok" | "cursor" | "gemini" | "devin"
+    )
+}
+
+fn profile_credential_env_var(driver: &str) -> Option<&'static str> {
+    match canonical_profile_driver(driver) {
+        "grok" => Some("CURSOR_API_KEY"),
+        _ => None,
+    }
+}
+
+fn is_driver_credential_key(driver: &str, name: &str) -> bool {
+    match canonical_profile_driver(driver) {
+        "grok" => matches!(name, "CURSOR_API_KEY" | "GROK_BUILD_API_KEY"),
+        _ => false,
+    }
+}
+
+fn retag_crossagent_selection_usage(
+    entries: &[Value],
+    target_key: &str,
+    tags_val: &Value,
+) -> Result<Vec<Value>, ServiceRpcError> {
+    const SELECTION_USAGE_LIMIT: usize = 100;
+    let Some(matched_idx) = entries.iter().position(|item| {
+        crate::settings_authority::settings_list_entry_id("crossagentSelectionUsage", item)
+            .ok()
+            .as_deref()
+            == Some(target_key)
+    }) else {
+        return Ok(entries.to_vec());
+    };
+    let mut updated = entries[matched_idx]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let normalized_tags = crate::settings_authority::normalize_crossagent_tags(Some(tags_val));
+    if normalized_tags.is_empty() {
+        updated.remove("tags");
+    } else {
+        updated.insert(
+            "tags".to_owned(),
+            Value::Array(normalized_tags.into_iter().map(Value::String).collect()),
+        );
+    }
+    let updated_val = Value::Object(updated);
+    let updated_key =
+        crate::settings_authority::settings_list_entry_id("crossagentSelectionUsage", &updated_val)
+            .map_err(HostdServiceContext::map_settings_err)?;
+
+    let mut merged = updated_val.as_object().cloned().unwrap_or_default();
+    let mut rest = Vec::new();
+    for entry in entries {
+        let entry_key =
+            crate::settings_authority::settings_list_entry_id("crossagentSelectionUsage", entry)
+                .ok();
+        if entry_key.as_deref() == Some(target_key) {
+            continue;
+        }
+        if entry_key.as_deref() == Some(updated_key.as_str()) {
+            let cur_count = merged.get("count").and_then(Value::as_i64).unwrap_or(0);
+            let add_count = entry.get("count").and_then(Value::as_i64).unwrap_or(0);
+            merged.insert(
+                "count".to_owned(),
+                json!(cur_count.saturating_add(add_count)),
+            );
+            let cur_ts = merged
+                .get("lastUsedAt")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let add_ts = entry.get("lastUsedAt").and_then(Value::as_i64).unwrap_or(0);
+            merged.insert("lastUsedAt".to_owned(), json!(cur_ts.max(add_ts)));
+            continue;
+        }
+        rest.push(entry.clone());
+    }
+    let mut out = Vec::with_capacity(1 + rest.len());
+    out.push(Value::Object(merged));
+    out.extend(rest);
+    out.truncate(SELECTION_USAGE_LIMIT);
+    Ok(out)
 }
 
 fn require_str<'a>(payload: &'a Value, key: &str) -> Result<&'a str, ServiceRpcError> {
@@ -609,6 +677,7 @@ pub struct HostdServiceContext {
     pub support: Arc<EmbeddedServiceSupport>,
     pub settings: Arc<crate::settings_authority::SettingsAuthority>,
     pub durable: Arc<crate::durable::DurableServices>,
+    remote_access: Option<Arc<crate::desktop_remote_access::DesktopRemoteAccessController>>,
     listen_addr: Arc<Mutex<Option<std::net::SocketAddr>>>,
     remote_enabled: AtomicBool,
     lan_enabled: AtomicBool,
@@ -616,6 +685,7 @@ pub struct HostdServiceContext {
     advertised_url: Mutex<Option<String>>,
     pairing: Mutex<Option<(String, String)>>,
     active_thread_ids: Mutex<Vec<String>>,
+    secret_storage_key: Mutex<Option<[u8; 32]>>,
 }
 
 impl HostdServiceContext {
@@ -629,6 +699,7 @@ impl HostdServiceContext {
             support,
             settings,
             durable,
+            remote_access: None,
             listen_addr: Arc::new(Mutex::new(None)),
             remote_enabled: AtomicBool::new(false),
             lan_enabled: AtomicBool::new(false),
@@ -636,7 +707,164 @@ impl HostdServiceContext {
             advertised_url: Mutex::new(None),
             pairing: Mutex::new(None),
             active_thread_ids: Mutex::new(Vec::new()),
+            secret_storage_key: Mutex::new(None),
         }
+    }
+
+    /// Configure the desktop-main AES-256-GCM key passed via `initialize`.
+    pub fn set_secret_storage_key(&self, raw: &str) -> Result<(), String> {
+        let key = crate::managed_secret::decode_secret_storage_key(raw)?;
+        *self
+            .secret_storage_key
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
+        Ok(())
+    }
+
+    fn resolve_secret_key(&self) -> Result<[u8; 32], ServiceRpcError> {
+        {
+            let guard = self
+                .secret_storage_key
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(key) = *guard {
+                return Ok(key);
+            }
+        }
+        if let Ok(env_b64) = std::env::var("PORACODE_SECRET_STORAGE_KEY") {
+            let trimmed = env_b64.trim();
+            if !trimmed.is_empty() {
+                let key = crate::managed_secret::decode_secret_storage_key(trimmed)
+                    .map_err(ServiceRpcError::Failed)?;
+                *self
+                    .secret_storage_key
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
+                return Ok(key);
+            }
+        }
+        let key_path = self.support.base_dir.join("secret-key.headless");
+        if let Ok(raw) = std::fs::read_to_string(&key_path)
+            && let Ok(key) = crate::managed_secret::decode_secret_storage_key(&raw)
+        {
+            *self
+                .secret_storage_key
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
+            return Ok(key);
+        }
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).map_err(|err| {
+            ServiceRpcError::Failed(format!("Failed to generate secret key: {err}"))
+        })?;
+        *self
+            .secret_storage_key
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
+        Ok(key)
+    }
+
+    fn seal_secret(&self, plaintext: &str) -> Result<String, ServiceRpcError> {
+        if crate::managed_secret::is_sealed_secret(plaintext) {
+            return Ok(plaintext.to_owned());
+        }
+        let key = self.resolve_secret_key()?;
+        crate::managed_secret::seal_secret_with_key(&key, plaintext)
+            .map_err(ServiceRpcError::Failed)
+    }
+
+    fn seal_profile_environment(
+        &self,
+        driver: &str,
+        submitted: &Map<String, Value>,
+        stored_env: Option<&Map<String, Value>>,
+    ) -> Result<Map<String, Value>, ServiceRpcError> {
+        let canonical_driver = canonical_profile_driver(driver);
+        let cred_var = profile_credential_env_var(canonical_driver);
+        let mut next_env = Map::new();
+        for (raw_name, raw_val) in submitted {
+            let trimmed_name = raw_name.trim();
+            if trimmed_name.is_empty() {
+                continue;
+            }
+            let (raw_value, explicit_sensitive) = match raw_val {
+                Value::Object(obj) => {
+                    let v = obj.get("value").and_then(Value::as_str).ok_or_else(|| {
+                        ServiceRpcError::InvalidPayload(format!(
+                            "Invalid environment variable value for '{trimmed_name}'"
+                        ))
+                    })?;
+                    let sens = obj.get("sensitive").and_then(Value::as_bool);
+                    (v, sens)
+                }
+                _ => {
+                    return Err(ServiceRpcError::InvalidPayload(format!(
+                        "Environment entry '{trimmed_name}' must be an object"
+                    )));
+                }
+            };
+            let canonical_name = if let Some(expected_cred) = cred_var {
+                if !is_driver_credential_key(canonical_driver, trimmed_name) {
+                    return Err(ServiceRpcError::Failed(format!(
+                        "{canonical_driver} profiles only support {expected_cred}."
+                    )));
+                }
+                expected_cred
+            } else {
+                trimmed_name
+            };
+            if raw_value.is_empty() {
+                continue;
+            }
+            let is_cred = cred_var.is_some();
+            if crate::managed_secret::is_redacted_secret(raw_value) {
+                let stored_val = stored_env
+                    .and_then(|env| {
+                        env.get(canonical_name)
+                            .or_else(|| env.get(trimmed_name))
+                            .and_then(|entry| entry.get("value"))
+                            .and_then(Value::as_str)
+                    })
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ServiceRpcError::Failed(format!(
+                            "Cannot preserve secret \"{canonical_name}\" because no saved value exists."
+                        ))
+                    })?;
+                next_env.insert(
+                    canonical_name.to_owned(),
+                    json!({ "value": stored_val, "sensitive": true }),
+                );
+                continue;
+            }
+            let sensitive = explicit_sensitive == Some(true) || is_cred;
+            if sensitive {
+                let sealed = self.seal_secret(raw_value)?;
+                next_env.insert(
+                    canonical_name.to_owned(),
+                    json!({ "value": sealed, "sensitive": true }),
+                );
+            } else {
+                next_env.insert(canonical_name.to_owned(), json!({ "value": raw_value }));
+            }
+        }
+        Ok(next_env)
+    }
+
+    /// Attach the desktop Remote Access controller for live listener/Tailscale/mDNS lifecycle.
+    pub fn with_remote_access(
+        mut self,
+        remote_access: Arc<crate::desktop_remote_access::DesktopRemoteAccessController>,
+    ) -> Self {
+        self.remote_access = Some(remote_access);
+        self
+    }
+
+    /// Access the attached desktop Remote Access controller, if present.
+    pub fn remote_access(
+        &self,
+    ) -> Option<&Arc<crate::desktop_remote_access::DesktopRemoteAccessController>> {
+        self.remote_access.as_ref()
     }
 
     /// Record the HTTP/WS listener socket address once bound.
@@ -795,6 +1023,18 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn settings_transaction_mutate(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
+        if payload.get("version").and_then(Value::as_u64) == Some(1)
+            && payload.get("edits").is_some()
+        {
+            return self
+                .settings
+                .mutate_transaction(
+                    payload,
+                    crate::settings_authority::SettingsWriteOptions::user_ui(),
+                    Some(&self.support.events),
+                )
+                .map_err(Self::map_settings_err);
+        }
         if payload.get("expectedContents").is_some() || payload.get("contents").is_some() {
             let contents = payload
                 .get("contents")
@@ -861,17 +1101,68 @@ impl DesktopHostContext for HostdServiceContext {
             .or_else(|| payload.get("field"))
             .and_then(Value::as_str)
             .ok_or_else(|| ServiceRpcError::InvalidPayload("secret setting key required".into()))?;
+        let raw_value = match payload.get("value") {
+            Some(Value::String(s)) => s.trim().to_owned(),
+            Some(Value::Null) | None => String::new(),
+            Some(_) => {
+                return Err(ServiceRpcError::InvalidPayload(
+                    "secret setting value must be a string".into(),
+                ));
+            }
+        };
+        let expected_rev = payload.get("expectedRevision").and_then(Value::as_str);
+        if let Some(raw_agent_kind) = payload.get("agentKind").and_then(Value::as_str) {
+            let owner_kind = if raw_agent_kind == "grok-sdk" {
+                "grok"
+            } else {
+                raw_agent_kind
+            };
+            if !is_sensitive_agent_setting(owner_kind, key) {
+                return Err(ServiceRpcError::Failed(format!(
+                    "Unsupported sensitive agent setting: {owner_kind}.{key}"
+                )));
+            }
+            let stored_value = if raw_value.is_empty() {
+                None
+            } else {
+                Some(self.seal_secret(&raw_value)?)
+            };
+            let subject = crate::settings_authority::SettingsSubject::AgentSetting {
+                agent_kind: owner_kind.to_owned(),
+                key: key.to_owned(),
+            };
+            let committed = self
+                .settings
+                .update_subject(
+                    subject,
+                    stored_value.clone().map(Value::String),
+                    expected_rev,
+                    false,
+                )
+                .map_err(Self::map_settings_err)?;
+            committed.publish_to(&self.support.events);
+            return Ok(json!({ "storedValue": stored_value }));
+        }
+
+        let stored_value = if raw_value.is_empty() {
+            None
+        } else {
+            Some(self.seal_secret(&raw_value)?)
+        };
         let subject = crate::settings_authority::SettingsSubject::Field {
             field: key.to_owned(),
         };
-        let value = payload.get("value").cloned();
-        let expected_rev = payload.get("expectedRevision").and_then(Value::as_str);
         let committed = self
             .settings
-            .update_subject(subject, value, expected_rev, false)
+            .update_subject(
+                subject,
+                stored_value.clone().map(Value::String),
+                expected_rev,
+                false,
+            )
             .map_err(Self::map_settings_err)?;
         committed.publish_to(&self.support.events);
-        Ok(committed.settings)
+        Ok(json!({ "storedValue": stored_value }))
     }
 
     fn remove_crossagent_routing_override(
@@ -911,48 +1202,204 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn remove_crossagent_memory_entry(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
-        let id = require_str(payload, "entryId").or_else(|_| require_str(payload, "id"))?;
-        self.support
-            .db
-            .execute_op("memory_delete_entry", &json!({ "entryId": id }))
-            .map_err(|e| ServiceRpcError::Failed(e.message))
+        let entry = payload
+            .get("entry")
+            .filter(|v| v.is_object())
+            .ok_or_else(|| {
+                ServiceRpcError::InvalidPayload("payload.entry must be an object".into())
+            })?;
+        let target_key =
+            crate::settings_authority::settings_list_entry_id("crossagentSelectionUsage", entry)
+                .map_err(Self::map_settings_err)?;
+        let snap = self.settings.read_full().map_err(Self::map_settings_err)?;
+        let entries = snap
+            .settings
+            .get("crossagentSelectionUsage")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let next: Vec<Value> = entries
+            .into_iter()
+            .filter(|item| {
+                crate::settings_authority::settings_list_entry_id("crossagentSelectionUsage", item)
+                    .ok()
+                    .as_deref()
+                    != Some(target_key.as_str())
+            })
+            .collect();
+        let subject = crate::settings_authority::SettingsSubject::Field {
+            field: "crossagentSelectionUsage".to_owned(),
+        };
+        let committed = self
+            .settings
+            .update_subject(subject, Some(Value::Array(next)), None, false)
+            .map_err(Self::map_settings_err)?;
+        committed.publish_to(&self.support.events);
+        Ok(committed
+            .settings
+            .get("crossagentSelectionUsage")
+            .cloned()
+            .unwrap_or_else(|| json!([])))
     }
 
     fn update_crossagent_memory_entry_tags(
         &self,
         payload: &Value,
     ) -> Result<Value, ServiceRpcError> {
-        self.support
-            .db
-            .execute_op("memory_update_tags", payload)
-            .map_err(|e| ServiceRpcError::Failed(e.message))
+        let entry = payload
+            .get("entry")
+            .filter(|v| v.is_object())
+            .ok_or_else(|| {
+                ServiceRpcError::InvalidPayload("payload.entry must be an object".into())
+            })?;
+        let tags_val = payload.get("tags").ok_or_else(|| {
+            ServiceRpcError::InvalidPayload("payload.tags array is required".into())
+        })?;
+        if !tags_val.is_array() {
+            return Err(ServiceRpcError::InvalidPayload(
+                "payload.tags must be an array".into(),
+            ));
+        }
+        let target_key =
+            crate::settings_authority::settings_list_entry_id("crossagentSelectionUsage", entry)
+                .map_err(Self::map_settings_err)?;
+        let snap = self.settings.read_full().map_err(Self::map_settings_err)?;
+        let entries = snap
+            .settings
+            .get("crossagentSelectionUsage")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let next = retag_crossagent_selection_usage(&entries, &target_key, tags_val)?;
+        let subject = crate::settings_authority::SettingsSubject::Field {
+            field: "crossagentSelectionUsage".to_owned(),
+        };
+        let committed = self
+            .settings
+            .update_subject(subject, Some(Value::Array(next)), None, false)
+            .map_err(Self::map_settings_err)?;
+        committed.publish_to(&self.support.events);
+        Ok(committed
+            .settings
+            .get("crossagentSelectionUsage")
+            .cloned()
+            .unwrap_or_else(|| json!([])))
     }
 
     fn set_profile_environment(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
-        let mut settings = self
+        let instance_id = require_str(payload, "instanceId")?;
+        let env_obj = payload
+            .get("environment")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                ServiceRpcError::InvalidPayload("payload.environment must be an object".into())
+            })?;
+        let snap = self.settings.read_full().map_err(Self::map_settings_err)?;
+        let Some(existing) = snap
             .settings
-            .read_full()
-            .map_err(Self::map_settings_err)?
-            .settings;
-        settings.insert("profileEnvironment".to_owned(), payload.clone());
+            .get("agentInstances")
+            .and_then(Value::as_object)
+            .and_then(|m| m.get(instance_id))
+            .and_then(Value::as_object)
+        else {
+            return Err(ServiceRpcError::Failed(format!(
+                "Agent profile not found: {instance_id}"
+            )));
+        };
+        let driver = existing
+            .get("driver")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ServiceRpcError::Failed("Agent profile missing driver.".into()))?;
+        if !is_supported_profile_driver(driver) {
+            return Err(ServiceRpcError::Failed(
+                "Agent instance does not support profile environments.".into(),
+            ));
+        }
+        let stored_env = existing.get("environment").and_then(Value::as_object);
+        let sealed_env = self.seal_profile_environment(driver, env_obj, stored_env)?;
+        let mut next_instance = existing.clone();
+        if sealed_env.is_empty() {
+            next_instance.remove("environment");
+        } else {
+            next_instance.insert("environment".to_owned(), Value::Object(sealed_env));
+        }
+        let result_value = Value::Object(next_instance);
+        let subject = crate::settings_authority::SettingsSubject::Entry {
+            field: "agentInstances".to_owned(),
+            key: instance_id.to_owned(),
+        };
         let committed = self
             .settings
-            .update_full(settings, None, true)
+            .update_subject(subject, Some(result_value.clone()), None, false)
             .map_err(Self::map_settings_err)?;
         committed.publish_to(&self.support.events);
-        Ok(committed.settings)
+        Ok(result_value)
     }
 
     fn create_profile(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
-        let label = payload
-            .get("label")
+        let id = require_str(payload, "id")?;
+        let driver = require_str(payload, "driver")?;
+        let display_name = payload
+            .get("displayName")
             .and_then(Value::as_str)
-            .unwrap_or("Poracode Profile");
-        crate::remote_profile::identity(&self.support.base_dir, label)
-            .map_err(ServiceRpcError::Failed)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ServiceRpcError::InvalidPayload("Agent profiles require a name.".into())
+            })?;
+        if !is_supported_profile_driver(driver) {
+            return Err(ServiceRpcError::Failed(format!(
+                "Driver does not support profiles: {driver}"
+            )));
+        }
+        let snap = self.settings.read_full().map_err(Self::map_settings_err)?;
+        if snap
+            .settings
+            .get("agentInstances")
+            .and_then(Value::as_object)
+            .is_some_and(|m| m.contains_key(id))
+        {
+            return Err(ServiceRpcError::Failed(format!(
+                "Agent profile already exists: {id}"
+            )));
+        }
+        let canonical_driver = canonical_profile_driver(driver);
+        let mut instance = Map::new();
+        instance.insert("id".to_owned(), Value::String(id.to_owned()));
+        instance.insert(
+            "driver".to_owned(),
+            Value::String(canonical_driver.to_owned()),
+        );
+        instance.insert(
+            "displayName".to_owned(),
+            Value::String(display_name.to_owned()),
+        );
+        if let Some(config) = payload.get("config").filter(|v| !v.is_null()) {
+            instance.insert("config".to_owned(), config.clone());
+        }
+        if let Some(env_obj) = payload.get("environment").and_then(Value::as_object) {
+            let sealed_env = self.seal_profile_environment(canonical_driver, env_obj, None)?;
+            if !sealed_env.is_empty() {
+                instance.insert("environment".to_owned(), Value::Object(sealed_env));
+            }
+        }
+        let result_value = Value::Object(instance);
+        let subject = crate::settings_authority::SettingsSubject::Entry {
+            field: "agentInstances".to_owned(),
+            key: id.to_owned(),
+        };
+        let committed = self
+            .settings
+            .update_subject(subject, Some(result_value.clone()), None, false)
+            .map_err(Self::map_settings_err)?;
+        committed.publish_to(&self.support.events);
+        Ok(result_value)
     }
 
     fn get_remote_access_pairing(&self) -> Result<Value, ServiceRpcError> {
+        if let Some(ra) = &self.remote_access {
+            return ra.pairing_info_json();
+        }
         self.pairing_info_json()
     }
 
@@ -960,6 +1407,9 @@ impl DesktopHostContext for HostdServiceContext {
         &self,
         browser_extension: bool,
     ) -> Result<Value, ServiceRpcError> {
+        if let Some(ra) = &self.remote_access {
+            return ra.get_managed_loopback_bootstrap(browser_extension);
+        }
         let (http_base_url, _ws_base_url) = self.base_urls();
         let Some(http_base_url) = http_base_url else {
             return Ok(Value::Null);
@@ -996,11 +1446,20 @@ impl DesktopHostContext for HostdServiceContext {
         &self,
         preset: Option<&str>,
     ) -> Result<Value, ServiceRpcError> {
+        if let Some(ra) = &self.remote_access {
+            return ra.refresh_pairing(preset);
+        }
+        if !self.remote_enabled.load(Ordering::SeqCst) {
+            return Ok(json!({ "status": "disabled" }));
+        }
         self.mint_remote_access_pairing(preset)?;
         self.pairing_info_json()
     }
 
     fn set_remote_access_enabled(&self, enabled: bool) -> Result<Value, ServiceRpcError> {
+        if let Some(ra) = &self.remote_access {
+            return ra.set_enabled(enabled);
+        }
         self.remote_enabled.store(enabled, Ordering::SeqCst);
         if !enabled {
             *self
@@ -1012,28 +1471,38 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn set_remote_access_lan_enabled(&self, enabled: bool) -> Result<Value, ServiceRpcError> {
+        if let Some(ra) = &self.remote_access {
+            return ra.set_lan_enabled(enabled);
+        }
         self.lan_enabled.store(enabled, Ordering::SeqCst);
         self.pairing_info_json()
     }
 
     fn get_remote_access_tailscale_status(&self) -> Result<Value, ServiceRpcError> {
-        match crate::managed_supervisor::tailscale::dispatch(&json!({ "action": "status" })) {
-            Ok(poracode_hostdb_writer::stdio::HostReply::Ready(val)) => Ok(val),
-            Ok(
-                poracode_hostdb_writer::stdio::HostReply::Read(work)
-                | poracode_hostdb_writer::stdio::HostReply::Join(work),
-            ) => Ok(work().unwrap_or_else(|_| json!({ "available": false, "running": false }))),
-            Err(_) => Ok(json!({ "available": false, "running": false })),
+        if let Some(ra) = &self.remote_access {
+            return ra.get_tailscale_status();
         }
+        let enabled = self.tailscale_https_enabled.load(Ordering::SeqCst);
+        Ok(json!({
+            "enabled": enabled,
+            "daemon": "not-running",
+            "serveActive": false,
+        }))
     }
 
     fn set_remote_access_tailscale_https(&self, enabled: bool) -> Result<Value, ServiceRpcError> {
+        if let Some(ra) = &self.remote_access {
+            return ra.set_tailscale_https(enabled);
+        }
         self.tailscale_https_enabled
             .store(enabled, Ordering::SeqCst);
         self.pairing_info_json()
     }
 
     fn start_tailscale(&self) -> Result<Value, ServiceRpcError> {
+        if let Some(ra) = &self.remote_access {
+            return ra.start_tailscale();
+        }
         let reply =
             crate::managed_supervisor::tailscale::dispatch(&json!({ "action": "launchGui" }))
                 .map_err(ServiceRpcError::Failed)?;
@@ -1041,12 +1510,28 @@ impl DesktopHostContext for HostdServiceContext {
             poracode_hostdb_writer::stdio::HostReply::Ready(val) => Ok(val),
             poracode_hostdb_writer::stdio::HostReply::Read(work)
             | poracode_hostdb_writer::stdio::HostReply::Join(work) => {
-                work().map_err(ServiceRpcError::Failed)
+                let raw = work().map_err(ServiceRpcError::Failed)?;
+                let ok = raw.get("code").and_then(Value::as_i64) == Some(0)
+                    && raw.get("notFound").and_then(Value::as_bool) != Some(true);
+                let message = raw
+                    .get("spawnError")
+                    .or_else(|| raw.get("stderr"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                Ok(match message {
+                    Some(msg) if !ok => json!({ "ok": false, "message": msg }),
+                    _ => json!({ "ok": ok }),
+                })
             }
         }
     }
 
     fn set_remote_access_advertised_url(&self, url: &str) -> Result<Value, ServiceRpcError> {
+        if let Some(ra) = &self.remote_access {
+            return ra.set_advertised_url(url);
+        }
         *self
             .advertised_url
             .lock()
@@ -1059,6 +1544,9 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn revoke_remote_access_session(&self, session_id: &str) -> Result<Value, ServiceRpcError> {
+        if let Some(ra) = &self.remote_access {
+            return ra.revoke_session(session_id);
+        }
         self.support.revoke_remote_access_session(session_id)
     }
 
@@ -1079,13 +1567,10 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn cancel_schedule_run(&self, id: &str) -> Result<Value, ServiceRpcError> {
-        self.support
-            .db
-            .execute_op(
-                "update_schedule_run_state",
-                &json!({ "id": id, "status": "cancelled" }),
-            )
-            .map_err(|e| ServiceRpcError::Failed(e.message))
+        self.durable
+            .cancel_schedule_run(id)
+            .map(Value::Bool)
+            .map_err(ServiceRpcError::Failed)
     }
 
     fn get_schedules(&self) -> Result<Value, ServiceRpcError> {
@@ -1093,36 +1578,126 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn create_schedule(&self, input: &Value) -> Result<Value, ServiceRpcError> {
-        let mut obj = input.as_object().cloned().unwrap_or_default();
-        if !obj.contains_key("id") {
+        let Some(mut obj) = input.as_object().cloned() else {
+            return Err(ServiceRpcError::InvalidPayload(
+                "schedule payload must be an object".into(),
+            ));
+        };
+        if obj
+            .get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty())
+        {
             obj.insert(
                 "id".to_owned(),
                 json!(format!("sched_{}", uuid::Uuid::new_v4())),
             );
         }
-        let val = self
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let now_iso = crate::durable::format_iso_ms(now);
+        if obj.get("createdAt").is_none_or(Value::is_null) {
+            obj.insert("createdAt".to_owned(), json!(now_iso));
+        }
+        if obj.get("updatedAt").is_none_or(Value::is_null) {
+            obj.insert("updatedAt".to_owned(), json!(now_iso));
+        }
+        if obj.get("lastStatus").is_none_or(Value::is_null) {
+            obj.insert("lastStatus".to_owned(), json!("never"));
+        }
+        if obj.get("nextRunAt").is_none_or(Value::is_null) {
+            let next = crate::durable::compute_next_run_iso(&Value::Object(obj.clone()), now);
+            obj.insert("nextRunAt".to_owned(), next);
+        }
+        let stored = self
             .support
             .db
-            .execute_op("upsert_schedule", &Value::Object(obj))
-            .map_err(|e| ServiceRpcError::Failed(e.message))?;
+            .upsert_schedule(&Value::Object(obj), &self.support.events)
+            .map_err(ServiceRpcError::Failed)?;
         self.support
             .events
-            .publish(json!({ "type": "schedule-updated", "schedule": val }));
-        Ok(val)
+            .publish(json!({ "type": "schedule-updated", "schedule": stored }));
+        Ok(stored)
     }
 
     fn update_schedule(&self, id: &str, task: &Value) -> Result<Value, ServiceRpcError> {
-        let mut obj = task.as_object().cloned().unwrap_or_default();
+        let Some(mut obj) = task.as_object().cloned() else {
+            return Err(ServiceRpcError::InvalidPayload(
+                "schedule update payload must be an object".into(),
+            ));
+        };
         obj.insert("id".to_owned(), json!(id));
-        let val = self
+        let existing = self.support.db.schedules().ok().and_then(|val| {
+            val.get("schedules")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|s| s.get("id").and_then(Value::as_str) == Some(id))
+                        .cloned()
+                })
+        });
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let now_iso = crate::durable::format_iso_ms(now);
+        if obj.get("createdAt").is_none_or(Value::is_null) {
+            let created = existing
+                .as_ref()
+                .and_then(|e| e.get("createdAt"))
+                .filter(|v| !v.is_null())
+                .cloned()
+                .unwrap_or_else(|| json!(now_iso));
+            obj.insert("createdAt".to_owned(), created);
+        }
+        obj.insert("updatedAt".to_owned(), json!(now_iso));
+        if obj.get("lastStatus").is_none_or(Value::is_null) {
+            let status = existing
+                .as_ref()
+                .and_then(|e| e.get("lastStatus"))
+                .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                .cloned()
+                .unwrap_or_else(|| json!("never"));
+            obj.insert("lastStatus".to_owned(), status);
+        }
+        for field in [
+            "lastRunAt",
+            "lastCompletedAt",
+            "lastResult",
+            "lastError",
+            "iterationCount",
+        ] {
+            if !obj.contains_key(field)
+                && let Some(val) = existing.as_ref().and_then(|e| e.get(field))
+            {
+                obj.insert(field.to_owned(), val.clone());
+            }
+        }
+        if obj.get("nextRunAt").is_none_or(Value::is_null) {
+            let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let next = if !enabled {
+                Value::Null
+            } else {
+                existing
+                    .as_ref()
+                    .and_then(|e| e.get("nextRunAt"))
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        crate::durable::compute_next_run_iso(&Value::Object(obj.clone()), now)
+                    })
+            };
+            obj.insert("nextRunAt".to_owned(), next);
+        }
+        let stored = self
             .support
             .db
-            .execute_op("upsert_schedule", &Value::Object(obj))
-            .map_err(|e| ServiceRpcError::Failed(e.message))?;
+            .upsert_schedule(&Value::Object(obj), &self.support.events)
+            .map_err(ServiceRpcError::Failed)?;
         self.support
             .events
-            .publish(json!({ "type": "schedule-updated", "schedule": val }));
-        Ok(val)
+            .publish(json!({ "type": "schedule-updated", "schedule": stored }));
+        Ok(stored)
     }
 
     fn delete_schedule(&self, id: &str) -> Result<(), ServiceRpcError> {
@@ -1134,37 +1709,35 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn run_schedule_now(&self, id: &str) -> Result<Value, ServiceRpcError> {
-        self.durable
+        let outcome = self
+            .durable
             .run_schedule_now(id)
-            .map_err(ServiceRpcError::Failed)
+            .map_err(ServiceRpcError::Failed)?;
+        Ok(outcome.get("schedule").cloned().unwrap_or(outcome))
     }
 
     fn get_pr_watch(&self, project_id: &str, pr_number: i64) -> Result<Value, ServiceRpcError> {
         self.support.get_pr_watch(project_id, pr_number)
     }
 
-    fn check_pr_watch(&self, _project_id: &str, _pr_number: i64) -> Result<(), ServiceRpcError> {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    fn check_pr_watch(&self, project_id: &str, pr_number: i64) -> Result<(), ServiceRpcError> {
         self.durable
-            .tick_pr_watches_once(now_ms)
-            .map(|_| ())
+            .check_pr_watch(project_id, pr_number)
             .map_err(ServiceRpcError::Failed)
     }
 
     fn upsert_pr_watch(&self, input: &Value) -> Result<Value, ServiceRpcError> {
         self.support
             .db
-            .execute_op("upsert_pr_watch", input)
-            .map_err(|e| ServiceRpcError::Failed(e.message))
+            .upsert_pr_watch(input, &self.support.events)
+            .map_err(ServiceRpcError::Failed)
     }
 
     fn upsert_forge_pr_watch(&self, input: &Value) -> Result<Value, ServiceRpcError> {
         self.support
             .db
-            .execute_op("upsert_pr_watch", input)
-            .map_err(|e| ServiceRpcError::Failed(e.message))
+            .upsert_pr_watch(input, &self.support.events)
+            .map_err(ServiceRpcError::Failed)
     }
 
     fn delete_pr_watch(&self, project_id: &str, pr_number: i64) -> Result<(), ServiceRpcError> {
@@ -1172,11 +1745,25 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn sync_pr_watch_agent(&self, payload: &Value) -> Result<(), ServiceRpcError> {
+        let project_id = payload
+            .get("projectId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| ServiceRpcError::InvalidPayload("projectId is required".into()))?;
+        let agent_kind = payload
+            .get("agentKind")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| ServiceRpcError::InvalidPayload("agentKind is required".into()))?;
+        let config = payload
+            .get("config")
+            .filter(|v| v.is_object())
+            .ok_or_else(|| ServiceRpcError::InvalidPayload("config object is required".into()))?;
         self.support
             .db
-            .execute_op("sync_pr_watch_agent", payload)
+            .sync_pr_watch_agent(project_id, agent_kind, config, &self.support.events)
             .map(|_| ())
-            .map_err(|e| ServiceRpcError::Failed(e.message))
+            .map_err(ServiceRpcError::Failed)
     }
 
     fn get_profile_core_stats(&self, request: &Value) -> Result<Value, ServiceRpcError> {
@@ -1188,8 +1775,7 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn get_profile_devices(&self) -> Result<Value, ServiceRpcError> {
-        crate::remote_profile::identity(&self.support.base_dir, "Poracode Desktop")
-            .map(|v| json!({ "devices": v.get("devices").cloned().unwrap_or_else(|| json!([])) }))
+        crate::profile_service::get_profile_devices(&self.support.db)
             .map_err(ServiceRpcError::Failed)
     }
 
@@ -1198,7 +1784,7 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn set_profile_identity(&self, identity: &Value) -> Result<Value, ServiceRpcError> {
-        crate::remote_profile::update_identity(&self.support.base_dir, identity, "Poracode Desktop")
+        crate::profile_service::set_profile_identity(&self.support.db, identity)
             .map_err(ServiceRpcError::Failed)
     }
 

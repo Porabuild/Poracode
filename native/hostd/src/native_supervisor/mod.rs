@@ -445,6 +445,18 @@ impl NativeSupervisor {
         &self.dispatcher
     }
 
+    /// Merge updated environment overrides (forwarded on `start-supervisor` /
+    /// `restart-supervisor`) into the native execution launcher.
+    pub fn merge_extra_env(&self, extra_env: &std::collections::BTreeMap<String, String>) {
+        self.execd.merge_extra_env(extra_env);
+    }
+
+    /// Drain and close active sessions on `restart-supervisor` without
+    /// permanently shutting down the native supervisor.
+    pub fn reset_sessions(&self) {
+        self.sessions_service.reset_sessions();
+    }
+
     /// Cleanly shut down all native supervisor subsystems, shells, sessions,
     /// generation requests, providers, sidecar, watchers, LSP servers, MCP OAuth
     /// listeners, and execd custody connections. Idempotent.

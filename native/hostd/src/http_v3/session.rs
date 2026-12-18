@@ -13,7 +13,6 @@ use crate::app_controls::{
 use crate::auth::{AuthenticatedSession, OPERATOR_SCOPES};
 use crate::db::{EmbeddedDb, ProjectMcpEditError, ProjectNotesSave};
 use crate::http::launch_plan_json;
-use crate::remote_profile;
 use poracode_hostdb_writer::writer::now_iso;
 
 use super::{REMOTE_BOUNDED_READS_DECLARATION, V3DispatchContext, V3Request, V3Response};
@@ -38,21 +37,9 @@ pub fn handle(
         "shell-snapshot" => handle_shell_snapshot(req, ctx),
         "agent-statuses" => handle_agent_statuses(req, ctx),
         "agent-slash-commands" => handle_agent_slash_commands(ctx, params),
-        "host-update" => V3Response::error(
-            503,
-            "host_update_unavailable",
-            "This host cannot update itself remotely.",
-        ),
-        "host-update-check" => V3Response::error(
-            503,
-            "host_update_unavailable",
-            "This host cannot update itself remotely.",
-        ),
-        "host-update-install" => V3Response::error(
-            503,
-            "host_update_unavailable",
-            "This host cannot update itself remotely.",
-        ),
+        "host-update" => handle_host_update_read(ctx),
+        "host-update-check" => handle_host_update_check(ctx),
+        "host-update-install" => handle_host_update_install(ctx),
         "host-describe" => handle_host_describe(ctx),
         "provider-usage" => handle_provider_usage(ctx),
         "project-notes-read" => handle_project_notes_read(ctx, params),
@@ -76,6 +63,86 @@ pub fn handle(
     }
 }
 
+fn current_process_rss_bytes() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm")
+            && let Some(pages) = statm
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse::<u64>().ok())
+        {
+            return pages.saturating_mul(4096);
+        }
+        0
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+        // SAFETY: `getrusage(RUSAGE_SELF, ...)` writes to the valid `MaybeUninit<libc::rusage>` pointer.
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } == 0 {
+            // SAFETY: initialized on success return.
+            let usage = unsafe { usage.assume_init() };
+            #[cfg(target_os = "macos")]
+            {
+                return u64::try_from(usage.ru_maxrss).unwrap_or(0);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                return u64::try_from(usage.ru_maxrss)
+                    .unwrap_or(0)
+                    .saturating_mul(1024);
+            }
+        }
+        0
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_metrics_payload(
+    uptime_ms: u64,
+    owner_generation: &str,
+    requests_total: u64,
+    helpers: &Value,
+    schema_version: Option<i64>,
+    ws_active: u64,
+    events: &crate::events::EventBus,
+    admission: Option<Value>,
+) -> Value {
+    let mut body = json!({
+        "ok": true,
+        "uptimeMs": uptime_ms,
+        "ownerGeneration": owner_generation,
+        "requestsTotal": requests_total,
+        "helpers": helpers,
+        "schemaVersion": schema_version,
+        "dbSchemaVersion": schema_version,
+        "activeWebSocketConnections": ws_active,
+        "websocketConnections": ws_active,
+        "wsConnections": ws_active,
+        "process": {
+            "uptimeSeconds": uptime_ms / 1000,
+            "rssBytes": current_process_rss_bytes(),
+            "heapUsedBytes": 0,
+        },
+        "remote": {
+            "activeWebSocketClients": ws_active,
+            "eventBufferEntries": events.retained(),
+            "lastEventSeq": events.current_seq(),
+        },
+    });
+    if let Some(adm) = admission
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert("hostResourceAdmission".to_owned(), adm);
+    }
+    body
+}
+
 fn handle_metrics(ctx: &V3DispatchContext<'_>) -> V3Response {
     if !ctx.direct_loopback_peer {
         return V3Response::error(
@@ -85,24 +152,21 @@ fn handle_metrics(ctx: &V3DispatchContext<'_>) -> V3Response {
         );
     }
     let schema_version = ctx.db.map(|db| db.schema_version());
-    let mut body = json!({
-        "ok": true,
-        "uptimeMs": ctx.uptime_ms,
-        "ownerGeneration": ctx.owner_generation,
-        "requestsTotal": ctx.requests_total,
-        "helpers": ctx.helpers.cloned().unwrap_or(Value::Null),
-        "schemaVersion": schema_version,
-        "dbSchemaVersion": schema_version,
-        "activeWebSocketConnections": ctx.ws_active,
-        "websocketConnections": ctx.ws_active,
-        "wsConnections": ctx.ws_active,
-    });
-    if let Some(native) = ctx.native_supervisor
-        && let Some(Ok(admission)) = native.try_dispatch("getResourceAdmissionStatus", &json!({}))
-        && let Some(obj) = body.as_object_mut()
-    {
-        obj.insert("hostResourceAdmission".to_owned(), admission);
-    }
+    let helpers = ctx.helpers.cloned().unwrap_or(Value::Null);
+    let admission = ctx
+        .native_supervisor
+        .and_then(|native| native.try_dispatch("getResourceAdmissionStatus", &json!({})))
+        .and_then(Result::ok);
+    let body = build_metrics_payload(
+        ctx.uptime_ms,
+        ctx.owner_generation,
+        ctx.requests_total,
+        &helpers,
+        schema_version,
+        ctx.ws_active,
+        ctx.events,
+        admission,
+    );
     V3Response::json(200, body)
 }
 
@@ -554,7 +618,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         let projection = json!({
             "seq": seq,
             "snapshotEpoch": epoch,
-            "gitSummaries": {},
+            "gitSummaries": ctx.all_git_summaries(),
         });
         return match db.execute_op(
             "read_catalog_shell",
@@ -628,22 +692,18 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         out.insert("threadsNextCursor".to_owned(), json!(cursor));
     }
     out.insert("runtimeSummariesByThread".to_owned(), summaries);
-    if let Some(durable) = ctx.durable {
-        let ids: Vec<&str> = threads
-            .iter()
-            .filter_map(|t| t.get("id").and_then(Value::as_str))
-            .collect();
-        out.insert(
-            "gitSummariesByThread".to_owned(),
-            if ids.is_empty() {
-                json!({})
-            } else {
-                durable.git_summaries_for(&ids)
-            },
-        );
-    } else {
-        out.insert("gitSummariesByThread".to_owned(), json!({}));
-    }
+    let ids: Vec<&str> = threads
+        .iter()
+        .filter_map(|t| t.get("id").and_then(Value::as_str))
+        .collect();
+    out.insert(
+        "gitSummariesByThread".to_owned(),
+        if ids.is_empty() {
+            json!({})
+        } else {
+            ctx.supplemental_git_summaries(&ids)
+        },
+    );
     out.insert("updatedAt".to_owned(), json!(now_iso()));
     V3Response::json(200, Value::Object(out))
 }
@@ -901,13 +961,85 @@ pub(crate) fn host_capabilities() -> Value {
     })
 }
 
-fn handle_host_describe(_ctx: &V3DispatchContext<'_>) -> V3Response {
+fn handle_host_describe(ctx: &V3DispatchContext<'_>) -> V3Response {
+    let mut caps = host_capabilities();
+    if let Some(host_caps) = ctx.host_capabilities
+        && let Ok(guard) = host_caps.lock()
+        && let Some(overrides) = guard.as_ref().and_then(Value::as_object)
+        && let Some(dst) = caps.as_object_mut()
+    {
+        for (k, v) in overrides {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
     V3Response::json(
         200,
         json!({
-            "capabilities": host_capabilities(),
+            "capabilities": caps,
         }),
     )
+}
+
+fn host_update_state_response(ctx: &V3DispatchContext<'_>) -> Value {
+    let current_version = if ctx.app_version.trim().is_empty() {
+        crate::HELPER_VERSION
+    } else {
+        ctx.app_version
+    };
+    let status = ctx
+        .service_support
+        .and_then(|s| s.update_status())
+        .unwrap_or(Value::Null);
+    json!({
+        "currentVersion": current_version,
+        "status": status,
+    })
+}
+
+fn handle_host_update_read(ctx: &V3DispatchContext<'_>) -> V3Response {
+    if ctx.service_support.is_some() || ctx.native_requests.is_some() || ctx.host_mode == "desktop"
+    {
+        return V3Response::json(200, host_update_state_response(ctx));
+    }
+    V3Response::error(
+        503,
+        "host_update_unavailable",
+        "This host cannot update itself remotely.",
+    )
+}
+
+fn handle_host_update_check(ctx: &V3DispatchContext<'_>) -> V3Response {
+    let Some(res) = ctx.call_native_request("check-for-update", json!({})) else {
+        return V3Response::error(
+            503,
+            "host_update_unavailable",
+            "This host cannot update itself remotely.",
+        );
+    };
+    match res {
+        Ok(val) => {
+            let mut state = host_update_state_response(ctx);
+            if state["status"].is_null() && val.get("type").is_some() {
+                state["status"] = val;
+            }
+            V3Response::json(200, state)
+        }
+        Err(msg) => V3Response::error(502, "host_update_failed", &msg),
+    }
+}
+
+fn handle_host_update_install(ctx: &V3DispatchContext<'_>) -> V3Response {
+    let Some(res) = ctx.call_native_request("install-update", json!({})) else {
+        return V3Response::error(
+            503,
+            "host_update_unavailable",
+            "This host cannot update itself remotely.",
+        );
+    };
+    match res {
+        Ok(_) => V3Response::json(200, json!({ "ok": true })),
+        Err(msg) => V3Response::error(502, "host_update_failed", &msg),
+    }
 }
 
 fn handle_provider_usage(ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -1009,19 +1141,14 @@ fn handle_project_notes_write(
 }
 
 fn handle_profile_devices(ctx: &V3DispatchContext<'_>) -> V3Response {
-    let auth = match ctx.require_auth() {
-        Ok(a) => a,
+    let db = match ctx.require_db() {
+        Ok(d) => d,
         Err(resp) => return resp,
     };
-    let sessions = auth.list_sessions(|_| false);
-    V3Response::json(
-        200,
-        json!({
-            "desktopId": ctx.desktop_id,
-            "label": ctx.host_label,
-            "devices": sessions,
-        }),
-    )
+    match crate::profile_service::get_profile_devices(db) {
+        Ok(val) => V3Response::json(200, val),
+        Err(err) => V3Response::error(500, "profile_devices_error", &err),
+    }
 }
 
 fn handle_profile_stats(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>, op: &str) -> V3Response {
@@ -1033,32 +1160,35 @@ fn handle_profile_stats(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>, op: &s
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match db.execute_op(op, &body) {
+    let res = match op {
+        "read_profile_core_stats" => crate::profile_service::get_profile_core_stats(db, &body),
+        "read_profile_token_stats" => crate::profile_service::get_profile_token_stats(db, &body),
+        _ => Err(format!("Unsupported profile stats op: {op}")),
+    };
+    match res {
         Ok(val) => V3Response::json(200, val),
-        Err(err) => V3Response::error(400, &err.code, &err.message),
+        Err(err) => V3Response::error(400, "profile_stats_error", &err),
     }
 }
 
 fn handle_profile_identity(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
+    let db = match ctx.require_db() {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
     let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let Some(base_dir) = ctx.base_dir else {
-        return V3Response::json(
-            200,
-            json!({
-                "desktopId": ctx.desktop_id,
-                "label": body.get("label").and_then(Value::as_str).unwrap_or(ctx.host_label),
-            }),
-        );
+    let res = if body
+        .as_object()
+        .is_none_or(|m| m.is_empty() || m.keys().all(|k| k == "label"))
+    {
+        crate::profile_service::get_profile_identity(db)
+    } else {
+        crate::profile_service::set_profile_identity(db, &body)
     };
-    let label = body
-        .get("label")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(ctx.host_label);
-    match remote_profile::identity(base_dir, label) {
+    match res {
         Ok(val) => V3Response::json(200, val),
         Err(err) => V3Response::error(500, "profile_identity_error", &err),
     }
@@ -2008,6 +2138,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
         };
         (ctx, token)
     }

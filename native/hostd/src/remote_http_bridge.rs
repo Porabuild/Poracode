@@ -31,9 +31,9 @@ use rustls::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, lookup_host};
 use tokio::sync::{Notify, mpsc, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::TlsConnector;
 use url::{Host, Url};
 use webpki::EndEntityCert;
@@ -797,10 +797,9 @@ impl HttpPool {
             .ok_or_else(|| RequestError::network("URL is missing a valid port."))?;
         let tcp = match url.host() {
             Some(Host::Domain(domain)) => {
-                tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((domain, port)))
+                tokio::time::timeout(CONNECT_TIMEOUT, connect_domain_parallel(domain, port))
                     .await
-                    .map_err(|_| RequestError::network("Connection timed out."))?
-                    .map_err(|err| RequestError::network(err.to_string()))?
+                    .map_err(|_| RequestError::network("Connection timed out."))??
             }
             Some(Host::Ipv4(ip)) => tokio::time::timeout(
                 CONNECT_TIMEOUT,
@@ -845,18 +844,21 @@ impl HttpPool {
             } else {
                 self.unpinned_tls_config()?
             };
-            let tls = TlsConnector::from(tls_config)
-                .connect(server_name, tcp)
-                .await
-                .map_err(|err| {
-                    if mismatch_flag.load(Ordering::SeqCst)
-                        || err.to_string().contains("certificate_fingerprint_mismatch")
-                    {
-                        RequestError::cert_mismatch()
-                    } else {
-                        RequestError::network(err.to_string())
-                    }
-                })?;
+            let tls = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                TlsConnector::from(tls_config).connect(server_name, tcp),
+            )
+            .await
+            .map_err(|_| RequestError::network("TLS handshake timed out."))?
+            .map_err(|err| {
+                if mismatch_flag.load(Ordering::SeqCst)
+                    || err.to_string().contains("certificate_fingerprint_mismatch")
+                {
+                    RequestError::cert_mismatch()
+                } else {
+                    RequestError::network(err.to_string())
+                }
+            })?;
             let (sender, conn) = http1::Builder::new()
                 .max_headers(MAX_RESPONSE_HEADER_COUNT + 1)
                 .handshake::<_, HyperBody>(TokioIo::new(tls))
@@ -893,10 +895,44 @@ impl HttpPool {
     }
 }
 
+async fn connect_domain_parallel(domain: &str, port: u16) -> Result<TcpStream, RequestError> {
+    let addrs: Vec<SocketAddr> = lookup_host((domain, port))
+        .await
+        .map_err(|err| RequestError::network(err.to_string()))?
+        .take(8)
+        .collect();
+    if addrs.is_empty() {
+        return Err(RequestError::network(format!(
+            "Failed to resolve host {domain}:{port}."
+        )));
+    }
+    let mut set = JoinSet::new();
+    for addr in addrs {
+        set.spawn(TcpStream::connect(addr));
+    }
+    let mut last_err: Option<std::io::Error> = None;
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(Ok(stream)) => {
+                set.abort_all();
+                return Ok(stream);
+            }
+            Ok(Err(err)) => last_err = Some(err),
+            Err(_) => {}
+        }
+    }
+    Err(RequestError::network(
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| format!("Connection to {domain}:{port} failed.")),
+    ))
+}
+
 fn build_unpinned_tls_config(
     provider: Arc<rustls::crypto::CryptoProvider>,
 ) -> Result<Arc<ClientConfig>, String> {
     let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     for cert in rustls_native_certs::load_native_certs().certs {
         let _ = roots.add(cert);
     }
@@ -1431,7 +1467,7 @@ impl RemoteHttpBridgeEngine {
             *phase = RequestPhase::Dispatching;
         }
         let body = if req.descriptor.has_body {
-            Some(Bytes::from(req.body.clone().unwrap_or_default()))
+            Some(Bytes::from(req.body.take().unwrap_or_default()))
         } else {
             None
         };
@@ -1630,7 +1666,7 @@ async fn execute_http_request(
                 headers.retain(|(name, _)| {
                     !matches!(
                         name.to_ascii_lowercase().as_str(),
-                        "authorization" | "cookie" | "origin"
+                        "authorization" | "cookie" | "origin" | "host"
                     )
                 });
             }

@@ -273,9 +273,15 @@ struct MemoryLoopState {
     admitted: bool,
 }
 
+#[derive(Clone, Debug)]
+struct ActiveScheduleRun {
+    run_id: String,
+    thread_id: String,
+}
+
 #[derive(Default)]
 struct ScheduleLoopState {
-    in_flight: HashMap<String, String>,
+    in_flight: HashMap<String, ActiveScheduleRun>,
 }
 
 /// Callback interface for graceful shutdown requested over `HostControlServer`.
@@ -402,6 +408,16 @@ impl DurableServices {
         cache.summaries_for_threads(thread_ids)
     }
 
+    /// Read all cached thread git summaries as a map.
+    pub fn all_git_summaries(&self) -> Value {
+        let cache = lock_unpoisoned(&self.git_cache);
+        let mut map = Map::new();
+        for (k, v) in &cache.thread_summaries {
+            map.insert(k.clone(), v.clone());
+        }
+        Value::Object(map)
+    }
+
     /// Mark the control surface ready and publish its bound HTTP endpoint.
     pub fn set_control_ready(&self, http_base_url: Option<String>) {
         {
@@ -500,6 +516,7 @@ impl DurableServices {
                 let _ = svc.run_memory_capture_pass(now_ms());
             },
         )?);
+        workers.push(spawn_schedule_observer(Arc::clone(self))?);
         Ok(())
     }
 
@@ -540,7 +557,165 @@ impl DurableServices {
         let now_ms_val = now_ms();
         let now_iso = format_iso_ms(now_ms_val);
         let launched = self.execute_schedule_attempt(task, schedule_id, &now_iso, &now_iso)?;
-        Ok(json!({ "schedule": task, "launched": launched }))
+        let refreshed = self
+            .db
+            .schedules()
+            .ok()
+            .and_then(|doc| {
+                doc.get("schedules")
+                    .and_then(Value::as_array)
+                    .and_then(|rows| {
+                        rows.iter()
+                            .find(|row| row.get("id").and_then(Value::as_str) == Some(schedule_id))
+                            .cloned()
+                    })
+            })
+            .unwrap_or_else(|| task.clone());
+        Ok(json!({
+            "schedule": crate::db::normalize_schedule_for_wire(refreshed),
+            "launched": launched,
+        }))
+    }
+
+    /// Cancel an in-flight scheduled task run and interrupt its thread if active.
+    pub fn cancel_schedule_run(&self, run_id: &str) -> Result<bool, String> {
+        let trimmed = run_id.trim();
+        if trimmed.is_empty() {
+            return Err("Schedule run id is required.".to_owned());
+        }
+        let Ok(run) = self
+            .db
+            .execute_op("read_schedule_run", &json!({ "id": trimmed }))
+        else {
+            return Ok(false);
+        };
+        if run.is_null() {
+            return Ok(false);
+        }
+        let status = run.get("status").and_then(Value::as_str).unwrap_or("");
+        if matches!(status, "succeeded" | "failed" | "cancelled") {
+            return Ok(false);
+        }
+        let now_iso = format_iso_ms(now_ms());
+        self.db
+            .execute_op(
+                "update_schedule_run",
+                &json!({
+                    "id": trimmed,
+                    "patch": {
+                        "status": "cancelled",
+                        "completedAt": now_iso,
+                    }
+                }),
+            )
+            .map_err(|e| e.message)?;
+
+        let schedule_id = run
+            .get("scheduleId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let thread_id = run
+            .get("threadId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+
+        if !schedule_id.is_empty() {
+            let mut st = lock_unpoisoned(&self.schedule_state);
+            if st
+                .in_flight
+                .get(&schedule_id)
+                .is_some_and(|active| active.run_id == trimmed)
+            {
+                st.in_flight.remove(&schedule_id);
+            }
+            let _ = self.db.execute_op(
+                "patch_schedule_runtime",
+                &json!({
+                    "id": schedule_id,
+                    "patch": {
+                        "lastStatus": "cancelled",
+                        "lastCompletedAt": now_iso,
+                        "updatedAt": now_iso,
+                    }
+                }),
+            );
+        }
+
+        if !thread_id.is_empty()
+            && (self.native_supervisor.is_some() || self.supervisor_bridge.is_some())
+        {
+            let _ = crate::native_supervisor::dispatch_native_or_bridge(
+                self.native_supervisor.as_deref(),
+                self.supervisor_bridge.as_deref(),
+                "interruptThread",
+                json!({ "threadId": thread_id }),
+            );
+        }
+
+        self.events.publish(json!({
+            "type": "schedule-run-updated",
+            "kind": "schedule-run-updated",
+            "scheduleId": schedule_id,
+            "runId": trimmed,
+            "threadId": thread_id,
+            "status": "cancelled",
+        }));
+        Ok(true)
+    }
+
+    /// Observe runtime thread completion events and transition any matching
+    /// active scheduled run to `"succeeded"` or `"failed"`.
+    pub(crate) fn handle_schedule_bus_event(&self, event: &Value) {
+        let Some((thread_id, outcome, error_msg)) = extract_thread_completion(event) else {
+            return;
+        };
+        let matched = {
+            let mut st = lock_unpoisoned(&self.schedule_state);
+            let schedule_key = st
+                .in_flight
+                .iter()
+                .find(|(_, active)| active.thread_id == thread_id)
+                .map(|(k, _)| k.clone());
+            schedule_key.and_then(|k| st.in_flight.remove(&k).map(|active| (k, active)))
+        };
+        let Some((schedule_id, active)) = matched else {
+            return;
+        };
+        let finished_at = format_iso_ms(now_ms());
+        let final_status = if outcome { "succeeded" } else { "failed" };
+        let _ = self.db.execute_op(
+            "update_schedule_run",
+            &json!({
+                "id": active.run_id,
+                "patch": {
+                    "status": final_status,
+                    "completedAt": finished_at,
+                    "error": error_msg,
+                }
+            }),
+        );
+        let _ = self.db.execute_op(
+            "patch_schedule_runtime",
+            &json!({
+                "id": schedule_id,
+                "patch": {
+                    "lastStatus": final_status,
+                    "lastCompletedAt": finished_at,
+                    "lastError": error_msg,
+                    "updatedAt": finished_at,
+                }
+            }),
+        );
+        self.events.publish(json!({
+            "type": "schedule-run-updated",
+            "kind": "schedule-run-updated",
+            "scheduleId": schedule_id,
+            "runId": active.run_id,
+            "threadId": active.thread_id,
+            "status": final_status,
+        }));
     }
 
     /// Evaluate due schedules once: creates a durable `scheduled_task_runs`
@@ -622,9 +797,13 @@ impl DurableServices {
             .map(str::to_owned)
             .unwrap_or_else(|| Uuid::new_v4().to_string());
 
-        lock_unpoisoned(&self.schedule_state)
-            .in_flight
-            .insert(schedule_id.to_owned(), run_id.clone());
+        lock_unpoisoned(&self.schedule_state).in_flight.insert(
+            schedule_id.to_owned(),
+            ActiveScheduleRun {
+                run_id: run_id.clone(),
+                thread_id: thread_id.clone(),
+            },
+        );
 
         // Step 1: Enforce durable run record BEFORE launching via supervisor.
         let insert_res = self.db.execute_op(
@@ -655,17 +834,39 @@ impl DurableServices {
             return Err(err.message);
         }
 
+        let project_id_val = task.get("projectId").cloned().unwrap_or(Value::Null);
+        let project_location = project_id_val
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .and_then(|id| {
+                self.db.projects().ok().and_then(|doc| {
+                    doc.get("projects")
+                        .and_then(Value::as_array)
+                        .and_then(|rows| {
+                            rows.iter()
+                                .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+                                .and_then(|row| row.get("location").cloned())
+                        })
+                })
+            })
+            .unwrap_or(Value::Null);
+
+        let mut start_params = json!({
+            "threadId": thread_id,
+            "projectId": project_id_val,
+            "agentKind": task.get("agentKind").cloned().unwrap_or(json!("codex")),
+            "config": task.get("config").cloned().unwrap_or_else(|| json!({})),
+            "prompt": task.get("prompt").cloned().unwrap_or_else(|| json!("")),
+        });
+        if !project_location.is_null() {
+            start_params["projectLocation"] = project_location;
+        }
+
         let launch_result = crate::native_supervisor::dispatch_native_or_bridge(
             self.native_supervisor.as_deref(),
             self.supervisor_bridge.as_deref(),
             "startThread",
-            json!({
-                "threadId": thread_id,
-                "projectId": task.get("projectId").cloned().unwrap_or(Value::Null),
-                "agentKind": task.get("agentKind").cloned().unwrap_or(json!("codex")),
-                "config": task.get("config").cloned().unwrap_or_else(|| json!({})),
-                "prompt": task.get("prompt").cloned().unwrap_or_else(|| json!("")),
-            }),
+            start_params,
         )
         .map_err(|e| e.to_string());
 
@@ -693,7 +894,7 @@ impl DurableServices {
                     "lastRunAt": started_at,
                     "lastStatus": final_status,
                     "lastError": error_msg,
-                    "nextRunAt": next_run_iso(task, now_ms()),
+                    "nextRunAt": compute_next_run_iso(task, now_ms()),
                     "updatedAt": finished_at,
                 }
             }),
@@ -706,13 +907,109 @@ impl DurableServices {
             "threadId": thread_id,
             "status": final_status,
         }));
-        lock_unpoisoned(&self.schedule_state)
-            .in_flight
-            .remove(schedule_id);
+        if final_status == "failed" {
+            lock_unpoisoned(&self.schedule_state)
+                .in_flight
+                .remove(schedule_id);
+        }
         match launch_result {
             Ok(_) => Ok(true),
             Err(err) => Err(err),
         }
+    }
+
+    /// Evaluate a single PR watch identified by `(project_id, pr_number)`.
+    pub fn check_pr_watch(&self, project_id: &str, pr_number: i64) -> Result<(), String> {
+        if project_id.trim().is_empty() || pr_number <= 0 {
+            return Err("PR watch check requires projectId and positive prNumber.".to_owned());
+        }
+        let doc = self.db.pr_watches()?;
+        let Some(watch) = doc
+            .get("prWatches")
+            .and_then(Value::as_array)
+            .and_then(|rows| {
+                rows.iter().find(|row| {
+                    row.get("projectId").and_then(Value::as_str) == Some(project_id)
+                        && row.get("prNumber").and_then(Value::as_i64) == Some(pr_number)
+                })
+            })
+        else {
+            return Err(format!("PR watch not found for {project_id}#{pr_number}"));
+        };
+        let _ = self.evaluate_one_pr_watch(watch, true)?;
+        Ok(())
+    }
+
+    fn evaluate_one_pr_watch(&self, watch: &Value, force: bool) -> Result<bool, String> {
+        let enabled = watch
+            .get("watchEnabled")
+            .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)))
+            .unwrap_or(false);
+        if !force && !enabled {
+            return Ok(false);
+        }
+        let Some(project_id) = watch.get("projectId").and_then(Value::as_str) else {
+            return Ok(false);
+        };
+        let Some(pr_number) = watch.get("prNumber").and_then(Value::as_i64) else {
+            return Ok(false);
+        };
+        if self.native_supervisor.is_none() && self.supervisor_bridge.is_none() {
+            return Ok(false);
+        }
+        let pr_details = crate::native_supervisor::dispatch_native_or_bridge(
+            self.native_supervisor.as_deref(),
+            self.supervisor_bridge.as_deref(),
+            "forgeGetPrDetails",
+            json!({
+                "projectId": project_id,
+                "prNumber": pr_number,
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+        let Ok(eval) = crate::managed_pr_watch::evaluate(&pr_details) else {
+            return Ok(false);
+        };
+        let next_key = eval
+            .get("issueKey")
+            .or_else(|| eval.get("passiveBlockerKey"))
+            .and_then(Value::as_str);
+        let prev_key = watch.get("lastCheckKey").and_then(Value::as_str);
+        if next_key == prev_key && !force {
+            return Ok(false);
+        }
+        if next_key != prev_key {
+            self.db
+                .execute_op(
+                    "patch_pr_watch_runtime",
+                    &json!({
+                        "projectId": project_id,
+                        "prNumber": pr_number,
+                        "patch": {
+                            "lastCheckKey": next_key,
+                        }
+                    }),
+                )
+                .map_err(|e| e.message)?;
+            self.events.publish(json!({
+                "type": "pr-watch-upserted",
+                "kind": "pr-watch-upserted",
+                "projectId": project_id,
+                "prNumber": pr_number,
+                "lastCheckKey": next_key,
+            }));
+        }
+        self.events.publish(json!({
+            "type": "pr-watch-status",
+            "kind": "pr-watch-status",
+            "event": {
+                "projectId": project_id,
+                "prNumber": pr_number,
+                "lastCheckKey": next_key,
+                "evaluation": eval,
+            }
+        }));
+        Ok(next_key != prev_key)
     }
 
     /// Poll and reconcile enabled PR watches once, evaluating PR signals through
@@ -731,65 +1028,10 @@ impl DurableServices {
                 break;
             }
             stats.evaluated += 1;
-            let enabled = watch
-                .get("watchEnabled")
-                .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)))
-                .unwrap_or(false);
-            if !enabled {
-                continue;
-            }
-            let Some(project_id) = watch.get("projectId").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(pr_number) = watch.get("prNumber").and_then(Value::as_i64) else {
-                continue;
-            };
-            if self.native_supervisor.is_none() && self.supervisor_bridge.is_none() {
-                continue;
-            }
-            let poll_res = crate::native_supervisor::dispatch_native_or_bridge(
-                self.native_supervisor.as_deref(),
-                self.supervisor_bridge.as_deref(),
-                "forgeGetPrDetails",
-                json!({
-                    "projectId": project_id,
-                    "prNumber": pr_number,
-                }),
-            );
-            let Ok(pr_details) = poll_res else {
-                stats.errors += 1;
-                continue;
-            };
-            if let Ok(eval) = crate::managed_pr_watch::evaluate(&pr_details) {
-                let next_key = eval
-                    .get("issueKey")
-                    .or_else(|| eval.get("passiveBlockerKey"))
-                    .and_then(Value::as_str);
-                let prev_key = watch.get("lastCheckKey").and_then(Value::as_str);
-                if next_key != prev_key {
-                    let patch_res = self.db.execute_op(
-                        "patch_pr_watch_runtime",
-                        &json!({
-                            "projectId": project_id,
-                            "prNumber": pr_number,
-                            "patch": {
-                                "lastCheckKey": next_key,
-                            }
-                        }),
-                    );
-                    if patch_res.is_ok() {
-                        stats.updated += 1;
-                        self.events.publish(json!({
-                            "type": "pr-watch-upserted",
-                            "kind": "pr-watch-upserted",
-                            "projectId": project_id,
-                            "prNumber": pr_number,
-                            "lastCheckKey": next_key,
-                        }));
-                    } else {
-                        stats.errors += 1;
-                    }
-                }
+            match self.evaluate_one_pr_watch(watch, false) {
+                Ok(true) => stats.updated += 1,
+                Ok(false) => {}
+                Err(_) => stats.errors += 1,
             }
         }
         Ok(stats)
@@ -1989,7 +2231,7 @@ fn now_ms() -> u64 {
     .unwrap_or(u64::MAX)
 }
 
-fn format_iso_ms(epoch_ms: u64) -> String {
+pub(crate) fn format_iso_ms(epoch_ms: u64) -> String {
     let millis = epoch_ms % 1000;
     let total_secs = i64::try_from(epoch_ms / 1000).unwrap_or(0);
     let days = total_secs.div_euclid(86_400);
@@ -2048,20 +2290,202 @@ fn parse_iso_ms(raw: &str) -> Option<u64> {
     u64::try_from(total_ms).ok()
 }
 
-fn next_run_iso(task: &Value, now_ms_val: u64) -> Value {
+fn spawn_schedule_observer(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, String> {
+    std::thread::Builder::new()
+        .name("hostd-schedule-observer".to_owned())
+        .spawn(move || {
+            let (sub_id, rx) = svc.events.subscribe();
+            loop {
+                if svc.shutdown.is_triggered() {
+                    svc.events.unsubscribe(&sub_id);
+                    return;
+                }
+                match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok((_, raw)) => {
+                        if let Ok(event) = serde_json::from_str::<Value>(&raw) {
+                            svc.handle_schedule_bus_event(&event);
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        svc.events.unsubscribe(&sub_id);
+                        return;
+                    }
+                }
+            }
+        })
+        .map_err(|e| format!("failed to start hostd-schedule-observer: {e}"))
+}
+
+fn extract_thread_completion(event: &Value) -> Option<(String, bool, Option<String>)> {
+    let ev_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+    let thread_id = event.get("threadId").and_then(Value::as_str)?;
+    if thread_id.is_empty() {
+        return None;
+    }
+    match ev_type {
+        "thread-state" => match event.get("status").and_then(Value::as_str) {
+            Some("idle" | "inactive" | "completed") => Some((thread_id.to_owned(), true, None)),
+            Some("error" | "failed") => {
+                let err = event
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                Some((thread_id.to_owned(), false, err))
+            }
+            _ => None,
+        },
+        "thread-exited" => {
+            let code = event.get("exitCode").and_then(Value::as_i64).unwrap_or(0);
+            if code == 0 {
+                Some((thread_id.to_owned(), true, None))
+            } else {
+                Some((
+                    thread_id.to_owned(),
+                    false,
+                    Some(format!("Process exited with code {code}")),
+                ))
+            }
+        }
+        "thread-runtime-events" => {
+            let items = event.get("events").and_then(Value::as_array)?;
+            for item in items.iter().rev() {
+                let sub_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+                let sub_status = item.get("status").and_then(Value::as_str);
+                if matches!(
+                    sub_type,
+                    "turn.completed"
+                        | "turn/completed"
+                        | "turn-completed"
+                        | "thread.closed"
+                        | "thread/closed"
+                ) || matches!(sub_status, Some("idle" | "completed"))
+                {
+                    let is_err = item
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty());
+                    return Some((
+                        thread_id.to_owned(),
+                        is_err.is_none(),
+                        is_err.map(str::to_owned),
+                    ));
+                }
+                if sub_type == "error" || matches!(sub_status, Some("error" | "failed")) {
+                    let err = item
+                        .get("error")
+                        .or_else(|| item.get("message"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    return Some((thread_id.to_owned(), false, err));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Compute the next scheduled execution timestamp in ISO-8601 UTC format.
+pub(crate) fn compute_next_run_iso(task: &Value, now_ms_val: u64) -> Value {
+    let enabled = task.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    if !enabled {
+        return Value::Null;
+    }
     let rec = &task["recurrence"];
-    let interval_ms = match rec.get("kind").and_then(Value::as_str) {
-        Some("interval") => rec
-            .get("everyMinutes")
-            .and_then(Value::as_u64)
-            .map(|m| m.max(1).saturating_mul(60_000)),
-        Some("daily") => Some(86_400_000),
-        Some("weekly") => Some(7 * 86_400_000),
-        Some("once") => None,
-        _ => Some(3_600_000),
+    let target_ms: Option<u64> = match rec.get("kind").and_then(Value::as_str) {
+        Some("once") => {
+            return rec
+                .get("runAt")
+                .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                .cloned()
+                .unwrap_or(Value::Null);
+        }
+        Some("interval") => {
+            let interval_ms = if let Some(mins) = rec.get("everyMinutes").and_then(Value::as_u64) {
+                mins.max(1).saturating_mul(60_000)
+            } else if let Some(every) = rec.get("every").and_then(Value::as_u64) {
+                let unit_ms = match rec.get("unit").and_then(Value::as_str) {
+                    Some("hours") => 3_600_000,
+                    Some("days") => 86_400_000,
+                    _ => 60_000,
+                };
+                every.max(1).saturating_mul(unit_ms)
+            } else {
+                60_000
+            };
+            Some(now_ms_val.saturating_add(interval_ms))
+        }
+        Some("hourly") => {
+            let minute = rec
+                .get("minute")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(59);
+            let hour_start = (now_ms_val / 3_600_000).saturating_mul(3_600_000);
+            let candidate = hour_start.saturating_add(minute.saturating_mul(60_000));
+            Some(if candidate > now_ms_val {
+                candidate
+            } else {
+                candidate.saturating_add(3_600_000)
+            })
+        }
+        Some("daily") => {
+            let hour = rec.get("hour").and_then(Value::as_u64).unwrap_or(9).min(23);
+            let minute = rec
+                .get("minute")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(59);
+            let day_start = (now_ms_val / 86_400_000).saturating_mul(86_400_000);
+            let candidate = day_start
+                .saturating_add(hour.saturating_mul(3_600_000))
+                .saturating_add(minute.saturating_mul(60_000));
+            Some(if candidate > now_ms_val {
+                candidate
+            } else {
+                candidate.saturating_add(86_400_000)
+            })
+        }
+        Some("weekly") => {
+            let hour = rec.get("hour").and_then(Value::as_u64).unwrap_or(9).min(23);
+            let minute = rec
+                .get("minute")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(59);
+            let days: Vec<u64> = rec
+                .get("daysOfWeek")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_u64().filter(|d| *d < 7))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let day_num = now_ms_val / 86_400_000;
+            let day_offset_ms = hour
+                .saturating_mul(3_600_000)
+                .saturating_add(minute.saturating_mul(60_000));
+            let mut found = None;
+            for delta in 0..=7_u64 {
+                let d = day_num.saturating_add(delta);
+                let weekday = (d + 4) % 7; // 1970-01-01 was Thursday (4); 0 = Sunday.
+                if !days.is_empty() && !days.contains(&weekday) {
+                    continue;
+                }
+                let candidate = d.saturating_mul(86_400_000).saturating_add(day_offset_ms);
+                if candidate > now_ms_val {
+                    found = Some(candidate);
+                    break;
+                }
+            }
+            Some(found.unwrap_or_else(|| now_ms_val.saturating_add(7 * 86_400_000)))
+        }
+        _ => Some(now_ms_val.saturating_add(3_600_000)),
     };
-    match interval_ms {
-        Some(ms) => json!(format_iso_ms(now_ms_val.saturating_add(ms))),
+    match target_ms {
+        Some(ms) => json!(format_iso_ms(ms)),
         None => Value::Null,
     }
 }
@@ -2672,6 +3096,161 @@ mod tests {
         );
 
         svc.shutdown();
+        lease.release();
+    }
+
+    #[test]
+    fn compute_next_run_iso_handles_hourly_daily_weekly_interval_once_and_disabled() {
+        let disabled =
+            json!({ "enabled": false, "recurrence": { "kind": "interval", "everyMinutes": 5 } });
+        assert_eq!(compute_next_run_iso(&disabled, 1_000_000), Value::Null);
+
+        let once = json!({ "enabled": true, "recurrence": { "kind": "once", "runAt": "2026-12-20T10:00:00.000Z" } });
+        assert_eq!(
+            compute_next_run_iso(&once, 1_000_000),
+            json!("2026-12-20T10:00:00.000Z")
+        );
+
+        // 2026-01-01T10:15:00.000Z -> hourly minute 45 stays in hour 10; hourly minute 10 advances to hour 11.
+        let base_ms = parse_iso_ms("2026-01-01T10:15:00.000Z").expect("parse base");
+        assert_eq!(
+            compute_next_run_iso(
+                &json!({ "enabled": true, "recurrence": { "kind": "hourly", "minute": 45 } }),
+                base_ms
+            ),
+            json!("2026-01-01T10:45:00.000Z")
+        );
+        assert_eq!(
+            compute_next_run_iso(
+                &json!({ "enabled": true, "recurrence": { "kind": "hourly", "minute": 10 } }),
+                base_ms
+            ),
+            json!("2026-01-01T11:10:00.000Z")
+        );
+
+        // Daily at 14:30 -> same day; Daily at 08:00 -> next day.
+        assert_eq!(
+            compute_next_run_iso(
+                &json!({ "enabled": true, "recurrence": { "kind": "daily", "hour": 14, "minute": 30 } }),
+                base_ms
+            ),
+            json!("2026-01-01T14:30:00.000Z")
+        );
+        assert_eq!(
+            compute_next_run_iso(
+                &json!({ "enabled": true, "recurrence": { "kind": "daily", "hour": 8, "minute": 0 } }),
+                base_ms
+            ),
+            json!("2026-01-02T08:00:00.000Z")
+        );
+
+        // 2026-01-01 is Thursday (weekday 4). Asking for Friday (5) picks 2026-01-02.
+        assert_eq!(
+            compute_next_run_iso(
+                &json!({ "enabled": true, "recurrence": { "kind": "weekly", "daysOfWeek": [5], "hour": 9, "minute": 0 } }),
+                base_ms
+            ),
+            json!("2026-01-02T09:00:00.000Z")
+        );
+    }
+
+    #[test]
+    fn cancel_schedule_run_and_completion_observer_transition_running_runs() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, mut lease) = test_services(tmp.path());
+        svc.db
+            .upsert_schedule(
+                &json!({
+                    "id": "sched-obs",
+                    "name": "Observer test",
+                    "prompt": "Run task",
+                    "agentKind": "codex",
+                    "config": {},
+                    "recurrence": { "kind": "interval", "everyMinutes": 60 },
+                    "enabled": true,
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:00.000Z"
+                }),
+                &svc.events,
+            )
+            .expect("upsert schedule");
+
+        // Insert a running attempt tracked in in_flight and verify turn completion observer marks it succeeded.
+        svc.db
+            .execute_op(
+                "insert_schedule_run",
+                &json!({
+                    "run": {
+                        "id": "run-1",
+                        "scheduleId": "sched-obs",
+                        "threadId": "thread-obs-1",
+                        "scheduledFor": "2026-01-01T00:00:00.000Z",
+                        "trigger": "scheduled",
+                        "attempt": 1,
+                        "iteration": 1,
+                        "startedAt": "2026-01-01T00:00:00.000Z",
+                        "status": "running",
+                        "result": { "version": 1, "unread": true, "archivedAt": null }
+                    }
+                }),
+            )
+            .expect("insert run-1");
+        lock_unpoisoned(&svc.schedule_state).in_flight.insert(
+            "sched-obs".to_owned(),
+            ActiveScheduleRun {
+                run_id: "run-1".to_owned(),
+                thread_id: "thread-obs-1".to_owned(),
+            },
+        );
+        svc.handle_schedule_bus_event(&json!({
+            "type": "thread-runtime-events",
+            "threadId": "thread-obs-1",
+            "events": [{ "type": "turn.completed" }]
+        }));
+        let run1 = svc
+            .db
+            .execute_op("read_schedule_run", &json!({ "id": "run-1" }))
+            .expect("read run-1");
+        assert_eq!(run1["status"], json!("succeeded"));
+        assert!(
+            !lock_unpoisoned(&svc.schedule_state)
+                .in_flight
+                .contains_key("sched-obs")
+        );
+
+        // Insert a second running attempt and verify cancel_schedule_run cancels once then returns false.
+        svc.db
+            .execute_op(
+                "insert_schedule_run",
+                &json!({
+                    "run": {
+                        "id": "run-2",
+                        "scheduleId": "sched-obs",
+                        "threadId": "thread-obs-2",
+                        "scheduledFor": "2026-01-01T01:00:00.000Z",
+                        "trigger": "scheduled",
+                        "attempt": 1,
+                        "iteration": 2,
+                        "startedAt": "2026-01-01T01:00:00.000Z",
+                        "status": "running",
+                        "result": { "version": 1, "unread": true, "archivedAt": null }
+                    }
+                }),
+            )
+            .expect("insert run-2");
+        assert!(svc.cancel_schedule_run("run-2").expect("cancel run-2"));
+        assert!(!svc.cancel_schedule_run("run-2").expect("idempotent false"));
+        let run2 = svc
+            .db
+            .execute_op("read_schedule_run", &json!({ "id": "run-2" }))
+            .expect("read run-2");
+        assert_eq!(run2["status"], json!("cancelled"));
+
+        // Targeted PR watch check fails cleanly on missing watch rather than ticking all watches.
+        let missing_err = svc
+            .check_pr_watch("missing-proj", 99)
+            .expect_err("missing PR watch errors");
+        assert!(missing_err.contains("missing-proj#99"));
         lease.release();
     }
 }

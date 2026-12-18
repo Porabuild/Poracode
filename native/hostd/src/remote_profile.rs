@@ -67,6 +67,26 @@ pub fn update_identity(root: &Path, patch: &Value, default_label: &str) -> Resul
 
 const PORT_FILE: &str = "remote-access-port.json";
 type Ports = BTreeMap<String, u16>;
+
+/// Read the last remembered port for `host` from `<root>/remote-access-port.json`.
+pub fn preferred_port(root: &Path, host: &str) -> Option<u16> {
+    load_ports(root)
+        .ok()
+        .and_then(|ports| ports.get(host).copied())
+}
+
+/// Persist the bound port for `host` in `<root>/remote-access-port.json`.
+pub fn remember_port(root: &Path, host: &str, port: u16) -> Result<(), String> {
+    if port == 0 {
+        return Err("Invalid bound port".into());
+    }
+    let mut ports = load_ports(root)?;
+    if ports.insert(host.into(), port) != Some(port) {
+        save(&root.join(PORT_FILE), &json!({"version":1,"ports":ports}))?;
+    }
+    Ok(())
+}
+
 fn load_ports(root: &Path) -> Result<Ports, String> {
     let Some(raw) = read(&root.join(PORT_FILE))? else {
         return Ok(Ports::new());

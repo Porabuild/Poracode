@@ -223,6 +223,12 @@ fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
     let root = tmp.path().join("desktop-root");
     let repo_dir = tmp.path().join("sample-repo");
     std::fs::create_dir_all(&root).expect("mkdir root");
+    std::fs::write(
+        root.join("settings.json"),
+        serde_json::to_string(&json!({ "windowsShellArguments": "-NoProfile" }))
+            .expect("serialize settings"),
+    )
+    .expect("write test settings.json");
     init_temp_git_repo(&repo_dir);
 
     let db_path = root.join("state.sqlite").to_string_lossy().into_owned();
@@ -546,6 +552,12 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
     let root = tmp.path().join("serve-root");
     let repo_dir = tmp.path().join("serve-repo");
     std::fs::create_dir_all(&root).expect("mkdir root");
+    std::fs::write(
+        root.join("settings.json"),
+        serde_json::to_string(&json!({ "windowsShellArguments": "-NoProfile" }))
+            .expect("serialize settings"),
+    )
+    .expect("write test settings.json");
     init_temp_git_repo(&repo_dir);
 
     let running = spawn_serve(&root);

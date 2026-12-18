@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { desktopHostControlAckSchema } from "@/shared/desktopHostControl";
 import { AGENT_UPDATE_REQUEST_TIMEOUT_MS } from "@/shared/agents/updatePolicy";
+import { resolveBundledWebClientDir } from "@/shared/host/remote/bundledWebClient";
 import type { ChildProcess } from "node:child_process";
 import { constants as osConstants, setPriority } from "node:os";
 import type { Readable } from "node:stream";
@@ -191,6 +193,16 @@ export class BackendHostClient {
     args.push("--supervisor-executable", process.execPath);
     if (init.supervisor.supervisorPath) {
       args.push("--supervisor-entry", init.supervisor.supervisorPath);
+    }
+    if (init.supervisor.appVersion) {
+      args.push("--build-version", init.supervisor.appVersion);
+    }
+    const candidateWebRoot = resolveBundledWebClientDir().replace(
+      /(^|[\\/])app\.asar([\\/])/u,
+      "$1app.asar.unpacked$2",
+    );
+    if (existsSync(candidateWebRoot)) {
+      args.push("--web-root", candidateWebRoot);
     }
     if (process.versions.electron) {
       args.push("--electron-run-as-node");

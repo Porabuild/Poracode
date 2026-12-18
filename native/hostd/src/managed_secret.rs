@@ -4,7 +4,62 @@
 //! file. Concurrent host generations therefore converge on the same winner,
 //! and corrupt/future files are never silently rotated.
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
+};
+
+pub(crate) const LC_SAFE_PREFIX: &str = "lc-safe:v1:";
+pub(crate) const REDACTED_SECRET_VALUE: &str = "«redacted»";
+
+pub(crate) fn is_sealed_secret(value: &str) -> bool {
+    value.starts_with(LC_SAFE_PREFIX)
+}
+
+pub(crate) fn is_redacted_secret(value: &str) -> bool {
+    value == REDACTED_SECRET_VALUE
+}
+
+pub(crate) fn decode_secret_storage_key(raw: &str) -> Result<[u8; 32], String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Secret storage key must not be empty.".to_owned());
+    }
+    let decoded = BASE64_STANDARD
+        .decode(trimmed)
+        .map_err(|_| "Secret storage key is not valid base64.".to_owned())?;
+    if decoded.len() != 32 {
+        return Err("Secret storage key must decode to 32 bytes.".to_owned());
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&decoded);
+    Ok(key)
+}
+
+pub(crate) fn seal_secret_with_key(
+    key_bytes: &[u8; 32],
+    plaintext: &str,
+) -> Result<String, String> {
+    if is_sealed_secret(plaintext) {
+        return Ok(plaintext.to_owned());
+    }
+    let unbound = UnboundKey::new(&AES_256_GCM, key_bytes)
+        .map_err(|_| "Failed to initialize secret encryption key.".to_owned())?;
+    let sealing_key = LessSafeKey::new(unbound);
+    let mut iv = [0u8; 12];
+    getrandom::fill(&mut iv).map_err(|err| format!("Failed to generate secret nonce: {err}"))?;
+    let mut buf = plaintext.as_bytes().to_vec();
+    let tag = sealing_key
+        .seal_in_place_separate_tag(Nonce::assume_unique_for_key(iv), Aad::empty(), &mut buf)
+        .map_err(|_| "Failed to encrypt secret value.".to_owned())?;
+    Ok(format!(
+        "{LC_SAFE_PREFIX}{}:{}:{}",
+        BASE64_STANDARD.encode(iv),
+        BASE64_STANDARD.encode(tag.as_ref()),
+        BASE64_STANDARD.encode(&buf)
+    ))
+}
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::Path;

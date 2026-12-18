@@ -120,12 +120,52 @@ fn spec_for(name: &str) -> Option<&'static HelperSpec> {
     HELPERS.iter().find(|spec| spec.name == name)
 }
 
+fn read_remote_access_defaults(root: &Path) -> (Option<String>, Option<u16>) {
+    let Ok(raw) = std::fs::read_to_string(root.join("settings.json")) else {
+        return (None, None);
+    };
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (None, None);
+    };
+    let Some(ra) = doc
+        .get("remoteAccess")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return (None, None);
+    };
+    let host = ra
+        .get("host")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(
+            || match ra.get("bindMode").and_then(serde_json::Value::as_str) {
+                Some("lan") => Some("0.0.0.0".to_owned()),
+                Some("loopback") => Some("127.0.0.1".to_owned()),
+                _ => None,
+            },
+        );
+    let port = ra
+        .get("port")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|&p| p > 0);
+    (host, port)
+}
+
 /// Build the `poracode-hostd` argument list.
 pub fn serve_arguments(options: &ServeOptions, root: &Path) -> Vec<OsString> {
     let env_host = non_empty_env("PORACODE_REMOTE_ACCESS_HOST");
     let env_port =
         non_empty_env("PORACODE_REMOTE_ACCESS_PORT").and_then(|value| value.parse::<u16>().ok());
-    serve_arguments_with_defaults(options, root, env_host.as_deref(), env_port)
+    let (settings_host, settings_port) = read_remote_access_defaults(root);
+    serve_arguments_with_defaults(
+        options,
+        root,
+        env_host.as_deref().or(settings_host.as_deref()),
+        env_port.or(settings_port),
+    )
 }
 
 fn serve_arguments_with_defaults(
@@ -146,6 +186,21 @@ fn serve_arguments_with_defaults(
     if let Some(port) = options.port.or(env_port) {
         arguments.push("--port".into());
         arguments.push(port.to_string().into());
+    }
+    if options.open {
+        arguments.push("--open".into());
+    }
+    if let Some(ns) = &options.profile_namespace {
+        arguments.push("--profile-namespace".into());
+        arguments.push(ns.into());
+    }
+    if let Some(mode) = &options.host_mode {
+        arguments.push("--host-mode".into());
+        arguments.push(mode.into());
+    }
+    if let Some(ver) = &options.build_version {
+        arguments.push("--build-version".into());
+        arguments.push(ver.into());
     }
     if options.framed_ipc {
         arguments.push("--framed-ipc".into());
@@ -355,6 +410,7 @@ mod tests {
             port: Some(8080),
             framed_ipc: true,
             passthrough: vec!["--shutdown-drain-ms".to_owned(), "5".to_owned()],
+            ..ServeOptions::default()
         };
         let arguments = serve_arguments(&options, Path::new("/root"));
         let rendered: Vec<String> = arguments
@@ -413,5 +469,47 @@ mod tests {
             passthrough: Vec::new(),
         };
         assert_eq!(relay_arguments(&options), vec![OsString::from("--serve")]);
+    }
+
+    #[test]
+    fn serve_arguments_read_settings_json_remote_access_and_forward_new_flags()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"remoteAccess":{"bindMode":"lan","port":49222}}"#,
+        )?;
+        let options = ServeOptions {
+            open: true,
+            profile_namespace: Some("staging".to_owned()),
+            host_mode: Some("cli".to_owned()),
+            build_version: Some("2.1.0".to_owned()),
+            ..ServeOptions::default()
+        };
+        let args = serve_arguments(&options, dir.path());
+        let rendered: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            rendered,
+            vec![
+                "--serve",
+                "--root",
+                &dir.path().to_string_lossy(),
+                "--host",
+                "0.0.0.0",
+                "--port",
+                "49222",
+                "--open",
+                "--profile-namespace",
+                "staging",
+                "--host-mode",
+                "cli",
+                "--build-version",
+                "2.1.0",
+            ]
+        );
+        Ok(())
     }
 }

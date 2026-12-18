@@ -1524,39 +1524,7 @@ fn handle_schedules_read(ctx: &V3DispatchContext<'_>) -> V3Response {
 }
 
 fn compute_next_schedule_run_at(task: &Map<String, Value>, now: u64) -> Value {
-    let enabled = task.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-    if !enabled {
-        return Value::Null;
-    }
-    let Some(rec) = task.get("recurrence").and_then(Value::as_object) else {
-        return Value::Null;
-    };
-    match rec.get("kind").and_then(Value::as_str) {
-        Some("once") => rec
-            .get("runAt")
-            .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
-            .cloned()
-            .unwrap_or(Value::Null),
-        Some("interval") => {
-            let interval_ms = if let Some(mins) = rec.get("everyMinutes").and_then(Value::as_u64) {
-                mins.max(1).saturating_mul(60_000)
-            } else if let Some(every) = rec.get("every").and_then(Value::as_u64) {
-                let unit_ms = match rec.get("unit").and_then(Value::as_str) {
-                    Some("hours") => 3_600_000,
-                    Some("days") => 86_400_000,
-                    _ => 60_000,
-                };
-                every.max(1).saturating_mul(unit_ms)
-            } else {
-                60_000
-            };
-            json!(format_iso_ms(now.saturating_add(interval_ms)))
-        }
-        Some("daily") => json!(format_iso_ms(now.saturating_add(86_400_000))),
-        Some("weekly") => json!(format_iso_ms(now.saturating_add(7 * 86_400_000))),
-        Some("hourly") | Some("cron") => json!(format_iso_ms(now.saturating_add(3_600_000))),
-        _ => Value::Null,
-    }
+    crate::durable::compute_next_run_iso(&Value::Object(task.clone()), now)
 }
 
 fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -1797,8 +1765,25 @@ fn handle_schedule_run_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
     match body.get("kind").and_then(Value::as_str) {
         Some("cancel") => {
             let id = body.get("id").and_then(Value::as_str).unwrap_or("");
-            let _ = db.execute_op("interrupt_schedule_runs", &json!({ "id": id }));
-            V3Response::json(200, json!({ "cancelled": true }))
+            if let Some(durable) = ctx.durable {
+                match durable.cancel_schedule_run(id) {
+                    Ok(cancelled) => V3Response::json(200, json!({ "cancelled": cancelled })),
+                    Err(msg) => V3Response::error(400, "invalid_schedule", &msg),
+                }
+            } else {
+                let now_iso_str = format_iso_ms(now_ms());
+                let res = db.execute_op(
+                    "update_schedule_run",
+                    &json!({
+                        "id": id,
+                        "patch": {
+                            "status": "cancelled",
+                            "completedAt": now_iso_str,
+                        }
+                    }),
+                );
+                V3Response::json(200, json!({ "cancelled": res.is_ok() }))
+            }
         }
         Some(_) => {
             let payload = body.get("payload").unwrap_or(&body);
@@ -1862,12 +1847,25 @@ fn handle_pr_watch_read(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3R
 }
 
 fn handle_pr_watch_check(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
-    let _body = match req.json_body() {
+    let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
     };
     if let Some(durable) = ctx.durable {
-        let _ = durable.tick_pr_watches_once(now_ms());
+        if let (Some(project_id), Some(pr_number)) = (
+            body.get("projectId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty()),
+            body.get("prNumber")
+                .and_then(Value::as_i64)
+                .filter(|n| *n > 0),
+        ) {
+            if let Err(err) = durable.check_pr_watch(project_id, pr_number) {
+                return V3Response::error(400, "pr_watch_check_failed", &err);
+            }
+        } else {
+            let _ = durable.tick_pr_watches_once(now_ms());
+        }
     }
     V3Response::json(200, json!({ "ok": true }))
 }
@@ -1949,6 +1947,9 @@ fn handle_pr_watch_delete(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
 }
 
 fn handle_browser_state(ctx: &V3DispatchContext<'_>) -> V3Response {
+    if let Some(Ok(val)) = ctx.call_native_request("browser-state", json!({})) {
+        return V3Response::json(200, json!({ "state": val }));
+    }
     if let Some(Ok(val)) = ctx.call_supervisor_opt("getBrowserState", json!({})) {
         return V3Response::json(200, json!({ "state": val }));
     }
@@ -1960,6 +1961,12 @@ fn handle_browser_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if let Some(res) = ctx.call_native_request("browser-command", body.clone()) {
+        return match res {
+            Ok(val) => V3Response::json(200, json!({ "state": val })),
+            Err(msg) => V3Response::error(502, "browser_command_failed", &msg),
+        };
+    }
     match ctx.call_supervisor("browserCommand", body) {
         Ok(val) => V3Response::json(200, json!({ "state": val })),
         Err(resp) => resp,
@@ -1967,6 +1974,11 @@ fn handle_browser_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
 }
 
 fn handle_ports_read(ctx: &V3DispatchContext<'_>) -> V3Response {
+    if let Some(Ok(val)) =
+        ctx.call_native_request("local-ports", json!({ "command": { "action": "list" } }))
+    {
+        return V3Response::json(200, val);
+    }
     if let Some(Ok(val)) = ctx.call_supervisor_opt("listPorts", json!({})) {
         return V3Response::json(200, val);
     }
@@ -3505,6 +3517,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
         };
 
         let (_, rx) = events.subscribe();
@@ -3633,6 +3648,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
         };
 
         let headers = vec![
@@ -3814,6 +3832,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
         };
 
         let auth_headers = vec![("authorization".to_owned(), format!("Bearer {token}"))];
@@ -4087,6 +4108,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
         };
 
         let headers = vec![
@@ -4222,6 +4246,9 @@ mod tests {
             requests_total: 0,
             ws_active: 0,
             helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
         };
         let headers = vec![("authorization".to_owned(), format!("Bearer {read_token}"))];
 

@@ -24,6 +24,7 @@ use poracode_hostd::auth::{
 };
 use poracode_hostd::child_media::ChildMedia;
 use poracode_hostd::db::EmbeddedDb;
+use poracode_hostd::desktop_ipc::protocol::BackendBrowserEvent;
 use poracode_hostd::desktop_ipc::protocol::NativeRequestManager;
 #[cfg(unix)]
 use poracode_hostd::desktop_ipc::protocol::{DesktopHandshakeConfig, DesktopIpcChannel};
@@ -32,7 +33,10 @@ use poracode_hostd::desktop_ipc::serve_desktop_channel;
 use poracode_hostd::desktop_ipc::service_rpc::{EmbeddedServiceSupport, HostdServiceContext};
 use poracode_hostd::desktop_ipc::supervisor_launcher::SupervisorLauncher;
 use poracode_hostd::desktop_ipc::{
-    DesktopHostRouter, DesktopRouterOptions, bind_desktop_tcp_listener,
+    BrowserEventSink, DesktopHostRouter, DesktopRouterOptions, bind_desktop_tcp_listener,
+};
+use poracode_hostd::desktop_remote_access::{
+    DesktopHttpRuntimeDeps, DesktopRemoteAccessController,
 };
 use poracode_hostd::durable::{DurableConfig, DurableServices, HostBuildIdentity};
 use poracode_hostd::events::EventBus;
@@ -315,6 +319,8 @@ struct ServeOptions {
     electron_run_as_node: bool,
     host_control: bool,
     server_banner: bool,
+    port_explicit: bool,
+    open: bool,
     profile_namespace: String,
     staging: bool,
     host_mode: String,
@@ -380,6 +386,8 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         electron_run_as_node: false,
         host_control: false,
         server_banner: false,
+        port_explicit: false,
+        open: false,
         profile_namespace: "default".to_owned(),
         staging: false,
         host_mode: "helper".to_owned(),
@@ -479,6 +487,7 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                 options.port = value
                     .parse()
                     .map_err(|_| format!("--port must be a port number, got {value}"))?;
+                options.port_explicit = true;
             }
             "--shutdown-drain-ms" => {
                 let value = flag_value(args, &mut index, inline, "--shutdown-drain-ms")?;
@@ -661,6 +670,12 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                     return Err("--build-layout-kind must be 'prefix' or 'checkout'".to_owned());
                 }
                 options.build_layout_kind = Some(kind);
+            }
+            "--open" => {
+                if inline.is_some() {
+                    return Err("--open does not take a value".to_owned());
+                }
+                options.open = true;
             }
             _ => return Err(format!("unknown argument: {argument}")),
         }
@@ -1543,6 +1558,120 @@ fn build_native_supervisor(
     ))
 }
 
+fn resolve_serve_tls_config(
+    root: &std::path::Path,
+    settings: &SettingsAuthority,
+) -> Option<Arc<rustls::ServerConfig>> {
+    let env_cert = non_empty_env("PORACODE_TLS_CERT_PATH");
+    let env_key = non_empty_env("PORACODE_TLS_KEY_PATH");
+    let (cfg_cert, cfg_key, tls_requested) = settings
+        .read_full()
+        .ok()
+        .and_then(|snap| snap.settings.get("remoteAccess").cloned())
+        .map_or((None, None, false), |ra| {
+            let cert = ra
+                .get("tlsCertPath")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let key = ra
+                .get("tlsKeyPath")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let enabled = ra
+                .get("tlsEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || ra
+                    .pointer("/tls/enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            (cert, key, enabled)
+        });
+    let cert_path = env_cert.or(cfg_cert);
+    let key_path = env_key.or(cfg_key);
+    if !tls_requested && cert_path.is_none() && key_path.is_none() {
+        return None;
+    }
+    let loaded = poracode_hostd::managed_tls::dispatch(
+        root,
+        "host.tls.load",
+        &json!({ "certPath": cert_path, "keyPath": key_path }),
+    )
+    .ok()?;
+    if loaded.is_null() {
+        return None;
+    }
+    poracode_hostd::managed_tls::server_config(&loaded).ok()
+}
+
+fn port_available(host: &str, port: u16) -> bool {
+    std::net::TcpListener::bind((host, port)).is_ok()
+}
+
+fn bind_serve_listener(
+    root: &std::path::Path,
+    options: &ServeOptions,
+    state: ServerState,
+    tls_config: Option<Arc<rustls::ServerConfig>>,
+) -> Result<HttpServer, String> {
+    let target_port = if options.port != 0 || options.port_explicit || !options.server_banner {
+        options.port
+    } else if let Some(pref) = poracode_hostd::remote_profile::preferred_port(root, &options.host)
+        .filter(|&p| port_available(&options.host, p))
+    {
+        pref
+    } else {
+        (49152_u16..=49252_u16)
+            .find(|&p| port_available(&options.host, p))
+            .unwrap_or(0)
+    };
+    HttpServer::bind_with_tls(&options.host, target_port, state, tls_config)
+        .map_err(|e| e.to_string())
+}
+
+fn open_url_in_browser(url: &str) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/c", "start", "", url])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+fn parse_ssh_pair_args(rest: &[String]) -> Option<(String, Option<String>)> {
+    let mut root: Option<String> = None;
+    let mut scope: Option<String> = None;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--root" => {
+                let val = rest.get(i + 1)?;
+                root = Some(val.clone());
+                i += 2;
+            }
+            "--scope" => {
+                let val = rest.get(i + 1)?;
+                scope = Some(val.clone());
+                i += 2;
+            }
+            _ => return None,
+        }
+    }
+    root.map(|r| (r, scope))
+}
+
 fn run_serve(options: ServeOptions) -> Result<(), String> {
     let root = options
         .root
@@ -1616,7 +1745,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         return Err(format!("runtime persistence epoch refused: {error}"));
     }
     let auth = Arc::new(AuthStore::open(&root.join("remote-access-auth.json")));
-    let settings = match SettingsAuthority::open(&root) {
+    let settings = match SettingsAuthority::open_with_legacy_db(&root, Some(&db)) {
         Ok(settings) => Arc::new(settings),
         Err(error) => {
             db.clean_shutdown();
@@ -1787,6 +1916,12 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         state = state.with_supervisor_bridge(Arc::clone(&attachment.client));
         durable_builder = durable_builder.with_supervisor_bridge(Arc::clone(&attachment.client));
     }
+    let tls_config = resolve_serve_tls_config(&root, &settings);
+    let tls_enabled = tls_config.is_some();
+    state = state.with_tls_enabled(tls_enabled);
+    if let Some(ver) = &options.build_version {
+        state = state.with_app_version(ver.clone());
+    }
     let durable = Arc::new(durable_builder);
     state = state.with_durable(Arc::clone(&durable));
     let staging_barrier = if options.staging {
@@ -1839,7 +1974,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
     }
     let _ = durable.start_background_loops();
-    let server = match HttpServer::bind(&options.host, options.port, state) {
+    let server = match bind_serve_listener(&root, &options, state, tls_config) {
         Ok(server) => server,
         Err(error) => {
             durable.shutdown();
@@ -1862,7 +1997,16 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             return Err(format!("failed to read bound address: {error}"));
         }
     };
-    durable.set_control_ready(Some(format!("http://{}:{}", addr.ip(), addr.port())));
+    if options.server_banner {
+        let _ = poracode_hostd::remote_profile::remember_port(&root, &options.host, addr.port());
+    }
+    let http_scheme = if tls_enabled { "https" } else { "http" };
+    let ws_scheme = if tls_enabled { "wss" } else { "ws" };
+    durable.set_control_ready(Some(format!(
+        "{http_scheme}://{}:{}",
+        addr.ip(),
+        addr.port()
+    )));
 
     let custody = lease.custody();
     let mut framed_ipc = None;
@@ -2007,7 +2151,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     // Consumers may tail the log as soon as stdout announces readiness.
     host_log.write(&format!(
-        "ready http://{}:{} ownerGeneration={} schemaVersion={}",
+        "ready {http_scheme}://{}:{} ownerGeneration={} schemaVersion={}",
         addr.ip(),
         addr.port(),
         lease.generation(),
@@ -2016,17 +2160,25 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     println!("{ready}");
     if options.server_banner {
         println!(
-            "[poracode-server] listening at:      http://{}:{}",
+            "[poracode-server] listening at:      {http_scheme}://{}:{}",
             addr.ip(),
             addr.port()
         );
         println!(
-            "[poracode-server] websocket at:      ws://{}:{}",
+            "[poracode-server] websocket at:      {ws_scheme}://{}:{}",
             addr.ip(),
             addr.port()
         );
     }
     let _ = std::io::stdout().flush();
+    if options.open {
+        let open_host = if addr.ip().is_unspecified() {
+            "127.0.0.1".to_owned()
+        } else {
+            addr.ip().to_string()
+        };
+        open_url_in_browser(&format!("{http_scheme}://{open_host}:{}", addr.port()));
+    }
 
     server.serve_with_signal(SHUTDOWN_SIGNAL.flag(), &SHUTDOWN_SIGNAL);
 
@@ -2438,11 +2590,13 @@ fn run() -> Result<(), String> {
             _ => {}
         }
     }
-    if let [mode, flag, root] = args.as_slice()
-        && mode == "--ssh-pair"
-        && flag == "--root"
+    if args.first().map(String::as_str) == Some("--ssh-pair")
+        && let Some((root, preset)) = parse_ssh_pair_args(&args[1..])
     {
-        return poracode_hostd::managed_ssh::run_ssh_pair(std::path::Path::new(root));
+        return poracode_hostd::managed_ssh::run_ssh_pair_with_preset(
+            std::path::Path::new(&root),
+            preset.as_deref(),
+        );
     }
     if let [mode, flag, root] = args.as_slice()
         && mode == "--ssh-owner-status"
@@ -2650,7 +2804,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         return Err(format!("runtime persistence epoch refused: {error}"));
     }
     let auth = Arc::new(AuthStore::open(&root.join("remote-access-auth.json")));
-    let settings = match SettingsAuthority::open(&root) {
+    let settings = match SettingsAuthority::open_with_legacy_db(&root, Some(&db)) {
         Ok(settings) => Arc::new(settings),
         Err(error) => {
             db.clean_shutdown();
@@ -2679,6 +2833,11 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         &options,
     );
     let owner_generation = custody_holder.generation().to_owned();
+    let desktop_host_id = poracode_hostd::remote_profile::identity(&root, "Poracode Desktop")
+        .ok()
+        .and_then(|v| v["desktopId"].as_str().map(str::to_owned))
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| owner_generation.clone());
     let mut desktop_build = HostBuildIdentity::default_for(poracode_hostd::HELPER_VERSION, &root);
     if let Some(ver) = &options.build_version {
         desktop_build.version = ver.clone();
@@ -2695,16 +2854,17 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     if let Some(kind) = &options.build_layout_kind {
         desktop_build.layout_kind = kind.clone();
     }
+    let app_version = desktop_build.version.clone();
     let durable = Arc::new(
         DurableServices::new(
             DurableConfig {
                 base_dir: root.clone(),
                 database_path,
-                host_id: owner_generation.clone(),
+                host_id: desktop_host_id,
                 owner_generation: owner_generation.clone(),
                 profile_namespace: options.profile_namespace.clone(),
                 mode: "desktop".to_owned(),
-                app_version: desktop_build.version.clone(),
+                app_version: app_version.clone(),
                 http_base_url: None,
                 ws_base_url: None,
                 build: desktop_build,
@@ -2722,7 +2882,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     if options.host_control {
         let _ = durable.start_host_control(None);
     }
-    durable.set_control_ready(None);
 
     let support = Arc::new(EmbeddedServiceSupport::new(
         root.clone(),
@@ -2730,67 +2889,117 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         Arc::clone(&auth),
         Arc::clone(&events),
     ));
-    let service_ctx = Arc::new(HostdServiceContext::new(
-        support,
-        Arc::clone(&settings),
-        Arc::clone(&durable),
-    ));
 
     let web = match &options.web_root {
         Some(web_root) => StaticWeb::new(web_root).ok().map(Arc::new),
         None => None,
     };
+    let app_controls_token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let app_controls = Arc::new(
+        poracode_hostd::app_controls::AppControlsMcpServer::new(
+            app_controls_token,
+            app_version.clone(),
+            Arc::clone(&db),
+            Arc::clone(&events),
+            None,
+        )
+        .with_native_supervisor(Arc::clone(&native_supervisor)),
+    );
+    let hook_secret_env = non_empty_env(HOOK_SECRET_ENV);
+    let (hook_secret, _) = resolve_hook_secret(
+        options
+            .hook_secret
+            .as_deref()
+            .or(hook_secret_env.as_deref()),
+    );
     let uploads = Arc::new(Mutex::new(Uploads::default()));
     let local_images = Arc::new(Mutex::new(LocalImages::default()));
     let image_store = Arc::new(Mutex::new(ImageStore::default()));
     let child_media = Arc::new(Mutex::new(ChildMedia::default()));
-    let mut state = ServerState::new(owner_generation.clone(), json!([]))
-        .with_host_mode("desktop")
-        .with_db(Arc::clone(&db))
-        .with_auth(Arc::clone(&auth))
-        .with_base_dir(root.clone())
-        .with_events(Arc::clone(&events))
-        .with_settings(Arc::clone(&settings))
-        .with_media_stores(uploads, local_images, image_store, child_media)
-        .with_durable(Arc::clone(&durable))
-        .with_native_supervisor(Arc::clone(&native_supervisor))
-        .with_supervisor_sessions(supervisor_sessions)
-        .with_provider_dispatcher(provider_dispatcher);
-    if let Some(web) = web {
-        state = state.with_web(web);
-    }
-    let server = HttpServer::bind(&options.host, options.port, state).map_err(|e| {
-        native_supervisor.clean_shutdown();
-        durable.shutdown();
-        let _ = scrollback.drain(None);
-        db.clean_shutdown();
-        custody_holder.release();
-        format!("desktop http bind failed: {e}")
-    })?;
-    let http_addr = server.local_addr().map_err(|e| {
-        native_supervisor.clean_shutdown();
-        durable.shutdown();
-        let _ = scrollback.drain(None);
-        db.clean_shutdown();
-        custody_holder.release();
-        format!("desktop http addr failed: {e}")
-    })?;
-    service_ctx.set_listen_addr(http_addr);
+    let native_requests = Arc::new(NativeRequestManager::default());
+    let host_capabilities = Arc::new(Mutex::new(None));
 
-    let server_arc = Arc::new(server);
-    let server_thread = {
-        let server_ref = Arc::clone(&server_arc);
-        std::thread::Builder::new()
-            .name("hostd-desktop-http".to_owned())
-            .spawn(move || server_ref.serve_with_signal(SHUTDOWN_SIGNAL.flag(), &SHUTDOWN_SIGNAL))
-            .map_err(|e| format!("desktop http thread failed: {e}"))?
+    let remote_access = Arc::new(DesktopRemoteAccessController::new(DesktopHttpRuntimeDeps {
+        base_dir: root.clone(),
+        owner_generation: owner_generation.clone(),
+        db: Arc::clone(&db),
+        auth: Arc::clone(&auth),
+        settings: Arc::clone(&settings),
+        events: Arc::clone(&events),
+        durable: Arc::clone(&durable),
+        native_supervisor: Arc::clone(&native_supervisor),
+        supervisor_sessions,
+        provider_dispatcher,
+        uploads,
+        local_images,
+        image_store,
+        child_media,
+        web,
+        app_controls: Some(app_controls),
+        hook_secret: Some(hook_secret),
+        app_version,
+        service_support: Some(Arc::clone(&support)),
+        native_requests: Some(Arc::clone(&native_requests)),
+        host_capabilities: Arc::clone(&host_capabilities),
+    }));
+
+    let http_addr = match remote_access.start_initial() {
+        Ok(addr) => addr,
+        Err(err) => {
+            native_supervisor.clean_shutdown();
+            durable.shutdown();
+            let _ = scrollback.drain(None);
+            db.clean_shutdown();
+            custody_holder.release();
+            return Err(err);
+        }
     };
+
+    let service_ctx = Arc::new(
+        HostdServiceContext::new(support, Arc::clone(&settings), Arc::clone(&durable))
+            .with_remote_access(Arc::clone(&remote_access)),
+    );
+    service_ctx.set_listen_addr(http_addr);
+    let service_ctx_for_init = Arc::clone(&service_ctx);
+    let remote_access_for_init = Arc::clone(&remote_access);
+    let host_capabilities_for_init = Arc::clone(&host_capabilities);
+    let native_supervisor_for_init = Arc::clone(&native_supervisor);
 
     let supervisor_launcher = Arc::new(
         SupervisorLauncher::new(Arc::clone(&events), None)
             .with_native(Arc::clone(&native_supervisor)),
     );
-    let native_requests = Arc::new(NativeRequestManager::default());
+    struct EventBusBrowserSink(Arc<EventBus>);
+    impl BrowserEventSink for EventBusBrowserSink {
+        fn on_browser_event(&self, event: &BackendBrowserEvent) -> Result<(), String> {
+            let msg = match event {
+                BackendBrowserEvent::Frame {
+                    tab_id,
+                    data,
+                    metadata,
+                } => json!({
+                    "type": "browser-frame",
+                    "tabId": tab_id,
+                    "data": data,
+                    "metadata": metadata,
+                }),
+                BackendBrowserEvent::State { state } => json!({
+                    "type": "browser-state",
+                    "state": state,
+                }),
+                BackendBrowserEvent::Status { status } => json!({
+                    "type": "browser-mirror-status",
+                    "status": status,
+                }),
+            };
+            self.0.publish(msg);
+            Ok(())
+        }
+    }
     let router = Arc::new(
         DesktopHostRouter::new(
             Arc::clone(&db),
@@ -2805,6 +3014,39 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
                 db_options: Default::default(),
             },
         )
+        .with_event_bridge()
+        .with_browser_sink(Arc::new(EventBusBrowserSink(Arc::clone(&events))))
+        .with_on_initialize(Arc::new(move |init| {
+            let secret_key = init.supervisor.secret_storage_key.trim();
+            if !secret_key.is_empty() {
+                let _ = service_ctx_for_init.set_secret_storage_key(secret_key);
+                let mut env_patch = std::collections::BTreeMap::new();
+                env_patch.insert(
+                    "PORACODE_SECRET_STORAGE_KEY".to_owned(),
+                    secret_key.to_owned(),
+                );
+                native_supervisor_for_init.merge_extra_env(&env_patch);
+            }
+            if let Some(desktop) = &init.desktop {
+                remote_access_for_init.configure_desktop_init(
+                    Some(&desktop.channel),
+                    desktop.dev_server_url.as_deref(),
+                    Some(&init.supervisor.app_version),
+                );
+                if let Some(caps) = &desktop.host_capabilities {
+                    *host_capabilities_for_init
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(caps.clone());
+                }
+            } else {
+                remote_access_for_init.configure_desktop_init(
+                    None,
+                    None,
+                    Some(&init.supervisor.app_version),
+                );
+            }
+            Ok(())
+        }))
         .with_on_dispose(Arc::new(request_shutdown)),
     );
 
@@ -2879,7 +3121,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     };
 
     request_shutdown();
-    let _ = server_thread.join();
+    remote_access.shutdown();
     supervisor_launcher.clean_shutdown();
     native_supervisor.clean_shutdown();
     durable.shutdown();

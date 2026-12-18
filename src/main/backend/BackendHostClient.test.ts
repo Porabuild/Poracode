@@ -1399,4 +1399,46 @@ describe("BackendHostClient", () => {
       graceMs: BACKEND_HOST_FORCE_KILL_GRACE_MS,
     });
   });
+
+  it("includes --build-version and desktop IPC arguments when launching native hostd", () => {
+    const client = new BackendHostClient({
+      backendHostPath: "/dist/poracode-hostd",
+      initialize: {
+        baseDir: "/data",
+        dbPath: "/data/state.sqlite",
+        desktop: {
+          channel: "nightly",
+          settingsPath: "/data/settings.json",
+          localControl: {
+            version: 1,
+            profileNamespace: "/profile",
+            ownerGeneration: "11111111-1111-4111-8111-111111111111",
+          },
+          dataFencePath: "/profile.host-data.sqlite",
+        },
+        supervisor: {
+          appVersion: "2.0.0-nightly.1",
+          isDev: false,
+          supervisorPath: "/dist/supervisor.cjs",
+          wslHelpersDir: "/wsl",
+          secretStorageKey: "secret",
+          preferUiResponsiveness: true,
+        },
+      },
+      resolveExtraEnv: () => ({}),
+      assignPid: async () => undefined,
+      reportError: () => undefined,
+      handleNativeRequest: async () => null,
+      onNativeEvent: () => undefined,
+      onThreadActivity: () => undefined,
+      onReset: () => undefined,
+    });
+    const args = (client as unknown as { buildHostdArgs(): string[] }).buildHostdArgs();
+    expect(args).toContain("--desktop-ipc");
+    expect(args).toContain("--delegated-owner");
+    expect(args).toContain("--build-version");
+    expect(args).toContain("2.0.0-nightly.1");
+    expect(args).toContain("--owner-generation");
+    expect(args).toContain("11111111-1111-4111-8111-111111111111");
+  });
 });

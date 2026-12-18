@@ -328,11 +328,11 @@ fn load(params: &Value) -> Result<Value, String> {
     }))
 }
 
-/// Build the listener acceptor from the same configured paths used by `load`.
+/// Build a `rustls::ServerConfig` from the same configured paths used by `load`.
 /// `fingerprint` is mandatory and binds this read to the earlier managed
 /// material projection, so certificate rotation between those operations fails
 /// startup instead of publishing a stale fingerprint for a new leaf.
-pub fn acceptor(payload: &Value) -> Result<tokio_rustls::TlsAcceptor, String> {
+pub fn server_config(payload: &Value) -> Result<Arc<rustls::ServerConfig>, String> {
     let cert_path = payload
         .get("certPath")
         .and_then(Value::as_str)
@@ -382,7 +382,12 @@ pub fn acceptor(payload: &Value) -> Result<tokio_rustls::TlsAcceptor, String> {
         .map_err(|_| {
             "The configured TLS certificate and private key cannot be used together.".to_owned()
         })?;
-    Ok(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
+    Ok(Arc::new(config))
+}
+
+/// Build the listener acceptor from the same configured paths used by `load`.
+pub fn acceptor(payload: &Value) -> Result<tokio_rustls::TlsAcceptor, String> {
+    server_config(payload).map(tokio_rustls::TlsAcceptor::from)
 }
 
 fn certificate_fingerprint(der: &[u8]) -> String {
