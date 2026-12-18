@@ -5,6 +5,8 @@
 //! static `AGENT_DETECTION_SPECS` table. Every handler operates uniformly over
 //! `&AgentDetectionSpec` with zero `kind == "<provider>"` branches.
 
+use poracode_forge_http::tls_config;
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
 use std::fs::{self, File};
@@ -15,10 +17,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-use base64::Engine as _;
-use poracode_forge_http::tls_config;
-use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::binary_exec::{command_for_binary, run_command_with_timeout};
@@ -37,10 +35,8 @@ use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 const ACP_REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
-const MAX_HTTP_BYTES: usize = 8 * 1024 * 1024;
 const MAX_LSP_FRAME_BYTES: usize = 16 * 1024 * 1024;
-const HEX_ENGINE_VERSION: &str = "0.2.0";
-const HEX_MAX_AUDIO_BYTES: usize = 16_000 * 2 * 300 + 44;
+pub(super) const HEX_MAX_AUDIO_BYTES: usize = 16_000 * 2 * 300 + 44;
 const HEX_JOBS_MAX_ENTRIES: usize = 16;
 const HEX_JOB_TERMINAL_TTL_MS: u128 = 300_000;
 const ACCOUNT_CACHE_TTL_MS: u128 = 60_000;
@@ -1008,19 +1004,21 @@ impl LspSession {
 }
 
 #[derive(Clone, Debug)]
-struct HexVoiceJob {
-    id: String,
-    model: String,
-    language: String,
-    phase: String,
-    audio_bytes: Vec<u8>,
-    transcript: Option<String>,
-    cancelled: bool,
-    updated_at_ms: u128,
+pub(super) struct HexVoiceJob {
+    pub(super) id: String,
+    pub(super) model: String,
+    pub(super) language: String,
+    pub(super) phase: String,
+    pub(super) progress: Option<u8>,
+    pub(super) error: Option<String>,
+    pub(super) audio_bytes: Vec<u8>,
+    pub(super) transcript: Option<String>,
+    pub(super) cancelled: bool,
+    pub(super) updated_at_ms: u128,
 }
 
 impl HexVoiceJob {
-    fn is_terminal(&self) -> bool {
+    pub(super) fn is_terminal(&self) -> bool {
         self.cancelled
             || matches!(
                 self.phase.as_str(),
@@ -1028,7 +1026,7 @@ impl HexVoiceJob {
             )
     }
 
-    fn release_audio_bytes(&mut self) -> bool {
+    pub(super) fn release_audio_bytes(&mut self) -> bool {
         let had_alloc = self.audio_bytes.capacity() > 0;
         self.audio_bytes.clear();
         self.audio_bytes.shrink_to_fit();
@@ -1037,7 +1035,7 @@ impl HexVoiceJob {
     }
 }
 
-fn prune_hex_jobs(jobs: &mut HashMap<String, HexVoiceJob>, now: u128) {
+pub(super) fn prune_hex_jobs(jobs: &mut HashMap<String, HexVoiceJob>, now: u128) {
     jobs.retain(|_, job| {
         !job.is_terminal() || now.saturating_sub(job.updated_at_ms) < HEX_JOB_TERMINAL_TTL_MS
     });
@@ -1162,10 +1160,12 @@ pub struct DetectionUsageService {
     usage: UsageService,
     acp_auth_ops: Mutex<HashMap<String, (u128, Arc<AtomicBool>)>>,
     lsp_sessions: Mutex<HashMap<String, LspSession>>,
-    hex_jobs: Mutex<HashMap<String, HexVoiceJob>>,
+    hex_jobs: Arc<Mutex<HashMap<String, HexVoiceJob>>>,
+    hex_voice: super::hex_voice::HexVoiceRuntime,
     account_cache: Mutex<HashMap<String, (u128, Value)>>,
     latest_version_cache: Mutex<HashMap<String, (Instant, Value)>>,
     search_path_override: Option<Vec<PathBuf>>,
+    acp_skip_warm_probe: bool,
 }
 
 impl DetectionUsageService {
@@ -1186,6 +1186,7 @@ impl DetectionUsageService {
                 .into(),
         };
         let usage = UsageService::new(base_dir.clone(), Arc::clone(&db), None, Arc::clone(&events));
+        let hex_voice = super::hex_voice::HexVoiceRuntime::new(&base_dir);
         let mut svc = Self {
             base_dir,
             db,
@@ -1201,10 +1202,12 @@ impl DetectionUsageService {
             usage,
             acp_auth_ops: Mutex::new(HashMap::new()),
             lsp_sessions: Mutex::new(HashMap::new()),
-            hex_jobs: Mutex::new(HashMap::new()),
+            hex_jobs: Arc::new(Mutex::new(HashMap::new())),
+            hex_voice,
             account_cache: Mutex::new(HashMap::new()),
             latest_version_cache: Mutex::new(HashMap::new()),
             search_path_override: None,
+            acp_skip_warm_probe: false,
         };
         svc.preload_caches();
         svc
@@ -1262,6 +1265,7 @@ impl DetectionUsageService {
                 session.terminate();
             }
         }
+        self.hex_voice.clean_shutdown();
         if let Ok(mut jobs) = self.hex_jobs.lock() {
             jobs.clear();
         }
@@ -1664,136 +1668,37 @@ impl DetectionUsageService {
 
     // ── ACP Registry & Agent Lifecycle ─────────────────────────────────
 
-    fn acp_registry_cache_path(&self) -> PathBuf {
-        self.base_dir.join("cache").join("acp-registry.json")
+    fn acp_registry_ctx(&self) -> super::acp_registry::AcpRegistryContext<'_> {
+        super::acp_registry::AcpRegistryContext {
+            base_dir: &self.base_dir,
+            db: &self.db,
+            settings: self.settings.as_deref(),
+            events: &self.events,
+            http_agent: &self.http_agent,
+            registry_url: &self.acp_registry_url,
+            search_path_override: self.search_path_override.as_deref(),
+            skip_warm_probe: self.acp_skip_warm_probe,
+        }
     }
 
     fn list_acp_registry(&self) -> Result<Value, String> {
-        let cache_path = self.acp_registry_cache_path();
-        if let Ok(resp) = self
-            .http_agent
-            .get(&self.acp_registry_url)
-            .header("Accept", "application/json")
-            .call()
-            && resp.status().as_u16() == 200
-        {
-            let mut raw = Vec::new();
-            if resp
-                .into_body()
-                .as_reader()
-                .take(MAX_HTTP_BYTES as u64)
-                .read_to_end(&mut raw)
-                .is_ok()
-                && let Ok(parsed) = serde_json::from_slice::<Value>(&raw)
-                && parsed["agents"].is_array()
-            {
-                if let Some(parent) = cache_path.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let _ = fs::write(&cache_path, &raw);
-                return Ok(parsed);
-            }
-        }
-        if let Ok(text) = fs::read_to_string(&cache_path)
-            && let Ok(parsed) = serde_json::from_str::<Value>(&text)
-        {
-            return Ok(parsed);
-        }
-        Ok(json!({ "version": "1.0.0", "agents": [] }))
+        super::acp_registry::list_registry(&self.acp_registry_ctx())
     }
 
     fn install_acp_registry_agent(&self, params: &Value) -> Result<Value, String> {
-        let agent_id = params["agentId"]
-            .as_str()
-            .ok_or_else(|| "agentId is required".to_owned())?;
-        let registry = self.list_acp_registry()?;
-        let entry = registry["agents"]
-            .as_array()
-            .and_then(|arr| arr.iter().find(|a| a["id"].as_str() == Some(agent_id)))
-            .ok_or_else(|| format!("ACP registry agent not found: {agent_id}"))?;
-        let name = entry["name"].as_str().unwrap_or(agent_id);
-        let version = entry["version"].as_str().unwrap_or("0.0.0");
-        let first_class = AGENT_DETECTION_SPECS
-            .iter()
-            .find(|s| s.first_class_acp_registry_id == Some(agent_id));
-        let adapter_kind = first_class
-            .map(|s| s.kind.to_owned())
-            .unwrap_or_else(|| format!("acp-generic:{agent_id}"));
-        let install_kind = if first_class.is_some() {
-            "first-class"
-        } else {
-            "generic"
-        };
-
-        let install_dir = self.base_dir.join("acp-registry").join(agent_id);
-        fs::create_dir_all(&install_dir)
-            .map_err(|e| format!("Failed creating ACP install dir: {e}"))?;
-
-        let record = json!({
-            "id": agent_id,
-            "name": name,
-            "version": version,
-            "installedAt": iso_now(),
-            "adapterKind": adapter_kind,
-            "installKind": install_kind,
-        });
-        let mut installed = self.read_installed_acp_agents();
-        installed.retain(|a| a["id"].as_str() != Some(agent_id));
-        installed.push(record);
-        self.write_installed_acp_agents(&installed)?;
-        Ok(json!({ "installed": installed }))
+        super::acp_registry::install_agent(&self.acp_registry_ctx(), params)
     }
 
     fn update_acp_registry_agent(&self, params: &Value) -> Result<Value, String> {
-        self.install_acp_registry_agent(params)
+        super::acp_registry::update_agent(&self.acp_registry_ctx(), params)
     }
 
     fn remove_acp_registry_agent(&self, params: &Value) -> Result<Value, String> {
-        let agent_id = params["agentId"]
-            .as_str()
-            .ok_or_else(|| "agentId is required".to_owned())?;
-        let install_dir = self.base_dir.join("acp-registry").join(agent_id);
-        if install_dir.exists() {
-            let _ = fs::remove_dir_all(&install_dir);
-        }
-        let mut installed = self.read_installed_acp_agents();
-        installed.retain(|a| a["id"].as_str() != Some(agent_id));
-        self.write_installed_acp_agents(&installed)?;
-        Ok(json!({ "installed": installed }))
+        super::acp_registry::remove_agent(&self.acp_registry_ctx(), params)
     }
 
     fn set_acp_registry_agent_auth(&self, params: &Value) -> Result<Value, String> {
-        let agent_id = params["agentId"]
-            .as_str()
-            .ok_or_else(|| "agentId is required".to_owned())?;
-        let env_obj = params["environment"]
-            .as_object()
-            .ok_or_else(|| "environment object is required".to_owned())?;
-        let auth_dir = self.base_dir.join("acp-registry").join(agent_id);
-        fs::create_dir_all(&auth_dir).map_err(|e| e.to_string())?;
-        let encoded = serde_json::to_string_pretty(&Value::Object(env_obj.clone()))
-            .map_err(|e| e.to_string())?;
-        fs::write(auth_dir.join("auth-env.json"), encoded).map_err(|e| e.to_string())?;
-        Ok(json!({ "installed": self.read_installed_acp_agents() }))
-    }
-
-    fn read_installed_acp_agents(&self) -> Vec<Value> {
-        let path = self.base_dir.join("acp-registry-installed.json");
-        fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v["installed"].as_array().cloned())
-            .unwrap_or_default()
-    }
-
-    fn write_installed_acp_agents(&self, installed: &[Value]) -> Result<(), String> {
-        let path = self.base_dir.join("acp-registry-installed.json");
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let encoded = serde_json::to_string_pretty(&json!({ "installed": installed }))
-            .map_err(|e| e.to_string())?;
-        fs::write(&path, encoded).map_err(|e| e.to_string())
+        super::acp_registry::set_agent_auth(&self.acp_registry_ctx(), params)
     }
 
     fn find_cached_status(
@@ -3013,202 +2918,8 @@ impl DetectionUsageService {
     // ── HexVoice ───────────────────────────────────────────────────────
 
     fn hex_voice(&self, params: &Value) -> Result<Value, String> {
-        let Some(action) = params["action"].as_str() else {
-            return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-        };
-        let engine_bin = resolve_binary("hex");
-        match action {
-            "setup" => {
-                let engine_state = if engine_bin.is_some() {
-                    "installed"
-                } else if cfg!(target_os = "macos") {
-                    "missing"
-                } else {
-                    "unsupported"
-                };
-                Ok(json!({
-                    "kind": "setup",
-                    "setup": {
-                        "hostName": "localhost",
-                        "platform": crate::platform_name(),
-                        "arch": crate::arch_name(),
-                        "engine": {
-                            "state": engine_state,
-                            "source": engine_bin.as_ref().map(|_| "external"),
-                            "version": engine_bin.as_ref().map(|_| HEX_ENGINE_VERSION),
-                            "availableVersion": HEX_ENGINE_VERSION,
-                            "downloadBytes": Value::Null,
-                        },
-                        "preparation": Value::Null,
-                    }
-                }))
-            }
-            "install" | "cancel_install" | "remove_engine" => {
-                self.hex_voice(&json!({ "action": "setup" }))
-            }
-            "list" => {
-                let _lang = params["language"].as_str().unwrap_or("en");
-                Ok(json!({ "kind": "catalog", "models": [] }))
-            }
-            "prepare" => {
-                let id = params["id"].as_str().unwrap_or("");
-                Ok(json!({
-                    "kind": "job",
-                    "job": {
-                        "id": id,
-                        "phase": "done",
-                        "progress": 100,
-                    }
-                }))
-            }
-            "begin" => {
-                let id = params["id"]
-                    .as_str()
-                    .ok_or_else(|| "id is required".to_owned())?
-                    .to_owned();
-                let model = params["model"].as_str().unwrap_or("default").to_owned();
-                let language = params["language"].as_str().unwrap_or("en").to_owned();
-                let now = now_ms();
-                let job = HexVoiceJob {
-                    id: id.clone(),
-                    model,
-                    language,
-                    phase: "uploading".to_owned(),
-                    audio_bytes: Vec::new(),
-                    transcript: None,
-                    cancelled: false,
-                    updated_at_ms: now,
-                };
-                if let Ok(mut jobs) = self.hex_jobs.lock() {
-                    jobs.insert(id.clone(), job);
-                    prune_hex_jobs(&mut jobs, now);
-                }
-                Ok(json!({
-                    "kind": "job",
-                    "job": { "id": id, "phase": "uploading", "supportsWait": true }
-                }))
-            }
-            "append" => {
-                let id = params["id"].as_str().unwrap_or("");
-                let offset = params["offset"].as_u64().unwrap_or(0) as usize;
-                let b64 = params["audioBase64"].as_str().unwrap_or("");
-                let Ok(chunk) = base64::engine::general_purpose::STANDARD.decode(b64) else {
-                    return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                };
-                let mut jobs = self.hex_jobs.lock().unwrap_or_else(|p| p.into_inner());
-                let Some(job) = jobs.get_mut(id) else {
-                    return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                };
-                if job.cancelled
-                    || job.phase != "uploading"
-                    || offset != job.audio_bytes.len()
-                    || job.audio_bytes.len() + chunk.len() > HEX_MAX_AUDIO_BYTES
-                {
-                    return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                }
-                job.audio_bytes.extend_from_slice(&chunk);
-                job.updated_at_ms = now_ms();
-                Ok(json!({
-                    "kind": "job",
-                    "job": { "id": id, "phase": "uploading", "supportsWait": true }
-                }))
-            }
-            "finish" => {
-                let id = params["id"].as_str().unwrap_or("");
-                let now = now_ms();
-                let (outcome, should_trim) = {
-                    let mut jobs = self.hex_jobs.lock().unwrap_or_else(|p| p.into_inner());
-                    let Some(job) = jobs.get_mut(id) else {
-                        return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                    };
-                    if job.cancelled {
-                        let freed = job.release_audio_bytes();
-                        job.updated_at_ms = now;
-                        prune_hex_jobs(&mut jobs, now);
-                        (Ok(json!({ "kind": "cancelled" })), freed)
-                    } else if !is_valid_wav_16khz(&job.audio_bytes) {
-                        job.phase = "error".to_owned();
-                        job.updated_at_ms = now;
-                        let freed = job.release_audio_bytes();
-                        prune_hex_jobs(&mut jobs, now);
-                        (
-                            Ok(json!({ "kind": "error", "code": "invalid_request" })),
-                            freed,
-                        )
-                    } else if let Some(hex_path) = engine_bin {
-                        let _ = (&hex_path, &job.model, &job.language);
-                        job.phase = "done".to_owned();
-                        job.transcript = Some(String::new());
-                        job.updated_at_ms = now;
-                        let freed = job.release_audio_bytes();
-                        let resp = json!({
-                            "kind": "job",
-                            "job": {
-                                "id": job.id,
-                                "phase": "done",
-                                "progress": 100,
-                                "transcript": "",
-                                "supportsWait": true,
-                            }
-                        });
-                        prune_hex_jobs(&mut jobs, now);
-                        (Ok(resp), freed)
-                    } else {
-                        job.phase = "error".to_owned();
-                        job.updated_at_ms = now;
-                        let freed = job.release_audio_bytes();
-                        prune_hex_jobs(&mut jobs, now);
-                        (Ok(json!({ "kind": "error", "code": "unavailable" })), freed)
-                    }
-                };
-                if should_trim {
-                    crate::allocator::trim_memory();
-                }
-                outcome
-            }
-            "status" | "wait" => {
-                let id = params["id"].as_str().unwrap_or("");
-                let jobs = self.hex_jobs.lock().unwrap_or_else(|p| p.into_inner());
-                let Some(job) = jobs.get(id) else {
-                    return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                };
-                if job.cancelled {
-                    return Ok(json!({ "kind": "cancelled" }));
-                }
-                Ok(json!({
-                    "kind": "job",
-                    "job": {
-                        "id": job.id,
-                        "phase": job.phase,
-                        "transcript": job.transcript,
-                        "supportsWait": true,
-                    }
-                }))
-            }
-            "cancel" => {
-                let id = params["id"].as_str().unwrap_or("");
-                let now = now_ms();
-                let should_trim = if let Ok(mut jobs) = self.hex_jobs.lock() {
-                    let freed = if let Some(job) = jobs.get_mut(id) {
-                        job.cancelled = true;
-                        job.phase = "cancelled".to_owned();
-                        job.updated_at_ms = now;
-                        job.release_audio_bytes()
-                    } else {
-                        false
-                    };
-                    prune_hex_jobs(&mut jobs, now);
-                    freed
-                } else {
-                    false
-                };
-                if should_trim {
-                    crate::allocator::trim_memory();
-                }
-                Ok(json!({ "kind": "cancelled" }))
-            }
-            _ => Ok(json!({ "kind": "error", "code": "invalid_request" })),
-        }
+        self.hex_voice
+            .handle(params, &self.hex_jobs, self.search_path_override.as_deref())
     }
 }
 
@@ -4712,7 +4423,7 @@ fn read_transcript_messages(path: &Path) -> Vec<(String, String)> {
     messages
 }
 
-fn is_valid_wav_16khz(audio: &[u8]) -> bool {
+pub(super) fn is_valid_wav_16khz(audio: &[u8]) -> bool {
     if audio.len() < 44 {
         return false;
     }
@@ -4747,13 +4458,13 @@ fn sha256_hex_str(text: &str) -> String {
     hex
 }
 
-fn now_ms() -> u128 {
+pub(super) fn now_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis())
 }
 
-fn iso_now() -> String {
+pub(super) fn iso_now() -> String {
     iso_from_ms(now_ms())
 }
 
@@ -4783,6 +4494,7 @@ fn iso_from_ms(ms: u128) -> String {
 mod tests {
     use super::*;
     use crate::native_supervisor::usage::USAGE_CACHE_VERSION;
+    use base64::Engine as _;
     use std::io::Cursor;
 
     fn test_service() -> (tempfile::TempDir, DetectionUsageService) {
@@ -4887,6 +4599,7 @@ mod tests {
     fn acp_registry_reads_cached_manifest_when_offline() {
         let (dir, mut svc) = test_service();
         svc.acp_registry_url = "http://127.0.0.1:1/offline-registry.json".to_owned();
+        svc.acp_skip_warm_probe = true;
         let cache = dir.path().join("cache/acp-registry.json");
         fs::create_dir_all(cache.parent().unwrap()).unwrap();
         fs::write(
@@ -4898,7 +4611,9 @@ mod tests {
                     "name": "Demo ACP",
                     "version": "0.5.0",
                     "description": "Demo agent",
-                    "distribution": {}
+                    "distribution": {
+                        "npx": { "package": "@demo/acp" }
+                    }
                 }]
             }))
             .unwrap(),

@@ -915,6 +915,7 @@ impl HttpServer {
 /// One parsed HTTP request.
 struct Request {
     method: String,
+    raw_target: String,
     path: String,
     query: Vec<(String, String)>,
     headers: Vec<(String, String)>,
@@ -968,6 +969,19 @@ enum Dispatch {
         last_desktop_seq: Option<u64>,
         revocation: crate::ws::WsRevocation,
         options: crate::ws::WsConnectionOptions,
+    },
+    EnvProxyUpgrade {
+        target: crate::environment_proxy::ProxyTarget,
+        base_dir: PathBuf,
+        headers: Vec<(String, String)>,
+        key: String,
+        reservation: crate::ws::WsReservation,
+    },
+    DevicePreviewWsUpgrade {
+        binding: crate::device_workspace::PreviewTicketBinding,
+        headers: Vec<(String, String)>,
+        key: String,
+        reservation: crate::ws::WsReservation,
     },
 }
 
@@ -1177,6 +1191,40 @@ fn handle_connection(
                 },
                 revocation,
                 options,
+            );
+        }
+        Dispatch::EnvProxyUpgrade {
+            target,
+            base_dir,
+            headers,
+            key,
+            reservation,
+        } => {
+            crate::environment_proxy::serve_env_ws_proxy(
+                &base_dir,
+                &target,
+                stream,
+                leftover,
+                &headers,
+                &key,
+                reservation,
+                shutdown,
+            );
+        }
+        Dispatch::DevicePreviewWsUpgrade {
+            binding,
+            headers,
+            key,
+            reservation,
+        } => {
+            crate::device_workspace::serve_preview_ws_proxy(
+                &binding,
+                stream,
+                leftover,
+                &headers,
+                &key,
+                reservation,
+                shutdown,
             );
         }
     }
@@ -1575,6 +1623,7 @@ fn parse_request(head: &[u8], body: Vec<u8>) -> Request {
     }
     Request {
         method,
+        raw_target: target,
         path,
         query,
         headers,
@@ -1731,7 +1780,9 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
             apply_cors_headers(&mut response, cors_origin.as_deref(), false);
             Dispatch::Respond(response)
         }
-        upgrade @ Dispatch::Upgrade { .. } => upgrade,
+        upgrade @ (Dispatch::Upgrade { .. }
+        | Dispatch::EnvProxyUpgrade { .. }
+        | Dispatch::DevicePreviewWsUpgrade { .. }) => upgrade,
     }
 }
 
@@ -1840,6 +1891,14 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
     if route_path == "/v1/agent-event" {
         return Dispatch::Respond(agent_event_ingress(request, peer, state));
     }
+    if method == "GET"
+        && request
+            .header("upgrade")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"))
+        && let Some(upgraded) = proxy_ws_dispatch(request, state)
+    {
+        return upgraded;
+    }
     if route_path == "/api" || route_path.starts_with("/api/") {
         return Dispatch::Respond(api_dispatch_with_peer(request, peer, state));
     }
@@ -1868,6 +1927,120 @@ fn parse_thread_item_interests_param(raw: &str) -> Option<Vec<String>> {
             .map(str::to_owned)
             .collect(),
     )
+}
+
+fn validate_ws_upgrade_headers(request: &Request) -> Result<String, Response> {
+    let connection_ok = request
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "connection")
+        .flat_map(|(_, value)| value.split(','))
+        .any(|token| token.trim().eq_ignore_ascii_case("upgrade"));
+    if !connection_ok {
+        return Err(Response::error(400, "invalid_websocket_upgrade"));
+    }
+    let version = request.header("sec-websocket-version").unwrap_or("");
+    if version.trim() != "13" {
+        return Err(Response::error(400, "invalid_websocket_upgrade"));
+    }
+    let Some(key) = request
+        .header("sec-websocket-key")
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+    else {
+        return Err(Response::error(400, "missing_websocket_key"));
+    };
+    Ok(key.to_owned())
+}
+
+fn proxy_ws_dispatch(request: &Request, state: &ServerState) -> Option<Dispatch> {
+    match crate::environment_proxy::parse_proxy_target(&request.raw_target) {
+        Err((code, msg)) => {
+            return Some(Dispatch::Respond(Response::error_with_message(
+                400, code, msg,
+            )));
+        }
+        Ok(Some(target)) => {
+            let key = match validate_ws_upgrade_headers(request) {
+                Ok(k) => k,
+                Err(resp) => return Some(Dispatch::Respond(resp)),
+            };
+            let Some(base_dir) = state.base_dir.clone() else {
+                return Some(Dispatch::Respond(Response::error_with_message(
+                    503,
+                    "environment_management_unavailable",
+                    "Server-owned environments are not available on this host.",
+                )));
+            };
+            let Some(reservation) =
+                crate::ws::WsReservation::try_acquire(&state.ws_active, MAX_WS_HANDLERS)
+            else {
+                return Some(Dispatch::Respond(Response::error(503, "ws_capacity")));
+            };
+            let bearer = request.bearer_token();
+            if let Err((status, code, msg)) = crate::environment_proxy::authenticate_env_ws_upgrade(
+                state.auth.as_deref(),
+                &target.environment_id,
+                request.query_param("ticket"),
+                bearer.as_deref(),
+            ) {
+                return Some(Dispatch::Respond(Response::error_with_message(
+                    status, code, msg,
+                )));
+            }
+            return Some(Dispatch::EnvProxyUpgrade {
+                target,
+                base_dir,
+                headers: request.headers.clone(),
+                key,
+                reservation,
+            });
+        }
+        Ok(None) => {}
+    }
+
+    let route_path = normalized_path(request.path.as_str());
+    if let Some((thread_id, session_id, _channel)) =
+        crate::device_workspace::parse_preview_ws_route(route_path)
+    {
+        let key = match validate_ws_upgrade_headers(request) {
+            Ok(k) => k,
+            Err(resp) => return Some(Dispatch::Respond(resp)),
+        };
+        let Some(ticket) = request.query_param("ticket").filter(|s| !s.is_empty()) else {
+            return Some(Dispatch::Respond(Response::error_with_message(
+                401,
+                "invalid_device_preview_ticket",
+                "Device-preview WebSocket requires a valid ticket.",
+            )));
+        };
+        let Some(reservation) =
+            crate::ws::WsReservation::try_acquire(&state.ws_active, MAX_WS_HANDLERS)
+        else {
+            return Some(Dispatch::Respond(Response::error(503, "ws_capacity")));
+        };
+        let binding = match crate::device_workspace::consume_preview_ws_ticket(
+            state.base_dir.as_deref(),
+            ticket,
+            &thread_id,
+            &session_id,
+        ) {
+            Ok(b) => b,
+            Err((code, msg)) => {
+                return Some(Dispatch::Respond(Response::error_with_message(
+                    401, code, msg,
+                )));
+            }
+        };
+        return Some(Dispatch::DevicePreviewWsUpgrade {
+            binding,
+            headers: request.headers.clone(),
+            key,
+            reservation,
+        });
+    }
+
+    None
 }
 
 fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatch {
@@ -2341,6 +2514,35 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
     let method = request.method.as_str();
     let path = request.path.as_str();
     let route_path = normalized_path(path);
+    match crate::environment_proxy::parse_proxy_target(&request.raw_target) {
+        Err((code, msg)) => return Response::error_with_message(400, code, msg),
+        Ok(Some(target)) => {
+            let scopes: &[&str] = if matches!(method, "GET" | "HEAD" | "OPTIONS") {
+                &["session:read"]
+            } else {
+                &["session:read", "session:operate"]
+            };
+            if let Err(response) = require_api_scopes(request, state, scopes) {
+                return response;
+            }
+            let Some(base_dir) = state.base_dir.as_deref() else {
+                return Response::error_with_message(
+                    503,
+                    "environment_management_unavailable",
+                    "Server-owned environments are not available on this host.",
+                );
+            };
+            return crate::environment_proxy::proxy_http_request(
+                base_dir,
+                &target,
+                method,
+                &request.headers,
+                &request.body,
+            )
+            .into();
+        }
+        Ok(None) => {}
+    }
     // Remote-v3 bounded clients send `x-poracode-protocol-version` or
     // `reads=bounded-v1` on shared paths such as `/api/snapshot` and
     // `/api/settings`, and all non-legacy v3 API routes (such as writer
@@ -3631,6 +3833,7 @@ mod tests {
     fn v1_request(method: &str, path: &str, access: &str) -> Request {
         Request {
             method: method.to_owned(),
+            raw_target: path.to_owned(),
             path: path.to_owned(),
             query: Vec::new(),
             headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
@@ -3641,6 +3844,7 @@ mod tests {
     fn request_with_body(method: &str, path: &str, access: &str, body: Value) -> Request {
         Request {
             method: method.to_owned(),
+            raw_target: path.to_owned(),
             path: path.to_owned(),
             query: Vec::new(),
             headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
@@ -3654,8 +3858,19 @@ mod tests {
         access: &str,
         query: &[(&str, &str)],
     ) -> Request {
+        let query_str = query
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        let raw_target = if query_str.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{path}?{query_str}")
+        };
         Request {
             method: method.to_owned(),
+            raw_target,
             path: path.to_owned(),
             query: query
                 .iter()
@@ -3669,6 +3884,7 @@ mod tests {
     fn ingress_request(secret: Option<&str>, method: &str, body: Vec<u8>) -> Request {
         Request {
             method: method.to_owned(),
+            raw_target: "/v1/agent-event".to_owned(),
             path: "/v1/agent-event".to_owned(),
             query: Vec::new(),
             headers: secret
@@ -3928,6 +4144,7 @@ mod tests {
 
         let unauthenticated = Request {
             method: "GET".to_owned(),
+            raw_target: "/api/v1/memory/entries".to_owned(),
             path: "/api/v1/memory/entries".to_owned(),
             query: Vec::new(),
             headers: Vec::new(),
@@ -4374,7 +4591,7 @@ mod tests {
         let request = parse_request(head.as_bytes(), Vec::new());
         match dispatch(&request, peer, &state()) {
             Dispatch::Respond(response) => response,
-            Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+            _ => Response::error(500, "unexpected_upgrade"),
         }
     }
 
@@ -4500,26 +4717,26 @@ mod tests {
                 assert_eq!(response.status, 400);
                 assert_eq!(error_code(&response), "missing_websocket_key");
             }
-            Dispatch::Upgrade { .. } => assert!(false, "malformed upgrade must not upgrade"),
+            _ => panic!("malformed upgrade must not upgrade"),
         }
         // The same ticket still works with a well-formed request.
         let well_formed = ws_request(&ticket, &[]);
         match dispatch_ws(&state, &well_formed) {
             Dispatch::Upgrade { key, .. } => assert_eq!(key, "dGhlIHNhbXBsZSBub25jZQ=="),
             Dispatch::Respond(response) => {
-                assert!(
-                    false,
+                panic!(
                     "expected upgrade, got {} {}",
                     response.status,
                     body_text(&response)
                 );
             }
+            _ => panic!("expected /ws upgrade variant"),
         }
         // And it is now consumed (single-use).
         let replay = ws_request(&ticket, &[]);
         match dispatch_ws(&state, &replay) {
             Dispatch::Respond(response) => assert_eq!(response.status, 401),
-            Dispatch::Upgrade { .. } => assert!(false, "replayed ticket must not upgrade"),
+            _ => panic!("replayed ticket must not upgrade"),
         }
     }
 
@@ -4538,9 +4755,7 @@ mod tests {
             let request = ws_request(&ticket, omit);
             match dispatch_ws(&state, &request) {
                 Dispatch::Respond(response) => assert_eq!(response.status, 400, "{omit:?}"),
-                Dispatch::Upgrade { .. } => {
-                    assert!(false, "missing {omit:?} header must not upgrade")
-                }
+                _ => panic!("missing {omit:?} header must not upgrade"),
             }
         }
     }
@@ -4556,20 +4771,20 @@ mod tests {
                 assert_eq!(response.status, 503);
                 assert_eq!(error_code(&response), "ws_capacity");
             }
-            Dispatch::Upgrade { .. } => assert!(false, "at-capacity upgrade must be refused"),
+            _ => panic!("at-capacity upgrade must be refused"),
         }
         // Ticket survived: dropping back under the cap lets it upgrade.
         state.ws_active.store(0, Ordering::SeqCst);
         match dispatch_ws(&state, &full) {
             Dispatch::Upgrade { .. } => {}
             Dispatch::Respond(response) => {
-                assert!(
-                    false,
+                panic!(
                     "expected upgrade under cap, got {} {}",
                     response.status,
                     body_text(&response)
                 );
             }
+            _ => panic!("expected /ws upgrade variant"),
         }
     }
 
@@ -4583,13 +4798,13 @@ mod tests {
             match dispatch_ws(&state, &request) {
                 Dispatch::Upgrade { reservation, .. } => upgrades.push(reservation),
                 Dispatch::Respond(response) => {
-                    assert!(
-                        false,
+                    panic!(
                         "expected upgrade, got {} {}",
                         response.status,
                         body_text(&response)
                     );
                 }
+                _ => panic!("expected /ws upgrade variant"),
             }
         }
         assert_eq!(state.ws_active(), MAX_WS_HANDLERS);
@@ -4600,7 +4815,7 @@ mod tests {
                 assert_eq!(response.status, 503);
                 assert_eq!(error_code(&response), "ws_capacity");
             }
-            Dispatch::Upgrade { .. } => assert!(false, "over-cap upgrade must be refused"),
+            _ => panic!("over-cap upgrade must be refused"),
         }
         // The refused attempt did not consume its ticket: releasing one slot
         // lets the same request upgrade.
@@ -4609,13 +4824,13 @@ mod tests {
         match dispatch_ws(&state, &extra) {
             Dispatch::Upgrade { .. } => {}
             Dispatch::Respond(response) => {
-                assert!(
-                    false,
+                panic!(
                     "expected upgrade after release, got {} {}",
                     response.status,
                     body_text(&response)
                 );
             }
+            _ => panic!("expected /ws upgrade variant"),
         }
     }
 
@@ -4631,9 +4846,7 @@ mod tests {
                 assert_eq!(response.status, 401);
                 assert_eq!(error_code(&response), "invalid_websocket_ticket");
             }
-            Dispatch::Upgrade { .. } => {
-                assert!(false, "bearer token alone must not authorize /ws upgrade")
-            }
+            _ => panic!("bearer token alone must not authorize /ws upgrade"),
         }
     }
 
@@ -4650,14 +4863,13 @@ mod tests {
         let revocation = match dispatch_ws(&state, &ws_request(&live_ticket, &[])) {
             Dispatch::Upgrade { revocation, .. } => revocation,
             Dispatch::Respond(response) => {
-                assert!(
-                    false,
+                panic!(
                     "expected upgrade, got {} {}",
                     response.status,
                     body_text(&response)
                 );
-                return;
             }
+            _ => panic!("expected /ws upgrade variant"),
         };
         assert!(!revocation.is_revoked());
 
@@ -4675,9 +4887,7 @@ mod tests {
                 assert_eq!(response.status, 401);
                 assert_eq!(error_code(&response), "invalid_websocket_ticket");
             }
-            Dispatch::Upgrade { .. } => {
-                assert!(false, "revoked session ticket must not upgrade")
-            }
+            _ => panic!("revoked session ticket must not upgrade"),
         }
     }
 
@@ -4855,7 +5065,7 @@ mod tests {
             );
             match dispatch(&request, loopback_peer(), &state) {
                 Dispatch::Respond(response) => response,
-                Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+                _ => Response::error(500, "unexpected_upgrade"),
             }
         };
 
@@ -4910,7 +5120,7 @@ mod tests {
         );
         let response = match dispatch(&request, loopback_peer(), &state) {
             Dispatch::Respond(response) => response,
-            Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+            _ => Response::error(500, "unexpected_upgrade"),
         };
         assert_eq!(response.status, 200, "{}", body_text(&response));
     }
@@ -4933,6 +5143,7 @@ mod tests {
 
         let unauthenticated = Request {
             method: "GET".to_owned(),
+            raw_target: "/api/v1/supervisor/sessions".to_owned(),
             path: "/api/v1/supervisor/sessions".to_owned(),
             query: Vec::new(),
             headers: Vec::new(),
@@ -5084,6 +5295,7 @@ mod tests {
 
         let missing_header_req = Request {
             method: "POST".to_owned(),
+            raw_target: "/api/projects/command".to_owned(),
             path: "/api/projects/command".to_owned(),
             query: Vec::new(),
             headers: vec![
@@ -5094,7 +5306,7 @@ mod tests {
         };
         let missing_resp = match dispatch(&missing_header_req, loopback_peer(), &state) {
             Dispatch::Respond(r) => r,
-            Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+            _ => Response::error(500, "unexpected_upgrade"),
         };
         assert_eq!(missing_resp.status, 409, "{}", body_text(&missing_resp));
         assert_eq!(error_code(&missing_resp), "protocol_version_mismatch");
@@ -5110,7 +5322,7 @@ mod tests {
                 .push(("x-forwarded-for".to_owned(), "relay:visitor-1".to_owned()));
             let resp = match dispatch(&req, loopback_peer(), &state) {
                 Dispatch::Respond(r) => r,
-                Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+                _ => Response::error(500, "unexpected_upgrade"),
             };
             assert_eq!(resp.status, 401, "attempt {attempt}: {}", body_text(&resp));
         }
@@ -5125,7 +5337,7 @@ mod tests {
             .push(("x-forwarded-for".to_owned(), "relay:visitor-1".to_owned()));
         let blocked_resp = match dispatch(&blocked_req, loopback_peer(), &state) {
             Dispatch::Respond(r) => r,
-            Dispatch::Upgrade { .. } => Response::error(500, "unexpected_upgrade"),
+            _ => Response::error(500, "unexpected_upgrade"),
         };
         assert_eq!(blocked_resp.status, 429, "{}", body_text(&blocked_resp));
         assert_eq!(error_code(&blocked_resp), "rate_limited");
@@ -5143,6 +5355,7 @@ mod tests {
 
         let preflight = Request {
             method: "OPTIONS".to_owned(),
+            raw_target: "/oauth/token".to_owned(),
             path: "/oauth/token".to_owned(),
             query: Vec::new(),
             headers: vec![
@@ -5172,6 +5385,7 @@ mod tests {
 
         let get_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/healthz".to_owned(),
             path: "/healthz".to_owned(),
             query: Vec::new(),
             headers: vec![("origin".to_owned(), "http://127.0.0.1:64145".to_owned())],
@@ -5189,6 +5403,7 @@ mod tests {
 
         let evil_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/healthz".to_owned(),
             path: "/healthz".to_owned(),
             query: Vec::new(),
             headers: vec![("origin".to_owned(), "https://evil.example".to_owned())],
@@ -5206,6 +5421,7 @@ mod tests {
 
         let packaged_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/healthz".to_owned(),
             path: "/healthz".to_owned(),
             query: Vec::new(),
             headers: vec![("origin".to_owned(), "file://".to_owned())],
@@ -5235,6 +5451,7 @@ mod tests {
 
         let null_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/healthz".to_owned(),
             path: "/healthz".to_owned(),
             query: Vec::new(),
             headers: vec![("origin".to_owned(), "null".to_owned())],
@@ -5260,6 +5477,7 @@ mod tests {
 
         let plain_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/api/threads/t1/history/items".to_owned(),
             path: "/api/threads/t1/history/items".to_owned(),
             query: Vec::new(),
             headers: vec![("accept-encoding".to_owned(), "identity".to_owned())],
@@ -5274,6 +5492,7 @@ mod tests {
 
         let gzip_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/api/threads/t1/history/items".to_owned(),
             path: "/api/threads/t1/history/items".to_owned(),
             query: Vec::new(),
             headers: vec![("accept-encoding".to_owned(), "deflate, gzip".to_owned())],
@@ -5298,6 +5517,7 @@ mod tests {
 
         let cached_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/api/threads/t1/history/items".to_owned(),
             path: "/api/threads/t1/history/items".to_owned(),
             query: Vec::new(),
             headers: vec![
@@ -5321,6 +5541,7 @@ mod tests {
     fn metrics_includes_host_resource_admission_only_when_supervisor_is_attached() {
         let req = Request {
             method: "GET".to_owned(),
+            raw_target: "/metrics".to_owned(),
             path: "/metrics".to_owned(),
             query: Vec::new(),
             headers: Vec::new(),
@@ -5387,6 +5608,7 @@ mod tests {
 
         let req = Request {
             method: "GET".to_owned(),
+            raw_target: "/metrics".to_owned(),
             path: "/metrics".to_owned(),
             query: Vec::new(),
             headers: Vec::new(),
@@ -5424,6 +5646,7 @@ mod tests {
 
         let legacy_req = Request {
             method: "GET".to_owned(),
+            raw_target: "/api/settings".to_owned(),
             path: "/api/settings".to_owned(),
             query: Vec::new(),
             headers: vec![("authorization".to_owned(), format!("Bearer {token}"))],
@@ -5435,5 +5658,193 @@ mod tests {
         assert_eq!(legacy_resp.status, 200);
         let raw = String::from_utf8_lossy(&legacy_resp.body);
         assert!(!raw.contains("super-secret-token"), "leaked secret: {raw}");
+    }
+
+    #[test]
+    fn environment_proxy_http_traversal_and_ws_e2e() {
+        use base64::Engine as _;
+        use std::io::{Read as _, Write as _};
+        use std::net::{Shutdown, TcpListener, TcpStream};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct UpstreamEcho {
+            addr: SocketAddr,
+            stop: Arc<AtomicBool>,
+            handle: Option<std::thread::JoinHandle<()>>,
+        }
+
+        impl Drop for UpstreamEcho {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::Release);
+                let _ = TcpStream::connect(self.addr);
+                if let Some(h) = self.handle.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind upstream");
+        let up_addr = listener.local_addr().expect("addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if stop_bg.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::spawn(move || {
+                    let mut s = stream;
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = s.read(&mut buf) else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.to_ascii_lowercase().contains("upgrade: websocket") {
+                        let key = req
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("sec-websocket-key")
+                                    .then(|| v.trim().to_owned())
+                            })
+                            .unwrap_or_default();
+                        let combined = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+                        let digest = aws_lc_rs::digest::digest(
+                            &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY,
+                            combined.as_bytes(),
+                        );
+                        let accept =
+                            base64::engine::general_purpose::STANDARD.encode(digest.as_ref());
+                        let _ = s.write_all(
+                            format!(
+                                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                            )
+                            .as_bytes(),
+                        );
+                        let _ = s.flush();
+                        let mut echo = [0u8; 1024];
+                        if let Ok(m) = s.read(&mut echo)
+                            && m > 0
+                        {
+                            let _ = s.write_all(&echo[..m]);
+                            let _ = s.flush();
+                        }
+                    } else {
+                        let line = req.lines().next().unwrap_or("");
+                        let body = json!({ "proxiedLine": line }).to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                        let _ = s.flush();
+                    }
+                    let _ = s.shutdown(Shutdown::Both);
+                });
+            }
+        });
+        let _upstream = UpstreamEcho {
+            addr: up_addr,
+            stop,
+            handle: Some(handle),
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("mint");
+        let access = auth.exchange_pairing(&pairing, None, None).expect("ex")["accessToken"]
+            .as_str()
+            .expect("tok")
+            .to_owned();
+        let state = ServerState::new("gen-proxy-e2e".to_owned(), json!({ "ok": true }))
+            .with_auth(Arc::clone(&auth))
+            .with_base_dir(dir.path().to_path_buf());
+
+        let create_body = serde_json::to_vec(&json!({
+            "id": "env-e2e",
+            "label": "E2E",
+            "baseUrl": format!("http://{up_addr}"),
+            "childToken": "child-tok",
+        }))
+        .expect("json");
+        let create_head = format!(
+            "POST /api/environments HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\nContent-Type: application/json\r\nx-poracode-protocol-version: {}\r\nContent-Length: {}\r\n\r\n",
+            crate::REMOTE_PROTOCOL_VERSION,
+            create_body.len()
+        );
+        let create_req = parse_request(create_head.as_bytes(), create_body);
+        let Dispatch::Respond(create_resp) = dispatch(&create_req, loopback_peer(), &state) else {
+            panic!("expected create response");
+        };
+        assert_eq!(create_resp.status, 200, "{}", body_text(&create_resp));
+
+        // Traversal attempt using encoded dot segments returns 400 before auth/proxying.
+        let trav_req = parse_request(
+            format!(
+                "PUT /api/environments/env-e2e/proxy/%2e%2e/secret HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\n\r\n"
+            )
+            .as_bytes(),
+            Vec::new(),
+        );
+        let Dispatch::Respond(trav_resp) = dispatch(&trav_req, loopback_peer(), &state) else {
+            panic!("expected 400 traversal response");
+        };
+        assert_eq!(trav_resp.status, 400);
+        assert_eq!(error_code(&trav_resp), "invalid_environment_proxy_path");
+
+        // HTTP PUT through proxy (tests raw_target + PUT bypass bug fix).
+        let put_req = parse_request(
+            format!(
+                "PUT /api/environments/env-e2e/proxy/v1/echo?x=1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\n\r\n"
+            )
+            .as_bytes(),
+            Vec::new(),
+        );
+        let Dispatch::Respond(put_resp) = dispatch(&put_req, loopback_peer(), &state) else {
+            panic!("expected proxy response");
+        };
+        assert_eq!(put_resp.status, 200, "{}", body_text(&put_resp));
+        let put_json: Value = serde_json::from_slice(&put_resp.body).expect("proxy json");
+        assert_eq!(put_json["proxiedLine"], json!("PUT /v1/echo?x=1 HTTP/1.1"));
+
+        // Live server WebSocket proxy upgrade over HttpServer::bind + serve_with_signal.
+        let server = Arc::new(HttpServer::bind("127.0.0.1", 0, state).expect("bind http server"));
+        let addr = server.local_addr().expect("addr");
+        let srv_shutdown = Arc::new(AtomicBool::new(false));
+        let srv_signal = Arc::new(crate::shutdown::ShutdownSignal::new());
+        let srv_bg = Arc::clone(&server);
+        let sh_bg = Arc::clone(&srv_shutdown);
+        let sig_bg = Arc::clone(&srv_signal);
+        let srv_thread = std::thread::spawn(move || srv_bg.serve_with_signal(&sh_bg, &sig_bg));
+
+        let mut cli = TcpStream::connect(addr).expect("connect server");
+        cli.set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("timeout");
+        let upgrade_req = format!(
+            "GET /api/environments/env-e2e/proxy/ws?stream=1 HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {access}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        cli.write_all(upgrade_req.as_bytes())
+            .expect("send ws upgrade");
+        cli.flush().expect("flush");
+        let mut head_buf = Vec::new();
+        let mut b = [0u8; 1];
+        while !head_buf.ends_with(b"\r\n\r\n") {
+            cli.read_exact(&mut b).expect("read head byte");
+            head_buf.push(b[0]);
+        }
+        let head_str = String::from_utf8_lossy(&head_buf);
+        assert!(head_str.contains("101 Switching Protocols"), "{head_str}");
+        cli.write_all(b"E2E-WS").expect("send payload");
+        cli.flush().expect("flush payload");
+        let mut echoed = [0u8; 6];
+        cli.read_exact(&mut echoed).expect("read echoed payload");
+        assert_eq!(&echoed, b"E2E-WS");
+        let _ = cli.shutdown(Shutdown::Both);
+        srv_shutdown.store(true, Ordering::Release);
+        srv_signal.trigger();
+        let _ = srv_thread.join();
     }
 }

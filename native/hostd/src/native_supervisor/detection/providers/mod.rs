@@ -154,14 +154,43 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
 ];
 
-fn is_retired_acp_generic_id(id: &str) -> bool {
+pub struct AcpNpxArgRewritePolicy {
+    pub registry_id: &'static str,
+    pub rewrites: &'static [(&'static str, &'static str, &'static str)],
+}
+
+const ACP_NPX_ARG_REWRITE_POLICIES: &[AcpNpxArgRewritePolicy] = &[AcpNpxArgRewritePolicy {
+    registry_id: "factory-droid",
+    rewrites: &[("--output-format", "acp-daemon", "acp")],
+}];
+
+pub fn is_retired_acp_generic_id(id: &str) -> bool {
     let qualified = format!("acp-generic:{id}");
     PROVIDER_STATUS_CACHE_POLICIES.iter().any(|policy| {
         policy
             .retired_kinds
             .iter()
-            .any(|retired| *retired == qualified)
+            .any(|retired| *retired == qualified || *retired == id)
     })
+}
+
+pub fn acp_registry_retired_reason(id: &str) -> Option<&'static str> {
+    if is_retired_acp_generic_id(id) {
+        Some(
+            "This ACP registry agent has been retired because built-in provider support is included.",
+        )
+    } else {
+        None
+    }
+}
+
+pub fn acp_registry_npx_arg_rewrites(
+    registry_id: &str,
+) -> &'static [(&'static str, &'static str, &'static str)] {
+    ACP_NPX_ARG_REWRITE_POLICIES
+        .iter()
+        .find(|policy| policy.registry_id == registry_id)
+        .map_or(&[], |policy| policy.rewrites)
 }
 
 pub fn parse_configured_agent_instances(shared_settings: &Value) -> Vec<ConfiguredAgentInstance> {

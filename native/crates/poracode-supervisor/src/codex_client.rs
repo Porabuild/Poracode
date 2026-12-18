@@ -13,9 +13,10 @@
 //! [`CodexClient::turn_start`] delegates to a noop handler that answers
 //! `method not found`, and [`CodexClient::turn_start_with_handler`] serves it.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -635,6 +636,7 @@ pub struct CodexClient<R, W> {
     writer: W,
     next_id: u64,
     pending_notifications: VecDeque<CodexNotification>,
+    oob_waiters: crate::json_lines::OobResponseWaiters,
 }
 
 impl<R: Read, W: Write> CodexClient<R, W> {
@@ -645,7 +647,13 @@ impl<R: Read, W: Write> CodexClient<R, W> {
             writer,
             next_id: 1,
             pending_notifications: VecDeque::new(),
+            oob_waiters: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Borrow the out-of-band response waiter map for async `turn/steer` delivery.
+    pub fn oob_waiters(&self) -> crate::json_lines::OobResponseWaiters {
+        Arc::clone(&self.oob_waiters)
     }
 
     /// The writer side, for tests and diagnostics.
@@ -765,6 +773,14 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                 }
                 CodexMessage::Response { id, outcome } => {
                     if id.as_u64() != Some(request_id) {
+                        let oob_outcome = outcome.map_err(|e| e.to_string());
+                        if crate::json_lines::try_deliver_oob_response(
+                            &self.oob_waiters,
+                            &id,
+                            oob_outcome,
+                        ) {
+                            continue;
+                        }
                         return Err(invalid(format!(
                             "unexpected JSON-RPC response id {id}, expected {request_id}"
                         )));
@@ -811,6 +827,47 @@ impl<R: Read, W: Write> CodexClient<R, W> {
             }),
         )?;
         Ok(())
+    }
+
+    /// Steer the currently active turn (`turn/steer`) without interrupting it.
+    pub fn turn_steer(
+        &mut self,
+        thread_id: &str,
+        expected_turn_id: &str,
+        prompt: &str,
+    ) -> Result<Value, CodexClientError> {
+        ensure_non_empty(thread_id, "thread id")?;
+        ensure_non_empty(expected_turn_id, "expected turn id")?;
+        if prompt.trim().is_empty() {
+            return Err(invalid("steer prompt must not be empty"));
+        }
+        self.request(
+            "turn/steer",
+            json!({
+                "threadId": thread_id,
+                "expectedTurnId": expected_turn_id,
+                "input": [{ "type": "text", "text": prompt }]
+            }),
+        )
+    }
+
+    /// Roll back `num_turns` completed turns on a Codex thread (`thread/rollback`).
+    pub fn thread_rollback(
+        &mut self,
+        thread_id: &str,
+        num_turns: u64,
+    ) -> Result<Value, CodexClientError> {
+        ensure_non_empty(thread_id, "thread id")?;
+        if num_turns == 0 {
+            return Err(invalid("numTurns must be >= 1"));
+        }
+        self.request(
+            "thread/rollback",
+            json!({
+                "threadId": thread_id,
+                "numTurns": num_turns
+            }),
+        )
     }
 
     /// Read and parse the next notification, answering server-initiated

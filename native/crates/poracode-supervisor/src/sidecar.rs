@@ -126,6 +126,55 @@ pub enum SidecarRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
     },
+    /// Deliver an interactive user/tool/permission reply for a pending server request.
+    ResolveServerRequest {
+        /// Host-assigned RPC correlation id echoed in `rpc_result`.
+        rpc_id: String,
+        /// Session that owns the request.
+        session_id: String,
+        /// Request identifier opened via `request_opened`.
+        request_id: String,
+        /// Normalized reply payload accepted by the provider handle.
+        response: Value,
+    },
+    /// Enqueue a native mid-turn steer onto a live session.
+    SteerTurn {
+        /// Host-assigned RPC correlation id echoed in `rpc_result`.
+        rpc_id: String,
+        /// Session to steer.
+        session_id: String,
+        /// Host-assigned user turn identifier.
+        turn_id: String,
+        /// Steer prompt text.
+        prompt: String,
+    },
+    /// Roll back conversation history by `num_turns` turns.
+    Rollback {
+        /// Host-assigned RPC correlation id echoed in `rpc_result`.
+        rpc_id: String,
+        /// Session to roll back.
+        session_id: String,
+        /// Number of completed turns to roll back.
+        num_turns: u64,
+    },
+    /// Capture an opaque provider-native revert anchor covering `num_turns` turns.
+    CreateRevertAnchor {
+        /// Host-assigned RPC correlation id echoed in `rpc_result`.
+        rpc_id: String,
+        /// Session to snapshot.
+        session_id: String,
+        /// Number of completed turns covered by the anchor.
+        num_turns: u64,
+    },
+    /// Restore conversation state to a previously captured revert anchor.
+    RestoreRevertAnchor {
+        /// Host-assigned RPC correlation id echoed in `rpc_result`.
+        rpc_id: String,
+        /// Session to restore.
+        session_id: String,
+        /// Previously captured provider revert anchor.
+        anchor: Value,
+    },
     /// Ask the sidecar to exit after it settles its sessions.
     Shutdown,
 }
@@ -197,6 +246,54 @@ pub enum SidecarEvent {
         /// Normalized stop reason, when the agent reports one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop_reason: Option<String>,
+    },
+    /// An interactive request (approval, question, elicitation) opened on the session.
+    RequestOpened {
+        /// Session that opened the request.
+        session_id: String,
+        /// Provider request identifier used for `resolve_server_request`.
+        request_id: String,
+        /// Normalized request method/kind (e.g. `item/tool/requestUserInput`).
+        method: String,
+        /// Provider-supplied request parameters.
+        params: Value,
+    },
+    /// A previously opened interactive request resolved on the session.
+    RequestResolved {
+        /// Session that owned the request.
+        session_id: String,
+        /// Identifier of the resolved request.
+        request_id: String,
+    },
+    /// Session-level status, attention, or resume-reference update.
+    SessionStatus {
+        /// Session whose status changed.
+        session_id: String,
+        /// Thread status (`idle`, `working`, `error`, ...).
+        status: String,
+        /// Attention indicator when reported by the provider.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attention: Option<String>,
+        /// Vendor session id when discovered or refreshed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_session_id: Option<String>,
+    },
+    /// Correlated reply to an interactive or control RPC (`resolve_server_request`,
+    /// `steer_turn`, `rollback`, `create_revert_anchor`, `restore_revert_anchor`).
+    RpcResult {
+        /// Correlation identifier from the request.
+        rpc_id: String,
+        /// Optional owning session identifier.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        /// Whether the request succeeded.
+        ok: bool,
+        /// Optional JSON return value (`anchor`, ...).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<Value>,
+        /// Failure detail when `ok == false`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// A session or sidecar-level failure.
     Error {
@@ -1155,5 +1252,72 @@ mod tests {
             .to_string()
             .contains("stopped")
         );
+    }
+
+    #[test]
+    fn interactive_rpc_and_request_frames_round_trip() {
+        let requests = [
+            SidecarRequest::ResolveServerRequest {
+                rpc_id: "rpc-1".into(),
+                session_id: "s-1".into(),
+                request_id: "req-1".into(),
+                response: json!({ "answers": { "q": "yes" } }),
+            },
+            SidecarRequest::SteerTurn {
+                rpc_id: "rpc-2".into(),
+                session_id: "s-1".into(),
+                turn_id: "t-2".into(),
+                prompt: "focus on tests".into(),
+            },
+            SidecarRequest::Rollback {
+                rpc_id: "rpc-3".into(),
+                session_id: "s-1".into(),
+                num_turns: 2,
+            },
+            SidecarRequest::CreateRevertAnchor {
+                rpc_id: "rpc-4".into(),
+                session_id: "s-1".into(),
+                num_turns: 1,
+            },
+            SidecarRequest::RestoreRevertAnchor {
+                rpc_id: "rpc-5".into(),
+                session_id: "s-1".into(),
+                anchor: json!({ "version": 1, "data": { "resumeSessionAt": "u1" } }),
+            },
+        ];
+        for req in requests {
+            let line = req.to_line().expect("encode");
+            assert_eq!(SidecarRequest::parse_line(&line).expect("decode"), req);
+        }
+
+        let events = [
+            SidecarEvent::RequestOpened {
+                session_id: "s-1".into(),
+                request_id: "req-1".into(),
+                method: "item/tool/requestUserInput".into(),
+                params: json!({ "question": "Proceed?" }),
+            },
+            SidecarEvent::RequestResolved {
+                session_id: "s-1".into(),
+                request_id: "req-1".into(),
+            },
+            SidecarEvent::SessionStatus {
+                session_id: "s-1".into(),
+                status: "working".into(),
+                attention: Some("needs-input".into()),
+                provider_session_id: Some("sdk-1".into()),
+            },
+            SidecarEvent::RpcResult {
+                rpc_id: "rpc-4".into(),
+                session_id: Some("s-1".into()),
+                ok: true,
+                result: Some(json!({ "version": 1 })),
+                error: None,
+            },
+        ];
+        for ev in events {
+            let line = ev.to_line().expect("encode");
+            assert_eq!(SidecarEvent::parse_line(&line).expect("decode"), ev);
+        }
     }
 }

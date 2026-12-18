@@ -261,4 +261,8 @@ mod tests {
 
 mod private_file;
 
+pub mod device_workspace;
+pub mod environment_proxy;
 pub mod managed_push;
+pub mod thread_transfer;
+pub mod web_push;

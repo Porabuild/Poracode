@@ -22,9 +22,11 @@ use poracode_supervisor::sidecar::{
     SidecarRequest, SidecarToolCallStatus,
 };
 use serde_json::Value;
+use uuid::Uuid;
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const START_SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
 const SHUTDOWN_POLL: Duration = Duration::from_millis(20);
 const MAX_ANCESTOR_SEARCH_DEPTH: usize = 5;
@@ -135,6 +137,29 @@ pub trait SidecarSessionSink: Send + Sync {
     /// A turn completed and the session is idle again.
     fn on_turn_completed(&self, session_id: &str, turn_id: &str, stop_reason: Option<&str>);
 
+    /// An interactive request opened on the session (`request.opened`).
+    fn on_request_opened(
+        &self,
+        _session_id: &str,
+        _request_id: &str,
+        _method: &str,
+        _params: &Value,
+    ) {
+    }
+
+    /// A pending interactive request resolved on the session (`request.resolved`).
+    fn on_request_resolved(&self, _session_id: &str, _request_id: &str) {}
+
+    /// Session status, attention, or vendor resume reference updated.
+    fn on_session_status(
+        &self,
+        _session_id: &str,
+        _status: &str,
+        _attention: Option<&str>,
+        _provider_session_id: Option<&str>,
+    ) {
+    }
+
     /// A session-level or sidecar-level error arrived.
     fn on_error(&self, session_id: Option<&str>, code: &str, message: &str, fatal: bool);
 }
@@ -146,7 +171,10 @@ struct ManagerState {
     disposed: bool,
     sessions: HashMap<String, Arc<dyn SidecarSessionSink>>,
     pending_starts: HashMap<String, mpsc::Sender<Result<(), String>>>,
+    pending_rpcs: HashMap<String, PendingRpcEntry>,
 }
+
+type PendingRpcEntry = (Option<String>, mpsc::Sender<Result<Value, String>>);
 
 impl ManagerState {
     fn next_idle_wait(&self, now: u64) -> Option<Duration> {
@@ -195,6 +223,7 @@ impl SidecarManager {
                 disposed: false,
                 sessions: HashMap::new(),
                 pending_starts: HashMap::new(),
+                pending_rpcs: HashMap::new(),
             }),
             cv: Condvar::new(),
             stdin: Mutex::new(None),
@@ -400,6 +429,133 @@ impl SidecarManager {
         )
     }
 
+    /// Send a correlated control/interactive RPC for a live session and await its `rpc_result`.
+    fn call_session_rpc(
+        &self,
+        session_id: &str,
+        build_request: impl FnOnce(String) -> SidecarRequest,
+    ) -> Result<Value, String> {
+        if session_id.trim().is_empty() {
+            return Err("session_id must not be empty".to_owned());
+        }
+        let rpc_id = format!("rpc-{}", Uuid::new_v4());
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut state = lock_unpoisoned(&self.inner.state);
+            if state.disposed {
+                return Err("SidecarManager has been shut down".to_owned());
+            }
+            if !matches!(
+                state.lifecycle.state(),
+                SidecarLifecycleState::Running { .. }
+            ) {
+                return Err(format!(
+                    "cannot send sidecar RPC while sidecar is {}",
+                    state.lifecycle.state().as_str()
+                ));
+            }
+            if !state.sessions.contains_key(session_id) {
+                return Err(format!("unknown sidecar session: {session_id}"));
+            }
+            state
+                .pending_rpcs
+                .insert(rpc_id.clone(), (Some(session_id.to_owned()), tx));
+        }
+
+        let req = build_request(rpc_id.clone());
+        if let Err(err) = send_request(&self.inner.stdin, &req) {
+            lock_unpoisoned(&self.inner.state)
+                .pending_rpcs
+                .remove(&rpc_id);
+            return Err(err);
+        }
+
+        match rx.recv_timeout(RPC_TIMEOUT) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                lock_unpoisoned(&self.inner.state)
+                    .pending_rpcs
+                    .remove(&rpc_id);
+                Err(format!(
+                    "sidecar RPC {rpc_id} timed out after {}ms",
+                    RPC_TIMEOUT.as_millis()
+                ))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                lock_unpoisoned(&self.inner.state)
+                    .pending_rpcs
+                    .remove(&rpc_id);
+                Err("sidecar exited before completing RPC".to_owned())
+            }
+        }
+    }
+
+    /// Forward an interactive `respond_server_request` reply into the live sidecar session.
+    pub fn resolve_server_request(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        response: Value,
+    ) -> Result<(), String> {
+        if request_id.trim().is_empty() {
+            return Err("request_id must not be empty".to_owned());
+        }
+        self.call_session_rpc(session_id, |rpc_id| SidecarRequest::ResolveServerRequest {
+            rpc_id,
+            session_id: session_id.to_owned(),
+            request_id: request_id.to_owned(),
+            response,
+        })
+        .map(|_| ())
+    }
+
+    /// Deliver a native mid-turn steer onto a live sidecar session.
+    pub fn steer_turn(&self, session_id: &str, turn_id: &str, prompt: &str) -> Result<(), String> {
+        if turn_id.trim().is_empty() || prompt.trim().is_empty() {
+            return Err("turn_id and prompt must not be empty".to_owned());
+        }
+        self.call_session_rpc(session_id, |rpc_id| SidecarRequest::SteerTurn {
+            rpc_id,
+            session_id: session_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            prompt: prompt.to_owned(),
+        })
+        .map(|_| ())
+    }
+
+    /// Roll back conversation history on a live sidecar session by `num_turns`.
+    pub fn rollback(&self, session_id: &str, num_turns: u64) -> Result<Value, String> {
+        self.call_session_rpc(session_id, |rpc_id| SidecarRequest::Rollback {
+            rpc_id,
+            session_id: session_id.to_owned(),
+            num_turns,
+        })
+    }
+
+    /// Capture a revert anchor covering `num_turns` turns on a live sidecar session.
+    pub fn create_revert_anchor(
+        &self,
+        session_id: &str,
+        num_turns: u64,
+    ) -> Result<Option<Value>, String> {
+        let val =
+            self.call_session_rpc(session_id, |rpc_id| SidecarRequest::CreateRevertAnchor {
+                rpc_id,
+                session_id: session_id.to_owned(),
+                num_turns,
+            })?;
+        Ok(if val.is_null() { None } else { Some(val) })
+    }
+
+    /// Restore conversation state to a previously captured revert anchor on a sidecar session.
+    pub fn restore_revert_anchor(&self, session_id: &str, anchor: Value) -> Result<Value, String> {
+        self.call_session_rpc(session_id, |rpc_id| SidecarRequest::RestoreRevertAnchor {
+            rpc_id,
+            session_id: session_id.to_owned(),
+            anchor,
+        })
+    }
+
     /// End a registered session and start the idle timeout countdown if it was
     /// the last live session.
     pub fn end_session(&self, session_id: &str) -> Result<(), String> {
@@ -409,6 +565,17 @@ impl SidecarManager {
         }
         if let Some(tx) = state.pending_starts.remove(session_id) {
             let _ = tx.send(Err("session ended before session_started".to_owned()));
+        }
+        let matching_rpcs: Vec<String> = state
+            .pending_rpcs
+            .iter()
+            .filter(|(_, (sid, _))| sid.as_deref() == Some(session_id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in matching_rpcs {
+            if let Some((_, tx)) = state.pending_rpcs.remove(&key) {
+                let _ = tx.send(Err("sidecar session ended before RPC completed".to_owned()));
+            }
         }
         let res = state
             .lifecycle
@@ -425,6 +592,9 @@ impl SidecarManager {
             let mut state = lock_unpoisoned(&self.inner.state);
             state.disposed = true;
             for (_, tx) in state.pending_starts.drain() {
+                let _ = tx.send(Err("SidecarManager shut down".to_owned()));
+            }
+            for (_, (_, tx)) in state.pending_rpcs.drain() {
                 let _ = tx.send(Err("SidecarManager shut down".to_owned()));
             }
             self.inner.cv.notify_all();
@@ -773,6 +943,9 @@ fn reader_loop(
             "sidecar stream closed before session_started".to_owned()
         ));
     }
+    for (_, (_, tx)) in state.pending_rpcs.drain() {
+        let _ = tx.send(Err("sidecar stream closed before RPC completed".to_owned()));
+    }
     state.reader_eof_gen = Some(generation);
     inner.cv.notify_all();
 }
@@ -841,6 +1014,67 @@ fn dispatch_sidecar_event(inner: &SidecarInner, event: SidecarEvent) {
                 .cloned();
             if let Some(sink) = sink {
                 sink.on_turn_completed(&session_id, &turn_id, stop_reason.as_deref());
+            }
+        }
+        SidecarEvent::RequestOpened {
+            session_id,
+            request_id,
+            method,
+            params,
+        } => {
+            let sink = lock_unpoisoned(&inner.state)
+                .sessions
+                .get(&session_id)
+                .cloned();
+            if let Some(sink) = sink {
+                sink.on_request_opened(&session_id, &request_id, &method, &params);
+            }
+        }
+        SidecarEvent::RequestResolved {
+            session_id,
+            request_id,
+        } => {
+            let sink = lock_unpoisoned(&inner.state)
+                .sessions
+                .get(&session_id)
+                .cloned();
+            if let Some(sink) = sink {
+                sink.on_request_resolved(&session_id, &request_id);
+            }
+        }
+        SidecarEvent::SessionStatus {
+            session_id,
+            status,
+            attention,
+            provider_session_id,
+        } => {
+            let sink = lock_unpoisoned(&inner.state)
+                .sessions
+                .get(&session_id)
+                .cloned();
+            if let Some(sink) = sink {
+                sink.on_session_status(
+                    &session_id,
+                    &status,
+                    attention.as_deref(),
+                    provider_session_id.as_deref(),
+                );
+            }
+        }
+        SidecarEvent::RpcResult {
+            rpc_id,
+            ok,
+            result,
+            error,
+            ..
+        } => {
+            let waiter = lock_unpoisoned(&inner.state).pending_rpcs.remove(&rpc_id);
+            if let Some((_, tx)) = waiter {
+                if ok {
+                    let _ = tx.send(Ok(result.unwrap_or(Value::Null)));
+                } else {
+                    let _ = tx.send(Err(error.unwrap_or_else(|| "sidecar RPC failed".to_owned())));
+                }
             }
         }
         SidecarEvent::Error {
@@ -1291,6 +1525,151 @@ done
         assert!(log_contents.contains("\"type\":\"hello\""));
         assert!(log_contents.contains("\"type\":\"shutdown\""));
 
+        manager.clean_shutdown();
+    }
+
+    #[test]
+    fn dispatches_request_lifecycle_session_status_and_correlated_rpc_results() {
+        type StatusRecord = (String, String, Option<String>, Option<String>);
+        struct CaptureSink {
+            opened: Mutex<Vec<(String, String, String, Value)>>,
+            resolved: Mutex<Vec<(String, String)>>,
+            statuses: Mutex<Vec<StatusRecord>>,
+        }
+        impl SidecarSessionSink for CaptureSink {
+            fn on_session_started(&self, _: &str) {}
+            fn on_text_delta(&self, _: &str, _: &str, _: &str) {}
+            fn on_tool_call(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: SidecarToolCallStatus,
+                _: Option<&Value>,
+            ) {
+            }
+            fn on_turn_completed(&self, _: &str, _: &str, _: Option<&str>) {}
+            fn on_error(&self, _: Option<&str>, _: &str, _: &str, _: bool) {}
+            fn on_request_opened(
+                &self,
+                session_id: &str,
+                request_id: &str,
+                method: &str,
+                params: &Value,
+            ) {
+                lock_unpoisoned(&self.opened).push((
+                    session_id.to_owned(),
+                    request_id.to_owned(),
+                    method.to_owned(),
+                    params.clone(),
+                ));
+            }
+            fn on_request_resolved(&self, session_id: &str, request_id: &str) {
+                lock_unpoisoned(&self.resolved)
+                    .push((session_id.to_owned(), request_id.to_owned()));
+            }
+            fn on_session_status(
+                &self,
+                session_id: &str,
+                status: &str,
+                attention: Option<&str>,
+                provider_session_id: Option<&str>,
+            ) {
+                lock_unpoisoned(&self.statuses).push((
+                    session_id.to_owned(),
+                    status.to_owned(),
+                    attention.map(str::to_owned),
+                    provider_session_id.map(str::to_owned),
+                ));
+            }
+        }
+
+        let manager = SidecarManager::new(SidecarHostConfig::new());
+        let sink = Arc::new(CaptureSink {
+            opened: Mutex::new(Vec::new()),
+            resolved: Mutex::new(Vec::new()),
+            statuses: Mutex::new(Vec::new()),
+        });
+        let (rpc_tx, rpc_rx) = mpsc::channel();
+        let (err_tx, err_rx) = mpsc::channel();
+        {
+            let mut st = lock_unpoisoned(&manager.inner.state);
+            st.sessions.insert(
+                "sess-1".to_owned(),
+                sink.clone() as Arc<dyn SidecarSessionSink>,
+            );
+            st.pending_rpcs
+                .insert("rpc-ok".to_owned(), (Some("sess-1".to_owned()), rpc_tx));
+            st.pending_rpcs
+                .insert("rpc-err".to_owned(), (Some("sess-1".to_owned()), err_tx));
+        }
+
+        dispatch_sidecar_event(
+            &manager.inner,
+            SidecarEvent::RequestOpened {
+                session_id: "sess-1".to_owned(),
+                request_id: "req-1".to_owned(),
+                method: "item/tool/requestUserInput".to_owned(),
+                params: serde_json::json!({ "q": "y/n" }),
+            },
+        );
+        dispatch_sidecar_event(
+            &manager.inner,
+            SidecarEvent::RequestResolved {
+                session_id: "sess-1".to_owned(),
+                request_id: "req-1".to_owned(),
+            },
+        );
+        dispatch_sidecar_event(
+            &manager.inner,
+            SidecarEvent::SessionStatus {
+                session_id: "sess-1".to_owned(),
+                status: "working".to_owned(),
+                attention: Some("needs-input".to_owned()),
+                provider_session_id: Some("vendor-123".to_owned()),
+            },
+        );
+        dispatch_sidecar_event(
+            &manager.inner,
+            SidecarEvent::RpcResult {
+                rpc_id: "rpc-ok".to_owned(),
+                session_id: Some("sess-1".to_owned()),
+                ok: true,
+                result: Some(serde_json::json!({ "version": 1 })),
+                error: None,
+            },
+        );
+        dispatch_sidecar_event(
+            &manager.inner,
+            SidecarEvent::RpcResult {
+                rpc_id: "rpc-err".to_owned(),
+                session_id: Some("sess-1".to_owned()),
+                ok: false,
+                result: None,
+                error: Some("denied".to_owned()),
+            },
+        );
+
+        assert_eq!(lock_unpoisoned(&sink.opened).len(), 1);
+        assert_eq!(
+            *lock_unpoisoned(&sink.resolved),
+            vec![("sess-1".to_owned(), "req-1".to_owned())]
+        );
+        assert_eq!(
+            *lock_unpoisoned(&sink.statuses),
+            vec![(
+                "sess-1".to_owned(),
+                "working".to_owned(),
+                Some("needs-input".to_owned()),
+                Some("vendor-123".to_owned()),
+            )]
+        );
+        assert_eq!(
+            rpc_rx.recv().expect("rpc ok"),
+            Ok(serde_json::json!({ "version": 1 }))
+        );
+        assert_eq!(err_rx.recv().expect("rpc err"), Err("denied".to_owned()));
         manager.clean_shutdown();
     }
 }

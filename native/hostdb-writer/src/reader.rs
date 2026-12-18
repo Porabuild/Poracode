@@ -1855,6 +1855,11 @@ fn runtime_item_value(
 #[path = "reader/transfer.rs"]
 pub(crate) mod transfer;
 
+/// Stage a settled thread transcript (`items.json.gz`) for a thread transfer.
+pub fn stage_thread_transfer(database: &std::path::Path, params: &Value) -> OpResult<Value> {
+    transfer::Export::pin(database, params)?.stage()
+}
+
 #[path = "reader/inline_images.rs"]
 pub(crate) mod inline_images;
 

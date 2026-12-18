@@ -2012,6 +2012,19 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
     }
     let _ = durable.start_background_loops();
+    let standalone_push_id = poracode_hostd::remote_profile::identity(&root, "Poracode")
+        .ok()
+        .and_then(|v| v["desktopId"].as_str().map(str::to_owned))
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| lease.generation().to_owned());
+    let mut push_coordinator = poracode_hostd::web_push::PushCoordinator::new(
+        root.clone(),
+        Arc::clone(&db),
+        Some(Arc::clone(&settings)),
+        Arc::clone(&events),
+        standalone_push_id,
+    )
+    .spawn();
     let server = match bind_serve_listener(&root, &options, state, tls_config) {
         Ok(server) => server,
         Err(error) => {
@@ -2237,6 +2250,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         attachment.shutdown();
     }
     durable.shutdown();
+    push_coordinator.shutdown();
     if let Some(native) = &native_supervisor {
         native.clean_shutdown();
     }
@@ -2904,6 +2918,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         desktop_build.layout_kind = kind.clone();
     }
     let app_version = desktop_build.version.clone();
+    let push_desktop_id = desktop_host_id.clone();
     let durable = Arc::new(
         DurableServices::new(
             DurableConfig {
@@ -2928,6 +2943,14 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         .with_native_supervisor(Arc::clone(&native_supervisor)),
     );
     let _ = durable.start_background_loops();
+    let mut push_coordinator = poracode_hostd::web_push::PushCoordinator::new(
+        root.clone(),
+        Arc::clone(&db),
+        Some(Arc::clone(&settings)),
+        Arc::clone(&events),
+        push_desktop_id,
+    )
+    .spawn();
     if options.host_control {
         let _ = durable.start_host_control(None);
     }
@@ -3179,6 +3202,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     supervisor_launcher.clean_shutdown();
     native_supervisor.clean_shutdown();
     durable.shutdown();
+    push_coordinator.shutdown();
     let _ = scrollback.drain(None);
     db.clean_shutdown();
     custody_holder.release();

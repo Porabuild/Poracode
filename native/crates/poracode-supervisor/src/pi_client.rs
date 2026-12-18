@@ -13,9 +13,10 @@
 //! Events that this client does not model still reach the callback as
 //! [`PiEvent::Other`] so a newer Pi build cannot abort a turn.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
@@ -237,6 +238,7 @@ pub struct PiClient<R, W> {
     writer: W,
     next_id: u64,
     pending_events: VecDeque<PiEvent>,
+    oob_waiters: crate::json_lines::OobResponseWaiters,
 }
 
 impl<R: Read, W: Write> PiClient<R, W> {
@@ -247,7 +249,13 @@ impl<R: Read, W: Write> PiClient<R, W> {
             writer,
             next_id: 1,
             pending_events: VecDeque::new(),
+            oob_waiters: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Borrow the out-of-band response waiter map for async `steer` delivery.
+    pub fn oob_waiters(&self) -> crate::json_lines::OobResponseWaiters {
+        Arc::clone(&self.oob_waiters)
     }
 
     /// The writer side, for tests and diagnostics.
@@ -284,20 +292,38 @@ impl<R: Read, W: Write> PiClient<R, W> {
                 }
             }
             let raw = self.read_message()?;
-            if raw.get("type").and_then(Value::as_str) == Some("response")
-                && raw.get("id").and_then(Value::as_str) == Some(request_id.as_str())
-            {
-                if raw.get("success").and_then(Value::as_bool) != Some(true) {
-                    return Err(PiClientError::Rejected {
-                        message: raw
+            if raw.get("type").and_then(Value::as_str) == Some("response") {
+                if raw.get("id").and_then(Value::as_str) == Some(request_id.as_str()) {
+                    if raw.get("success").and_then(Value::as_bool) != Some(true) {
+                        return Err(PiClientError::Rejected {
+                            message: raw
+                                .get("error")
+                                .map(value_to_string)
+                                .filter(|message| !message.is_empty())
+                                .unwrap_or_else(|| "unknown Pi error".to_owned()),
+                            data: raw.get("data").cloned(),
+                        });
+                    }
+                    continue;
+                }
+                if let Some(resp_id) = raw.get("id") {
+                    let oob_outcome = if raw.get("success").and_then(Value::as_bool) == Some(true) {
+                        Ok(raw.get("data").cloned().unwrap_or(Value::Null))
+                    } else {
+                        Err(raw
                             .get("error")
                             .map(value_to_string)
-                            .filter(|message| !message.is_empty())
-                            .unwrap_or_else(|| "unknown Pi error".to_owned()),
-                        data: raw.get("data").cloned(),
-                    });
+                            .filter(|m| !m.is_empty())
+                            .unwrap_or_else(|| "Pi steer rejected".to_owned()))
+                    };
+                    if crate::json_lines::try_deliver_oob_response(
+                        &self.oob_waiters,
+                        resp_id,
+                        oob_outcome,
+                    ) {
+                        continue;
+                    }
                 }
-                continue;
             }
             let event = parse_event(&raw)?;
             on_event(&event);

@@ -227,6 +227,9 @@ pub(crate) fn build_environment_descriptor(ctx: &V3DispatchContext<'_>) -> Value
     if ctx.has_supervisor() {
         capabilities.insert("experiments".to_owned(), json!({ "versions": [1] }));
     }
+    if ctx.base_dir.is_some() || ctx.supervisor_bridge.is_some() {
+        capabilities.insert("environments".to_owned(), json!({ "versions": [1] }));
+    }
     json!({
         "protocolVersion": crate::REMOTE_PROTOCOL_VERSION,
         "kind": crate::HELPER_NAME,
