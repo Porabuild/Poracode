@@ -129,6 +129,8 @@ extension HomeQuickComposeView {
         Spacer(minLength: 4)
       }
       .font(.caption2)
+      .frame(minHeight: 44)
+      .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
   }
@@ -192,9 +194,11 @@ extension HomeQuickComposeView {
           .foregroundStyle(.secondary)
           .lineLimit(1)
         Image(systemName: "chevron.up.chevron.down")
-          .font(.system(size: 8, weight: .semibold))
+          .font(.caption2.weight(.semibold))
           .foregroundStyle(.secondary)
       }
+      .frame(minHeight: 44)
+      .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .accessibilityLabel(HomeStrings.project)

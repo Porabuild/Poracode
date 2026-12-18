@@ -72,7 +72,7 @@ struct HomeThreadListView<Footer: View>: View {
         host: group.hostName,
         online: hostIsOnline(group.connectionID),
         updatedAt: group.updatedAt,
-        surface: palette.surface,
+        surface: palette.contentSurface,
         accessibilityLabel:
           "\(group.groupName), \(HomeStrings.threadCount(group.threads.count))",
         toggle: { toggleGroup(group.id, collapsed: collapsed) }
@@ -81,7 +81,7 @@ struct HomeThreadListView<Footer: View>: View {
           .font(.system(size: HomeThreadRowMetrics.worktreeIconSize, weight: .semibold))
           .foregroundStyle(collapsed ? .secondary : .primary)
       }
-      .contextMenu { projectAction(group.threads.first) }
+      .poracodeRowActions { projectAction(group.threads.first) }
 
       if !collapsed {
         groupedThreads(group.threads)
@@ -99,7 +99,7 @@ struct HomeThreadListView<Footer: View>: View {
         host: group.hostName,
         online: hostIsOnline(group.connectionID),
         updatedAt: group.updatedAt,
-        surface: palette.surface,
+        surface: palette.contentSurface,
         accessibilityLabel: HomeStrings.worktreeAccessibility(
           group.worktreeBranch,
           group.threads.count
@@ -112,7 +112,7 @@ struct HomeThreadListView<Footer: View>: View {
           .scaledToFit()
           .foregroundStyle(worktreeIconColor(group, collapsed: collapsed))
       }
-      .contextMenu { projectAction(group.threads.first) }
+      .poracodeRowActions { projectAction(group.threads.first) }
 
       if !collapsed {
         groupedThreads(group.threads)
@@ -165,23 +165,13 @@ struct HomeThreadListView<Footer: View>: View {
       )
       .padding(.horizontal, HomeThreadRowMetrics.horizontalInset)
     }
-    .buttonStyle(HomeThreadButtonStyle(surface: palette.surface, isSelected: isSelected,
+    .buttonStyle(HomeThreadButtonStyle(surface: palette.contentSurface, isSelected: isSelected,
       selectedFill: palette.sidebarRowActiveHex.map { Color(poracodeHex: $0) }))
     .contextMenu {
-      Button(RichChatStrings.closeThread, systemImage: "xmark.circle") {
-        lifecycle.requestClose(item)
-      }
-      .disabled(!lifecycle.canClose(item))
-      ThreadLifecycleActionsContent(
-        thread: item.thread,
-        enabled: lifecycle.canOperate(item),
-        isBusy: lifecycle.controller.isBusy,
-        perform: { lifecycle.perform($0, on: item) }
-      )
-      Divider()
-      Button(HomeStrings.project, systemImage: "folder") {
-        openProject(item)
-      }
+      threadRowMenuActions(item)
+    }
+    .accessibilityActions {
+      threadRowMenuActions(item)
     }
     // Keep the selected host's legacy fixture marker; other hosts must use
     // their full identity so colliding remote ids remain unambiguous.
@@ -191,6 +181,24 @@ struct HomeThreadListView<Footer: View>: View {
       status: item.thread.status, attention: item.thread.attention, hasBackgroundActivity: hasBackgroundActivity(item)),
       hasSessionRef: item.thread.sessionRef != nil))
     .accessibilityAddTraits(isSelected ? .isSelected : [])
+  }
+
+  @ViewBuilder
+  private func threadRowMenuActions(_ item: UnifiedThreadListItem) -> some View {
+    Button(RichChatStrings.closeThread, systemImage: "xmark.circle") {
+      lifecycle.requestClose(item)
+    }
+    .disabled(!lifecycle.canClose(item))
+    ThreadLifecycleActionsContent(
+      thread: item.thread,
+      enabled: lifecycle.canOperate(item),
+      isBusy: lifecycle.controller.isBusy,
+      perform: { lifecycle.perform($0, on: item) }
+    )
+    Divider()
+    Button(HomeStrings.project, systemImage: "folder") {
+      openProject(item)
+    }
   }
 
   private func threadAccessibility(_ item: UnifiedThreadListItem) -> String {

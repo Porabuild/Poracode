@@ -21,56 +21,59 @@ struct ProjectFileBrowserView: View {
 
   var body: some View {
     browserList
-    .refreshable { await onRefresh() }
-    .alert(
-      editorTitle,
-      isPresented: Binding(
-        get: { editor != nil },
-        set: { if !$0 { editor = nil } }
-      )
-    ) {
-      TextField(editorFieldLabel, text: editorText)
+      .refreshable { await onRefresh() }
+      .alert(
+        editor?.title ?? ProjectWorkspaceStrings.files,
+        isPresented: Binding(
+          get: { editor != nil },
+          set: { if !$0 { editor = nil } }
+        )
+      ) {
+        TextField(
+          editor?.fieldLabel ?? AdvancedOperationsStrings.field(.nextName),
+          text: editorText
+        )
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
-      Button(AdvancedOperationsStrings.cancel, role: .cancel) { editor = nil }
-      Button(editorActionLabel) { submitEditor() }
-        .disabled(!editorCanSubmit)
-    }
-    .confirmationDialog(
-      AdvancedOperationsStrings.action(.deleteProjectEntry),
-      isPresented: Binding(
-        get: { pendingDelete != nil },
-        set: { if !$0 { pendingDelete = nil } }
-      ),
-      titleVisibility: .visible,
-      presenting: pendingDelete
-    ) { entry in
-      Button(ThreadLifecycleStrings.delete, role: .destructive) {
-        pendingDelete = nil
-        perform(.delete(path: entry.path))
+        Button(AdvancedOperationsStrings.cancel, role: .cancel) { editor = nil }
+        Button(editor?.actionLabel ?? AdvancedOperationsStrings.confirm) { submitEditor() }
+          .disabled(editor?.canSubmit != true)
       }
-      Button(AdvancedOperationsStrings.cancel, role: .cancel) { pendingDelete = nil }
-    } message: { entry in
-      Text(entry.path)
-    }
-    .task(id: query) {
-      guard !query.isEmpty else { return }
-      do {
-        try await Task.sleep(for: .milliseconds(250))
-        try Task.checkCancellation()
-      } catch {
-        return
+      .confirmationDialog(
+        AdvancedOperationsStrings.action(.deleteProjectEntry),
+        isPresented: Binding(
+          get: { pendingDelete != nil },
+          set: { if !$0 { pendingDelete = nil } }
+        ),
+        titleVisibility: .visible,
+        presenting: pendingDelete
+      ) { entry in
+        Button(ThreadLifecycleStrings.delete, role: .destructive) {
+          pendingDelete = nil
+          perform(.delete(path: entry.path))
+        }
+        Button(AdvancedOperationsStrings.cancel, role: .cancel) { pendingDelete = nil }
+      } message: { entry in
+        Text(entry.path)
       }
-      await controller.searchFiles(
-        query: query,
-        limit: ProjectWorkspaceBounds.searchLimit
-      )
-    }
-    .onChange(of: requestedCreationType) { _, type in
-      guard let type else { return }
-      requestedCreationType = nil
-      editor = .create(parentPath: currentDirectory, type: type)
-    }
+      .task(id: query) {
+        guard !query.isEmpty else { return }
+        do {
+          try await Task.sleep(for: .milliseconds(250))
+          try Task.checkCancellation()
+        } catch {
+          return
+        }
+        await controller.searchFiles(
+          query: query,
+          limit: ProjectWorkspaceBounds.searchLimit
+        )
+      }
+      .onChange(of: requestedCreationType) { _, type in
+        guard let type else { return }
+        requestedCreationType = nil
+        editor = .create(parentPath: currentDirectory, type: type)
+      }
   }
 
   private var browserList: some View {
@@ -83,9 +86,6 @@ struct ProjectFileBrowserView: View {
         }
       }
       if query.isEmpty {
-        // At the project root there is no parent row, so the header-only
-        // section renders nothing but a whitespace band above the entries;
-        // it is only meaningful inside a nested directory.
         if ProjectWorkspacePath.parent(of: currentDirectory) != nil {
           directoryHeader
         }
@@ -95,10 +95,6 @@ struct ProjectFileBrowserView: View {
       }
     }
     .listStyle(.sidebar)
-    // Matches ProjectGitSidebarView: the sidebar list style reserves a top
-    // scroll-content margin that shows as a dead band under the navigation
-    // bar; the Git mode already removes it, so Files gets the same
-    // first-section placement when switching modes.
     .contentMargins(.top, 0, for: .scrollContent)
     .poracodeNavigationTitle(ProjectWorkspaceStrings.files, suppressed: embeddedInInspector)
   }
@@ -179,7 +175,8 @@ struct ProjectFileBrowserView: View {
   private func entriesSection(_ entries: [ProjectWorkspaceEntry]) -> some View {
     if entries.isEmpty {
       emptyRow(
-        query.isEmpty ? ProjectWorkspaceStrings.noFiles : ProjectWorkspaceStrings.noSearchResults)
+        query.isEmpty ? ProjectWorkspaceStrings.noFiles : ProjectWorkspaceStrings.noSearchResults
+      )
     } else {
       Section {
         ForEach(ProjectWorkspaceBounds.entries(entries)) { entry in
@@ -194,7 +191,7 @@ struct ProjectFileBrowserView: View {
           .buttonStyle(.plain)
           .accessibilityLabel(ProjectWorkspaceStrings.openEntry(entry.name))
           .accessibilityIdentifier("native-e2e.project-file.\(entry.path)")
-          .contextMenu { entryActions(entry) }
+          .poracodeRowActions { entryActions(entry) }
           .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {
               pendingDelete = entry
@@ -221,7 +218,10 @@ struct ProjectFileBrowserView: View {
       .disabled(!canMutate || isMutating)
     }
     Button(copyLabel(.absolutePath), systemImage: "doc.on.doc") {
-      UIPasteboard.general.string = absolutePath(entry.path)
+      UIPasteboard.general.string = ProjectEntryEditor.absolutePath(
+        for: entry.path,
+        in: controller.context?.lease.location
+      )
     }
     Button(copyLabel(.path), systemImage: "list.bullet.clipboard") {
       UIPasteboard.general.string = entry.path
@@ -280,36 +280,6 @@ struct ProjectFileBrowserView: View {
     controller.entryMutation.loadState == .loading
   }
 
-  private var editorTitle: String {
-    switch editor {
-    case .create: AdvancedOperationsStrings.action(.createProjectEntry)
-    case .rename: ThreadLifecycleStrings.rename
-    case .move: ThreadLifecycleStrings.moveToWorktreeConfirm
-    case nil: ProjectWorkspaceStrings.files
-    }
-  }
-
-  private var editorFieldLabel: String {
-    switch editor {
-    case .move: AdvancedOperationsStrings.field(.nextParentPath)
-    default: AdvancedOperationsStrings.field(.nextName)
-    }
-  }
-
-  private var editorActionLabel: String {
-    switch editor {
-    case .create: AdvancedOperationsStrings.confirm
-    case .rename: ThreadLifecycleStrings.rename
-    case .move: ThreadLifecycleStrings.moveToWorktreeConfirm
-    case nil: AdvancedOperationsStrings.confirm
-    }
-  }
-
-  private var editorCanSubmit: Bool {
-    if case .move = editor { return true }
-    return !editorText.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-  }
-
   private var editorText: Binding<String> {
     Binding(
       get: { editor?.value ?? "" },
@@ -328,46 +298,12 @@ struct ProjectFileBrowserView: View {
     "\(SettingsIntegrationsStrings.copy) · \(AdvancedOperationsStrings.field(field))"
   }
 
-  private func absolutePath(_ relativePath: String) -> String {
-    guard let location = controller.context?.lease.location else { return relativePath }
-    switch location {
-    case .windows(let root, _):
-      let separator = root.hasSuffix("\\") || root.hasSuffix("/") ? "" : "\\"
-      return "\(root)\(separator)\(relativePath.replacingOccurrences(of: "/", with: "\\"))"
-    case .wsl(_, let root, _, _), .posix(let root, _):
-      let separator = root.hasSuffix("/") ? "" : "/"
-      return "\(root)\(separator)\(relativePath)"
-    }
-  }
-
   private func submitEditor() {
-    guard let editor else { return }
-    let value = editor.value.trimmingCharacters(in: .whitespacesAndNewlines)
-    if case .move = editor {
-      // An empty parent path explicitly means the project root.
-    } else if value.isEmpty {
+    guard let editor, let result = editor.submission(selectedPath: selectedEntry?.path) else {
       return
     }
     self.editor = nil
-    switch editor {
-    case .create(let parentPath, let type, _):
-      let path = parentPath.isEmpty ? value : "\(parentPath)/\(value)"
-      perform(.create(path: path, type: type), openCreatedPath: type == .file ? path : nil)
-    case .rename(let entry, _):
-      let parent = ProjectWorkspacePath.parent(of: entry.path) ?? ""
-      let nextPath = parent.isEmpty ? value : "\(parent)/\(value)"
-      perform(
-        .rename(path: entry.path, nextName: value),
-        openCreatedPath: selectedEntry?.path == entry.path && entry.type == .file ? nextPath : nil
-      )
-    case .move(let entry, _):
-      let name = entry.path.split(separator: "/").last.map(String.init) ?? entry.path
-      let nextPath = value.isEmpty ? name : "\(value)/\(name)"
-      perform(
-        .move(path: entry.path, nextParentPath: value.isEmpty ? nil : value),
-        openCreatedPath: selectedEntry?.path == entry.path && entry.type == .file ? nextPath : nil
-      )
-    }
+    perform(result.mutation, openCreatedPath: result.openPath)
   }
 
   private func perform(
@@ -400,73 +336,5 @@ struct ProjectFileBrowserView: View {
         )
       }
     }
-  }
-}
-
-private enum ProjectEntryEditor: Identifiable {
-  case create(parentPath: String, type: AdvancedProjectEntryType, value: String = "")
-  case rename(ProjectWorkspaceEntry, value: String? = nil)
-  case move(ProjectWorkspaceEntry, value: String = "")
-
-  var id: String {
-    switch self {
-    case .create(let parentPath, let type, _): "create:\(parentPath):\(type.rawValue)"
-    case .rename(let entry, _): "rename:\(entry.path)"
-    case .move(let entry, _): "move:\(entry.path)"
-    }
-  }
-
-  var value: String {
-    get {
-      switch self {
-      case .create(_, _, let value), .move(_, let value): value
-      case .rename(let entry, let value): value ?? entry.name
-      }
-    }
-    set {
-      switch self {
-      case .create(let parentPath, let type, _):
-        self = .create(parentPath: parentPath, type: type, value: newValue)
-      case .rename(let entry, _):
-        self = .rename(entry, value: newValue)
-      case .move(let entry, _):
-        self = .move(entry, value: newValue)
-      }
-    }
-  }
-}
-
-private struct ProjectWorkspaceEntryRow: View {
-  let entry: ProjectWorkspaceEntry
-  let isSelected: Bool
-
-  var body: some View {
-    HStack(spacing: 10) {
-      Image(systemName: entry.type == .directory ? "folder" : "doc.text")
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(entry.name)
-          .lineLimit(1)
-        if entry.path != entry.name {
-          Text(entry.path)
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-        }
-      }
-      Spacer(minLength: 8)
-      if isSelected {
-        Image(systemName: "checkmark")
-          .foregroundStyle(.secondary)
-          .accessibilityHidden(true)
-      } else if entry.type == .directory {
-        Image(systemName: "chevron.forward")
-          .font(.caption)
-          .foregroundStyle(.tertiary)
-          .accessibilityHidden(true)
-      }
-    }
-    .contentShape(Rectangle())
   }
 }

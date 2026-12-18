@@ -34,7 +34,8 @@ struct ProjectWorkspaceSplitView<Sidebar: View, Detail: View>: View {
                 }
               }
           }
-          .poracodePageSheetSizing()
+          .tint(.primary)
+      .poracodePageSheetSizing()
           .modifier(PoracodeRetainNavigationWhilePresented())
           .nativeCommands(identity: "inspector.workspace-detail", blocksParentActions: true)
         }

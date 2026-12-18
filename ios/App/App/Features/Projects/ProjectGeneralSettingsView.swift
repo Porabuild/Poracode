@@ -83,6 +83,7 @@ struct ProjectGeneralSettingsView: View {
         }
       }
     }
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(760)
     .scrollDismissesKeyboard(.interactively)
     .navigationTitle(ProjectSettingsStrings.general)

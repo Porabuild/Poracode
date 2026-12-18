@@ -48,12 +48,13 @@ struct HomeWorkspaceSettingsView: View {
       }
     }
     .disabled(!preferences.canEdit)
+    .poracodeGroupedListTheme()
     .poracodeDrawerListStyle()
     .poracodeReadableListMargins(760)
     .navigationTitle(HomeStrings.workspaces)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      ToolbarItem(placement: .bottomBar) {
+      PoracodeTrailingBottomBarItem {
         Button(HomeStrings.addWorkspace, systemImage: "plus") { edit(nil) }
           .disabled(!preferences.canEdit)
           .accessibilityIdentifier("native-e2e.workspaces.add")
@@ -76,39 +77,24 @@ struct HomeWorkspaceSettingsView: View {
 
   private func workspaceRow(_ workspace: HomeWorkspace) -> some View {
     let isActive = preferences.activeID(stored: activeSelection?.wrappedValue ?? "") == workspace.id
-    return HStack(spacing: 8) {
-      Button { edit(workspace) } label: {
-        HStack {
-          Label(workspace.name, systemImage: workspace.systemImage)
-          Spacer(minLength: 8)
-          if isActive {
-            Image(systemName: "checkmark")
-              .foregroundStyle(.secondary)
-              .accessibilityHidden(true)
-          }
+    return Button { edit(workspace) } label: {
+      HStack {
+        Label(workspace.name, systemImage: workspace.systemImage)
+        Spacer(minLength: 8)
+        if isActive {
+          Image(systemName: "checkmark")
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
         }
-        .foregroundStyle(.primary)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
-      .accessibilityIdentifier("native-e2e.workspaces.row.\(workspace.id)")
-      .accessibilityAddTraits(isActive ? .isSelected : [])
-      .contextMenu { workspaceActions(workspace) }
-
-      Menu {
-        workspaceActions(workspace)
-      } label: {
-        Label(HomeStrings.manageWorkspaces, systemImage: "ellipsis")
-          .labelStyle(.iconOnly)
-          .foregroundStyle(.secondary)
-          .frame(minWidth: 44, minHeight: 44)
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(.borderless)
-      .accessibilityValue(workspace.name)
-      .accessibilityIdentifier("native-e2e.workspaces.actions.\(workspace.id)")
+      .foregroundStyle(.primary)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .contentShape(Rectangle())
     }
+    .buttonStyle(.plain)
+    .accessibilityIdentifier("native-e2e.workspaces.row.\(workspace.id)")
+    .accessibilityAddTraits(isActive ? .isSelected : [])
+    .poracodeRowActions { workspaceActions(workspace) }
   }
 
   @ViewBuilder
@@ -134,7 +120,6 @@ struct HomeWorkspaceSettingsView: View {
       .tint(.primary)
       .accessibilityLabel("\(title), \(HomeDeviceName.display(host)), \(HomeStrings.workspace)")
     }
-    .frame(minHeight: 44)
   }
 
   private func edit(_ workspace: HomeWorkspace?) {

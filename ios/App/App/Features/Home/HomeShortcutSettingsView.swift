@@ -20,6 +20,8 @@ struct HomeShortcutSettingsView: View {
         Text(SettingsUIStrings.homeShortcutsDescription)
       }
     }
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(760)
     .environment(\.editMode, $editMode)
     .accessibilityIdentifier("native-e2e.shortcuts.list")
     .navigationTitle(SettingsUIStrings.homeShortcuts)

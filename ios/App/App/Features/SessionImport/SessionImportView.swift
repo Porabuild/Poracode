@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 /// A native list, filter menus and selection toolbar over the same host import
 /// operations used by desktop/PWA. Import does not start a provider turn.
@@ -13,7 +12,6 @@ struct SessionImportView: View {
   @State private var folder = ""
   @State private var projectID = ""
   @State private var refreshID = 0
-  @State private var keyboardVisible = false
 
   init(session: AppSession) {
     self.session = session
@@ -34,9 +32,6 @@ struct SessionImportView: View {
   private var importable: [ImportableCLISession] { rows.filter { importedID($0) == nil } }
   private var allSelected: Bool { !importable.isEmpty && importable.allSatisfy { controller.selected.contains($0.id) } }
   private var isActive: Bool { scenePhase == .active }
-  private var importPlacement: ToolbarItemPlacement {
-    keyboardVisible && UIDevice.current.userInterfaceIdiom == .pad ? .topBarLeading : .bottomBar
-  }
   private var ownsSelectedHost: Bool {
     guard let lease = access?.lease else { return false }
     return controller.lease == lease
@@ -70,13 +65,16 @@ struct SessionImportView: View {
     .toolbar {
       ToolbarItemGroup(placement: .topBarTrailing) {
         HostSelectionMenu(session: session)
-        Button(allSelected ? SessionImportStrings.deselectAll : SessionImportStrings.selectAll) {
+        Button(
+          allSelected ? SessionImportStrings.deselectAll : SessionImportStrings.selectAll,
+          systemImage: allSelected ? "checkmark.circle.badge.xmark" : "checkmark.circle"
+        ) {
           if allSelected { controller.selected.subtract(importable.map(\.id)) }
           else { controller.selected.formUnion(importable.map(\.id)) }
         }
         .disabled(!load.canList || !ownsSelectedHost || controller.isImporting || importable.isEmpty)
       }
-      ToolbarItem(placement: importPlacement) {
+      PoracodeTrailingBottomBarItem {
         Button(action: startImport) {
           Label {
             Text(SessionImportStrings.importSelected)
@@ -89,7 +87,6 @@ struct SessionImportView: View {
         .accessibilityIdentifier("native-e2e.session-import.run")
       }
     }
-    .poracodeAvoidKeyboard(isActive: false) { keyboardVisible = $0 > 0 }
     .task(id: load) {
       guard !Task.isCancelled else { return }
       controller.activate(load.lease)
@@ -157,7 +154,8 @@ struct SessionImportView: View {
         if controller.listing?.truncated == true { Text(SessionImportStrings.truncated) }
       }
     }
-    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
+    .scrollDismissesKeyboard(.interactively)
     .poracodeReadableListMargins(760)
     .refreshable {
       guard ownsSelectedHost else { return }

@@ -111,6 +111,7 @@ enum MergeConflictResolver {
 }
 
 struct EditorMultiTabStrip: View {
+  @Environment(\.poracodePalette) private var palette
   let openPaths: [String]
   let activePath: String?
   let dirtyPaths: Set<String>
@@ -123,33 +124,42 @@ struct EditorMultiTabStrip: View {
         ForEach(openPaths, id: \.self) { path in
           let active = path == activePath
           let name = (path as NSString).lastPathComponent
-          HStack(spacing: 4) {
+          HStack(spacing: 2) {
             Button { onSelect(path) } label: {
               Text(dirtyPaths.contains(path) ? "• \(name)" : name)
                 .font(.caption.weight(active ? .semibold : .regular))
+                .foregroundStyle(.primary)
                 .lineLimit(1)
+                .padding(.leading, 12)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(active ? .isSelected : [])
             Button { onClose(path) } label: {
-              Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+              Image(systemName: "xmark")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(ProjectWorkspaceStrings.closeTab)
           }
-          .padding(.horizontal, 10)
-          .padding(.vertical, 6)
           .background(
-            active ? Color.primary.opacity(0.16) : Color(.secondarySystemBackground),
+            active ? Color.primary.opacity(0.16) : palette.surface,
             in: Capsule()
           )
         }
       }
       .padding(.horizontal, 12)
-      .padding(.vertical, 6)
+      .padding(.vertical, 4)
     }
   }
 }
 
 struct EditorFindReplaceBar: View {
+  @Environment(\.poracodePalette) private var palette
   @Binding var query: String
   @Binding var replacement: String
   let matchCount: Int
@@ -157,22 +167,48 @@ struct EditorFindReplaceBar: View {
   let onClose: () -> Void
 
   var body: some View {
-    VStack(spacing: 6) {
+    VStack(spacing: 8) {
       HStack(spacing: 8) {
-        TextField("Find…", text: $query).textFieldStyle(.roundedBorder).font(.caption)
-        Text("\(matchCount)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-        Button { onClose() } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
+        TextField(ProjectWorkspaceStrings.findPlaceholder, text: $query)
+          .textFieldStyle(.plain)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .font(.callout)
+          .padding(.horizontal, 10)
+          .frame(minHeight: 36)
+          .poracodeInputSurface()
+        Text("\(matchCount)")
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(.secondary)
+        Button(action: onClose) {
+          Image(systemName: "xmark")
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.secondary)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(StateViewStrings.dismiss)
       }
       HStack(spacing: 8) {
-        TextField("Replace…", text: $replacement).textFieldStyle(.roundedBorder).font(.caption)
-        Button("Replace all", action: onReplaceAll)
+        TextField(ProjectWorkspaceStrings.replacePlaceholder, text: $replacement)
+          .textFieldStyle(.plain)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .font(.callout)
+          .padding(.horizontal, 10)
+          .frame(minHeight: 36)
+          .poracodeInputSurface()
+        Button(ProjectWorkspaceStrings.replaceAll, action: onReplaceAll)
           .font(.caption.weight(.medium))
           .poracodeSurfaceButtonStyle()
           .disabled(query.isEmpty || matchCount == 0)
       }
     }
-    .padding(10)
-    .background(Color(.secondarySystemBackground))
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
+    .background(palette.surface)
+    .overlay(alignment: .bottom) { Divider() }
   }
 }
 
@@ -262,6 +298,7 @@ enum ScopedForgeReviewWire {
 }
 
 struct PullRequestAskAiSheet: View {
+  @Environment(\.poracodePalette) private var palette
   let prTitle: String
   let prNumber: Int
   let onAsk: (String) async -> String?
@@ -278,27 +315,35 @@ struct PullRequestAskAiSheet: View {
             if msg.isUser { Spacer() }
             Text(msg.text)
               .font(.footnote)
+              .foregroundStyle(.primary)
               .padding(10)
               .background(
-                msg.isUser ? Color.primary.opacity(0.16) : Color(.secondarySystemBackground),
-                in: RoundedRectangle(cornerRadius: 10)
+                msg.isUser ? palette.contentSurface : palette.surface,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
               )
             if !msg.isUser { Spacer() }
           }
           .listRowSeparator(.hidden)
+          .listRowBackground(Color.clear)
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .poracodeThemeBackground(palette.background)
+        .scrollDismissesKeyboard(.interactively)
         HStack(spacing: 8) {
-          TextField("Ask about PR #\(prNumber)…", text: $prompt)
-            .textFieldStyle(.roundedBorder)
-          Button("Ask") {
+          TextField(ProjectWorkspaceStrings.askAiPlaceholder(prNumber), text: $prompt)
+            .textFieldStyle(.plain)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
+            .poracodeInputSurface()
+          Button(ProjectWorkspaceStrings.askAiAction) {
             let question = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !question.isEmpty, !sending else { return }
             prompt = ""
             messages.append((true, question))
             sending = true
             Task {
-              let answer = await onAsk(question) ?? "Unable to answer right now."
+              let answer = await onAsk(question) ?? ProjectWorkspaceStrings.askAiUnavailable
               messages.append((false, answer))
               sending = false
             }
@@ -307,13 +352,18 @@ struct PullRequestAskAiSheet: View {
           .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending)
         }
         .padding(12)
+        .background(palette.surface)
       }
-      .navigationTitle("Ask AI · #\(prNumber)")
+      .navigationTitle(ProjectWorkspaceStrings.askAiTitle(prNumber))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+        ToolbarItem(placement: .cancellationAction) {
+          Button(StateViewStrings.done, systemImage: "checkmark") { dismiss() }
+        }
       }
     }
+    .tint(.primary)
+    .poracodeFormSheetSizing()
   }
 }
 
@@ -330,18 +380,26 @@ struct GitReviewAiActionBar: View {
   var body: some View {
     VStack(spacing: 8) {
       HStack(spacing: 8) {
-        Button("AI Commit Msg", systemImage: "sparkles", action: onGenerateCommitMessage)
+        Button(
+          ProjectWorkspaceStrings.aiCommitMessage,
+          systemImage: "sparkles",
+          action: onGenerateCommitMessage
+        )
           .poracodeSurfaceButtonStyle()
           .disabled(busy)
-        Button("Commit & Push", action: onCommitAndPush)
+        Button(ProjectWorkspaceStrings.commitAndPush, action: onCommitAndPush)
           .poracodeSurfaceButtonStyle()
           .disabled(busy)
-        Button("Commit + PR", action: onCommitPushAndPr)
+        Button(ProjectWorkspaceStrings.commitPushPr, action: onCommitPushAndPr)
           .poracodeSurfaceButtonStyle()
           .disabled(busy)
       }
       if hasConflicts {
-        Button("Fix conflicts in Agent", systemImage: "sparkles", action: onFixConflictsInAgent)
+        Button(
+          ProjectWorkspaceStrings.fixConflictsInAgent,
+          systemImage: "sparkles",
+          action: onFixConflictsInAgent
+        )
           .poracodeSurfaceButtonStyle()
           .frame(maxWidth: .infinity)
           .disabled(busy)
@@ -359,6 +417,7 @@ struct TerminalTabDescriptor: Identifiable, Equatable {
 }
 
 struct TerminalMultiTabBar: View {
+  @Environment(\.poracodePalette) private var palette
   let tabs: [TerminalTabDescriptor]
   let activeTabId: String
   @Binding var directKeyMode: Bool
@@ -372,34 +431,54 @@ struct TerminalMultiTabBar: View {
         HStack(spacing: 6) {
           ForEach(tabs) { tab in
             let active = tab.id == activeTabId
-            HStack(spacing: 5) {
-              Circle()
-                .fill(tab.isRunning ? Color.green : Color.secondary.opacity(0.4))
-                .frame(width: 7, height: 7)
-              Button(tab.title) { onSelect(tab.id) }
-                .font(.caption.weight(active ? .semibold : .regular))
-                .buttonStyle(.plain)
+            HStack(spacing: 2) {
+              Button { onSelect(tab.id) } label: {
+                HStack(spacing: 5) {
+                  Circle()
+                    .fill(tab.isRunning ? Color.green : Color.secondary.opacity(0.4))
+                    .frame(width: 7, height: 7)
+                  Text(tab.title)
+                    .font(.caption.weight(active ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                }
+                .padding(.leading, 10)
+                .padding(.trailing, tabs.count > 1 ? 2 : 10)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .accessibilityAddTraits(active ? .isSelected : [])
               if tabs.count > 1 {
                 Button { onClose(tab.id) } label: {
-                  Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                  Image(systemName: "xmark")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(ProjectWorkspaceStrings.closeTab)
               }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(active ? Color.primary.opacity(0.18) : Color(.secondarySystemBackground), in: Capsule())
+            .background(active ? Color.primary.opacity(0.18) : palette.surface, in: Capsule())
           }
         }
       }
-      Button { onAdd() } label: { Image(systemName: "plus") }
-        .poracodeSurfaceButtonStyle()
-        .controlSize(.small)
-      Toggle("Raw", isOn: $directKeyMode)
+      Button(action: onAdd) {
+        Image(systemName: "plus")
+          .frame(minWidth: 44, minHeight: 44)
+          .contentShape(Rectangle())
+      }
+      .poracodeSurfaceButtonStyle()
+      .controlSize(.small)
+      .accessibilityLabel(ProjectWorkspaceStrings.newTerminalTab)
+      Toggle(ProjectWorkspaceStrings.terminalRaw, isOn: $directKeyMode)
         .toggleStyle(.button)
+        .tint(.primary)
         .controlSize(.small)
     }
     .padding(.horizontal, 10)
-    .padding(.vertical, 6)
+    .padding(.vertical, 4)
   }
 }

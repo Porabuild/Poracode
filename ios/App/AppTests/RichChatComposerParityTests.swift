@@ -847,7 +847,7 @@ final class RichChatComposerParityTests: XCTestCase {
       "App/Features/RichChat/UI/RichChatComposerAttachments.swift"
     )
     let context = try Self.source("App/Features/RichChat/UI/RichChatComposerContextBar.swift")
-    let glass = try Self.source("App/Features/Components/GlassHelpers.swift")
+    let glass = try Self.source("App/Features/Components/PoracodeBottomBars.swift")
     let homeActions = try Self.source("App/Features/Home/HomeComposerActions.swift")
     let homeComposer = try Self.source("App/Features/Home/Views/HomeQuickComposeContent.swift")
     let home = try Self.source("App/Features/Home/HomeView.swift")

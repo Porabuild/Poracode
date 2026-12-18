@@ -5,6 +5,7 @@ import SwiftUI
 struct RichChatToolDiffPreviewCard: View {
   let path: String
   let diff: String
+  @Environment(\.poracodePalette) private var palette
   @State private var expanded = false
 
   var body: some View {
@@ -20,6 +21,8 @@ struct RichChatToolDiffPreviewCard: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
         }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       if expanded {
@@ -33,11 +36,12 @@ struct RichChatToolDiffPreviewCard: View {
           }
         }
         .padding(8)
-        .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 6))
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
       }
     }
-    .padding(8)
-    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+    .padding(.horizontal, 10)
+    .padding(.vertical, 6)
+    .poracodeContentCardBackground()
   }
 
   private func lineColor(_ line: String) -> Color {
@@ -62,7 +66,7 @@ struct RichChatToolCommandCard: View {
         Text(command).font(.caption.monospaced()).lineLimit(2)
         Spacer()
         if let exitCode {
-          Text("exit \(exitCode)")
+          Text(RichChatMessageActionStrings.toolExitCode(exitCode))
             .font(.caption2.monospacedDigit().weight(.semibold))
             .foregroundStyle(exitCode == 0 ? .green : .red)
         }
@@ -74,7 +78,7 @@ struct RichChatToolCommandCard: View {
           .lineLimit(8)
       }
     }
-    .padding(8)
-    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+    .padding(10)
+    .poracodeContentCardBackground()
   }
 }

@@ -36,6 +36,7 @@ extension HomeQuickComposeView {
       case .crew: EmptyView()
       }
     }
+    .poracodeGroupedListTheme()
     .poracodeDrawerListStyle()
     .environment(\.defaultMinListRowHeight, 56)
     .navigationTitle(destination.title)
@@ -62,7 +63,7 @@ extension HomeQuickComposeView {
           }
           Spacer()
           if project.id == selectedProject?.id {
-            Image(systemName: "checkmark").foregroundStyle(.tint)
+            Image(systemName: "checkmark").foregroundStyle(.primary)
           }
         }
         .contentShape(Rectangle())
@@ -161,7 +162,7 @@ extension HomeQuickComposeView {
             model.runtime?.variant == effectiveConfiguration?.runtimeVariant)),
           effectiveModelIsRepresentedByRow(model)
         {
-          Image(systemName: "checkmark").foregroundStyle(.tint)
+          Image(systemName: "checkmark").foregroundStyle(.primary)
         }
       }
       .contentShape(Rectangle())
@@ -244,16 +245,16 @@ extension HomeQuickComposeView {
   var addRows: some View {
     Section(HomeStrings.add) {
       Button {
+        pendingAttachmentPicker = .files
         draft.selector = nil
-        DispatchQueue.main.async { draft.showingImporter = true }
       } label: {
-        HomeComposerContextRow(title: HomeStrings.files, icon: "paperclip")
+        PoracodeActionLabel(HomeStrings.files, systemImage: "paperclip")
       }
       .buttonStyle(.plain)
       .poracodeDrawerRowSurface()
 
       NavigationLink(value: HomeComposerDestination.photos) {
-        HomeComposerContextRow(title: HomeStrings.photos, icon: "photo")
+        PoracodeActionLabel(HomeStrings.photos, systemImage: "photo")
       }
       .poracodeDrawerRowSurface()
       .accessibilityIdentifier("native-e2e.new-thread-photos")
@@ -303,9 +304,9 @@ extension HomeQuickComposeView {
       Button {
         openComposerControls()
       } label: {
-        HomeComposerContextRow(
-          title: RichChatStrings.composerControls,
-          icon: "slider.horizontal.3"
+        PoracodeActionLabel(
+          RichChatStrings.composerControls,
+          systemImage: "slider.horizontal.3"
         )
       }
       .buttonStyle(.plain)
@@ -379,14 +380,14 @@ extension HomeQuickComposeView {
   @ViewBuilder
   var photoRows: some View {
     PhotosPicker(selection: $draft.photoItem, matching: .images) {
-      HomeComposerContextRow(title: HomeStrings.photos, icon: "photo")
+      PoracodeActionLabel(HomeStrings.photos, systemImage: "photo")
     }
     .buttonStyle(.plain)
     .poracodeDrawerRowSurface()
     .accessibilityIdentifier("native-e2e.new-thread-photo-picker")
 
     PhotosPicker(selection: $draft.screenshotItem, matching: .screenshots) {
-      HomeComposerContextRow(title: HomeStrings.screenshots, icon: "viewfinder")
+      PoracodeActionLabel(HomeStrings.screenshots, systemImage: "viewfinder")
     }
     .buttonStyle(.plain)
     .poracodeDrawerRowSurface()
@@ -397,10 +398,10 @@ extension HomeQuickComposeView {
         draft.failureMessage = HomeStrings.cameraUnavailable
         return
       }
+      pendingAttachmentPicker = .camera
       draft.selector = nil
-      DispatchQueue.main.async { draft.showingCamera = true }
     } label: {
-      HomeComposerContextRow(title: HomeStrings.camera, icon: "camera")
+      PoracodeActionLabel(HomeStrings.camera, systemImage: "camera")
     }
     .buttonStyle(.plain)
     .poracodeDrawerRowSurface()
@@ -408,134 +409,14 @@ extension HomeQuickComposeView {
     .accessibilityIdentifier("native-e2e.new-thread-camera")
   }
 
-
-  var branchPicker: some View {
-    List {
-      if draft.loadingBranches {
-        HStack {
-          Spacer()
-          ProgressView()
-          Spacer()
-        }
-        .poracodeDrawerRowSurface()
-      }
-
-      if !filteredBranchOptions.isEmpty {
-        Section(GitOperationsStrings.branches) {
-          ForEach(filteredBranchOptions) { branch in
-            branchRow(branch, worktree: draft.worktreeOptions.first { $0.branch == branch.name })
-          }
-        }
-      }
-      if draft.branchOptions.isEmpty, !draft.worktreeOptions.isEmpty {
-        Section(GitOperationsStrings.worktrees) {
-          ForEach(draft.worktreeOptions) { worktree in worktreeRow(worktree) }
-        }
-      }
-
-      if let failure = draft.failureMessage {
-        Text(failure)
-          .font(.caption)
-          .foregroundStyle(.red)
-          .poracodeDrawerRowSurface()
-      }
-
-      if draft.worktreeSelection == .branch {
-        Section {
-          if draft.creatingBranch {
-            HStack {
-              TextField(GitOperationsStrings.branchName, text: $draft.newBranchName)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onSubmit { Task { await createBranch() } }
-              Button(GitOperationsStrings.createBranch) {
-                Task { await createBranch() }
-              }
-              .disabled(draft.newBranchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            .poracodeDrawerRowSurface()
-          } else {
-            Button {
-              draft.creatingBranch = true
-            } label: {
-              Label(GitOperationsStrings.createBranch, systemImage: "plus")
-                .foregroundStyle(.primary)
-            }
-            .buttonStyle(.plain)
-            .poracodeDrawerRowSurface()
-          }
-        }
-      }
-    }
-    .poracodeDrawerListStyle()
-    .environment(\.defaultMinListRowHeight, 56)
-    .navigationTitle(HomeStrings.branch)
-    .navigationBarTitleDisplayMode(.inline)
-    .searchable(text: $draft.branchSearch)
-    .task(id: draft.projectID) { await loadBranches() }
-  }
-
-  func branchRow(_ branch: ProjectGitBranchInfo, worktree: ProjectGitWorktreeInfo?) -> some View {
-    Button {
-      Task { await selectBranch(branch, worktree: worktree) }
-    } label: {
-      HStack(spacing: 12) {
-        if draft.switchingBranch == branch.name {
-          ProgressView().controlSize(.small).frame(width: 18, height: 18)
-        } else {
-          Image(
-            systemName: worktree == nil
-              ? (branch.isRemote ? "globe" : "point.3.connected.trianglepath.dotted")
-              : "arrow.triangle.branch"
-          )
-          .frame(width: 18)
-          .foregroundStyle(.secondary)
-        }
-        Text(branch.name).foregroundStyle(.primary).lineLimit(1)
-        Spacer()
-        if selectedBranchLabel == branch.name {
-          Image(systemName: "checkmark").foregroundStyle(.tint)
-        }
-      }
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .disabled(draft.switchingBranch != nil)
-    .poracodeDrawerRowSurface()
-  }
-
-  func worktreeRow(_ worktree: ProjectGitWorktreeInfo) -> some View {
-    Button {
-      selectWorktree(worktree)
-    } label: {
-      HStack(spacing: 12) {
-        Image(systemName: "arrow.triangle.branch")
-          .frame(width: 18)
-          .foregroundStyle(.secondary)
-        Text(worktree.branch).foregroundStyle(.primary).lineLimit(1)
-        Spacer()
-        if draft.branchSelection?.worktreePath == worktree.path {
-          Image(systemName: "checkmark").foregroundStyle(.tint)
-        }
-      }
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .poracodeDrawerRowSurface()
-  }
-
   func selectorRow(_ title: String, icon: String, selected: Bool) -> some View {
     HStack(spacing: 12) {
       Image(systemName: icon).frame(width: 18).foregroundStyle(.secondary)
       Text(title).foregroundStyle(.primary)
       Spacer()
-      if selected { Image(systemName: "checkmark").foregroundStyle(.tint) }
+      if selected { Image(systemName: "checkmark").foregroundStyle(.primary) }
     }
     .contentShape(Rectangle())
-  }
-
-  var enabledMcpCount: Int {
-    HomeComposerMCP.allCases.filter(mcpEnabled).count
   }
 
   private var enabledPluginCount: Int {
@@ -553,48 +434,6 @@ extension HomeQuickComposeView {
       if count > 0 { Text("\(count)").foregroundStyle(.secondary) }
     }
   }
-
-  func mcpBinding(_ option: HomeComposerMCP) -> Binding<Bool> {
-    Binding(
-      get: { mcpEnabled(option) },
-      set: { setMCP(option, enabled: $0) }
-    )
-  }
-
-  func setMCP(_ option: HomeComposerMCP, enabled: Bool) {
-    guard ownsCurrentConnection, effectiveConfiguration != nil else { return }
-    var configuration = composerControlsBinding.wrappedValue
-    switch option {
-    case .browser: configuration.browserMcp = enabled
-    case .crossagents: configuration.crossagentMcp = enabled
-    case .chrome: configuration.chromeMcp = enabled
-    case .computerUse: configuration.computerUse = enabled
-    }
-    composerControlsBinding.wrappedValue = configuration
-  }
-
-  func mcpEnabled(_ option: HomeComposerMCP) -> Bool {
-    let configuration = effectiveConfiguration
-    return switch option {
-    case .browser: configuration?.browserMcp ?? false
-    case .crossagents: configuration?.crossagentMcp ?? false
-    case .chrome: configuration?.chromeMcp ?? false
-    case .computerUse: configuration?.computerUse ?? false
-    }
-  }
-
-  var selectedBranchLabel: String {
-    draft.branchSelection?.branch
-      ?? draft.branchOptions.first(where: \.current)?.name
-      ?? currentBranch
-      ?? HomeStrings.branch
-  }
-
-  var filteredBranchOptions: [ProjectGitBranchInfo] {
-    let query = draft.branchSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !query.isEmpty else { return draft.branchOptions }
-    return draft.branchOptions.filter { $0.name.localizedCaseInsensitiveContains(query) }
-  }
 }
 
 extension HomeComposerSelector {
@@ -603,19 +442,5 @@ extension HomeComposerSelector {
     case .project: [.fraction(0.56), .large]
     case .add, .model, .controls, .crew: [.large]
     }
-  }
-}
-
-private struct HomeComposerContextRow: View {
-  let title: String
-  let icon: String
-
-  var body: some View {
-    HStack(spacing: 12) {
-      Image(systemName: icon).frame(width: 18).foregroundStyle(.secondary)
-      Text(title).foregroundStyle(.primary)
-      Spacer()
-    }
-    .contentShape(Rectangle())
   }
 }

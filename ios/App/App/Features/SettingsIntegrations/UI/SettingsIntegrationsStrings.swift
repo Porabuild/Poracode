@@ -70,6 +70,9 @@ enum SettingsIntegrationsStrings {
     value("This server contains settings that cannot be imported safely.")
   }
   static var tools: String { value("Tools") }
+  static func toolsCount(_ count: Int) -> String {
+    String.localizedStringWithFormat(value("Tools: %lld"), Int64(count))
+  }
   static var latency: String { value("Latency") }
   static var readOnlyConfigured: String {
     value("Configured servers are shown here. Edit them in project or global settings.")

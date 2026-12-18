@@ -92,15 +92,15 @@ struct ProjectNotesView: View {
           .padding()
           .allowsHitTesting(false)
       } else if state.conflict {
-        VStack(alignment: .leading, spacing: 8) {
-          Text(ProjectManagementStrings.notesConflict).font(.caption)
-          Button(ProjectManagementStrings.loadSavedNotes) {
-            Task { await controller.load(identity, discardDraft: true) }
-          }
-          .accessibilityIdentifier("native-e2e.notes.load-saved")
+        PoracodeNoticeBanner(
+          message: ProjectManagementStrings.notesConflict,
+          systemImage: "exclamationmark.triangle",
+          tone: .warning,
+          actionTitle: ProjectManagementStrings.loadSavedNotes
+        ) {
+          Task { await controller.load(identity, discardDraft: true) }
         }
-        .padding(10)
-        .poracodeGlassBackground(in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityIdentifier("native-e2e.notes.load-saved")
         .padding()
       } else if let failure = state.failure {
         ProjectFailureBanner(failure: failure)
@@ -202,7 +202,7 @@ struct ProjectNotesView: View {
           todoRow(todo)
             .listRowInsets(cardInsets)
             .listRowBackground(cardColor)
-            .contextMenu {
+            .poracodeRowActions {
               Button(ProjectManagementStrings.renameTodoAction, systemImage: "pencil") {
                 beginRename(todo)
               }
@@ -258,7 +258,7 @@ struct ProjectNotesView: View {
     .contentMargins(.top, 4, for: .scrollContent)
     .contentMargins(.bottom, 16, for: .scrollContent)
     .environment(\.defaultMinListRowHeight, 44)
-    .poracodeReadableWidth(680)
+    .poracodeReadableListMargins(680)
     .scrollDismissesKeyboard(.interactively)
   }
 
@@ -279,7 +279,7 @@ struct ProjectNotesView: View {
         .labelStyle(.iconOnly)
         .buttonBorderShape(.circle)
         .controlSize(.large)
-        .poracodeGlassButtonStyle(tint: canAddTodo ? .primary : .poracodeSecondaryLabel)
+        .poracodeSurfaceButtonStyle(tint: canAddTodo ? .primary : .poracodeSecondaryLabel)
         .disabled(!canAddTodo)
     }
   }
@@ -305,9 +305,6 @@ struct ProjectNotesView: View {
         ? ProjectManagementStrings.markAsNotDone(todo.text)
         : ProjectManagementStrings.markAsDone(todo.text)
     )
-    .accessibilityAction(named: HomeStrings.newThread) {
-      startThread(with: todo.text)
-    }
   }
 
   private var cleanSelectedNoteText: String {

@@ -350,7 +350,7 @@ final class AdvancedAndPortRegistrationTests: XCTestCase {
     let projects = try Self.source("App/Features/Projects/ProjectManagementView.swift")
     let hosts = try Self.source("App/Features/Hosts/HostSwitcherView.swift")
     let ports = try Self.source("App/Features/PortForwarding/PortForwardingView.swift")
-    let components = try Self.source("App/Features/Components/GlassHelpers.swift")
+    let components = try Self.source("App/Features/Components/PoracodeBottomBars.swift")
 
     XCTAssertTrue(projects.contains("ToolbarItem(placement: .bottomBar)"))
     XCTAssertTrue(
@@ -600,7 +600,7 @@ final class AdvancedAndPortRegistrationTests: XCTestCase {
 
   func testThemeRootOwnsPageBackgroundAndCircularControlsNeverStackGlass() throws {
     let theme = try Self.source("App/AppTheme.swift")
-    let glass = try Self.source("App/Features/Components/GlassHelpers.swift")
+    let glass = try Self.source("App/Features/Components/PoracodeBottomBars.swift")
     let poracodeGlass = try Self.source("App/Features/Components/PoracodeGlass.swift")
     let actions = try Self.source("App/Features/Components/ActionComponents.swift")
     let homeComposer = try Self.source(
@@ -661,7 +661,7 @@ final class AdvancedAndPortRegistrationTests: XCTestCase {
   /// pairing-primary and destructive actions enumerated below.
   func testAccentIsReservedForPrimaryActions() throws {
     let theme = try Self.source("App/AppTheme.swift")
-    let glass = try Self.source("App/Features/Components/GlassHelpers.swift")
+    let glass = try Self.source("App/Features/Components/PoracodeBottomBars.swift")
     let buttonStyles = try Self.source(
       "App/Features/Components/PoracodeButtonStyles.swift")
 
@@ -828,6 +828,10 @@ final class AdvancedAndPortRegistrationTests: XCTestCase {
       "home.accessibility.sessionMenu", "home.accessibility.error",
       "home.project.threadCount", "home.accessibility.project",
       "home.project.threads.empty.description", "common.action.retry",
+      "common.action.done", "common.action.dismiss",
+      "common.socket.idle", "common.socket.connecting", "common.socket.online",
+      "common.socket.reconnecting", "common.socket.suspended", "common.socket.failed",
+      "common.socket.accessibility",
       "common.error.title", "common.state.loading",
     ] {
       XCTAssertTrue(home.contains(key), key)
@@ -870,6 +874,49 @@ final class AdvancedAndPortRegistrationTests: XCTestCase {
       "pullRequests.filter.accounts", "pullRequests.filter.showAll",
     ] {
       XCTAssertTrue(pullRequests.contains(key), key)
+    }
+  }
+
+  func testSharedDesignSystemSplitFilesAreRegisteredInXcodeProject() throws {
+    let project = try Self.project()
+    let expectedFiles = [
+      "PoracodeSurfaces.swift",
+      "PoracodeBottomBars.swift",
+      "PoracodePanelResizeHandle.swift",
+      "PoracodeLayoutModifiers.swift",
+      "PoracodeDismissibleSheet.swift",
+      "PoracodeNoticeBanner.swift",
+      "PoracodeSelectableRow.swift",
+      "PoracodeTextSizeSlider.swift",
+      "PoracodeRowActions.swift",
+    ]
+    for name in expectedFiles {
+      XCTAssertTrue(project.contains("\(name) in Sources"), "\(name) is not in App target")
+    }
+    XCTAssertFalse(project.contains("GlassHelpers.swift"), "Replaced GlassHelpers.swift should be removed")
+    for url in try Self.sources(in: ["App/Features/Components"]) {
+      let lines = try String(contentsOf: url, encoding: .utf8)
+        .split(separator: "\n", omittingEmptySubsequences: false).count
+      XCTAssertLessThan(lines, 400, url.lastPathComponent)
+    }
+  }
+
+  func testBuiltInThemePresetsIncludeMutedAndAccentForegroundTokens() {
+    XCTAssertEqual(PoracodeThemePreset.all.count, 13)
+    for preset in PoracodeThemePreset.all {
+      for variant in [preset.light, preset.dark] {
+        XCTAssertNotNil(variant.mutedHex, "\(preset.id) missing mutedHex")
+        XCTAssertNotNil(variant.accentForegroundHex, "\(preset.id) missing accentForegroundHex")
+        XCTAssertFalse(variant.contentSurfaceHex.isEmpty, preset.id)
+        XCTAssertFalse(variant.inputSurfaceHex.isEmpty, preset.id)
+        XCTAssertFalse(variant.fieldPlaceholderHex.isEmpty, preset.id)
+        if preset.id == PoracodeThemePreset.defaultID {
+          XCTAssertNil(variant.composerHex, "Default preset keeps pure native Liquid Glass composer")
+        } else {
+          XCTAssertNotNil(variant.composerHex, "\(preset.id) should provide themed composerHex")
+        }
+      }
+      XCTAssertNotNil(preset.dark.sidebarRowActiveHex, "\(preset.id) dark missing sidebarRowActiveHex")
     }
   }
 

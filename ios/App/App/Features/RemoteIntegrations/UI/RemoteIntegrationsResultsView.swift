@@ -24,11 +24,12 @@ struct RemoteIntegrationsResultsView: View {
       .searchable(text: $controller.search, prompt: RemoteAutomationsStrings.searchResults)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button(RemoteIntegrationsStrings.dismiss) { dismiss() }
+          Button(RemoteIntegrationsStrings.dismiss, systemImage: "xmark") { dismiss() }
         }
       }
       .refreshable { await controller.load() }
     }
+    .tint(Color.primary)
     .task(id: "\(controller.filter)|\(controller.search)") {
       do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
       await controller.load(reset: true)
@@ -51,6 +52,7 @@ struct RemoteIntegrationsResultsView: View {
       List {
         if controller.runs.isEmpty {
           ContentUnavailableView(RemoteAutomationsStrings.noResults, systemImage: "tray")
+            .listRowBackground(Color.clear)
         }
         ForEach(controller.runs) { run in
           NavigationLink {
@@ -79,6 +81,24 @@ struct RemoteIntegrationsResultsView: View {
               Task { await controller.mark(run, unread: !run.unread) }
             }.disabled(controller.busy || !canOperate)
           }
+          .poracodeRowActions {
+            if canOperate {
+              Button(
+                run.unread ? RemoteAutomationsStrings.markRead : RemoteAutomationsStrings.markUnread,
+                systemImage: run.unread ? "envelope.open" : "envelope.badge"
+              ) {
+                Task { await controller.mark(run, unread: !run.unread) }
+              }
+              .disabled(controller.busy)
+              Button(
+                run.archived ? RemoteAutomationsStrings.restore : RemoteAutomationsStrings.archive,
+                systemImage: run.archived ? "arrow.uturn.backward" : "archivebox"
+              ) {
+                Task { await controller.mark(run, archived: !run.archived) }
+              }
+              .disabled(controller.busy)
+            }
+          }
 
         }
         if controller.hasMore {
@@ -89,6 +109,7 @@ struct RemoteIntegrationsResultsView: View {
           RemoteIntegrationsUnavailableView(failure: failure)
         }
       }
+      .poracodeGroupedListTheme()
       .poracodeReadableListMargins(740)
     }
   }
@@ -147,6 +168,7 @@ struct RemoteIntegrationsResultDetails: View {
         }.disabled(controller.busy)
       }
     }
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(740)
     .navigationTitle(RemoteAutomationsStrings.result)
     .navigationBarTitleDisplayMode(.inline)

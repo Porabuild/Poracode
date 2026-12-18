@@ -20,17 +20,56 @@ struct AsyncQuestionReplySubmission: Equatable, Sendable {
   }
 }
 
+private struct RichChatSubmitAsyncReplyKey: EnvironmentKey {
+  static let defaultValue: (@MainActor @Sendable (AsyncQuestionReplySubmission) async -> Bool)? = nil
+}
+
+extension EnvironmentValues {
+  var richChatSubmitAsyncReply: (@MainActor @Sendable (AsyncQuestionReplySubmission) async -> Bool)? {
+    get { self[RichChatSubmitAsyncReplyKey.self] }
+    set { self[RichChatSubmitAsyncReplyKey.self] = newValue }
+  }
+}
+
+enum RichChatAsyncQuestionPayload {
+  static func unansweredQuestions(
+    in item: RichRuntimeItem
+  ) -> [(header: String, question: String, options: [String], multiSelect: Bool)] {
+    guard item.type == "question_answer",
+      RichQuestionAnswerPresentation.entries(for: item).isEmpty,
+      let questions = item.payload?.objectValue?["questions"]?.arrayValue
+    else { return [] }
+    return questions.compactMap { value in
+      guard let object = value.objectValue,
+        let question = object["question"]?.stringValue, !question.isEmpty
+      else { return nil }
+      let header = object["header"]?.stringValue ?? ""
+      let rawOptions = object["options"]?.arrayValue ?? []
+      let options: [String] = rawOptions.compactMap { entry in
+        if let text = entry.stringValue, !text.isEmpty { return text }
+        if let label = entry.objectValue?["label"]?.stringValue, !label.isEmpty { return label }
+        return nil
+      }
+      let multiSelect = object["multiSelect"]?.boolValue == true
+      return (header: header, question: question, options: options, multiSelect: multiSelect)
+    }
+  }
+}
+
 struct RichChatAsyncQuestionReplyForm: View {
   let sourceItemId: String
   let questions: [(header: String, question: String, options: [String], multiSelect: Bool)]
-  let onSubmit: (AsyncQuestionReplySubmission) -> Void
+  let onSubmit: @MainActor @Sendable (AsyncQuestionReplySubmission) async -> Bool
 
   @State private var selections: [String: Set<String>] = [:]
   @State private var customText = ""
+  @State private var isSubmitting = false
 
   private var canSubmit: Bool {
-    selections.values.contains(where: { !$0.isEmpty })
-      || !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    !isSubmitting && (
+      selections.values.contains(where: { !$0.isEmpty })
+        || !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    )
   }
 
   var body: some View {
@@ -57,65 +96,68 @@ struct RichChatAsyncQuestionReplyForm: View {
               HStack(spacing: 8) {
                 Image(systemName: picked ? "checkmark.circle.fill" : "circle")
                   .foregroundStyle(picked ? Color.primary : .secondary)
-                Text(option).font(.footnote)
+                Text(option)
+                  .font(.footnote)
+                  .foregroundStyle(.primary)
                 Spacer()
               }
-              .padding(.vertical, 4)
+              .frame(minHeight: 44)
+              .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(isSubmitting)
+            .accessibilityAddTraits(picked ? .isSelected : [])
           }
         }
       }
-      TextField("Additional reply…", text: $customText, axis: .vertical)
-        .textFieldStyle(.roundedBorder)
+      TextField(RichChatMessageActionStrings.asyncReplyPlaceholder, text: $customText, axis: .vertical)
         .font(.footnote)
-      Button("Send reply") {
+        .disabled(isSubmitting)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .poracodeInputSurface(in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      Button(RichChatMessageActionStrings.asyncReplySend) {
+        guard !isSubmitting else { return }
+        isSubmitting = true
         let map = selections.mapValues { Array($0).sorted() }
-        onSubmit(AsyncQuestionReplySubmission(sourceItemId: sourceItemId, answers: map, customText: customText))
+        let submission = AsyncQuestionReplySubmission(
+          sourceItemId: sourceItemId, answers: map, customText: customText
+        )
+        Task {
+          let succeeded = await onSubmit(submission)
+          if !succeeded { isSubmitting = false }
+        }
       }
       .poracodeSurfaceButtonStyle()
       .controlSize(.small)
       .disabled(!canSubmit)
     }
-    .padding(10)
-    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+    .padding(12)
+    .poracodeContentCardBackground()
   }
 }
 
-// MARK: - Prompt Rail & Sticky Prompt Header (thread-history-prompts)
+// MARK: - Prompt Rail (thread-history-prompts)
+
+struct RichChatPromptJumpTarget: Equatable, Sendable {
+  let rowID: String
+  let nonce: UUID
+}
 
 struct RichChatPromptIndexEntry: Identifiable, Equatable, Sendable {
   let id: String
   let text: String
   let index: Int
-}
 
-struct RichChatStickyPromptBar: View {
-  let activePrompt: RichChatPromptIndexEntry
-  let totalPrompts: Int
-  let onOpenRail: () -> Void
-
-  var body: some View {
-    Button(action: onOpenRail) {
-      HStack(spacing: 8) {
-        Image(systemName: "list.bullet.indent")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.secondary)
-        Text(activePrompt.text)
-          .font(.caption)
-          .lineLimit(1)
-          .truncationMode(.tail)
-          .foregroundStyle(.primary)
-        Spacer(minLength: 4)
-        Text("\(activePrompt.index + 1)/\(max(1, totalPrompts))")
-          .font(.caption2.monospacedDigit())
-          .foregroundStyle(.secondary)
-      }
-      .padding(.horizontal, 12)
-      .padding(.vertical, 7)
-      .background(.ultraThinMaterial, in: Capsule())
+  static func extract(from entries: [RichTimelineEntry]) -> [RichChatPromptIndexEntry] {
+    var result: [RichChatPromptIndexEntry] = []
+    for entry in entries {
+      guard let item = entry.runtimeItems.first(where: { $0.type == RichItemType.userMessage }) else { continue }
+      let body = RichChatPresentation.messageBody(for: item).trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !body.isEmpty else { continue }
+      result.append(RichChatPromptIndexEntry(id: entry.stableID, text: body, index: result.count))
     }
-    .buttonStyle(.plain)
+    return result
   }
 }
 
@@ -125,7 +167,11 @@ struct RichChatPromptRailSheet: View {
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
-    NavigationStack {
+    PoracodeDismissibleSheet(
+      title: RichChatMessageActionStrings.promptsTitle,
+      dismissTitle: RichChatStrings.done,
+      presentation: .form
+    ) {
       List(prompts) { entry in
         Button {
           dismiss()
@@ -141,16 +187,17 @@ struct RichChatPromptRailSheet: View {
               .lineLimit(3)
               .foregroundStyle(.primary)
           }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .poracodeGroupedRowSurface()
       }
-      .navigationTitle("Prompts")
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button("Done") { dismiss() }
-        }
-      }
+      .poracodeGroupedListTheme()
+      .poracodeReadableListMargins(700)
     }
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
   }
 }
 
@@ -202,42 +249,53 @@ enum AgentVisionWire {
 struct RichChatAgentVisionSheet: View {
   let threadId: String
   let api: RemoteAPIClient?
+  var isActiveHost: Bool = true
+  @Environment(\.scenePhase) private var scenePhase
   @State private var snapshot: AgentVisionSnapshot?
   @State private var paused = false
-  @Environment(\.dismiss) private var dismiss
+
+  private var pollGate: String {
+    "\(threadId):\(paused):\(scenePhase == .active):\(isActiveHost)"
+  }
 
   var body: some View {
-    NavigationStack {
+    PoracodeDismissibleSheet(
+      title: RichChatMessageActionStrings.agentVisionTitle,
+      dismissTitle: RichChatStrings.done,
+      presentation: .page
+    ) {
       VStack(spacing: 12) {
         if let data = snapshot?.imageData, let image = UIImage(data: data) {
           Image(uiImage: image)
             .resizable()
             .scaledToFit()
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .padding()
         } else {
           ContentUnavailableView(
-            "Agent Vision",
+            RichChatMessageActionStrings.agentVisionTitle,
             systemImage: "eye",
-            description: Text("Waiting for live agent screen or browser frames.")
+            description: Text(RichChatMessageActionStrings.agentVisionWaiting)
           )
         }
         if let title = snapshot?.sourceTitle, !title.isEmpty {
           Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            .padding(.horizontal)
         }
       }
-      .navigationTitle("Agent Vision")
-      .navigationBarTitleDisplayMode(.inline)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
       .toolbar {
-        ToolbarItem(placement: .topBarLeading) {
-          Button(paused ? "Resume" : "Pause") { paused.toggle() }
-        }
-        ToolbarItem(placement: .cancellationAction) {
-          Button("Done") { dismiss() }
+        ToolbarItem(placement: .topBarTrailing) {
+          PoracodeToolbarIconButton(
+            title: paused ? RichChatMessageActionStrings.agentVisionResume : RichChatMessageActionStrings.agentVisionPause,
+            systemImage: paused ? "play.fill" : "pause.fill"
+          ) {
+            paused.toggle()
+          }
         }
       }
-      .task(id: paused) {
-        guard let api, !paused else { return }
+      .task(id: pollGate) {
+        guard let api, !paused, scenePhase == .active, isActiveHost else { return }
         while !Task.isCancelled {
           if let next = await AgentVisionWire.fetch(threadId: threadId, api: api) {
             snapshot = next
@@ -245,6 +303,65 @@ struct RichChatAgentVisionSheet: View {
           try? await Task.sleep(nanoseconds: 1_500_000_000)
         }
       }
+    }
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
+  }
+}
+
+/// Hosts optional parity sheets (Prompt Rail & Agent Vision) and async reply
+/// submission without bloating `RichChatThreadView`.
+struct RichChatThreadParityModifier: ViewModifier {
+  let session: AppSession
+  let owningConnectionID: ClientConnectionID?
+  let threadID: String
+  let suite: RichChatControllerSuite
+  let config: [String: RichJSON]
+  let canOperate: Bool
+  @Binding var showsPromptRail: Bool
+  @Binding var showsAgentVision: Bool
+  @Binding var promptJumpTarget: RichChatPromptJumpTarget?
+
+  private var prompts: [RichChatPromptIndexEntry] {
+    RichChatPromptIndexEntry.extract(from: suite.transcript.timeline?.visibleEntries ?? [])
+  }
+
+  private var ownsSelectedHost: Bool {
+    owningConnectionID != nil && owningConnectionID == session.selectedConnectionId
+  }
+
+  private var apiClient: RemoteAPIClient? {
+    guard ownsSelectedHost else { return nil }
+    return (session.state.api as? RemoteAPIClientBox)?.client
+  }
+
+  func body(content: Content) -> some View {
+    content
+      .environment(\.richChatSubmitAsyncReply, makeSubmitHandler())
+      .sheet(isPresented: $showsPromptRail) {
+        RichChatPromptRailSheet(prompts: prompts) { entry in
+          promptJumpTarget = RichChatPromptJumpTarget(rowID: entry.id, nonce: UUID())
+        }
+      }
+      .sheet(isPresented: $showsAgentVision) {
+        RichChatAgentVisionSheet(threadId: threadID, api: apiClient, isActiveHost: ownsSelectedHost)
+      }
+  }
+
+  private func makeSubmitHandler() -> (@MainActor @Sendable (AsyncQuestionReplySubmission) async -> Bool)? {
+    guard canOperate else { return nil }
+    let conversation = suite.conversation
+    let sendConfig = config
+    return { @MainActor @Sendable (submission: AsyncQuestionReplySubmission) async -> Bool in
+      let text = submission.formattedReplyText()
+      guard !text.isEmpty else { return false }
+      let input = RichChatSendInput(
+        prompt: text,
+        config: sendConfig,
+        segments: nil,
+        userMessageItemID: "user-\(UUID().uuidString.lowercased())"
+      )
+      return await conversation.send(input)
     }
   }
 }

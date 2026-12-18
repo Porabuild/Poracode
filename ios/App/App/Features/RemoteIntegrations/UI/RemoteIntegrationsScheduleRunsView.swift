@@ -14,14 +14,14 @@ struct RemoteIntegrationsScheduleRunsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .cancellationAction) {
-            Button(RemoteIntegrationsStrings.dismiss) { dismiss() }
+            Button(RemoteIntegrationsStrings.dismiss, systemImage: "xmark") { dismiss() }
           }
         }
         .refreshable { await controller.load(scheduleID: schedule.id) }
     }
+    .tint(Color.primary)
     .presentationDetents([.medium, .large])
     .presentationDragIndicator(.visible)
-    .presentationCornerRadius(28)
     .task(id: schedule.id) {
       await controller.load(scheduleID: schedule.id)
       while !Task.isCancelled, controller.runs.contains(where: { $0.status == .running || $0.status == .waiting }) {
@@ -54,7 +54,7 @@ struct RemoteIntegrationsScheduleRunsView: View {
         List(controller.runs) { run in
           runRow(run)
         }
-        .listStyle(.insetGrouped)
+        .poracodeGroupedListTheme()
         .poracodeReadableListMargins(740)
       }
     }

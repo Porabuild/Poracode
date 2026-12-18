@@ -81,21 +81,14 @@ struct RemoteIntegrationsSchedulesView: View {
       .poracodeBarBackground()
     }
     .toolbar {
-      ToolbarItem(placement: .bottomBar) {
-        Menu {
-          if let createWithAgent {
-            Button(RemoteIntegrationsStrings.createWithAgent, systemImage: "sparkles") {
-              createWithAgent()
-            }
-          }
-          Button(RemoteIntegrationsStrings.createSchedule, systemImage: "calendar.badge.plus") {
-            editor = .create
-          }
-        } label: {
-          Label(RemoteIntegrationsStrings.create, systemImage: "plus")
+      if #available(iOS 26.0, *) {
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        ToolbarItem(placement: .bottomBar) { createMenu }
+      } else {
+        ToolbarItemGroup(placement: .bottomBar) {
+          Spacer(minLength: 0)
+          createMenu
         }
-        .disabled(mutationDisabled || agents.isEmpty)
-        .accessibilityIdentifier("native-e2e.schedules.create")
       }
       ToolbarItem(placement: .topBarTrailing) {
         Button { showResults = true } label: {
@@ -128,8 +121,29 @@ struct RemoteIntegrationsSchedulesView: View {
       )
       .poracodePageSheetSizing()
     }
-    .alert(item: $confirmation) { confirmation in
-      alert(confirmation)
+    .alert(
+      confirmationTitle,
+      isPresented: Binding(
+        get: { confirmation != nil },
+        set: { if !$0 { confirmation = nil } }
+      ),
+      presenting: confirmation
+    ) { item in
+      switch item {
+      case .run(let schedule):
+        Button(RemoteIntegrationsStrings.runNow) {
+          Task { await composition.schedules.perform(.run(id: schedule.id)) }
+        }
+      case .delete(let schedule):
+        Button(RemoteIntegrationsStrings.delete, role: .destructive) {
+          Task { await composition.schedules.perform(.delete(id: schedule.id)) }
+        }
+      }
+      Button(RemoteIntegrationsStrings.cancel, role: .cancel) {}
+    } message: { item in
+      if case .delete = item {
+        Text(RemoteIntegrationsStrings.deleteScheduleMessage)
+      }
     }
     .overlay(alignment: .bottom) {
       RemoteIntegrationsMutationBanner(
@@ -139,6 +153,23 @@ struct RemoteIntegrationsSchedulesView: View {
       )
       .padding()
     }
+  }
+
+  private var createMenu: some View {
+    Menu {
+      if let createWithAgent {
+        Button(RemoteIntegrationsStrings.createWithAgent, systemImage: "sparkles") {
+          createWithAgent()
+        }
+      }
+      Button(RemoteIntegrationsStrings.createSchedule, systemImage: "calendar.badge.plus") {
+        editor = .create
+      }
+    } label: {
+      Label(RemoteIntegrationsStrings.create, systemImage: "plus")
+    }
+    .disabled(mutationDisabled || agents.isEmpty)
+    .accessibilityIdentifier("native-e2e.schedules.create")
   }
 
   private var loadIdentity: RemoteIntegrationsLoadIdentity {
@@ -180,6 +211,7 @@ struct RemoteIntegrationsSchedulesView: View {
           } description: {
             Text(RemoteIntegrationsStrings.noSchedulesDescription)
           }
+          .listRowBackground(Color.clear)
         }
       } else if filtered.isEmpty {
         Section {
@@ -193,13 +225,10 @@ struct RemoteIntegrationsSchedulesView: View {
         ForEach(filtered) { schedule in
           RemoteIntegrationsScheduleRow(
             schedule: schedule,
+            canEdit: !mutationDisabled,
+            onEdit: { editor = .edit(schedule) },
             showRuns: { runsSchedule = schedule }
           )
-          .contentShape(Rectangle())
-          .onTapGesture {
-            guard !mutationDisabled else { return }
-            editor = .edit(schedule)
-          }
           .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(RemoteIntegrationsStrings.delete, role: .destructive) {
               confirmation = .delete(schedule)
@@ -215,16 +244,36 @@ struct RemoteIntegrationsSchedulesView: View {
                 ? RemoteIntegrationsStrings.pauseAction
                 : RemoteIntegrationsStrings.resumeAction
             ) {
-              Task {
-                await composition.schedules.perform(
-                  .update(id: schedule.id, task: schedule.input(enabled: !schedule.enabled)))
-              }
+              toggleEnabled(schedule)
             }
             .tint(.orange)
             Button(RemoteIntegrationsStrings.edit) { editor = .edit(schedule) }
               .tint(.gray)
           }
-          .disabled(mutationDisabled)
+          .poracodeRowActions {
+            Button(RemoteIntegrationsStrings.previousRuns, systemImage: "clock.arrow.circlepath") {
+              runsSchedule = schedule
+            }
+            if !mutationDisabled {
+              Button(RemoteIntegrationsStrings.edit, systemImage: "pencil") {
+                editor = .edit(schedule)
+              }
+              Button(
+                schedule.enabled
+                  ? RemoteIntegrationsStrings.pauseAction
+                  : RemoteIntegrationsStrings.resumeAction,
+                systemImage: schedule.enabled ? "pause.circle" : "play.circle"
+              ) {
+                toggleEnabled(schedule)
+              }
+              Button(RemoteIntegrationsStrings.runNow, systemImage: "play") {
+                confirmation = .run(schedule)
+              }
+              Button(RemoteIntegrationsStrings.delete, systemImage: "trash", role: .destructive) {
+                confirmation = .delete(schedule)
+              }
+            }
+          }
         }
       }
 
@@ -258,7 +307,7 @@ struct RemoteIntegrationsSchedulesView: View {
         Section { RemoteIntegrationsReadOnlyNotice() }
       }
     }
-    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(760)
   }
 
@@ -312,155 +361,18 @@ struct RemoteIntegrationsSchedulesView: View {
     Task { await composition.schedules.perform(.create(task)) }
   }
 
-  private func alert(_ confirmation: RemoteIntegrationsScheduleConfirmation) -> Alert {
+  private func toggleEnabled(_ schedule: RemoteIntegrationsScheduledTask) {
+    Task {
+      await composition.schedules.perform(
+        .update(id: schedule.id, task: schedule.input(enabled: !schedule.enabled)))
+    }
+  }
+
+  private var confirmationTitle: String {
     switch confirmation {
-    case .run(let schedule):
-      Alert(
-        title: Text(RemoteIntegrationsStrings.confirmRunSchedule),
-        primaryButton: .default(Text(RemoteIntegrationsStrings.runNow)) {
-          Task { await composition.schedules.perform(.run(id: schedule.id)) }
-        },
-        secondaryButton: .cancel(Text(RemoteIntegrationsStrings.cancel))
-      )
-    case .delete(let schedule):
-      Alert(
-        title: Text(RemoteIntegrationsStrings.confirmDeleteSchedule),
-        message: Text(RemoteIntegrationsStrings.deleteScheduleMessage),
-        primaryButton: .destructive(Text(RemoteIntegrationsStrings.delete)) {
-          Task { await composition.schedules.perform(.delete(id: schedule.id)) }
-        },
-        secondaryButton: .cancel(Text(RemoteIntegrationsStrings.cancel))
-      )
-    }
-  }
-}
-
-enum RemoteIntegrationsScheduleListFilter {
-  static func matches(
-    _ schedule: RemoteIntegrationsScheduledTask,
-    status: RemoteIntegrationsSchedulesView.StatusFilter,
-    query: String
-  ) -> Bool {
-    guard status.matches(schedule) else { return false }
-    let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    return normalized.isEmpty
-      || schedule.name.localizedCaseInsensitiveContains(normalized)
-      || schedule.prompt.localizedCaseInsensitiveContains(normalized)
-  }
-}
-
-struct RemoteIntegrationsSchedulePollingIdentity: Hashable {
-  let lease: RemoteIntegrationsHostLease?
-  let isPresentationActive: Bool
-  let hasRunningSchedule: Bool
-  let isMutating: Bool
-
-  var shouldPoll: Bool {
-    lease != nil && isPresentationActive && !isMutating
-  }
-
-  var intervalSeconds: Int { hasRunningSchedule ? 2 : 15 }
-}
-
-struct RemoteIntegrationsSchedulePreset: Identifiable, Equatable {
-  let id: String
-  let title: String
-  let prompt: String
-  let recurrence: RemoteIntegrationsScheduleRecurrence
-  var agentKind: String? = nil
-  var configuration: RemoteIntegrationsAgentConfig? = nil
-
-  func with(
-    agentKind: String,
-    configuration: RemoteIntegrationsAgentConfig
-  ) -> RemoteIntegrationsSchedulePreset {
-    var value = self
-    value.agentKind = agentKind
-    value.configuration = configuration
-    return value
-  }
-
-  var task: RemoteIntegrationsScheduledTaskInput? {
-    guard let agentKind, let configuration else { return nil }
-    return RemoteIntegrationsScheduledTaskInput(
-      name: title,
-      prompt: prompt,
-      agentKind: agentKind,
-      config: configuration,
-      recurrence: recurrence,
-      enabled: true,
-      projectId: nil
-    )
-  }
-}
-
-struct RemoteIntegrationsScheduleRow: View {
-  let schedule: RemoteIntegrationsScheduledTask
-  let showRuns: () -> Void
-
-  private var statusCaption: String {
-    if schedule.lastStatus == .running { return RemoteIntegrationsStrings.runningNowCaption }
-    if !schedule.enabled { return RemoteIntegrationsStrings.pausedCaption }
-    if let nextRunAt = schedule.nextRunAt {
-      return RemoteIntegrationsStrings.nextRunCaption(nextRunAt)
-    }
-    return RemoteIntegrationsPresentation.scheduleStatus(schedule.lastStatus)
-  }
-
-  var body: some View {
-    HStack(spacing: 12) {
-      Image(systemName: schedule.enabled ? "calendar.badge.clock" : "calendar.badge.minus")
-        .foregroundStyle(iconColor)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 4) {
-        Text(schedule.name)
-          .font(.body.weight(.medium))
-        Text(RemoteIntegrationsPresentation.recurrence(schedule.recurrence))
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        Text(statusCaption)
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-      }
-      Spacer()
-      Button(action: showRuns) {
-        Image(systemName: "clock.arrow.circlepath")
-          .frame(width: 32, height: 32)
-      }
-      .buttonStyle(.plain)
-      .foregroundStyle(.secondary)
-      .accessibilityLabel(RemoteIntegrationsStrings.previousRuns)
-    }
-    .padding(.vertical, 2)
-  }
-
-  private var iconColor: Color {
-    if schedule.lastStatus == .failed { return .red }
-    if schedule.lastStatus == .running { return .primary }
-    return schedule.enabled ? .primary : .secondary
-  }
-}
-
-enum RemoteIntegrationsScheduleEditorTarget: Identifiable {
-  case create
-  case edit(RemoteIntegrationsScheduledTask)
-
-  var id: String {
-    switch self {
-    case .create: "create"
-    case .edit(let task): task.id
-    }
-  }
-}
-
-enum RemoteIntegrationsScheduleConfirmation: Identifiable {
-  case run(RemoteIntegrationsScheduledTask)
-  case delete(RemoteIntegrationsScheduledTask)
-
-  var id: String {
-    switch self {
-    case .run(let task): "run:\(task.id)"
-    case .delete(let task): "delete:\(task.id)"
+    case .run: RemoteIntegrationsStrings.confirmRunSchedule
+    case .delete: RemoteIntegrationsStrings.confirmDeleteSchedule
+    case nil: ""
     }
   }
 }

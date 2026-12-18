@@ -1,11 +1,36 @@
 import SwiftUI
 
+enum SettingsHostSplitDestination: Hashable, Sendable {
+  case core(SettingsScreenRoute)
+  case schedules
+  case prWatches
+  case hostUpdate
+  case crews
+  case sessionImport
+  case git
+  case archived
+  case environments
+  case plugins
+  case search
+  case globalMCP
+  case integrations
+
+  var refreshRoute: SettingsScreenRoute {
+    switch self {
+    case .core(let route): route
+    case .git, .search: .workspace
+    default: .agents
+    }
+  }
+}
+
 struct SettingsHostView: View {
   @Bindable var session: AppSession
   let selection: SettingsHostSelection?
 
   @State private var composition: SettingsComposition
-  @State private var route: SettingsScreenRoute? = .agents
+  @State private var selectedDestination: SettingsHostSplitDestination?
+  @State private var selectedSearchField: SettingsSearchField?
   @State private var query = SettingsProfileQuerySelection()
   @State private var settingsQuery = ""
   private let gateway: any SettingsSessionGateway
@@ -23,7 +48,7 @@ struct SettingsHostView: View {
     self.gateway = gateway
     self.usesStackNavigation = usesStackNavigation
     _composition = State(initialValue: SettingsComposition(gateway: gateway))
-    _route = State(initialValue: initialRoute ?? .agents)
+    _selectedDestination = State(initialValue: .core(initialRoute ?? .agents))
   }
 
   @ViewBuilder
@@ -35,13 +60,22 @@ struct SettingsHostView: View {
         NavigationSplitView {
           splitList
         } detail: {
-          if let route {
-            routeView(route)
+          if let destination = selectedDestination {
+            NavigationStack {
+              destinationView(destination)
+                .environment(\.settingsSearchField, selectedSearchField)
+            }
+            .id(destination)
           } else {
             ContentUnavailableView(SettingsUIStrings.title, systemImage: "gearshape")
           }
         }
         .navigationSplitViewStyle(.balanced)
+        .onChange(of: selectedDestination) { _, _ in
+          if !NativeSettingsSearch.isActive(settingsQuery) {
+            selectedSearchField = nil
+          }
+        }
       }
     }
     .task(id: activationIdentity) {
@@ -63,12 +97,16 @@ struct SettingsHostView: View {
   }
 
   private var splitList: some View {
-    List(selection: $route) {
+    List(selection: $selectedDestination) {
       indexRows(stackNavigation: false)
     }
     .navigationTitle(SettingsUIStrings.desktopSettingsTitle)
     .listStyle(.sidebar)
-    .searchable(text: $settingsQuery, placement: .navigationBarDrawer(displayMode: .always), prompt: SettingsUIStrings.search)
+    .searchable(
+      text: $settingsQuery,
+      placement: .navigationBarDrawer(displayMode: .always),
+      prompt: SettingsUIStrings.search
+    )
   }
 
   private var stackList: some View {
@@ -76,15 +114,25 @@ struct SettingsHostView: View {
       indexRows(stackNavigation: true)
     }
     .navigationTitle(SettingsUIStrings.desktopSettingsTitle)
-    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(740)
-    .searchable(text: $settingsQuery, placement: .navigationBarDrawer(displayMode: .always), prompt: SettingsUIStrings.search)
+    .searchable(
+      text: $settingsQuery,
+      placement: .navigationBarDrawer(displayMode: .always),
+      prompt: SettingsUIStrings.search
+    )
   }
 
   @ViewBuilder private func indexRows(stackNavigation: Bool) -> some View {
     if NativeSettingsSearch.isActive(settingsQuery) {
-      SettingsSearchResults(session: session, selection: activeSelection, gateway: gateway, query: settingsQuery,
-        desktopOnly: true) { EmptyView() }
+      SettingsSearchResults(
+        session: session,
+        selection: activeSelection,
+        gateway: gateway,
+        query: settingsQuery,
+        desktopOnly: true,
+        onSelect: stackNavigation ? nil : { selectSearchHit($0) }
+      ) { EmptyView() }
     } else {
       routeSections(stackNavigation: stackNavigation)
     }
@@ -94,107 +142,116 @@ struct SettingsHostView: View {
   private func routeSections(stackNavigation: Bool) -> some View {
     hostHeader
     Section(SettingsUIStrings.selectSection) {
-      routeLink(.profile, stackNavigation: stackNavigation)
-      routeLink(.usage, stackNavigation: stackNavigation)
-      NavigationLink {
-        RemoteIntegrationsSessionView(
-          session: session,
-          initialRoute: .schedules,
-          embeddedInNavigationStack: true
-        )
-      } label: {
-        VStack(alignment: .leading, spacing: 2) {
-          Label(RemoteIntegrationsStrings.schedules, systemImage: "calendar.badge.clock")
-          Text(RemoteIntegrationsStrings.schedulesDescription)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 2)
-      }
-      NavigationLink {
-        RemoteIntegrationsSessionView(
-          session: session,
-          initialRoute: .prWatches,
-          embeddedInNavigationStack: true
-        )
-      } label: {
-        Label(RemoteIntegrationsStrings.prWatches, systemImage: "arrow.triangle.branch")
-      }
-      .accessibilityIdentifier("native-e2e.settings.pr-watches")
-      NavigationLink {
-        RemoteIntegrationsSessionView(
-          session: session,
-          initialRoute: .update,
-          embeddedInNavigationStack: true
-        )
-      } label: {
-        Label(RemoteIntegrationsStrings.update, systemImage: "arrow.down.circle")
-      }
-      .accessibilityIdentifier("native-e2e.settings.host-update")
-      routeLink(.generation, stackNavigation: stackNavigation)
-      routeLink(.memory, stackNavigation: stackNavigation)
-      routeLink(.agents, stackNavigation: stackNavigation)
-      NavigationLink { CrewsSettingsView(session: session) } label: {
-        Label(CrewStrings.title, systemImage: "person.2")
-      }
-      DeviceSettingsDestinationLink(session: session, destination: .sessionImport)
+      coreLink(.profile, stackNavigation: stackNavigation)
+      coreLink(.usage, stackNavigation: stackNavigation)
+      hostLink(
+        .schedules,
+        title: RemoteIntegrationsStrings.schedules,
+        description: RemoteIntegrationsStrings.schedulesDescription,
+        systemImage: "calendar.badge.clock",
+        stackNavigation: stackNavigation
+      )
+      hostLink(
+        .prWatches,
+        title: RemoteIntegrationsStrings.prWatches,
+        systemImage: "arrow.triangle.branch",
+        identifier: "native-e2e.settings.pr-watches",
+        stackNavigation: stackNavigation
+      )
+      hostLink(
+        .hostUpdate,
+        title: RemoteIntegrationsStrings.update,
+        systemImage: "arrow.down.circle",
+        identifier: "native-e2e.settings.host-update",
+        stackNavigation: stackNavigation
+      )
+      coreLink(.generation, stackNavigation: stackNavigation)
+      coreLink(.memory, stackNavigation: stackNavigation)
+      coreLink(.agents, stackNavigation: stackNavigation)
+      hostLink(
+        .crews,
+        title: CrewStrings.title,
+        systemImage: "person.2",
+        stackNavigation: stackNavigation
+      )
+      hostLink(
+        .sessionImport,
+        title: SessionImportStrings.navigationTitle,
+        systemImage: "tray.and.arrow.down",
+        identifier: "native-e2e.settings.import",
+        stackNavigation: stackNavigation
+      )
     }
+
     Section(SettingsUIStrings.configurationSection) {
-      DeviceSettingsDestinationLink(session: session, destination: .git)
-      NavigationLink {
-        ArchivedThreadsView(session: session)
-      } label: {
-        VStack(alignment: .leading, spacing: 2) {
-          Label(ArchivedThreadsStrings.title, systemImage: "archivebox")
-          Text(ArchivedThreadsStrings.description)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(2)
-        }
-        .padding(.vertical, 2)
-      }
-      .accessibilityIdentifier("native-e2e.settings.archived")
-      routeLink(.devices, stackNavigation: stackNavigation)
-      if let connectionId = session.selectedConnectionId,
-        session.hosts.first(where: { $0.connectionId == connectionId })?
-          .hostCapabilities?.offersHostOwnedEnvironments == true
-      {
-        NavigationLink {
-          EnvironmentsView(session: session, boundConnectionId: connectionId)
-            .id(connectionId)
-        } label: {
-          VStack(alignment: .leading, spacing: 2) {
-            Label(EnvironmentStrings.title, systemImage: "server.rack")
-            Text(EnvironmentStrings.subtitle)
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .lineLimit(2)
-          }
-          .padding(.vertical, 2)
-        }
+      hostLink(
+        .git,
+        title: SettingsUIStrings.gitTitle,
+        description: SettingsUIStrings.gitDescription,
+        systemImage: "arrow.triangle.branch",
+        identifier: "native-e2e.settings.git",
+        stackNavigation: stackNavigation
+      )
+      coreLink(.workspace, stackNavigation: stackNavigation)
+      hostLink(
+        .search,
+        title: SettingsUIStrings.searchTitle,
+        description: SettingsUIStrings.searchDescription,
+        systemImage: "magnifyingglass",
+        identifier: "native-e2e.settings.search",
+        stackNavigation: stackNavigation
+      )
+      hostLink(
+        .archived,
+        title: ArchivedThreadsStrings.title,
+        description: ArchivedThreadsStrings.description,
+        systemImage: "archivebox",
+        identifier: "native-e2e.settings.archived",
+        stackNavigation: stackNavigation
+      )
+      coreLink(.devices, stackNavigation: stackNavigation)
+      if offersEnvironments {
+        hostLink(
+          .environments,
+          title: EnvironmentStrings.title,
+          description: EnvironmentStrings.subtitle,
+          systemImage: "server.rack",
+          stackNavigation: stackNavigation
+        )
         .accessibilityLabel(EnvironmentStrings.title)
       }
-      routeLink(.activity, stackNavigation: stackNavigation)
-      routeLink(.tokens, stackNavigation: stackNavigation)
-      routeLink(.workspace, stackNavigation: stackNavigation)
-      NavigationLink {
-        GlobalMCPSettingsView(session: session)
-      } label: {
-        Label(ProjectSettingsStrings.mcpServers, systemImage: "server.rack")
-      }
-      .accessibilityIdentifier("native-e2e.settings.global-mcp")
-      NavigationLink {
-        SettingsIntegrationsSessionView(
-          session: session,
-          embeddedInNavigationStack: true,
-          allowsRouteSelection: true
-        )
-      } label: {
-        Label(SettingsIntegrationsStrings.title, systemImage: "puzzlepiece.extension")
-      }
-      .accessibilityIdentifier("native-e2e.settings.integrations")
+      coreLink(.activity, stackNavigation: stackNavigation)
+      coreLink(.tokens, stackNavigation: stackNavigation)
+      hostLink(
+        .plugins,
+        title: SettingsUIStrings.pluginsTitle,
+        description: SettingsUIStrings.pluginsDescription,
+        systemImage: "puzzlepiece",
+        identifier: "native-e2e.settings.plugins",
+        stackNavigation: stackNavigation
+      )
+      hostLink(
+        .globalMCP,
+        title: ProjectSettingsStrings.mcpServers,
+        systemImage: "server.rack",
+        identifier: "native-e2e.settings.global-mcp",
+        stackNavigation: stackNavigation
+      )
+      hostLink(
+        .integrations,
+        title: SettingsIntegrationsStrings.title,
+        systemImage: "puzzlepiece.extension",
+        identifier: "native-e2e.settings.integrations",
+        stackNavigation: stackNavigation
+      )
       .accessibilityLabel(SettingsIntegrationsStrings.title)
     }
+  }
+
+  private var offersEnvironments: Bool {
+    guard let connectionId = session.selectedConnectionId else { return false }
+    return session.hosts.first(where: { $0.connectionId == connectionId })?
+      .hostCapabilities?.offersHostOwnedEnvironments == true
   }
 
   @ViewBuilder
@@ -219,57 +276,135 @@ struct SettingsHostView: View {
   }
 
   @ViewBuilder
-  private func routeLink(
-    _ value: SettingsScreenRoute,
+  private func coreLink(_ route: SettingsScreenRoute, stackNavigation: Bool) -> some View {
+    hostLink(
+      .core(route),
+      title: SettingsUIStrings.routeTitle(route),
+      description: SettingsUIStrings.routeDescription(route),
+      systemImage: route.searchSymbol,
+      stackNavigation: stackNavigation
+    )
+    .accessibilityHint(SettingsUIStrings.routeDescription(route))
+  }
+
+  @ViewBuilder
+  private func hostLink(
+    _ destination: SettingsHostSplitDestination,
+    title: String,
+    description: String? = nil,
+    systemImage: String,
+    identifier: String? = nil,
     stackNavigation: Bool
   ) -> some View {
-    if stackNavigation {
-      NavigationLink {
-        routeView(value)
-      } label: {
-        routeLabel(value, systemImage: value.searchSymbol)
-      }
-      .accessibilityHint(SettingsUIStrings.routeDescription(value))
-    } else {
-      NavigationLink(value: value) {
-        routeLabel(value, systemImage: value.searchSymbol)
-      }
-      .accessibilityHint(SettingsUIStrings.routeDescription(value))
-    }
-  }
-
-  private func routeLabel(_ value: SettingsScreenRoute, systemImage: String) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
-      Label(SettingsUIStrings.routeTitle(value), systemImage: systemImage)
-      Text(SettingsUIStrings.routeDescription(value))
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .lineLimit(2)
-    }
-    .padding(.vertical, 2)
-  }
-
-  private func routeView(_ value: SettingsScreenRoute) -> some View {
-    SettingsRouteView(
-      session: session,
-      route: value,
-      selection: activeSelection,
-      composition: composition,
-      query: $query
-    )
-    .toolbar {
-      if usesStackNavigation && (value == .activity || value == .tokens) {
-        ToolbarItem(placement: .topBarTrailing) {
-          HostSelectionMenu(session: session)
+    let label = DeviceSettingsLabel(title: title, description: description, systemImage: systemImage)
+    let link = Group {
+      if stackNavigation {
+        NavigationLink {
+          destinationView(destination)
+        } label: {
+          label
+        }
+      } else {
+        NavigationLink(value: destination) {
+          label
         }
       }
+    }
+    if let identifier {
+      link.accessibilityIdentifier(identifier)
+    } else {
+      link
+    }
+  }
+
+  @ViewBuilder
+  private func destinationView(_ destination: SettingsHostSplitDestination) -> some View {
+    switch destination {
+    case .core(let route):
+      SettingsRouteView(
+        session: session,
+        route: route,
+        selection: activeSelection,
+        composition: composition,
+        query: $query
+      )
+      .toolbar {
+        if usesStackNavigation && (route == .activity || route == .tokens) {
+          ToolbarItem(placement: .topBarTrailing) {
+            HostSelectionMenu(session: session)
+          }
+        }
+      }
+    case .schedules:
+      RemoteIntegrationsSessionView(
+        session: session,
+        initialRoute: .schedules,
+        embeddedInNavigationStack: true
+      )
+    case .prWatches:
+      RemoteIntegrationsSessionView(
+        session: session,
+        initialRoute: .prWatches,
+        embeddedInNavigationStack: true
+      )
+    case .hostUpdate:
+      RemoteIntegrationsSessionView(
+        session: session,
+        initialRoute: .update,
+        embeddedInNavigationStack: true
+      )
+    case .crews:
+      CrewsSettingsView(session: session)
+    case .sessionImport:
+      SessionImportView(session: session)
+    case .git:
+      GitSettingsView(session: session)
+    case .archived:
+      ArchivedThreadsView(session: session)
+    case .environments:
+      if let connectionId = session.selectedConnectionId {
+        EnvironmentsView(session: session, boundConnectionId: connectionId)
+          .id(connectionId)
+      }
+    case .plugins:
+      HostPluginsManagementView { await session.currentBoundAPIClient() }
+    case .search:
+      SettingsSearchHostPage(session: session)
+    case .globalMCP:
+      GlobalMCPSettingsView(session: session)
+    case .integrations:
+      SettingsIntegrationsSessionView(
+        session: session,
+        embeddedInNavigationStack: true,
+        allowsRouteSelection: true
+      )
+    }
+  }
+
+  private func selectSearchHit(_ hit: SettingsSearchHit) {
+    selectedSearchField = hit.id.field
+    switch hit.id.destination {
+    case .host(let route): selectedDestination = .core(route)
+    case .device(.git): selectedDestination = .git
+    case .device(.crews): selectedDestination = .crews
+    case .device(.archived): selectedDestination = .archived
+    case .device(.sessionImport): selectedDestination = .sessionImport
+    case .schedules: selectedDestination = .schedules
+    case .prWatches: selectedDestination = .prWatches
+    case .hostUpdate: selectedDestination = .hostUpdate
+    case .environments: selectedDestination = .environments
+    case .plugins: selectedDestination = .plugins
+    case .search: selectedDestination = .search
+    case .globalMCP: selectedDestination = .globalMCP
+    case .integrations: selectedDestination = .integrations
+    default: break
     }
   }
 
   private var activationIdentity: SettingsRefreshIdentity {
     SettingsRefreshIdentity(
       selection: activeSelection,
-      route: route ?? .agents,
+      route: selectedDestination?.refreshRoute ?? .agents,
       query: query[activeSelection?.lease.connectionID]
     )
   }
@@ -277,101 +412,5 @@ struct SettingsHostView: View {
   private var activeSelection: SettingsHostSelection? {
     guard session.selectedConnectionId != nil else { return selection }
     return session.currentSettingsHostSelection
-  }
-}
-
-struct SettingsRouteView: View {
-  @Bindable var session: AppSession
-  let route: SettingsScreenRoute
-  let selection: SettingsHostSelection?
-  let composition: SettingsComposition
-  @Binding var query: SettingsProfileQuerySelection
-  var title: String? = nil
-
-  var body: some View {
-    Group {
-      if (route == .generation || route == .memory || route == .workspace), composition.selection != selection {
-        SettingsLoadingView()
-      } else if route != .usage, !usesProfile, let failure = composition.gate(route.requiredCapability) {
-        SettingsUnavailableView(failure: failure)
-      } else {
-        content
-      }
-    }
-    .navigationTitle(title ?? SettingsUIStrings.routeTitle(route))
-    #if os(iOS)
-      .navigationBarTitleDisplayMode(.inline)
-    #endif
-    .task(id: refreshIdentity) {
-      guard !Task.isCancelled else { return }
-      composition.activate(selection)
-      await composition.refresh(route: route, query: profileQuery.wrappedValue)
-    }
-  }
-
-  @ViewBuilder
-  private var content: some View {
-    switch route {
-    case .agents:
-      SettingsAgentsView(
-        session: session,
-        connectionID: selection?.lease.connectionID,
-        controller: composition.hostInformation,
-        composition: composition,
-        refresh: refresh
-      )
-    case .usage:
-      SettingsUsageView(selection: selection, composition: composition, refresh: refresh)
-    case .devices:
-      SettingsDevicesView(controller: composition.hostInformation, refresh: refresh)
-    case .activity:
-      SettingsActivityView(controller: composition.profile, selection: selection, query: profileQuery, refresh: refresh)
-    case .tokens:
-      SettingsTokensView(controller: composition.profile, selection: selection, query: profileQuery, refresh: refresh)
-    case .profile:
-      SettingsProfileView(
-        session: session, selection: selection, composition: composition,
-        query: profileQuery, refresh: refresh
-      )
-    case .generation:
-      SettingsGenerationView(
-        composition: composition,
-        agentStatuses: composition.hostInformation.agentStatuses,
-        refresh: refresh
-      )
-    case .memory:
-      SettingsMemoryView(
-        composition: composition,
-        agentStatuses: composition.hostInformation.agentStatuses,
-        refresh: refresh
-      )
-    case .workspace:
-      SettingsWorkspaceView(composition: composition, refresh: refresh,
-        showsWSL: session.profile?.platform.map { ["windows", "win32"].contains($0.lowercased()) } ?? true)
-    }
-  }
-
-  private var refreshIdentity: SettingsRefreshIdentity {
-    SettingsRefreshIdentity(selection: selection, route: route, query: profileQuery.wrappedValue)
-  }
-
-  private var usesProfile: Bool {
-    switch route {
-    case .activity, .tokens, .profile: true
-    default: false
-    }
-  }
-
-  private var profileQuery: Binding<SettingsProfileQuery> {
-    let owner = selection?.lease.connectionID
-    return Binding(get: { query[owner] }, set: { query[owner] = $0 })
-  }
-
-  private func refresh() {
-    let query = profileQuery.wrappedValue
-    Task {
-      guard composition.selection?.lease == selection?.lease else { return }
-      await composition.refresh(route: route, query: query)
-    }
   }
 }

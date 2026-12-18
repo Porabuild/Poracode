@@ -18,47 +18,55 @@ struct HomeNewsHighlightView: View {
   private func copy(_ key: String) -> String { HomeNewsCatalog.bundled.message(key, locale: locale) }
 
   var body: some View {
-    NavigationStack {
-      VStack(spacing: 0) {
-        details
-        navigationControls.fixedSize(horizontal: false, vertical: true)
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .poracodeUseKeyboardLayoutGuide()
-      .navigationTitle(copy("News"))
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar { ToolbarItem(placement: .cancellationAction) { Button(copy("Close")) { dismiss() } } }
+    PoracodeDismissibleSheet(
+      title: copy("News"),
+      dismissTitle: copy("Close"),
+      presentation: .form,
+      onDismiss: { dismiss() }
+    ) {
+      details
+        .poracodeBottomBar {
+          navigationControls
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .poracodeUseKeyboardLayoutGuide()
     }
     .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
   }
 
   private var details: some View {
     List {
+      Section {
+        VStack(alignment: .leading, spacing: 12) {
+          Text(verbatim: HomeNewsFormatting.headlineCaption(current, locale: locale))
+            .font(.caption).foregroundStyle(.secondary)
+          if let label = current.change.label { Text(verbatim: label).font(.headline) }
+          Text(verbatim: current.change.text).textSelection(.enabled)
+            .accessibilityIdentifier("native-e2e.news.highlight-text")
+          Text(verbatim: HomeNewsFormatting.text("news.point", locale: locale,
+            arguments: [current.position, current.total, current.version]))
+            .font(.caption).foregroundStyle(.secondary)
+            .accessibilityIdentifier("native-e2e.news.highlight-position")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
+      }
+      .poracodeGroupedRowSurface()
+      if let id = current.change.feature, canOpenFeature(id), let feature = HomeNewsCatalog.bundled.features.first(where: { $0.id == id }) {
         Section {
-          VStack(alignment: .leading, spacing: 12) {
-            Text(verbatim: HomeNewsFormatting.headlineCaption(current, locale: locale))
-              .font(.caption).foregroundStyle(.secondary)
-            if let label = current.change.label { Text(verbatim: label).font(.headline) }
-            Text(verbatim: current.change.text).textSelection(.enabled)
-              .accessibilityIdentifier("native-e2e.news.highlight-text")
-            Text(verbatim: HomeNewsFormatting.text("news.point", locale: locale,
-              arguments: [current.position, current.total, current.version]))
-              .font(.caption).foregroundStyle(.secondary)
-              .accessibilityIdentifier("native-e2e.news.highlight-position")
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.vertical, 4)
+          Button(HomeNewsCatalog.localized(feature.action, locale: locale)) { onAction(.feature(id)) }
+            .foregroundStyle(.primary)
         }
-        if let id = current.change.feature, canOpenFeature(id), let feature = HomeNewsCatalog.bundled.features.first(where: { $0.id == id }) {
-          Section {
-            Button(HomeNewsCatalog.localized(feature.action, locale: locale)) { onAction(.feature(id)) }
-          }
-        }
-        Section {
-          Button(copy("What's New")) { onAction(.whatsNew) }
-        }
+        .poracodeGroupedRowSurface()
+      }
+      Section {
+        Button(copy("What's New")) { onAction(.whatsNew) }
+          .foregroundStyle(.primary)
+      }
+      .poracodeGroupedRowSurface()
     }
-    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(700)
   }
 

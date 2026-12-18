@@ -81,7 +81,7 @@ struct ProjectEditView: View {
               await session.currentBoundAPIClient()
             }
           } label: {
-            Label("Memory", systemImage: "brain")
+            Label(ProjectSettingsStrings.memory, systemImage: "brain")
           }
 
           NavigationLink {
@@ -89,7 +89,7 @@ struct ProjectEditView: View {
               await session.currentBoundAPIClient()
             }
           } label: {
-            Label("Plugins", systemImage: "puzzlepiece.extension")
+            Label(ProjectSettingsStrings.plugins, systemImage: "puzzlepiece.extension")
           }
         }
 
@@ -147,8 +147,9 @@ struct ProjectEditView: View {
       }
     }
     .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(760)
-    .navigationTitle(ProjectManagementStrings.edit)
+    .navigationTitle(currentProject.name)
     .navigationBarTitleDisplayMode(.inline)
     .overlay(alignment: .bottom) {
       if let failure = commandController.state.failure {

@@ -137,6 +137,22 @@ final class CustomThemeDocumentTests: XCTestCase {
     XCTAssertEqual(view.text, "Retain this draft"); XCTAssertEqual(view.selectedRange, selection)
   }
 
+  func testCustomThemeDarkModeDerivesDarkContentSurfaceInputAndPlaceholder() throws {
+    let document = try XCTUnwrap(CustomThemeCatalog.bundled.presets.first { $0.id == "catppuccin" }).document
+    let darkVariant = document.dark.nativeVariant(mode: "dark")
+    XCTAssertNotEqual(darkVariant.contentSurfaceHex, "#ececee")
+    XCTAssertNotEqual(darkVariant.inputSurfaceHex, "#e1e1e2")
+    XCTAssertNotEqual(darkVariant.fieldPlaceholderHex, "#5c5c5f")
+    let surfaceContrast = try XCTUnwrap(
+      CustomThemeColorMath.contrast(darkVariant.foregroundHex, darkVariant.contentSurfaceHex)
+    )
+    XCTAssertGreaterThanOrEqual(surfaceContrast, 4.5)
+    let placeholderContrast = try XCTUnwrap(
+      CustomThemeColorMath.contrast(darkVariant.fieldPlaceholderHex, darkVariant.inputSurfaceHex)
+    )
+    XCTAssertGreaterThanOrEqual(placeholderContrast, 4.5)
+  }
+
   private func fixture() throws -> Fixture {
     try ProjectFixtureLoader.decode(Fixture.self, named: "client-custom-themes.json")
   }

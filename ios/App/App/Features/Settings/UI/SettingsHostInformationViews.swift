@@ -92,12 +92,14 @@ struct SettingsUsageView: View {
         switch usageState {
         case .idle, .loading, .loaded:
           SettingsLoadingView()
+            .listRowBackground(Color.clear)
         case .failed(let failure):
           SettingsUnavailableView(failure: failure, retry: refresh)
+            .listRowBackground(Color.clear)
         }
       }
     }
-    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
     .contentMargins(.top, 0, for: .scrollContent)
     .poracodeReadableListMargins(740)
     .environment(\.editMode, $editMode)
@@ -113,7 +115,7 @@ struct SettingsUsageView: View {
     }
     .toolbar {
       if (usage?.snapshots.count ?? 0) > 1 {
-        ToolbarItem(placement: .bottomBar) {
+        PoracodeTrailingBottomBarItem {
           Button(
             editMode.isEditing ? SettingsUIStrings.done : SettingsUIStrings.edit,
             systemImage: editMode.isEditing ? "checkmark" : "arrow.up.arrow.down"
@@ -312,84 +314,6 @@ private struct SettingsUsageDisclosureStyle: DisclosureGroupStyle {
 
       if configuration.isExpanded {
         configuration.content
-      }
-    }
-  }
-}
-
-struct SettingsDevicesView: View {
-  @Bindable var controller: SettingsHostInformationController
-  let refresh: () -> Void
-
-  var body: some View {
-    SettingsHostInformationState(
-      state: controller.devicesState,
-      value: controller.profileDevices,
-      refresh: refresh
-    ) { devices in
-      List(devices.devices, id: \.id) { device in
-        HStack(spacing: 12) {
-          Image(systemName: "desktopcomputer")
-            .foregroundStyle(.secondary)
-            .accessibilityHidden(true)
-          VStack(alignment: .leading, spacing: 3) {
-            Text(device.label)
-              .font(.body.weight(.medium))
-            Text(device.platform)
-              .font(.caption)
-              .foregroundStyle(.secondary)
-            if let lastActiveAt = device.lastActiveAt {
-              Text(date(lastActiveAt), format: .dateTime.year().month().day().hour().minute())
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-            }
-          }
-          Spacer()
-          if device.isCurrent == true || device.id == devices.currentDeviceId {
-            Text(SettingsUIStrings.currentDevice)
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-        }
-        .accessibilityElement(children: .combine)
-      }
-      .overlay {
-        if devices.devices.isEmpty {
-          ContentUnavailableView(SettingsUIStrings.noData, systemImage: "desktopcomputer")
-        }
-      }
-      .listStyle(.insetGrouped)
-      .poracodeReadableListMargins(740)
-      .refreshable { await controller.refresh(.devices) }
-    }
-  }
-
-  private func date(_ milliseconds: Int64) -> Date {
-    Date(timeIntervalSince1970: Double(milliseconds) / 1_000)
-  }
-}
-
-private struct SettingsHostInformationState<Value, Content: View>: View {
-  let state: SettingsLoadState
-  let value: Value?
-  let refresh: () -> Void
-  @ViewBuilder let content: (Value) -> Content
-
-  var body: some View {
-    if let value {
-      content(value)
-        .overlay(alignment: .bottom) {
-          if case .failed(let failure) = state {
-            SettingsRefreshFailureBanner(failure: failure, retry: refresh)
-              .padding()
-          }
-        }
-    } else {
-      switch state {
-      case .idle, .loading, .loaded:
-        SettingsLoadingView()
-      case .failed(let failure):
-        SettingsUnavailableView(failure: failure, retry: refresh)
       }
     }
   }

@@ -16,7 +16,9 @@ extension AppSession {
 }
 
 struct HomeProjectsView: View {
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.homeWorkspace) private var workspace
+  @Environment(\.poracodeColorfulProjectBadges) private var colorfulProjectBadges
   @Bindable var session: AppSession
   @State private var management = false
   private var options: [HomeProjectFilterOption] {
@@ -37,11 +39,21 @@ struct HomeProjectsView: View {
                 Text(option.project.name).foregroundStyle(.primary)
                 Text(HomeDeviceName.display(option.host)).font(.caption).foregroundStyle(.secondary)
               }
-            } icon: { Image(systemName: "folder").foregroundStyle(.secondary) }
+            } icon: {
+              Image(systemName: "folder")
+                .foregroundStyle(
+                  HomeProjectBadgeColor.tint(
+                    for: option.project.id,
+                    enabled: colorfulProjectBadges,
+                    colorScheme: colorScheme
+                  )
+                )
+            }
           }
           .accessibilityIdentifier("native-e2e.projects.project.\(option.id)")
         }
         .listStyle(.insetGrouped)
+        .poracodeGroupedListTheme()
         .poracodeReadableListMargins(760)
       }
     }
@@ -61,18 +73,32 @@ private struct HomeProjectFilesDestination: View {
   @Bindable var session: AppSession
   let option: HomeProjectFilterOption
   @State private var ready = false
+  @State private var switchFailed = false
+  @State private var retryCount = 0
 
   var body: some View {
     Group {
       if ready {
         ProjectWorkspaceSessionView(session: session, identity: option.identity, location: currentProject.location)
+      } else if switchFailed {
+        ErrorStateView(
+          message: HostStrings.statusOffline,
+          systemImage: "network.slash",
+          retryTitle: HomeStrings.refresh
+        ) {
+          switchFailed = false
+          retryCount += 1
+        }
       } else {
         LoadingStateView(message: HomeStrings.loadingProjects)
       }
     }
-    .task(id: option.id) {
+    .task(id: "\(option.id):\(retryCount)") {
+      ready = false
+      switchFailed = false
       if session.selectedConnectionId != option.connectionID { await session.switchHost(option.connectionID) }
       ready = session.selectedConnectionId == option.connectionID
+      switchFailed = !ready
     }
   }
 

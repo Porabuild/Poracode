@@ -66,13 +66,13 @@ struct SettingsMCPView: View {
       )
       .listRowBackground(Color.clear)
     }
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(740)
     .navigationTitle(SettingsIntegrationsStrings.mcpServers)
     .toolbar { refreshButton }
     .task(id: discoveryTaskIdentity) { await discover() }
     .sheet(item: $toolServer) { server in
       toolSheet(server)
-        .poracodeFormSheetSizing()
     }
   }
 
@@ -103,7 +103,8 @@ struct SettingsMCPView: View {
           ) {
             onImport(server)
           }
-          .poracodeGlassButtonStyle()
+          .poracodeSurfaceButtonStyle()
+          .controlSize(.small)
           .disabled(configured || candidate.unsupportedReason != nil)
         }
       }
@@ -147,25 +148,34 @@ struct SettingsMCPView: View {
       }
       Spacer()
     }
-    .poracodeGlassButtonStyle()
+    .poracodeSurfaceButtonStyle()
+    .controlSize(.small)
     .disabled(!canOperate || unsupported)
   }
 
   @ViewBuilder private func probeSummary(_ server: SettingsMCPServer) -> some View {
     if let result = controller.probeResults[server.id] {
-      HStack(spacing: 12) {
-        Label(probeStatus(result), systemImage: probeSymbol(result))
-        LabeledContent(SettingsIntegrationsStrings.tools, value: String(result.toolCount))
-        LabeledContent(
-          SettingsIntegrationsStrings.latency,
-          value: Measurement(value: Double(result.latencyMs), unit: UnitDuration.milliseconds)
-            .formatted(.measurement(width: .abbreviated))
-        )
-        if result.tools?.isEmpty == false {
-          Button(SettingsIntegrationsStrings.tools) {
-            toolServer = server
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 8) {
+          Label(probeStatus(result), systemImage: probeSymbol(result))
+          Spacer(minLength: 4)
+          Text(
+            Measurement(value: Double(result.latencyMs), unit: UnitDuration.milliseconds)
+              .formatted(.measurement(width: .abbreviated))
+          )
+          .monospacedDigit()
+        }
+        HStack(spacing: 8) {
+          Text(SettingsIntegrationsStrings.toolsCount(result.toolCount))
+            .monospacedDigit()
+          Spacer(minLength: 4)
+          if result.tools?.isEmpty == false {
+            Button(SettingsIntegrationsStrings.tools) {
+              toolServer = server
+            }
+            .poracodeSurfaceButtonStyle()
+            .controlSize(.small)
           }
-          .buttonStyle(.borderless)
         }
       }
       .font(.caption)
@@ -178,7 +188,14 @@ struct SettingsMCPView: View {
   }
 
   private func toolSheet(_ server: SettingsMCPServer) -> some View {
-    NavigationStack {
+    PoracodeDismissibleSheet(
+      title: server.name,
+      dismissTitle: SettingsUIStrings.done,
+      dismissSystemImage: "checkmark",
+      presentation: .form,
+      usesGroupedListTheme: true,
+      onDismiss: { toolServer = nil }
+    ) {
       List(controller.probeResults[server.id]?.tools ?? [], id: \.self) { tool in
         Toggle(
           tool,
@@ -201,13 +218,6 @@ struct SettingsMCPView: View {
         .poracodeSwitchStyle()
       }
       .poracodeReadableListMargins(740)
-      .navigationTitle(server.name)
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button(SettingsUIStrings.done) { toolServer = nil }
-        }
-      }
     }
   }
 
@@ -241,7 +251,7 @@ struct SettingsMCPView: View {
 
   @ToolbarContentBuilder private var refreshButton: some ToolbarContent {
     ToolbarItem(placement: .primaryAction) {
-      SettingsIntegrationsActionButton {
+      Button {
         Task {
           await discover()
           await oauth.refreshStatus()

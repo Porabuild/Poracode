@@ -6,6 +6,6 @@ struct SettingsIntegrationsActionButton<Label: View>: View {
 
   var body: some View {
     Button(action: action, label: label)
-      .poracodeGlassButtonStyle()
+      .poracodeSurfaceButtonStyle()
   }
 }

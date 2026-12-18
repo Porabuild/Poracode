@@ -12,12 +12,7 @@ struct RichChatTimelineJumpControl: ViewModifier {
 
   func body(content: Content) -> some View {
     content
-      .background {
-        if #available(iOS 27.1, *), allowsThreadToolbar {
-          PoracodeVerticalBarReader(hasVerticalBar: $hasVerticalBar)
-            .allowsHitTesting(false)
-        }
-      }
+      .poracodeObserveVerticalBar($hasVerticalBar, isEnabled: allowsThreadToolbar)
       .toolbar {
         if hasVerticalBar && showsJumpToBottom {
           ToolbarItem(placement: .bottomBar) {

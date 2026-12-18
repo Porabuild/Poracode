@@ -93,6 +93,7 @@ struct RichChatResponsiveLayout<
   let showsComposer: Bool
   let isInspectorVisible: Bool?
   let onCapabilityChange: ((RichChatInspectorCapability) -> Void)?
+  let onDismissInspector: (() -> Void)?
   private let compactHeader: CompactHeader
   private let transcript: Transcript
   private let sidebar: Sidebar
@@ -105,6 +106,7 @@ struct RichChatResponsiveLayout<
   @State private var compactOverlayHeight: CGFloat = 0
   @State private var composerFocused = false
   @State private var keyboardUnobstructedSize: CGSize = .zero
+  @State private var hasVerticalBar = false
 
   init(
     breakpoint: CGFloat = 960,
@@ -113,6 +115,7 @@ struct RichChatResponsiveLayout<
     showsComposer: Bool = true,
     isInspectorVisible: Bool? = nil,
     onCapabilityChange: ((RichChatInspectorCapability) -> Void)? = nil,
+    onDismissInspector: (() -> Void)? = nil,
     @ViewBuilder compactHeader: () -> CompactHeader,
     @ViewBuilder transcript: () -> Transcript,
     @ViewBuilder sidebar: () -> Sidebar,
@@ -125,6 +128,7 @@ struct RichChatResponsiveLayout<
     self.showsComposer = showsComposer
     self.isInspectorVisible = isInspectorVisible
     self.onCapabilityChange = onCapabilityChange
+    self.onDismissInspector = onDismissInspector
     self.compactHeader = compactHeader()
     self.transcript = transcript()
     self.sidebar = sidebar()
@@ -160,6 +164,7 @@ struct RichChatResponsiveLayout<
     }
     .ignoresSafeArea(.keyboard, edges: .bottom)
     .poracodeObserveKeyboardUnobstructedSize { keyboardUnobstructedSize = $0 }
+    .poracodeObserveVerticalBar($hasVerticalBar)
   }
 
   private func defaultInspectorWidth(for width: CGFloat) -> CGFloat {
@@ -212,6 +217,7 @@ struct RichChatResponsiveLayout<
             .frame(maxWidth: 900)
           }
           .frame(maxWidth: .infinity)
+          .padding(.bottom, hasVerticalBar ? 4 : 0)
           .poracodeAvoidKeyboard(isActive: composerFocused)
           .background {
             GeometryReader { proxy in
@@ -221,6 +227,11 @@ struct RichChatResponsiveLayout<
               )
             }
           }
+        }
+      }
+      .overlay {
+        if showsInspector && !docksInspector {
+          inspectorOverlayBackdrop
         }
       }
       .onPreferenceChange(RichChatCompactOverlayHeightPreferenceKey.self) {
@@ -265,5 +276,14 @@ struct RichChatResponsiveLayout<
         .offset(x: -(inspectorWidth - 8))
       }
     }
+  }
+
+  private var inspectorOverlayBackdrop: some View {
+    Color.black.opacity(0.16)
+      .ignoresSafeArea()
+      .contentShape(Rectangle())
+      .onTapGesture { onDismissInspector?() }
+      .accessibilityLabel(RichChatMessageActionStrings.dismissInspector)
+      .accessibilityAddTraits(.isButton)
   }
 }

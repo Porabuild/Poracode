@@ -31,20 +31,19 @@ struct EnvironmentsView: View {
             case .unknown:
                 LoadingStateView(message: EnvironmentStrings.working)
             case .unavailable(let message):
-                ContentUnavailableView {
-                    Label(EnvironmentStrings.unavailableTitle, systemImage: "server.rack")
-                } description: {
-                    Text(message)
-                }
+                EmptyStateView(
+                    title: EnvironmentStrings.unavailableTitle,
+                    systemImage: "server.rack",
+                    description: message
+                )
             case .failed(let message):
-                ContentUnavailableView {
-                    Label(EnvironmentStrings.unavailableTitle, systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(message)
-                } actions: {
-                    Button(StateViewStrings.retry) {
-                        Task { await controller.activate() }
-                    }
+                ErrorStateView(
+                    message: message,
+                    title: EnvironmentStrings.unavailableTitle,
+                    systemImage: "exclamationmark.triangle",
+                    retryTitle: StateViewStrings.retry
+                ) {
+                    Task { await controller.activate() }
                 }
             case .available:
                 environmentList
@@ -91,7 +90,7 @@ struct EnvironmentsView: View {
                 .disabled(controller.availability != .available)
             }
             if controller.canCreate {
-                ToolbarItem(placement: .bottomBar) {
+                PoracodeTrailingBottomBarItem {
                     Button {
                         addDraft = AddEnvironmentDraft()
                     } label: {
@@ -146,6 +145,13 @@ struct EnvironmentsView: View {
                             }
                         }
                     }
+                    .poracodeRowActions {
+                        if controller.capabilities.canManage {
+                            Button(EnvironmentStrings.delete, systemImage: "trash", role: .destructive) {
+                                pendingDelete = environment
+                            }
+                        }
+                    }
                 }
             } header: {
                 Text(EnvironmentStrings.subtitle)
@@ -153,20 +159,20 @@ struct EnvironmentsView: View {
                     .textCase(nil)
             }
         }
-        .listStyle(.insetGrouped)
+        .poracodeGroupedListTheme()
         .poracodeReadableListMargins(760)
         .refreshable {
             await controller.refresh()
         }
         .overlay(alignment: .bottom) {
             if let failure = controller.failure {
-                Text(failure)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .padding(8)
-                    .poracodeGlassBackground()
-                    .padding()
-                    .onTapGesture { controller.clearFeedback() }
+                PoracodeNoticeBanner(
+                    message: failure,
+                    tone: .error,
+                    dismissLabel: StateViewStrings.dismiss,
+                    onDismiss: controller.clearFeedback
+                )
+                .padding()
             }
         }
     }

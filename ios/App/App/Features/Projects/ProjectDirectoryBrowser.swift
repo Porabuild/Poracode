@@ -28,11 +28,11 @@ struct ProjectDirectoryBrowser: View {
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button(ProjectManagementStrings.cancel) { dismiss() }
+          Button(ProjectManagementStrings.cancel, systemImage: "xmark") { dismiss() }
         }
         if let listing = controller.state.listing, !listing.isDriveList {
           ToolbarItem(placement: .confirmationAction) {
-            Button(ProjectManagementStrings.useFolder) {
+            Button(ProjectManagementStrings.useFolder, systemImage: "checkmark") {
               select(listing.path)
               dismiss()
             }
@@ -40,6 +40,7 @@ struct ProjectDirectoryBrowser: View {
         }
       }
     }
+    .tint(.primary)
     .task(id: initialPath) {
       await controller.navigate(to: initialPath)
     }
@@ -101,6 +102,9 @@ struct ProjectDirectoryBrowser: View {
         }
       }
     }
+    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
+    .poracodeReadableListMargins(760)
     .overlay {
       if controller.state.isLoading { ProgressView() }
     }

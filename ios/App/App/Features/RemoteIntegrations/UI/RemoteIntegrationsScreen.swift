@@ -43,7 +43,7 @@ struct RemoteIntegrationsScreen: View {
           .toolbar {
             if let onDismiss {
               ToolbarItem(placement: .cancellationAction) {
-                Button(RemoteIntegrationsStrings.dismiss, action: onDismiss)
+                Button(RemoteIntegrationsStrings.dismiss, systemImage: "xmark", action: onDismiss)
               }
             }
           }
@@ -62,7 +62,7 @@ struct RemoteIntegrationsScreen: View {
           .toolbar {
             if let onDismiss {
               ToolbarItem(placement: .cancellationAction) {
-                Button(RemoteIntegrationsStrings.dismiss, action: onDismiss)
+                Button(RemoteIntegrationsStrings.dismiss, systemImage: "xmark", action: onDismiss)
               }
             }
           }

@@ -34,28 +34,28 @@ struct HomeMoreSheet: View {
             NavigationLink {
               DeviceSettingsDestinationView(session: session, destination: .profile)
             } label: {
-              HomeMoreLabel(SettingsUIStrings.profileTitle, systemImage: "person.crop.circle")
+              PoracodeActionLabel(SettingsUIStrings.profileTitle, systemImage: "person.crop.circle")
             }
           }
           if !visibleShortcuts.contains(.settings(.usage)) {
             NavigationLink {
               DeviceSettingsDestinationView(session: session, destination: .usage)
             } label: {
-              HomeMoreLabel(SettingsUIStrings.usageTitle, systemImage: "chart.bar.xaxis")
+              PoracodeActionLabel(SettingsUIStrings.usageTitle, systemImage: "chart.bar.xaxis")
             }
           }
           if !visibleShortcuts.contains(.settings(.connections)) {
             NavigationLink {
               DeviceSettingsDestinationView(session: session, destination: .connections)
             } label: {
-              HomeMoreLabel(HomeStrings.connections, systemImage: "server.rack")
+              PoracodeActionLabel(HomeStrings.connections, systemImage: "server.rack")
             }
             .accessibilityIdentifier("native-e2e.more.connections")
           }
           NavigationLink {
             HomeProjectsView(session: session)
           } label: {
-            HomeMoreLabel(ProjectManagementStrings.title, systemImage: "folder")
+            PoracodeActionLabel(ProjectManagementStrings.title, systemImage: "folder")
           }
           .disabled(session.homeProjectOptions.isEmpty)
           .accessibilityIdentifier("native-e2e.more.projects")
@@ -67,13 +67,13 @@ struct HomeMoreSheet: View {
                 embeddedInNavigationStack: true
               )
             } label: {
-              HomeMoreLabel(PortForwardingStrings.title, systemImage: "powerplug")
+              PoracodeActionLabel(PortForwardingStrings.title, systemImage: "powerplug")
             }
           }
           NavigationLink {
             ProjectNotesPageView(session: session)
           } label: {
-            HomeMoreLabel(ProjectManagementStrings.notes, systemImage: "note.text")
+            PoracodeActionLabel(ProjectManagementStrings.notes, systemImage: "note.text")
           }
           ForEach(preferences.moreEntries) { shortcut in
             shortcutDestination(shortcut)
@@ -82,20 +82,20 @@ struct HomeMoreSheet: View {
           NavigationLink {
             HomeTerminalProjectsView(session: session)
           } label: {
-            HomeMoreLabel(TerminalStrings.title, systemImage: "terminal")
+            PoracodeActionLabel(TerminalStrings.title, systemImage: "terminal")
           }
           .accessibilityIdentifier("native-e2e.more.terminal")
           NavigationLink {
             BrowserMirrorSessionView(session: session, embeddedInNavigationStack: true)
           } label: {
-            HomeMoreLabel(BrowserMirrorStrings.title, systemImage: "globe")
+            PoracodeActionLabel(BrowserMirrorStrings.title, systemImage: "globe")
           }
           .disabled(session.currentBrowserMirrorAccess == nil)
           .accessibilityIdentifier("native-e2e.more.browser-mirror")
           NavigationLink {
             SettingsMoreIndexView(session: session)
           } label: {
-            HomeMoreLabel(SettingsUIStrings.title, systemImage: "slider.horizontal.3")
+            PoracodeActionLabel(SettingsUIStrings.title, systemImage: "slider.horizontal.3")
           }
           .accessibilityIdentifier("native-e2e.more.settings")
         }
@@ -107,10 +107,10 @@ struct HomeMoreSheet: View {
             dismiss()
             Task {
               defer { isRefreshing = false }
-              await session.refreshSnapshot()
+              await session.refreshUnifiedThreadList()
             }
           } label: {
-            HomeMoreLabel(HomeStrings.refresh, systemImage: "arrow.clockwise")
+            PoracodeActionLabel(HomeStrings.refresh, systemImage: "arrow.clockwise")
           }
           .disabled(isRefreshing)
           .buttonStyle(.plain)
@@ -128,9 +128,9 @@ struct HomeMoreSheet: View {
         }
       }
     }
+    .tint(Color.primary)
     .presentationDetents([.large])
     .presentationDragIndicator(.visible)
-    .presentationCornerRadius(28)
   }
 
   private var shortcutPreferences: HomeShortcutPreferences {
@@ -144,13 +144,13 @@ struct HomeMoreSheet: View {
       NavigationLink {
         PullRequestsPageView(session: session)
       } label: {
-        HomeMoreLabel(shortcut.title, systemImage: shortcut.systemImage)
+        PoracodeActionLabel(shortcut.title, systemImage: shortcut.systemImage)
       }
     case .githubActions:
       NavigationLink {
         GitHubActionsProjectsView(session: session)
       } label: {
-        HomeMoreLabel(shortcut.title, systemImage: shortcut.systemImage)
+        PoracodeActionLabel(shortcut.title, systemImage: shortcut.systemImage)
       }
     case .schedules:
       NavigationLink {
@@ -160,13 +160,13 @@ struct HomeMoreSheet: View {
           embeddedInNavigationStack: true
         )
       } label: {
-        HomeMoreLabel(shortcut.title, systemImage: shortcut.systemImage)
+        PoracodeActionLabel(shortcut.title, systemImage: shortcut.systemImage)
       }
     case .settings(let destination):
       NavigationLink {
         DeviceSettingsDestinationView(session: session, destination: destination)
       } label: {
-        HomeMoreLabel(shortcut.title, systemImage: shortcut.systemImage)
+        PoracodeActionLabel(shortcut.title, systemImage: shortcut.systemImage)
       }
       .disabled(destination.requiresSelectedHost && session.currentSettingsHostSelection == nil)
     }
@@ -201,6 +201,7 @@ struct HomeTerminalProjectsView: View {
           .accessibilityIdentifier("native-e2e.terminal.project.\(option.project.id)")
         }
         .listStyle(.insetGrouped)
+        .poracodeGroupedListTheme()
         .poracodeReadableListMargins(760)
       }
     }
@@ -256,25 +257,5 @@ private struct HomeTerminalProjectDestination: View {
       hostSnapshots: session.state.hostSnapshots,
       fallback: option.project
     )
-  }
-}
-
-private struct HomeMoreLabel: View {
-  let title: String
-  let systemImage: String
-
-  init(_ title: String, systemImage: String) {
-    self.title = title
-    self.systemImage = systemImage
-  }
-
-  var body: some View {
-    Label {
-      Text(title)
-        .foregroundStyle(.primary)
-    } icon: {
-      Image(systemName: systemImage)
-        .foregroundStyle(.secondary)
-    }
   }
 }

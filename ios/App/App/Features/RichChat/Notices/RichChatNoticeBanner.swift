@@ -10,24 +10,34 @@ struct RichChatNoticeBanner: View {
 
   var body: some View {
     if let presentation = notice.presentation {
-      VStack(alignment: .leading, spacing: 8) {
-        Label(presentation.title, systemImage: "exclamationmark.triangle.fill")
-          .font(.subheadline.weight(.semibold))
-          .foregroundStyle(.primary)
-        Text(presentation.message)
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-        actionView(presentation)
-        if let failureText = presentation.failureText {
-          Text(failureText)
-            .font(.footnote)
-            .foregroundStyle(.secondary)
+      Group {
+        if presentation.action == .none && presentation.failureText == nil {
+          PoracodeNoticeBanner(
+            message: "\(presentation.title) — \(presentation.message)",
+            systemImage: "exclamationmark.triangle.fill",
+            tone: .warning
+          )
+        } else {
+          VStack(alignment: .leading, spacing: 8) {
+            Label(presentation.title, systemImage: "exclamationmark.triangle.fill")
+              .font(.subheadline.weight(.semibold))
+              .foregroundStyle(.primary)
+            Text(presentation.message)
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+            actionView(presentation)
+            if let failureText = presentation.failureText {
+              Text(failureText)
+                .font(.footnote)
+                .foregroundStyle(.red)
+            }
+          }
+          .padding(12)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .poracodeContentCardBackground()
         }
       }
-      .padding(12)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .poracodeGlassBackground(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
       .padding(.horizontal, 12)
       .padding(.top, 8)
       .accessibilityElement(children: .contain)

@@ -28,6 +28,7 @@ struct VoiceInputSheet: View {
           case .recording:
             VoiceInputActivity(controller: controller)
             Button(VoiceStrings.stop, systemImage: "stop.fill") { controller.finishRecording() }
+              .foregroundStyle(.primary)
               .accessibilityIdentifier("native-e2e.voice.stop")
           case .ready:
             TextEditor(text: $controller.transcript).frame(minHeight: 150)
@@ -41,25 +42,31 @@ struct VoiceInputSheet: View {
               Button(VoiceStrings.openSettings) {
                 if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
               }
+              .foregroundStyle(.primary)
             }
-            Button(VoiceStrings.retry) { controller.retry() }.disabled(!controller.canRetry)
+            Button(VoiceStrings.retry) { controller.retry() }
+              .foregroundStyle(.primary)
+              .disabled(!controller.canRetry)
           case .cancelled:
             EmptyView()
           }
         }
         Section { NavigationLink(VoiceStrings.audio, value: Destination.audio) }
       }
+      .poracodeGroupedListTheme()
+      .poracodeReadableListMargins(680)
+      .scrollDismissesKeyboard(.interactively)
       .navigationDestination(for: Destination.self) { _ in AudioSettingsView(session: session) }
       .navigationTitle(controller.phase == .ready ? VoiceStrings.review : VoiceStrings.title)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button(RichChatStrings.cancel) { controller.cancel(); dismiss() }
+          Button(RichChatStrings.cancel, systemImage: "xmark") { controller.cancel(); dismiss() }
             .accessibilityIdentifier("native-e2e.voice.cancel")
         }
         if controller.phase == .ready {
           ToolbarItem(placement: .confirmationAction) {
-            Button(VoiceStrings.confirm, action: insert)
+            Button(VoiceStrings.confirm, systemImage: "checkmark", action: insert)
               .disabled(controller.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
               .accessibilityLabel(VoiceStrings.insert)
               .accessibilityIdentifier("native-e2e.voice.insert")
@@ -67,10 +74,12 @@ struct VoiceInputSheet: View {
         }
       }
     }
+    .tint(Color.primary)
     .nativeCommands(identity: "voice-input", blocksParentActions: true)
     .statusBarHidden(false)
     .poracodeFormSheetSizing()
     .presentationDetents([.large])
+    .presentationDragIndicator(.visible)
     .onAppear { controller.begin() }
     .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
       if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
@@ -94,7 +103,9 @@ struct VoiceInputActivity: View {
         VStack(alignment: .leading, spacing: 12) {
           Label(VoiceStrings.recording, systemImage: "record.circle.fill").foregroundStyle(.red)
           Text(started, style: .timer).monospacedDigit().font(.title2)
-          ProgressView(value: Double(controller.inputLevel)).accessibilityLabel(VoiceStrings.microphone)
+          ProgressView(value: Double(controller.inputLevel))
+            .tint(.primary)
+            .accessibilityLabel(VoiceStrings.microphone)
           Text(VoiceStrings.recordingLimit).font(.footnote).foregroundStyle(.secondary)
         }
       }
@@ -102,6 +113,7 @@ struct VoiceInputActivity: View {
       ProgressView(value: controller.progress?.fraction) {
         Text(controller.progress.map { VoiceStrings.phase($0.phase) } ?? VoiceStrings.transcribing)
       }
+      .tint(.primary)
       if !controller.transcript.isEmpty { Text(controller.transcript).foregroundStyle(.secondary) }
     case .ready, .failed, .cancelled:
       EmptyView()

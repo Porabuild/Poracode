@@ -44,7 +44,15 @@ struct PullRequestsPageView: View {
     let scope = scope
     List {
       if controller.scope == scope, controller.isCached {
-        Text(PullRequestsStrings.guideText("Offline")).foregroundStyle(.secondary)
+        Section {
+          PoracodeNoticeBanner(
+            message: PullRequestsStrings.guideText("Offline"),
+            systemImage: "wifi.slash",
+            tone: .warning
+          )
+        }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
       }
       if controller.scope != scope || (controller.isLoading && !controller.didLoad) {
         HStack(spacing: 10) {
@@ -90,6 +98,7 @@ struct PullRequestsPageView: View {
       }
     }
     .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(760)
     .navigationTitle(PullRequestsStrings.title)
     .navigationBarTitleDisplayMode(.inline)
@@ -100,6 +109,7 @@ struct PullRequestsPageView: View {
       ToolbarItemGroup(placement: .bottomBar) {
         filtersMenu(projects: scope.projects)
           .disabled(controller.scope != scope)
+        Spacer()
         Button(
           controller.isLoading ? PullRequestsStrings.loading : PullRequestsStrings.refresh,
           systemImage: controller.isLoading ? "hourglass" : "arrow.clockwise"
@@ -252,7 +262,7 @@ struct PullRequestsPageView: View {
       } label: {
         rowLabel(entry)
       }
-      .contextMenu {
+      .poracodeRowActions {
         Button(PullRequestsStrings.openExternally, systemImage: "safari") {
           open(entry)
         }

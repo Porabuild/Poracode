@@ -97,6 +97,7 @@ struct PullRequestLabelsSheet: View {
         }
       }
       .poracodeDrawerListStyle()
+      .scrollDismissesKeyboard(.interactively)
       .disabled(draft.isApplying)
       .navigationTitle(PullRequestsStrings.editLabels)
       .navigationBarTitleDisplayMode(.inline)
@@ -105,7 +106,7 @@ struct PullRequestLabelsSheet: View {
           Button(GitHubOperationsStrings.cancel, systemImage: "xmark") { dismiss() }
             .disabled(draft.isApplying)
         }
-        ToolbarItem(placement: .bottomBar) {
+        ToolbarItem(placement: .confirmationAction) {
           Button(
             draft.isApplying ? PullRequestsStrings.loading : PullRequestsStrings.apply,
             systemImage: draft.isApplying ? "hourglass" : "checkmark"
@@ -124,8 +125,7 @@ struct PullRequestLabelsSheet: View {
     .onChange(of: forge.reviewTarget) { _, target in
       if target != draft.target { dismiss() }
     }
-    .presentationDetents([.medium, .large])
-    .presentationDragIndicator(.visible)
+    .poracodeFormSheetSizing()
   }
 
   private func row(_ label: GitHubReviewLabel) -> some View {
@@ -249,6 +249,7 @@ struct PullRequestReviewersSheet: View {
         }
       }
       .poracodeDrawerListStyle()
+      .scrollDismissesKeyboard(.interactively)
       .disabled(draft.isApplying)
       .navigationTitle(PullRequestsStrings.requestReview)
       .navigationBarTitleDisplayMode(.inline)

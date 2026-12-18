@@ -14,8 +14,9 @@ struct TerminalSettingsView: View {
     List {
       fontSection
       Section {
-        textSizeControl(
+        PoracodeTextSizeSlider(
           value: $agentTerminalTextSize,
+          range: PoracodeTerminalTextSize.range,
           accessibilityLabel: SettingsUIStrings.agentTerminalTextSize
         )
         .settingsSearchAnchor(.agentTerminalTextSize)
@@ -24,8 +25,9 @@ struct TerminalSettingsView: View {
       }
 
       Section {
-        textSizeControl(
+        PoracodeTextSizeSlider(
           value: $projectTerminalTextSize,
+          range: PoracodeTerminalTextSize.range,
           accessibilityLabel: SettingsUIStrings.projectTerminalTextSize
         )
         .settingsSearchAnchor(.projectTerminalTextSize)
@@ -35,7 +37,7 @@ struct TerminalSettingsView: View {
         Text(SettingsUIStrings.terminalSystemBehavior)
       }
     }
-    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(740)
     .settingsSearchScroll()
     .navigationTitle(SettingsUIStrings.terminalTitle)
@@ -52,35 +54,31 @@ struct TerminalSettingsView: View {
 
   private var fontSection: some View {
     Section {
-      Button { fontName = TerminalFontPreference.defaultValue } label: {
-        HStack {
-          Text(TerminalStrings.defaultFont)
-          Spacer()
-          if fontName.isEmpty { Image(systemName: "checkmark").foregroundStyle(.secondary) }
-        }
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityAddTraits(fontName.isEmpty ? .isSelected : [])
+      PoracodeSelectableRow(
+        title: TerminalStrings.defaultFont,
+        isSelected: fontName.isEmpty,
+        action: { fontName = TerminalFontPreference.defaultValue }
+      )
       .accessibilityIdentifier("native-e2e.terminal.font.default")
-      Button { showsFontPicker = true } label: {
-        HStack {
-          Text(TerminalStrings.chooseFont)
-          Spacer(minLength: 8)
+
+      PoracodeSelectableRow(
+        title: TerminalStrings.chooseFont,
+        isSelected: !fontName.isEmpty,
+        action: { showsFontPicker = true },
+        leading: { EmptyView() },
+        trailing: {
           if !fontName.isEmpty {
-            Text(verbatim: TerminalFontPreference.displayName(fontName)).foregroundStyle(.secondary).lineLimit(1)
-            Image(systemName: "checkmark").foregroundStyle(.secondary)
+            Text(verbatim: TerminalFontPreference.displayName(fontName))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
           }
         }
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityAddTraits(fontName.isEmpty ? [] : .isSelected)
+      )
       .accessibilityIdentifier("native-e2e.terminal.font.choose")
       .settingsSearchAnchor(.terminalFont)
+
       Text(verbatim: "Aa Bb 0123456789")
-        .font(Font(TerminalFontPreference.font(named: fontName,
-          pointSize: fontPreviewSize)))
+        .font(Font(TerminalFontPreference.font(named: fontName, pointSize: fontPreviewSize)))
         .accessibilityLabel(TerminalStrings.fontPreview)
         .accessibilityIdentifier("native-e2e.terminal.font.preview")
     } header: {
@@ -93,38 +91,5 @@ struct TerminalSettingsView: View {
         }
       }
     }
-  }
-
-  private func textSizeControl(
-    value: Binding<Int>,
-    accessibilityLabel: String
-  ) -> some View {
-    HStack(spacing: 12) {
-      Image(systemName: "textformat.size.smaller")
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-      Slider(value: textSizeBinding(value), in: textSizeRange, step: 1)
-        .accessibilityLabel(accessibilityLabel)
-      Image(systemName: "textformat.size.larger")
-        .foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-      Text(verbatim: String(PoracodeTerminalTextSize.resolve(value.wrappedValue)))
-        .monospacedDigit()
-        .foregroundStyle(.secondary)
-        .frame(minWidth: 24, alignment: .trailing)
-    }
-  }
-
-  private func textSizeBinding(_ value: Binding<Int>) -> Binding<Double> {
-    Binding(
-      get: { Double(PoracodeTerminalTextSize.resolve(value.wrappedValue)) },
-      set: { value.wrappedValue = PoracodeTerminalTextSize.resolve(Int($0.rounded())) }
-    )
-  }
-
-  private var textSizeRange: ClosedRange<Double> {
-    let lower = Double(PoracodeTerminalTextSize.range.lowerBound)
-    let upper = Double(PoracodeTerminalTextSize.range.upperBound)
-    return lower...upper
   }
 }

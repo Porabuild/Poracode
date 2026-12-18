@@ -43,9 +43,12 @@ final class RichChatComposerFamilyControlsTests: XCTestCase {
     var restrictedCapabilities = capabilities
     restrictedCapabilities["sandboxModes"] = .array([.object(["id": .string("project"), "label": .string("Project")])])
     let restricted = try makeCatalog(restrictedCapabilities, configuration: configuration)
-    // The option is the provider's Trusted mode (shared classification), but
-    // its unadvertised sandbox is never applied.
-    XCTAssertEqual(restricted.permissionOptionLabel(bypass), RichChatStrings.trustedPermission)
+    // When the advertised sandbox policy excludes the bypass sandbox, the
+    // policy is no longer classified as Trusted and its unadvertised sandbox
+    // is never applied.
+    XCTAssertNil(PermissionModes.trustedApprovalPolicy(restrictedCapabilities))
+    XCTAssertEqual(restricted.permissionOptionLabel(bypass), "No prompts")
+    XCTAssertNotEqual(restricted.permissionOptionLabel(bypass), RichChatStrings.trustedPermission)
     restricted.applyPermissionPolicy("unrestricted", to: &configuration)
     XCTAssertEqual(configuration.sandboxMode, "project", "Never apply a sandbox excluded by the advertised policy")
   }

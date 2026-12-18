@@ -273,6 +273,7 @@ extension RichChatMarkdownBlock {
 struct RichChatFindBar: View {
   @Bindable var find: RichChatFindState
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.poracodePalette) private var palette
   @FocusState private var inputFocused: Bool
   @State private var availableWidth: CGFloat = 0
 
@@ -281,15 +282,18 @@ struct RichChatFindBar: View {
     let layout = availableWidth >= 480 && !dynamicTypeSize.isAccessibilitySize
       ? AnyLayout(HStackLayout(spacing: 8))
       : AnyLayout(VStackLayout(alignment: .trailing, spacing: 2))
-    layout {
-      searchField
-      controls
+    VStack(spacing: 0) {
+      layout {
+        searchField
+        controls
+      }
+      .padding(.horizontal, 12)
+      .padding(.vertical, 4)
+      .frame(maxWidth: .infinity)
+      Divider()
     }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 4)
-    .frame(maxWidth: .infinity)
+    .background(palette.surface)
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
-    .poracodeBarBackground(divider: .bottom)
     .task(id: find.focusRequest) {
       await Task.yield()
       guard !Task.isCancelled else { return }

@@ -19,6 +19,26 @@ enum TerminalStrings {
   static let sendHint = value("terminal.send.hint", "Sends the command followed by Return.")
   static let controlC = value("terminal.control_c", "Control-C")
   static let tab = value("terminal.tab", "Tab")
+  static let keyShift = value("terminal.key.shift", "Shift")
+  static let keyControl = value("terminal.key.control", "Control")
+  static let keyCommand = value("terminal.key.command", "Command")
+  static let keyEscape = value("terminal.key.escape", "Escape")
+  static let keyEnter = value("terminal.key.enter", "Return")
+  static let keyBackspace = value("terminal.key.backspace", "Delete")
+  static let keyUp = value("terminal.key.up", "Up arrow")
+  static let keyDown = value("terminal.key.down", "Down arrow")
+  static let keyLeft = value("terminal.key.left", "Left arrow")
+  static let keyRight = value("terminal.key.right", "Right arrow")
+  static let newShellTab = value("terminal.shell.newTab", "New Shell")
+  static let closeShellTab = value("terminal.shell.closeTab", "Close Shell Tab")
+
+  static func shellTabTitle(_ number: Int) -> String {
+    String(
+      format: value("terminal.shell.tabNumber", "Shell %lld"),
+      locale: .autoupdatingCurrent,
+      Int64(number)
+    )
+  }
   static let reconnect = value("terminal.reconnect", "Reconnect")
   static let resyncBanner = value("terminal.resync.banner", "Terminal reconnected; some output may be missing.")
   static let shellTitle = value("terminal.shell.title", "Shell")

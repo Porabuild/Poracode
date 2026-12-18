@@ -32,7 +32,6 @@ struct ThreadLifecycleActionsContent: View {
         } label: {
           PoracodeActionLabel(ThreadLifecycleStrings.unarchive, systemImage: "archivebox")
         }
-        .buttonStyle(.plain)
       } else {
         Button(role: .destructive) {
           perform(.archive)
@@ -43,7 +42,6 @@ struct ThreadLifecycleActionsContent: View {
             tone: .destructive
           )
         }
-        .buttonStyle(.plain)
       }
       Button(role: .destructive) {
         perform(.delete)
@@ -54,7 +52,6 @@ struct ThreadLifecycleActionsContent: View {
           tone: .destructive
         )
       }
-      .buttonStyle(.plain)
     }
     .disabled(!enabled || isBusy)
   }
@@ -84,64 +81,43 @@ struct ThreadLifecyclePrimaryActionsContent: View {
   var body: some View {
     Group {
       if actions.contains(.rename) {
-        Button {
+        Button(ThreadLifecycleStrings.rename, systemImage: "pencil") {
           perform(.rename)
-        } label: {
-          PoracodeActionLabel(ThreadLifecycleStrings.rename, systemImage: "pencil")
         }
-        .buttonStyle(.plain)
       }
       if actions.contains(.relaunch) {
-        Button {
+        Button(ThreadLifecycleStrings.relaunch, systemImage: "arrow.clockwise") {
           perform(.relaunch)
-        } label: {
-          PoracodeActionLabel(ThreadLifecycleStrings.relaunch, systemImage: "arrow.clockwise")
         }
-        .buttonStyle(.plain)
       }
       if actions.contains(.pin) {
-        Button {
+        Button(
+          thread.isStarred ? ThreadLifecycleStrings.unpin : ThreadLifecycleStrings.pin,
+          systemImage: thread.isStarred ? "star.slash" : "star"
+        ) {
           perform(.setPinned(!thread.isStarred))
-        } label: {
-          PoracodeActionLabel(
-            thread.isStarred ? ThreadLifecycleStrings.unpin : ThreadLifecycleStrings.pin,
-            systemImage: thread.isStarred ? "star.slash" : "star"
-          )
         }
-        .buttonStyle(.plain)
       }
       if actions.contains(.done) {
-        Button {
+        Button(
+          thread.isDone ? ThreadLifecycleStrings.markNotDone : ThreadLifecycleStrings.markDone,
+          systemImage: thread.isDone ? "circle" : "checkmark.circle"
+        ) {
           perform(.setDone(!thread.isDone))
-        } label: {
-          PoracodeActionLabel(
-            thread.isDone ? ThreadLifecycleStrings.markNotDone : ThreadLifecycleStrings.markDone,
-            systemImage: thread.isDone ? "circle" : "checkmark.circle"
-          )
         }
-        .buttonStyle(.plain)
       }
       if actions.contains(.acknowledge) {
-        Button {
+        Button(ThreadLifecycleStrings.acknowledge, systemImage: "checkmark.message") {
           perform(.acknowledge)
-        } label: {
-          PoracodeActionLabel(
-            ThreadLifecycleStrings.acknowledge,
-            systemImage: "checkmark.message"
-          )
         }
-        .buttonStyle(.plain)
       }
       if actions.contains(.removeFromGroup), thread.groupId != nil {
-        Button {
+        Button(
+          ThreadLifecycleStrings.removeFromGroup,
+          systemImage: "rectangle.portrait.on.rectangle.portrait.slash"
+        ) {
           perform(.removeFromGroup)
-        } label: {
-          PoracodeActionLabel(
-            ThreadLifecycleStrings.removeFromGroup,
-            systemImage: "rectangle.portrait.on.rectangle.portrait.slash"
-          )
         }
-        .buttonStyle(.plain)
       }
     }
   }
@@ -176,6 +152,7 @@ struct ThreadRelaunchSheet: View {
         .lineLimit(3...8)
       }
       .navigationTitle(ThreadLifecycleStrings.relaunch)
+      .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button(ThreadLifecycleStrings.cancel) { dismiss() }
@@ -190,7 +167,10 @@ struct ThreadRelaunchSheet: View {
         }
       }
     }
-    .presentationDetents([.medium])
+    .tint(Color.primary)
+    .poracodeFormSheetSizing()
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
   }
 }
 

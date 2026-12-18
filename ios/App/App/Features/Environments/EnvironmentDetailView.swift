@@ -25,7 +25,7 @@ struct EnvironmentDetailView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .listStyle(.insetGrouped)
+        .poracodeGroupedListTheme()
         .poracodeReadableListMargins(760)
         .navigationTitle(environment?.label ?? EnvironmentStrings.title)
         #if os(iOS)
@@ -157,6 +157,8 @@ struct EnvironmentDetailView: View {
                         Button(EnvironmentStrings.acceptTrust) {
                             isAcceptingTrust = true
                         }
+                        .poracodeSurfaceButtonStyle()
+                        .controlSize(.small)
                         .accessibilityIdentifier("native-e2e.environment-detail.accept-trust")
                     }
                 }

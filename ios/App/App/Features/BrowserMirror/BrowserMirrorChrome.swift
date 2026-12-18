@@ -68,7 +68,7 @@
     let tab: BrowserMirrorTabRow
 
     var body: some View {
-      HStack(spacing: 6) {
+      HStack(spacing: 0) {
         Button {
           Task { await controller.perform(.activateTab(tab.id)) }
         } label: {
@@ -76,6 +76,10 @@
             if tab.isLoading { ProgressView().controlSize(.mini) }
             Text(tab.title).lineLimit(1)
           }
+          .padding(.leading, 12)
+          .padding(.trailing, 4)
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(tab.isActive ? [.isSelected] : [])
@@ -84,19 +88,20 @@
           Task { await controller.perform(.closeTab(tab.id)) }
         } label: {
           Image(systemName: "xmark")
-            .font(.caption)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(BrowserMirrorStrings.closeTabLabel(tab.title))
       }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 7)
       .background(
         tab.isActive
           ? Color.primary.opacity(0.18) : Color.secondary.opacity(0.08),
         in: Capsule()
       )
-      .contextMenu {
+      .poracodeRowActions {
         if tab.canMoveBefore {
           Button(BrowserMirrorStrings.moveBefore) {
             move(offset: -1, position: .before)
@@ -106,6 +111,11 @@
           Button(BrowserMirrorStrings.moveAfter) {
             move(offset: 1, position: .after)
           }
+        }
+        Button(role: .destructive) {
+          Task { await controller.perform(.closeTab(tab.id)) }
+        } label: {
+          Label(BrowserMirrorStrings.closeTabLabel(tab.title), systemImage: "xmark")
         }
       }
     }

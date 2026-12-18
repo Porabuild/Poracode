@@ -187,7 +187,7 @@ struct RichChatComposerConfigurationFields: View {
 
   private var modelBinding: Binding<String> {
     Binding(
-      get: { draft.model },
+      get: { catalog.selectedModelRow(for: draft) },
       set: { model in
         // The row's own origin carries the intent: the projected family row
         // retains/adopts through the relation; every exact row selects that

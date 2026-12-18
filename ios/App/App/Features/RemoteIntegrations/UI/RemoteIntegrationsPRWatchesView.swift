@@ -83,7 +83,6 @@ struct RemoteIntegrationsPRWatchesView: View {
         Text(RemoteIntegrationsStrings.deletePRWatchMessage)
       }
     }
-    .ignoresSafeArea(.keyboard, edges: .bottom)
     .overlay(alignment: .bottom) {
       RemoteIntegrationsMutationBanner(
         notice: composition.prWatch.notice,
@@ -150,7 +149,8 @@ struct RemoteIntegrationsPRWatchesView: View {
         Section { RemoteIntegrationsReadOnlyNotice() }
       }
     }
-    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
+    .scrollDismissesKeyboard(.interactively)
     .poracodeReadableListMargins(760)
     .refreshable {
       if let targetKey { await composition.prWatch.load(targetKey) }
@@ -232,6 +232,7 @@ struct RemoteIntegrationsPRWatchesView: View {
       } description: {
         Text(description)
       }
+      .listRowBackground(Color.clear)
     }
   }
 

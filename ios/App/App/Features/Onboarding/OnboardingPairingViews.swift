@@ -53,20 +53,20 @@ struct OnboardingHeroView: View {
         titleView
         Text(subtitle)
           .font(.subheadline)
-          .foregroundStyle(.white.opacity(0.58))
+          .foregroundStyle(.secondary)
           .multilineTextAlignment(.center)
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: isCompactHeight ? 380 : 310)
         if let pairedLabel {
           Text(pairedLabel)
             .font(.footnote)
-            .foregroundStyle(.white.opacity(0.42))
+            .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
         }
       }
     }
     .frame(maxWidth: .infinity)
-    .foregroundStyle(.white)
+    .foregroundStyle(.primary)
     .accessibilityElement(children: .combine)
   }
 
@@ -79,7 +79,7 @@ struct OnboardingHeroView: View {
     case .text(let value):
       Text(value)
         .font((isCompactHeight ? Font.title3 : Font.title2).weight(.semibold))
-        .foregroundStyle(.white)
+        .foregroundStyle(.primary)
         .multilineTextAlignment(.center)
     }
   }
@@ -91,6 +91,7 @@ struct OnboardingScanCard: View {
   let action: () -> Void
 
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.poracodePalette) private var palette
   @ScaledMetric(relativeTo: .title) private var tileSize: CGFloat = 54
 
   private var resolvedTileSize: CGFloat {
@@ -126,9 +127,9 @@ struct OnboardingScanCard: View {
       .contentShape(shape)
     }
     .buttonStyle(.plain)
-    .background(Color.white.opacity(0.055), in: shape)
+    .background(palette.surface, in: shape)
     .overlay {
-      shape.strokeBorder(Color.white.opacity(0.11), lineWidth: 1)
+      shape.strokeBorder(palette.border, lineWidth: 1)
     }
     .accessibilityLabel(OnboardingStrings.scanAccessibility)
     .accessibilityIdentifier("native-e2e.pair.scan")
@@ -149,10 +150,10 @@ struct OnboardingScanCard: View {
     VStack(alignment: .leading, spacing: isCompactHeight ? 2 : 4) {
       Text(OnboardingStrings.scanAction)
         .font(.headline)
-        .foregroundStyle(.white)
+        .foregroundStyle(.primary)
       Text(OnboardingStrings.scanCaption)
         .font(.footnote)
-        .foregroundStyle(.white.opacity(0.54))
+        .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
     }
   }
@@ -174,8 +175,8 @@ struct OnboardingOtherWaysButton: View {
           .font(.footnote.weight(.semibold))
       }
       .padding(.horizontal, 16)
-      .foregroundStyle(.white.opacity(0.56))
-      .frame(maxWidth: .infinity, minHeight: isCompactHeight ? 38 : 48)
+      .foregroundStyle(.secondary)
+      .frame(maxWidth: .infinity, minHeight: 44)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -194,20 +195,36 @@ struct OnboardingOtherWaysForm: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      pairingLinkSection
+      OnboardingPairingLinkSection(
+        pairingLink: $pairingLink,
+        focusedField: $focusedField,
+        placeholder: OnboardingStrings.linkSectionPlaceholder
+      )
       OnboardingRouteDivider()
-      manualSection
+      OnboardingManualSection(
+        baseURL: $baseURL,
+        token: $token,
+        focusedField: $focusedField
+      )
       if showsCleartextHint {
-        cleartextHint
+        OnboardingCleartextHint(message: OnboardingStrings.cleartextHint)
       }
     }
     .frame(maxWidth: .infinity)
   }
+}
 
-  private var pairingLinkSection: some View {
+struct OnboardingPairingLinkSection: View {
+  @Binding var pairingLink: String
+  @FocusState.Binding var focusedField: OnboardingField?
+  var title: String = OnboardingStrings.linkSectionTitle
+  var placeholder: String = OnboardingStrings.linkSectionPlaceholder
+  var lineLimit: ClosedRange<Int> = 2...4
+
+  var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 8) {
-        Label(OnboardingStrings.linkSectionTitle, systemImage: "link")
+        Label(title, systemImage: "link")
           .font(.subheadline.weight(.semibold))
         Spacer(minLength: 0)
         PasteButton(payloadType: String.self) { payload in
@@ -221,12 +238,12 @@ struct OnboardingOtherWaysForm: View {
         .buttonBorderShape(.capsule)
         .tint(.secondary)
       }
-      TextField(OnboardingStrings.linkSectionPlaceholder, text: $pairingLink, axis: .vertical)
+      TextField(placeholder, text: $pairingLink, axis: .vertical)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .keyboardType(.URL)
         .font(.callout)
-        .lineLimit(2...4)
+        .lineLimit(lineLimit)
         .padding(12)
         .poracodeInputSurface()
         .focused($focusedField, equals: .link)
@@ -234,11 +251,20 @@ struct OnboardingOtherWaysForm: View {
         .accessibilityIdentifier("native-e2e.pairing-link")
     }
   }
+}
 
-  private var manualSection: some View {
+struct OnboardingManualSection: View {
+  @Binding var baseURL: String
+  @Binding var token: String
+  @FocusState.Binding var focusedField: OnboardingField?
+  var showsHeader: Bool = true
+
+  var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Label(OnboardingStrings.manualTitle, systemImage: "slider.horizontal.3")
-        .font(.subheadline.weight(.semibold))
+      if showsHeader {
+        Label(OnboardingStrings.manualTitle, systemImage: "slider.horizontal.3")
+          .font(.subheadline.weight(.semibold))
+      }
       TextField(HostStrings.serverURL, text: $baseURL)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
@@ -261,10 +287,14 @@ struct OnboardingOtherWaysForm: View {
         .accessibilityIdentifier("native-e2e.pair.token")
     }
   }
+}
 
-  private var cleartextHint: some View {
+struct OnboardingCleartextHint: View {
+  let message: String
+
+  var body: some View {
     Label {
-      Text(OnboardingStrings.cleartextHint)
+      Text(message)
         .font(.footnote)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
@@ -273,7 +303,7 @@ struct OnboardingOtherWaysForm: View {
         .foregroundStyle(.orange)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .accessibilityLabel(OnboardingStrings.cleartextHint)
+    .accessibilityLabel(message)
   }
 }
 

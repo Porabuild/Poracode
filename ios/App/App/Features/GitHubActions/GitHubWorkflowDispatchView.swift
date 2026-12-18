@@ -91,11 +91,15 @@ struct GitHubWorkflowDispatchView: View {
           }
         }
       }
+      .poracodeGroupedListTheme()
+      .poracodeReadableListMargins(760)
+      .scrollDismissesKeyboard(.interactively)
       .navigationTitle(workflow.name)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button(GitHubOperationsStrings.cancel, systemImage: "xmark") { dismiss() }
+            .disabled(isSubmitting)
             .accessibilityIdentifier("native-e2e.github-actions.dispatch-cancel")
         }
         ToolbarItem(placement: .confirmationAction) {
@@ -115,6 +119,8 @@ struct GitHubWorkflowDispatchView: View {
         }
       }
     }
+    .tint(.primary)
+    .interactiveDismissDisabled(isSubmitting)
     .presentationDetents([.medium, .large])
     .presentationDragIndicator(.visible)
   }

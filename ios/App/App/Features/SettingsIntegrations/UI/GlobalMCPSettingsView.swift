@@ -41,12 +41,14 @@ struct GlobalMCPSettingsView: View {
       ToolbarItem(placement: .topBarTrailing) {
         HostSelectionMenu(session: session)
       }
-      ToolbarItem(placement: .bottomBar) {
-        Button(ProjectSettingsStrings.addMCPServer, systemImage: "plus") {
-          presentEditor()
+      if #available(iOS 26.0, *) {
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        ToolbarItem(placement: .bottomBar) { addMCPButton }
+      } else {
+        ToolbarItemGroup(placement: .bottomBar) {
+          Spacer(minLength: 0)
+          addMCPButton
         }
-        .disabled(editingLease == nil)
-        .accessibilityIdentifier("native-e2e.global-mcp.add")
       }
     }
     .sheet(item: $editor) { selection in
@@ -62,11 +64,11 @@ struct GlobalMCPSettingsView: View {
           }
         }
       }
+      .tint(Color.primary)
       .poracodeFormSheetSizing()
     }
     .sheet(item: $toolSelection) { selection in
       toolSheet(selection.server)
-        .poracodeFormSheetSizing()
     }
     .task(id: refreshIdentity) {
       controller.activate(activeSelection)
@@ -125,7 +127,7 @@ struct GlobalMCPSettingsView: View {
         }
       }
     }
-    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(740)
     .refreshable {
       await controller.load()
@@ -192,7 +194,8 @@ struct GlobalMCPSettingsView: View {
         }
         Spacer()
       }
-      .poracodeGlassButtonStyle()
+      .poracodeSurfaceButtonStyle()
+      .controlSize(.small)
       .disabled(controller.probingServerID != nil || oauthIsBusy)
       probeSummary(server)
     }
@@ -205,14 +208,14 @@ struct GlobalMCPSettingsView: View {
       }
       .tint(.gray)
     }
-    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
       Button(role: .destructive) {
         remove(server)
       } label: {
         Label(SettingsIntegrationsStrings.delete, systemImage: "trash")
       }
     }
-    .contextMenu {
+    .poracodeRowActions {
       Button {
         presentEditor(server)
       } label: {
@@ -251,19 +254,27 @@ struct GlobalMCPSettingsView: View {
 
   @ViewBuilder private func probeSummary(_ server: ProjectMCPServer) -> some View {
     if let result = controller.probeResults[server.id] {
-      HStack(spacing: 12) {
-        Label(probeStatus(result), systemImage: probeSymbol(result))
-        LabeledContent(SettingsIntegrationsStrings.tools, value: String(result.toolCount))
-        LabeledContent(
-          SettingsIntegrationsStrings.latency,
-          value: Measurement(value: Double(result.latencyMs), unit: UnitDuration.milliseconds)
-            .formatted(.measurement(width: .abbreviated))
-        )
-        if result.tools?.isEmpty == false {
-          Button(SettingsIntegrationsStrings.tools) {
-            toolSelection = GlobalMCPToolSelection(server: server)
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 8) {
+          Label(probeStatus(result), systemImage: probeSymbol(result))
+          Spacer(minLength: 4)
+          Text(
+            Measurement(value: Double(result.latencyMs), unit: UnitDuration.milliseconds)
+              .formatted(.measurement(width: .abbreviated))
+          )
+          .monospacedDigit()
+        }
+        HStack(spacing: 8) {
+          Text(SettingsIntegrationsStrings.toolsCount(result.toolCount))
+            .monospacedDigit()
+          Spacer(minLength: 4)
+          if result.tools?.isEmpty == false {
+            Button(SettingsIntegrationsStrings.tools) {
+              toolSelection = GlobalMCPToolSelection(server: server)
+            }
+            .poracodeSurfaceButtonStyle()
+            .controlSize(.small)
           }
-          .buttonStyle(.borderless)
         }
       }
       .font(.caption)
@@ -276,7 +287,14 @@ struct GlobalMCPSettingsView: View {
   }
 
   private func toolSheet(_ server: ProjectMCPServer) -> some View {
-    NavigationStack {
+    PoracodeDismissibleSheet(
+      title: server.name,
+      dismissTitle: SettingsUIStrings.done,
+      dismissSystemImage: "checkmark",
+      presentation: .form,
+      usesGroupedListTheme: true,
+      onDismiss: { toolSelection = nil }
+    ) {
       List(controller.probeResults[server.id]?.tools ?? [], id: \.self) { tool in
         Toggle(
           tool,
@@ -298,13 +316,6 @@ struct GlobalMCPSettingsView: View {
         .poracodeSwitchStyle()
       }
       .poracodeReadableListMargins(740)
-      .navigationTitle(server.name)
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button(SettingsUIStrings.done) { toolSelection = nil }
-        }
-      }
     }
   }
 
@@ -359,6 +370,14 @@ struct GlobalMCPSettingsView: View {
       selection.gate(.projectsManage) == nil, controller.state == .loaded, !controller.isMutating
     else { return nil }
     return selection.lease
+  }
+
+  private var addMCPButton: some View {
+    Button(ProjectSettingsStrings.addMCPServer, systemImage: "plus") {
+      presentEditor()
+    }
+    .disabled(editingLease == nil)
+    .accessibilityIdentifier("native-e2e.global-mcp.add")
   }
 
   private func presentEditor(_ server: ProjectMCPServer? = nil) {

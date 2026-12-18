@@ -37,16 +37,18 @@ struct CrewRosterSheet: View {
       }
       .accessibilityIdentifier("native-e2e.crew.roster-form")
       .poracodeDrawerListStyle()
+      .scrollDismissesKeyboard(.interactively)
       .navigationTitle(state.binding.name ?? RichChatStrings.crew)
       .navigationBarTitleDisplayMode(.inline)
       .modifier(CrewRosterNavigation(state: state, catalog: catalog))
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button(RichChatStrings.cancel) { dismiss() }.disabled(settings.isMutating)
+          Button(RichChatStrings.cancel, systemImage: "xmark") { dismiss() }
+            .disabled(settings.isMutating)
             .accessibilityIdentifier("native-e2e.crew.cancel")
         }
         ToolbarItem(placement: .confirmationAction) {
-          Button(RichChatStrings.done) {
+          Button(RichChatStrings.done, systemImage: "checkmark") {
             if state.requiresContextConfirmation(catalog: catalog, hasStartedSession: hasStartedSession) { showsContextConfirmation = true }
             else { commit() }
           }
@@ -56,6 +58,7 @@ struct CrewRosterSheet: View {
         ToolbarItem(placement: .topBarTrailing) { actions }
       }
     }
+    .tint(Color.primary)
     .interactiveDismissDisabled(settings.isMutating)
     .onDisappear { if requestsHandoff { handOff?() } }
     .task(id: session.currentSettingsHostSelection) {

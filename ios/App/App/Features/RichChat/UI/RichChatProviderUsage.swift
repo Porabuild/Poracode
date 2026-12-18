@@ -114,7 +114,8 @@ struct RichChatProviderUsageCard: View {
         }
         if refresh != nil {
           Button(SettingsUIStrings.refresh, systemImage: "arrow.clockwise", action: refreshNow)
-            .poracodeGlassButtonStyle()
+            .poracodeSurfaceButtonStyle()
+            .controlSize(.small)
             .disabled(isRefreshing)
         }
       }
@@ -140,7 +141,11 @@ struct RichChatProviderUsageSheet: View {
   @State private var isRefreshing = false
 
   var body: some View {
-    NavigationStack {
+    PoracodeDismissibleSheet(
+      title: presentation.label,
+      dismissTitle: RichChatStrings.done,
+      presentation: .form
+    ) {
       List {
         content
         Section {
@@ -149,18 +154,18 @@ struct RichChatProviderUsageSheet: View {
           } label: {
             Label(SettingsUIStrings.usageTitle, systemImage: "arrow.up.forward.app")
           }
+          .poracodeGroupedRowSurface()
         }
       }
-      .listStyle(.insetGrouped)
-      .navigationTitle(presentation.label)
-      .navigationBarTitleDisplayMode(.inline)
+      .poracodeGroupedListTheme()
+      .poracodeReadableListMargins(700)
       .refreshable { await refresh() }
       .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button(RichChatStrings.cancel) { dismiss() }
-        }
         ToolbarItem(placement: .topBarTrailing) {
-          Button(SettingsUIStrings.refresh, systemImage: "arrow.clockwise") {
+          PoracodeToolbarIconButton(
+            title: SettingsUIStrings.refresh,
+            systemImage: "arrow.clockwise"
+          ) {
             refreshNow()
           }
           .disabled(isRefreshing)
@@ -168,6 +173,7 @@ struct RichChatProviderUsageSheet: View {
       }
     }
     .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
   }
 
   @ViewBuilder

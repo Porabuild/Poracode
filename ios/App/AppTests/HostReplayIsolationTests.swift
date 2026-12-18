@@ -348,8 +348,11 @@ final class HostReplayIsolationTests: XCTestCase {
     XCTAssertTrue(session.state.replay.isEmpty)
   }
 
-  func testNotificationEventAdvancesLiveCursorButReplayAndMalformedBodiesDoNotAlert() {
-    let presentations = RemoteUserNotificationPresentationCenter()
+  func testNotificationEventAdvancesLiveCursorButReplayAndMalformedBodiesDoNotAlert() throws {
+    let suite = "HostReplayIsolationTests-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let presentations = RemoteUserNotificationPresentationCenter(defaults: defaults, playSound: {})
     presentations.setForeground(true)
     let session = makeSession(remoteNotificationPresentations: presentations)
     let connectionId = ClientConnectionID()

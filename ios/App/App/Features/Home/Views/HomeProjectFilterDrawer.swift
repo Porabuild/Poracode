@@ -2,6 +2,9 @@ import SwiftUI
 
 struct HomeProjectFilterDrawer: View {
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.homeWorkspace) private var workspace
+  @Environment(\.homeWorkspaceSelection) private var workspaceSelection
 
   @Bindable var session: AppSession
   let options: [HomeProjectFilterOption]
@@ -39,18 +42,34 @@ struct HomeProjectFilterDrawer: View {
           }
         }
 
-        HomeAllProjectsFilterRow(
-          isSelected: selectedProjectIDs.isEmpty,
-          select: selectAllProjects
-        )
+        if let workspaceSelection, workspace.preferences.workspaces.count > 1 {
+          let activeWorkspaceID = workspace.preferences.activeID(stored: workspaceSelection.wrappedValue)
+          Section(HomeStrings.workspaces) {
+            ForEach(workspace.preferences.workspaces) { item in
+              HomeWorkspaceFilterRow(
+                item: item,
+                isSelected: activeWorkspaceID == item.id
+              ) {
+                workspaceSelection.wrappedValue = item.id
+              }
+            }
+          }
+        }
 
-        ForEach(options) { option in
-          HomeProjectFilterRow(
-            option: option,
-            isSelected: selectedProjectIDs.isEmpty || selectedProjectIDs.contains(option.id),
-            select: { toggle(option.id) },
-            openActions: { projectActions = option }
+        Section {
+          HomeAllProjectsFilterRow(
+            isSelected: selectedProjectIDs.isEmpty,
+            select: selectAllProjects
           )
+
+          ForEach(options) { option in
+            HomeProjectFilterRow(
+              option: option,
+              isSelected: selectedProjectIDs.isEmpty || selectedProjectIDs.contains(option.id),
+              select: { toggle(option.id) },
+              openActions: { projectActions = option }
+            )
+          }
         }
       }
       .poracodeDrawerListStyle()
@@ -70,17 +89,28 @@ struct HomeProjectFilterDrawer: View {
         )
       }
     }
+    .tint(Color.primary)
     .poracodeFormSheetSizing()
     .presentationDetents([.height(compactHeight), .large], selection: $selectedDetent)
     .presentationDragIndicator(.visible)
-    .presentationCornerRadius(28)
+    .onAppear {
+      selectedDetent = dynamicTypeSize.isAccessibilitySize ? .large : .height(compactHeight)
+    }
     .onChange(of: projectActions?.id) { _, _ in
-      selectedDetent = .height(compactHeight)
+      selectedDetent = dynamicTypeSize.isAccessibilitySize ? .large : .height(compactHeight)
     }
   }
 
   private var preferredHeight: CGFloat {
-    Self.filterPreferredHeight(optionCount: options.count, showsStatus: doneCount != nil)
+    let extraWorkspaceCount =
+      workspaceSelection != nil && workspace.preferences.workspaces.count > 1
+      ? workspace.preferences.workspaces.count
+      : 0
+    return Self.filterPreferredHeight(
+      optionCount: options.count + extraWorkspaceCount,
+      showsStatus: doneCount != nil,
+      showsWorkspaceHeader: extraWorkspaceCount > 0
+    )
   }
 
   private var compactHeight: CGFloat {
@@ -96,9 +126,14 @@ struct HomeProjectFilterDrawer: View {
     return HomeProjectActionsDrawer.preferredHeight(for: project)
   }
 
-  private static func filterPreferredHeight(optionCount: Int, showsStatus: Bool) -> CGFloat {
+  private static func filterPreferredHeight(
+    optionCount: Int,
+    showsStatus: Bool,
+    showsWorkspaceHeader: Bool = false
+  ) -> CGFloat {
     let statusHeight: CGFloat = showsStatus ? 102 : 0
-    return min(188 + CGFloat(optionCount) * 58 + statusHeight, 430 + statusHeight)
+    let workspaceHeaderHeight: CGFloat = showsWorkspaceHeader ? 44 : 0
+    return min(188 + CGFloat(optionCount) * 56 + statusHeight + workspaceHeaderHeight, 560)
   }
 
   private func selectAllProjects() {

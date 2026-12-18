@@ -139,20 +139,17 @@ struct ArchivedThreadsView: View {
       }
       .disabled(!canOperate(target))
     }
-    .contextMenu { archivedActions(target) }
-    .accessibilityActions { archivedActions(target) }
+    .poracodeRowActions { archivedActions(target) }
   }
 
   @ViewBuilder private func archivedActions(_ target: ThreadLifecycleTarget) -> some View {
-    Button { restore(target) } label: {
-      PoracodeActionLabel(ThreadLifecycleStrings.unarchive, systemImage: "arrow.uturn.backward")
+    Button(ThreadLifecycleStrings.unarchive, systemImage: "arrow.uturn.backward") {
+      restore(target)
     }
-    .buttonStyle(.plain)
     .disabled(!canOperate(target))
-    Button(role: .destructive) { requestDelete(target) } label: {
-      PoracodeActionLabel(ThreadLifecycleStrings.delete, systemImage: "trash", tone: .destructive)
+    Button(ThreadLifecycleStrings.delete, systemImage: "trash", role: .destructive) {
+      requestDelete(target)
     }
-    .buttonStyle(.plain)
     .disabled(!canOperate(target))
   }
 

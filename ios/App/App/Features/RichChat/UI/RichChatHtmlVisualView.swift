@@ -117,7 +117,7 @@ struct RichChatHtmlVisualView: View {
   }
 
   private var header: some View {
-    HStack(spacing: 8) {
+    HStack(spacing: 4) {
       Image(systemName: "macwindow")
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -136,28 +136,38 @@ struct RichChatHtmlVisualView: View {
             systemImage: "chevron.left.forwardslash.chevron.right"
           )
           .font(.caption)
+          .frame(minHeight: 44)
+          .padding(.horizontal, 6)
+          .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
-        Button(RichChatStrings.htmlVisualExpand, systemImage: "arrow.up.left.and.arrow.down.right") {
+        .buttonStyle(.plain)
+        Button {
           expanded = true
+        } label: {
+          Image(systemName: "arrow.up.left.and.arrow.down.right")
+            .font(.caption)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
-        .labelStyle(.iconOnly)
-        .font(.caption)
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
+        .accessibilityLabel(RichChatStrings.htmlVisualExpand)
         .accessibilityIdentifier("native-e2e.html-visual.expand")
       }
       Button {
         UIPasteboard.general.string = visual.html
         UINotificationFeedbackGenerator().notificationOccurred(.success)
       } label: {
-        Image(systemName: "doc.on.doc").font(.caption)
+        RichChatIcon(.copy)
+          .font(.caption)
+          .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
       }
-      .buttonStyle(.borderless)
+      .buttonStyle(.plain)
       .accessibilityLabel(RichChatStrings.htmlVisualCopySource)
     }
     .foregroundStyle(.secondary)
-    .padding(.horizontal, 10)
-    .padding(.vertical, 7)
+    .padding(.leading, 10)
+    .padding(.trailing, 2)
   }
 
   private var source: some View {
@@ -194,7 +204,7 @@ private struct RichChatExpandedHtmlVisual: View {
           PoracodeToolbarIconButton(
             title: RichChatStrings.done,
             systemImage: "xmark",
-            color: colorScheme == .dark ? .white : .black
+            color: .primary
           ) { dismiss() }
           .accessibilityIdentifier("native-e2e.html-visual.done")
         }

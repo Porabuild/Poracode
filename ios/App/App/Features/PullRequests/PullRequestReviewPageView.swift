@@ -28,6 +28,7 @@ struct PullRequestReviewPageView: View {
   @State private var presentedState: String?
   @State private var presentedAsDraft: Bool
   @State private var pendingForgeRequest: GitHubOperationRequest?
+  @State private var dismissedFailure: GitHubOperationsFailure?
 
   init(
     context: GitHubControllerContext?,
@@ -107,6 +108,7 @@ struct PullRequestReviewPageView: View {
           location: context?.lease.location,
           pullRequestNumber: route.number,
           capabilities: isScoped ? forge.capabilities : nil,
+          failure: activeFailure,
           submit: submit
         )
       }
@@ -140,18 +142,29 @@ struct PullRequestReviewPageView: View {
       }
       .overlay(alignment: .bottom) {
         if isScoped && forge.isCached {
-          Text(PullRequestsStrings.guideText("Offline"))
-            .font(.footnote).padding().poracodeGlassBackground(in: Capsule()).padding()
-        } else
-        if let failure = isScoped ? forge.failure : mutations.state.failure {
-          Text(GitHubOperationsStrings.failure(failure))
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .padding()
-            .poracodeGlassBackground(in: Capsule())
-            .padding()
+          PoracodeNoticeBanner(
+            message: PullRequestsStrings.guideText("Offline"),
+            systemImage: "wifi.slash",
+            tone: .warning
+          )
+          .padding()
+        } else if let failure = activeFailure, failure != dismissedFailure {
+          PoracodeNoticeBanner(
+            message: GitHubOperationsStrings.failure(failure),
+            systemImage: "exclamationmark.triangle",
+            tone: .error,
+            onDismiss: { dismissedFailure = failure }
+          )
+          .padding()
         }
       }
+      .onChange(of: activeFailure) { _, next in
+        if next == nil { dismissedFailure = nil }
+      }
+  }
+
+  private var activeFailure: GitHubOperationsFailure? {
+    isScoped ? forge.failure : mutations.state.failure
   }
 
   @ViewBuilder
@@ -192,6 +205,8 @@ struct PullRequestReviewPageView: View {
           PullRequestGuideView(forge: forge, target: target, draft: guideDraft, writers: guideWriters) {
             sheet = .review
           }
+        } else {
+          LoadingStateView(message: PullRequestsStrings.loading)
         }
       }
     }
@@ -392,6 +407,7 @@ struct PullRequestReviewPageView: View {
 
   @discardableResult
   private func submit(_ request: GitHubOperationRequest) async -> Bool {
+    dismissedFailure = nil
     if isScoped {
       if request.procedure.requiresConfirmation { pendingForgeRequest = request; return true }
       return await submitScoped(request)

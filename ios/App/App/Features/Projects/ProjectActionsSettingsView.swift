@@ -55,6 +55,9 @@ final class ProjectActionsDraft {
   }
 
   var canAdd: Bool { !newName.actionTrimmed.isEmpty && !newCommand.actionTrimmed.isEmpty }
+  var hasValidActions: Bool {
+    actions.allSatisfy { !$0.name.actionTrimmed.isEmpty && !$0.command.actionTrimmed.isEmpty }
+  }
 
   func addAction() {
     guard canAdd, !isSaving else { return }
@@ -123,7 +126,10 @@ struct ProjectActionsSettingsView: View {
   var body: some View {
     Form {
       if let failure = draft.failure {
-        Section { ProjectFailureBanner(failure: failure) }
+        Section {
+          Label(ProjectFailureText.message(for: failure), systemImage: "exclamationmark.triangle")
+            .foregroundStyle(.red)
+        }
       }
       if !draft.actions.isEmpty {
         Section {
@@ -162,6 +168,11 @@ struct ProjectActionsSettingsView: View {
           .autocorrectionDisabled()
           .accessibilityIdentifier("native-e2e.project-actions.new-command")
         ProjectActionIconPicker(selection: $draft.newIcon)
+        if draft.canAdd {
+          Button(ProjectSettingsStrings.addAction, systemImage: "plus") {
+            draft.addAction()
+          }
+        }
       } header: {
         if draft.actions.isEmpty {
           Text(ProjectSettingsStrings.actionsDescription)
@@ -170,6 +181,8 @@ struct ProjectActionsSettingsView: View {
       }
       .disabled(!canWrite || draft.isSaving)
     }
+    .poracodeGroupedListTheme()
+    .scrollDismissesKeyboard(.interactively)
     .contentMargins(.top, 0, for: .scrollContent)
     .poracodeReadableListMargins(760)
     .navigationTitle(ProjectSettingsStrings.actions)
@@ -180,7 +193,7 @@ struct ProjectActionsSettingsView: View {
           Task { await save() }
         }
         .disabled(!canWrite || draft.isSaving || commandController.state.isExecuting
-          || commandController.state.isRunningSetupFollowUp || scriptsToSave == nil)
+          || commandController.state.isRunningSetupFollowUp || !canSave)
         .accessibilityIdentifier("native-e2e.project-actions.save")
         Button(ProjectSettingsStrings.addAction, systemImage: "plus") { draft.addAction() }
           .disabled(!canWrite || draft.isSaving || !draft.canAdd)
@@ -198,6 +211,14 @@ struct ProjectActionsSettingsView: View {
       && commandController.state.session?.gate(.projectsManage) == nil
   }
 
+  private var canSave: Bool {
+    if scriptsToSave != nil { return true }
+    guard draft.canAdd, draft.hasValidActions else { return false }
+    guard let current = session.state.snapshot?.projects.first(where: { $0.id == draft.identity.projectId })
+    else { return false }
+    return current.id == draft.identity.projectId && current.location == draft.location
+  }
+
   private var scriptsToSave: ProjectScripts? {
     // The project list may be behind a pushed settings screen. Its command
     // controller can hold an older row while the session receives snapshots.
@@ -206,7 +227,11 @@ struct ProjectActionsSettingsView: View {
   }
 
   private func save() async {
-    guard canWrite, !draft.isSaving, let scripts = scriptsToSave else { return }
+    guard canWrite, !draft.isSaving else { return }
+    if draft.canAdd {
+      draft.addAction()
+    }
+    guard let scripts = scriptsToSave else { return }
     draft.isSaving = true
     draft.failure = nil
     let accepted = await commandController.perform(
@@ -244,6 +269,8 @@ private struct ProjectActionEditor: View {
       )
     }
     .disabled(!canEdit)
+    .poracodeGroupedListTheme()
+    .scrollDismissesKeyboard(.interactively)
     .poracodeReadableListMargins(760)
     .navigationTitle(action.name.isEmpty ? ProjectSettingsStrings.actions : action.name)
     .navigationBarTitleDisplayMode(.inline)

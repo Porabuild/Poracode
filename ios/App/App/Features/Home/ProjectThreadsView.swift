@@ -64,27 +64,14 @@ struct ProjectThreadsView: View {
                   count: group.threads.count,
                   systemImage: "arrow.triangle.branch"
                 )
-                .contextMenu {
-                  Button {
+                .poracodeRowActions {
+                  Button(ThreadLifecycleStrings.markDone, systemImage: "checkmark.circle") {
                     markAllDone(group.threads.map(\.thread))
-                  } label: {
-                    PoracodeActionLabel(
-                      ThreadLifecycleStrings.markDone,
-                      systemImage: "checkmark.circle"
-                    )
                   }
-                  .buttonStyle(.plain)
                   .disabled(!canOperate(group.threads.map(\.thread)))
-                  Button(role: .destructive) {
+                  Button(ThreadLifecycleStrings.delete, systemImage: "trash", role: .destructive) {
                     requestDeleteWorktree(group)
-                  } label: {
-                    PoracodeActionLabel(
-                      ThreadLifecycleStrings.delete,
-                      systemImage: "trash",
-                      tone: .destructive
-                    )
                   }
-                  .buttonStyle(.plain)
                   .disabled(!canOperate(group.threads.map(\.thread)))
                 }
               }
@@ -97,27 +84,18 @@ struct ProjectThreadsView: View {
                   count: group.threads.count,
                   systemImage: "square.stack.3d.up.fill"
                 )
-                .contextMenu {
-                  Button {
+                .poracodeRowActions {
+                  Button(ThreadLifecycleStrings.rename, systemImage: "pencil") {
                     groupRenameIntent = ThreadGroupRenameIntent(
                       id: group.groupID,
                       title: group.groupName,
                       threads: group.threads.map(\.thread)
                     )
-                  } label: {
-                    PoracodeActionLabel(ThreadLifecycleStrings.rename, systemImage: "pencil")
                   }
-                  .buttonStyle(.plain)
                   .disabled(!canOperate(group.threads.map(\.thread)))
-                  Button {
+                  Button(ThreadLifecycleStrings.markDone, systemImage: "checkmark.circle") {
                     markAllDone(group.threads.map(\.thread))
-                  } label: {
-                    PoracodeActionLabel(
-                      ThreadLifecycleStrings.markDone,
-                      systemImage: "checkmark.circle"
-                    )
                   }
-                  .buttonStyle(.plain)
                   .disabled(!canOperate(group.threads.map(\.thread)))
                 }
               }
@@ -125,6 +103,8 @@ struct ProjectThreadsView: View {
           }
         }
         .listStyle(.insetGrouped)
+        .poracodeGroupedListTheme()
+        .poracodeReadableListMargins(760)
       }
     }
     .poracodeThemeBackground(theme.variant(for: colorScheme).background)
@@ -236,15 +216,7 @@ struct ProjectThreadsView: View {
         }
         .accessibilityLabel(threadAccessibilityLabel(thread))
         .accessibilityIdentifier("native-e2e.thread.\(thread.id)")
-        .contextMenu {
-          ThreadLifecycleActionsContent(
-            thread: thread,
-            enabled: canOperate(on: thread),
-            isBusy: lifecycle.isBusy,
-            perform: { action in perform(action, on: thread) }
-          )
-        }
-        .accessibilityActions {
+        .poracodeRowActions {
           ThreadLifecycleActionsContent(
             thread: thread,
             enabled: canOperate(on: thread),

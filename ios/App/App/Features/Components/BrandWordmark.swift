@@ -97,9 +97,11 @@ struct BrandWordmark: View {
 /// is being read. Network reconnects never remain here: once a stored profile is
 /// known, the root presents Home and lets recovery continue behind it.
 struct BrandLaunchView: View {
+  @Environment(\.poracodePalette) private var palette
+
   var body: some View {
     ZStack {
-      Color(.systemBackground)
+      palette.background
         .ignoresSafeArea()
       BrandWordmark(textStyle: .largeTitle)
     }

@@ -43,7 +43,6 @@ struct ProjectWorkspacePage<
 
   var body: some View {
     workspaceContent
-      .tint(.secondary)
       .poracodeBottomBar {
         if hasBottomControls && showsWorkspaceControls {
           bottomControls
@@ -124,27 +123,17 @@ enum ProjectWorkspaceAlert: String, Identifiable {
 
   var id: String { rawValue }
 
-  func presentation(
-    path: String,
-    discard: @escaping () -> Void,
-    cancelDiscard: @escaping () -> Void,
-    reload: @escaping () -> Void
-  ) -> Alert {
+  var title: String {
     switch self {
-    case .discardChanges:
-      Alert(
-        title: Text(ProjectWorkspaceStrings.unsavedChanges),
-        message: Text(ProjectWorkspaceStrings.discardMessage(path: path)),
-        primaryButton: .destructive(Text(ProjectWorkspaceStrings.discard), action: discard),
-        secondaryButton: .cancel { cancelDiscard() }
-      )
-    case .reloadAfterSave:
-      Alert(
-        title: Text(ProjectWorkspaceStrings.saveNeedsReload),
-        message: Text(ProjectWorkspaceStrings.saveNeedsReloadDescription),
-        primaryButton: .default(Text(ProjectWorkspaceStrings.reload), action: reload),
-        secondaryButton: .cancel(Text(ProjectWorkspaceStrings.keepEditing))
-      )
+    case .discardChanges: ProjectWorkspaceStrings.unsavedChanges
+    case .reloadAfterSave: ProjectWorkspaceStrings.saveNeedsReload
+    }
+  }
+
+  func message(path: String) -> String {
+    switch self {
+    case .discardChanges: ProjectWorkspaceStrings.discardMessage(path: path)
+    case .reloadAfterSave: ProjectWorkspaceStrings.saveNeedsReloadDescription
     }
   }
 }

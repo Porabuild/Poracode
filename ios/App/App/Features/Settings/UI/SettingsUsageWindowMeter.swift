@@ -76,6 +76,7 @@ private struct SettingsUsageBarTrack: View {
   let displayMode: SettingsUsageDisplayMode
 
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.poracodePalette) private var palette
 
   var body: some View {
     GeometryReader { geometry in
@@ -98,7 +99,7 @@ private struct SettingsUsageBarTrack: View {
       let markerFraction = remainingMode ? projectedRemaining : projected
 
       ZStack(alignment: .leading) {
-        Capsule().fill(Color(uiColor: .separator).opacity(0.58))
+        Capsule().fill(palette.border)
         if exhausted {
           Capsule().fill(Color.red.opacity(0.22))
         } else if finite {

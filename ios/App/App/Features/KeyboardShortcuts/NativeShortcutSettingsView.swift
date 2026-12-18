@@ -118,8 +118,7 @@ struct NativeShortcutCommandView: View {
           .buttonStyle(.plain)
           .accessibilityIdentifier("native-e2e.keyboard.binding.\(command).\(index)")
           .swipeActions { removeAction(index: index, entry: entry) }
-          .contextMenu { removeAction(index: index, entry: entry) }
-          .accessibilityActions { removeAction(index: index, entry: entry) }
+          .poracodeRowActions { removeAction(index: index, entry: entry) }
         }
         if indices.isEmpty { Text(NativeShortcutStrings.noShortcut).foregroundStyle(.secondary) }
       }
@@ -138,7 +137,7 @@ struct NativeShortcutCommandView: View {
     .navigationTitle(NativeShortcutStrings.commandTitle(command))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      ToolbarItem(placement: .bottomBar) {
+      PoracodeTrailingBottomBarItem {
         Button(NativeShortcutStrings.add, systemImage: "plus") {
           let conditionSource = NativeShortcutPlatformPolicy.conditionSourceCommand(command)
           let condition = store.defaults.entries.first { $0.command == conditionSource }?.condition
@@ -162,12 +161,9 @@ struct NativeShortcutCommandView: View {
   private var indices: [Int] { store.entries.indices.filter { store.entries[$0].command == command } }
 
   private func removeAction(index: Int, entry: NativeKeybindingEntry) -> some View {
-    Button(role: .destructive) {
+    Button(NativeShortcutStrings.remove, systemImage: "trash", role: .destructive) {
       do { try store.remove(at: index, expected: entry) } catch { failure = NativeShortcutStrings.changed }
-    } label: {
-      PoracodeActionLabel(NativeShortcutStrings.remove, systemImage: "trash", tone: .destructive)
     }
-    .buttonStyle(.plain)
   }
 }
 

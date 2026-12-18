@@ -42,9 +42,15 @@ struct CrewInspectorCard: View {
           .font(.caption).foregroundStyle(.secondary)
         Spacer(minLength: 4)
         if let openCrew {
-          Button(action: openCrew) { Label(CrewStrings.edit, systemImage: "pencil") }
-            .labelStyle(.iconOnly).poracodeGlassButtonStyle()
-            .accessibilityIdentifier("native-e2e.crew.inspector-edit")
+          Button(action: openCrew) {
+            Label(CrewStrings.edit, systemImage: "pencil")
+              .labelStyle(.iconOnly)
+              .frame(minWidth: 32, minHeight: 32)
+              .contentShape(Rectangle())
+          }
+          .poracodeSurfaceButtonStyle()
+          .controlSize(.small)
+          .accessibilityIdentifier("native-e2e.crew.inspector-edit")
         }
       }
       member(lead, role: CrewStrings.lead, noEdits: false, parallel: 1,

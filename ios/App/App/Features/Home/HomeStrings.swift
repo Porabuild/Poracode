@@ -100,6 +100,10 @@ enum HomeStrings {
     String(localized: "home.action.searchThreads", defaultValue: "Search threads")
   }
 
+  static var messages: String {
+    homeText("home.search.messages", "Messages")
+  }
+
   static var splitEmptyTitle: String {
     homeText("home.split.emptyTitle", "Select a thread")
   }
@@ -353,6 +357,14 @@ enum HomeStrings {
       locale: .autoupdatingCurrent,
       project,
       host
+    )
+  }
+
+  static func newThreadInProject(_ project: String) -> String {
+    String(
+      format: homeText("home.split.newThreadInProject", "New thread in %@"),
+      locale: .autoupdatingCurrent,
+      project
     )
   }
 

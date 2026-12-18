@@ -9,16 +9,13 @@ struct AddHostSheet: View {
   @State private var token = ""
   @State private var isSubmitting = false
   @State private var pairingError: String?
+  @State private var savedNotice: String?
   @State private var isShowingScanner = false
   /// mDNS discovery (V5 plan item P4): an explicit affordance; manual entry
   /// stays. Discovery only ever fills the endpoint — the one-time credential
   /// still comes from the desktop.
   @State private var hostBrowser: PoracodeHostBrowser?
-  @FocusState private var focusedField: Field?
-
-  private enum Field: Hashable {
-    case link, base, token
-  }
+  @FocusState private var focusedField: OnboardingField?
 
   var body: some View {
     NavigationStack {
@@ -29,13 +26,24 @@ struct AddHostSheet: View {
               .font(.subheadline)
               .foregroundStyle(.secondary)
             if let pairingError {
-              Text(pairingError)
-                .font(.footnote)
-                .foregroundStyle(.red)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel(OnboardingStrings.errorAccessibility(pairingError))
-                .accessibilityIdentifier("native-e2e.add-host.error")
-                .id("add-host-error")
+              PoracodeNoticeBanner(
+                message: pairingError,
+                tone: .error,
+                onDismiss: { self.pairingError = nil }
+              )
+              .accessibilityLabel(OnboardingStrings.errorAccessibility(pairingError))
+              .accessibilityIdentifier("native-e2e.add-host.error")
+              .id("add-host-error")
+            }
+            if let savedNotice {
+              PoracodeNoticeBanner(
+                message: savedNotice,
+                systemImage: "checkmark.circle",
+                tone: .neutral,
+                actionTitle: StateViewStrings.done,
+                action: { dismiss() }
+              )
+              .id("add-host-saved")
             }
             Button {
               focusedField = nil
@@ -47,20 +55,24 @@ struct AddHostSheet: View {
             .poracodeProminentButtonStyle()
             .controlSize(.large)
             .accessibilityIdentifier("native-e2e.add-host.scan")
-            pairingLinkSection
-            divider
+            OnboardingPairingLinkSection(
+              pairingLink: $pairingLink,
+              focusedField: $focusedField,
+              title: HostStrings.pairingLink,
+              placeholder: HostStrings.pairingLinkPlaceholder,
+              lineLimit: 3...6
+            )
+            OnboardingRouteDivider()
             nearbyHostsSection
-            divider
-            manualSection
+            OnboardingRouteDivider()
+            OnboardingManualSection(
+              baseURL: $baseURL,
+              token: $token,
+              focusedField: $focusedField,
+              showsHeader: false
+            )
             if looksLikeCleartextLan {
-              Label {
-                Text(cleartextHint)
-                  .font(.footnote)
-              } icon: {
-                Image(systemName: "exclamationmark.triangle.fill")
-                  .foregroundStyle(.orange)
-              }
-              .accessibilityLabel(cleartextHint)
+              OnboardingCleartextHint(message: HostStrings.cleartextHint)
             }
           }
           .padding(20)
@@ -79,7 +91,7 @@ struct AddHostSheet: View {
       #endif
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button(HostStrings.cancel) { dismiss() }
+          Button(HostStrings.cancel, systemImage: "xmark") { dismiss() }
         }
         ToolbarItem(placement: .confirmationAction) {
           Button {
@@ -96,31 +108,16 @@ struct AddHostSheet: View {
           .accessibilityIdentifier("native-e2e.pair.submit")
         }
       }
-      .poracodeFormSheetSizing()
     }
+    .tint(Color.primary)
+    .poracodeFormSheetSizing()
+    .onDisappear { hostBrowser?.stop() }
     .fullScreenCover(isPresented: $isShowingScanner) {
       PairingScannerView(
         onCandidate: applyScannedCandidate,
         onUsePairingLink: {},
         onUseManualEntry: {}
       )
-    }
-  }
-
-  private var pairingLinkSection: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text(HostStrings.pairingLink)
-        .font(.headline)
-      TextField(HostStrings.pairingLinkPlaceholder, text: $pairingLink, axis: .vertical)
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .keyboardType(.URL)
-        .lineLimit(3...6)
-        .padding(12)
-        .poracodeInputSurface()
-        .focused($focusedField, equals: .link)
-        .accessibilityLabel(HostStrings.pairingLink)
-        .accessibilityIdentifier("native-e2e.pairing-link")
     }
   }
 
@@ -135,7 +132,7 @@ struct AddHostSheet: View {
         } label: {
           Text(hostBrowser?.isBrowsing == true ? HostStrings.stopDiscovering : HostStrings.discoverHosts)
         }
-        .poracodeGlassButtonStyle()
+        .poracodeSurfaceButtonStyle()
         .controlSize(.small)
         .accessibilityIdentifier("native-e2e.add-host.discover")
       }
@@ -169,7 +166,7 @@ struct AddHostSheet: View {
               }
               .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .poracodeGlassButtonStyle()
+            .poracodeSurfaceButtonStyle()
             .controlSize(.small)
           }
         }
@@ -191,47 +188,8 @@ struct AddHostSheet: View {
     }
   }
 
-  private var manualSection: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      TextField(HostStrings.serverURL, text: $baseURL)
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .keyboardType(.URL)
-        .padding(12)
-        .poracodeInputSurface()
-        .focused($focusedField, equals: .base)
-        .accessibilityLabel(HostStrings.serverURL)
-      SecureField(HostStrings.oneTimeToken, text: $token)
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .padding(12)
-        .poracodeInputSurface()
-        .focused($focusedField, equals: .token)
-        .accessibilityLabel(HostStrings.oneTimeToken)
-    }
-  }
-
-  private var divider: some View {
-    HStack {
-      Rectangle().frame(height: 1).foregroundStyle(.quaternary)
-      Text(HostStrings.orSeparator)
-        .font(.caption)
-        .foregroundStyle(.secondary)
-      Rectangle().frame(height: 1).foregroundStyle(.quaternary)
-    }
-    .accessibilityHidden(true)
-  }
-
   private var looksLikeCleartextLan: Bool {
     PairingURL.isCleartextLanURL(resolvedEndpointCandidate())
-  }
-
-  private var cleartextHint: String {
-    String(
-      localized: "hosts.add.cleartext.hint",
-      defaultValue:
-        "This endpoint uses plain HTTP on a local network address. Traffic is not encrypted."
-    )
   }
 
   private func resolvedEndpointCandidate() -> String {
@@ -247,12 +205,14 @@ struct AddHostSheet: View {
     pairingLink = candidate.pairingURLOrEmpty
     baseURL = candidate.manualBaseURL
     token = candidate.manualToken
+    Task { await submit() }
   }
 
   private func submit() async {
     guard !isSubmitting else { return }
     focusedField = nil
     pairingError = nil
+    savedNotice = nil
     isSubmitting = true
     defer { isSubmitting = false }
     let outcome = await session.submitPairing(
@@ -267,7 +227,9 @@ struct AddHostSheet: View {
       dismiss()
     case .failed(let message):
       pairingError = message
-    case .notApplied, .durableAppliedNotInstalled:
+    case .durableAppliedNotInstalled:
+      savedNotice = HostStrings.savedSecondaryNotice
+    case .notApplied:
       break
     }
   }

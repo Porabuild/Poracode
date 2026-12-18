@@ -16,6 +16,7 @@ struct ProjectNotesStartedThread: Hashable, Identifiable {
 
 struct ProjectNotesThreadComposeSheet: View {
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.poracodePalette) private var palette
 
   @Bindable var session: AppSession
   let intent: ProjectNotesThreadComposeIntent
@@ -23,6 +24,8 @@ struct ProjectNotesThreadComposeSheet: View {
 
   @State private var isExpanded = true
   @State private var ready = false
+  @State private var loadFailed = false
+  @State private var retryCount = 0
 
   var body: some View {
     NavigationStack {
@@ -45,7 +48,15 @@ struct ProjectNotesThreadComposeSheet: View {
             }
             .padding()
           }
-          .background(Color(uiColor: .systemGroupedBackground))
+          .background(palette.background)
+        } else if loadFailed {
+          ErrorStateView(
+            message: ProjectManagementStrings.unknownError,
+            retryTitle: ProjectManagementStrings.retry
+          ) {
+            loadFailed = false
+            retryCount += 1
+          }
         } else {
           LoadingStateView(message: HomeStrings.loadingProjects)
         }
@@ -54,19 +65,23 @@ struct ProjectNotesThreadComposeSheet: View {
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button(HomeStrings.cancel) { dismiss() }
+          Button(HomeStrings.cancel, systemImage: "xmark") { dismiss() }
         }
       }
     }
+    .tint(.primary)
     .presentationDetents([.large])
     .presentationDragIndicator(.visible)
-    .task(id: intent.id) {
+    .task(id: "\(intent.id.uuidString):\(retryCount)") {
+      loadFailed = false
       if session.selectedConnectionId != intent.identity.connectionId {
         await session.switchHost(intent.identity.connectionId)
       }
-      ready =
+      let isReady =
         session.selectedConnectionId == intent.identity.connectionId
         && session.projects.contains { $0.id == intent.identity.projectId }
+      ready = isReady
+      loadFailed = !isReady
     }
   }
 }
@@ -76,6 +91,8 @@ struct ProjectNotesThreadDestination: View {
   let target: ProjectNotesStartedThread
 
   @State private var ready = false
+  @State private var loadFailed = false
+  @State private var retryCount = 0
 
   var body: some View {
     Group {
@@ -85,15 +102,26 @@ struct ProjectNotesThreadDestination: View {
           threadID: target.threadID,
           title: HomeStrings.newThread
         )
+      } else if loadFailed {
+        ErrorStateView(
+          message: ProjectManagementStrings.unknownError,
+          retryTitle: ProjectManagementStrings.retry
+        ) {
+          loadFailed = false
+          retryCount += 1
+        }
       } else {
         LoadingStateView(message: HomeStrings.loadingThreads)
       }
     }
-    .task(id: target.id) {
+    .task(id: "\(target.id):\(retryCount)") {
+      loadFailed = false
       if session.selectedConnectionId != target.identity.connectionId {
         await session.switchHost(target.identity.connectionId)
       }
-      ready = session.selectedConnectionId == target.identity.connectionId
+      let isReady = session.selectedConnectionId == target.identity.connectionId
+      ready = isReady
+      loadFailed = !isReady
     }
   }
 }

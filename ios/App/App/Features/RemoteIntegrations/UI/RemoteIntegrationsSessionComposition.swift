@@ -145,10 +145,11 @@ struct RemoteIntegrationsSessionView: View {
           .navigationBarTitleDisplayMode(.inline)
           .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-              Button(RemoteIntegrationsStrings.cancel) { showsScheduleComposer = false }
+              Button(RemoteIntegrationsStrings.cancel, systemImage: "xmark") { showsScheduleComposer = false }
             }
           }
         }
+        .tint(Color.primary)
         .poracodeFormSheetSizing()
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)

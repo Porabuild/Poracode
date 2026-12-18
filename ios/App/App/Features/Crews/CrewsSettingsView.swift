@@ -55,25 +55,27 @@ struct CrewsSettingsView: View {
     List {
       if let failure = unavailableFailure {
         SettingsUnavailableView(failure: failure, retry: nil)
+          .listRowBackground(Color.clear)
       } else if readableLease == nil
         || (controller.document == nil && (controller.state == .idle || controller.state == .loading))
       {
         SettingsLoadingView()
+          .listRowBackground(Color.clear)
       } else {
         crewSections
       }
     }
-    .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(740)
     .navigationTitle(CrewStrings.title)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      ToolbarItem(placement: .topBarTrailing) {
+      ToolbarItem(placement: .topBarTrailing) { HostSelectionMenu(session: session) }
+      PoracodeTrailingBottomBarItem {
         CrewTemplateMenu(title: CrewStrings.newCrew, systemImage: "plus", select: create)
           .disabled(!canCreate)
           .accessibilityIdentifier("native-e2e.crews.new")
       }
-      ToolbarItem(placement: .topBarTrailing) { HostSelectionMenu(session: session) }
     }
     .refreshable {
       guard readableLease != nil else { return }
@@ -120,6 +122,7 @@ struct CrewsSettingsView: View {
     }
     if crews.isEmpty, controller.state == .loaded {
       ContentUnavailableView(CrewStrings.empty, systemImage: "person.2", description: Text(CrewStrings.emptyBody))
+        .listRowBackground(Color.clear)
     }
     Section {
       ForEach(crews) { crew in crewRow(crew) }
@@ -149,7 +152,7 @@ struct CrewsSettingsView: View {
     }
     .buttonStyle(.plain)
     .accessibilityIdentifier("native-e2e.crews.saved.\(crew.id)")
-    .contextMenu {
+    .poracodeRowActions {
       Button(CrewStrings.edit, systemImage: "pencil") { edit(crew) }
       Button(CrewStrings.duplicate, systemImage: "doc.on.doc") { duplicate(crew) }.disabled(!canWrite)
       Button(ThreadLifecycleStrings.delete, systemImage: "trash", role: .destructive) { requestDeletion(crew) }.disabled(!canWrite)

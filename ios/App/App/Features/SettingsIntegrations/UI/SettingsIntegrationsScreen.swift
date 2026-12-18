@@ -62,7 +62,7 @@ struct SettingsIntegrationsScreen: View {
           }
         }
       }
-      .listStyle(.insetGrouped)
+      .poracodeGroupedListTheme()
       .poracodeReadableListMargins(740)
       .navigationTitle(SettingsIntegrationsStrings.title)
       .navigationBarTitleDisplayMode(.inline)

@@ -57,6 +57,13 @@ enum HostStrings {
     String(localized: "hosts.status.secondary", defaultValue: "Kept ready")
   }
 
+  static var savedSecondaryNotice: String {
+    String(
+      localized: "hosts.add.savedSecondary",
+      defaultValue: "Connection saved. Switch to it anytime from Connections."
+    )
+  }
+
   static var statusOnline: String {
     String(localized: "hosts.status.online", defaultValue: "Online")
   }

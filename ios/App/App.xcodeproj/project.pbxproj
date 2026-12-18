@@ -194,7 +194,15 @@
 		A1000000000000000000000B /* RemoteWebSocketClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000B /* RemoteWebSocketClient.swift */; };
 		A1000000000000000000000C /* AppSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000C /* AppSession.swift */; };
 		A1000000000000000000000D /* StateViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000D /* StateViews.swift */; };
-		A1000000000000000000000E /* GlassHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000E /* GlassHelpers.swift */; };
+		5C2000000000000000000001 /* PoracodeSurfaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1000000000000000000001 /* PoracodeSurfaces.swift */; };
+		5C2000000000000000000002 /* PoracodeBottomBars.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1000000000000000000002 /* PoracodeBottomBars.swift */; };
+		5C2000000000000000000003 /* PoracodePanelResizeHandle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1000000000000000000003 /* PoracodePanelResizeHandle.swift */; };
+		5C2000000000000000000004 /* PoracodeLayoutModifiers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1000000000000000000004 /* PoracodeLayoutModifiers.swift */; };
+		5C2000000000000000000005 /* PoracodeDismissibleSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1000000000000000000005 /* PoracodeDismissibleSheet.swift */; };
+		5C2000000000000000000006 /* PoracodeNoticeBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1000000000000000000006 /* PoracodeNoticeBanner.swift */; };
+		5C2000000000000000000007 /* PoracodeSelectableRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1000000000000000000007 /* PoracodeSelectableRow.swift */; };
+		5C2000000000000000000008 /* PoracodeTextSizeSlider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1000000000000000000008 /* PoracodeTextSizeSlider.swift */; };
+		5C2000000000000000000009 /* PoracodeRowActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C1000000000000000000009 /* PoracodeRowActions.swift */; };
 		7847973F2C15653DD3AE2529 /* JavaScriptString.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABF1C0F3AF583DEBDA0BAE5E /* JavaScriptString.swift */; };
 		D229809955058C18E76001B1 /* NativeInputFocus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FF1DFD19544F0B7F441406D /* NativeInputFocus.swift */; };
 		PG2000000000000000000001 /* PoracodeGlass.swift in Sources */ = {isa = PBXBuildFile; fileRef = PG1000000000000000000001 /* PoracodeGlass.swift */; };
@@ -413,7 +421,6 @@
 		MC2000000000000000000001 /* ProjectMCPServerDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = MC1000000000000000000001 /* ProjectMCPServerDraft.swift */; };
 		MC2000000000000000000002 /* ProjectMCPSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = MC1000000000000000000002 /* ProjectMCPSettingsView.swift */; };
 		PJ2000000000000000000006 /* ProjectSettings.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = PJ1000000000000000000006 /* ProjectSettings.xcstrings */; };
-		A10000000000000000000097 /* ProjectIntegrationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000097 /* ProjectIntegrationsView.swift */; };
 		A10000000000000000000098 /* ProjectNotesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000098 /* ProjectNotesView.swift */; };
 		A1000000000000000000180 /* ProjectNoteDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000180 /* ProjectNoteDocument.swift */; };
 		A1000000000000000000181 /* ProjectNotesPageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000181 /* ProjectNotesPageView.swift */; };
@@ -621,7 +628,6 @@
 		A100000000000000000000F2 /* SettingsComposition.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000F2 /* SettingsComposition.swift */; };
 		A100000000000000000000F3 /* SettingsDocumentDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000F3 /* SettingsDocumentDraft.swift */; };
 		8E4B2A903AC764AB19FCDB62 /* SettingsGenerationModelCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BC7D61789EF29B0356EF78A /* SettingsGenerationModelCatalog.swift */; };
-		A100000000000000000000F4 /* SettingsDocumentViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000F4 /* SettingsDocumentViews.swift */; };
 		A100000000000000000000F5 /* SettingsHostInformationViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000F5 /* SettingsHostInformationViews.swift */; };
 		SU1000000000000000000001 /* SettingsUsagePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = SU2000000000000000000001 /* SettingsUsagePresentation.swift */; };
 		UM1000000000000000000001 /* SettingsUsageWindowMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = UM2000000000000000000001 /* SettingsUsageWindowMeter.swift */; };
@@ -988,6 +994,48 @@
 		D12251240000000000000002 /* ProjectWorkspaceFileEditing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12251240000000000000003 /* ProjectWorkspaceFileEditing.swift */; };
 		D12251240000000000000004 /* NativeUnifiedDiffDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12251240000000000000005 /* NativeUnifiedDiffDocument.swift */; };
 		D12251240000000000000006 /* RichChatActivityEditRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12251240000000000000007 /* RichChatActivityEditRun.swift */; };
+		5C4000000000000000000001 /* GitHubWorkflowRunRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000001 /* GitHubWorkflowRunRow.swift */; };
+		5C4000000000000000000002 /* HomeComposerActions+Attachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000002 /* HomeComposerActions+Attachments.swift */; };
+		5C4000000000000000000003 /* HomeView+Navigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000003 /* HomeView+Navigation.swift */; };
+		5C4000000000000000000004 /* HomeComposerCatalog+Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000004 /* HomeComposerCatalog+Models.swift */; };
+		5C4000000000000000000005 /* HomeComposerBranchSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000005 /* HomeComposerBranchSheets.swift */; };
+		5C4000000000000000000006 /* HomeSheetRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000006 /* HomeSheetRouter.swift */; };
+		5C4000000000000000000007 /* HomeSplitShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000007 /* HomeSplitShellView.swift */; };
+		5C4000000000000000000008 /* ProjectGitBranchDetailsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000008 /* ProjectGitBranchDetailsView.swift */; };
+		5C4000000000000000000009 /* ProjectGitChangeRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000009 /* ProjectGitChangeRow.swift */; };
+		5C400000000000000000000A /* ProjectManagementRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000000A /* ProjectManagementRow.swift */; };
+		5C400000000000000000000B /* ProjectWorkspaceEntryRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000000B /* ProjectWorkspaceEntryRow.swift */; };
+		5C400000000000000000000C /* ProjectWorkspaceView+Lifecycle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000000C /* ProjectWorkspaceView+Lifecycle.swift */; };
+		5C400000000000000000000D /* ProjectEntryEditorSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000000D /* ProjectEntryEditorSupport.swift */; };
+		5C400000000000000000000E /* ProjectMCPServerEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000000E /* ProjectMCPServerEditorView.swift */; };
+		5C400000000000000000000F /* RemoteIntegrationsScheduleRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000000F /* RemoteIntegrationsScheduleRow.swift */; };
+		5C4000000000000000000010 /* RemoteIntegrationsScheduleAgentCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000010 /* RemoteIntegrationsScheduleAgentCatalog.swift */; };
+		5C4000000000000000000011 /* RemoteIntegrationsScheduleListModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000011 /* RemoteIntegrationsScheduleListModels.swift */; };
+		5C4000000000000000000012 /* NativeVisualDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000012 /* NativeVisualDocument.swift */; };
+		5C4000000000000000000013 /* RichBackgroundTaskPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000013 /* RichBackgroundTaskPresentation.swift */; };
+		5C4000000000000000000014 /* RichChatComposerControlCatalog+Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000014 /* RichChatComposerControlCatalog+Models.swift */; };
+		5C4000000000000000000015 /* RichChatMediaIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000015 /* RichChatMediaIndex.swift */; };
+		5C4000000000000000000016 /* RichChatPlanGoalPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000016 /* RichChatPlanGoalPresentation.swift */; };
+		5C4000000000000000000017 /* RichChatImageCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000017 /* RichChatImageCache.swift */; };
+		5C4000000000000000000018 /* RichChatMediaGalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000018 /* RichChatMediaGalleryView.swift */; };
+		5C4000000000000000000019 /* RichChatMessageContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000019 /* RichChatMessageContent.swift */; };
+		5C400000000000000000001A /* RichChatRightPanelTabStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000001A /* RichChatRightPanelTabStrip.swift */; };
+		5C400000000000000000001B /* RichChatStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000001B /* RichChatStatusView.swift */; };
+		5C400000000000000000001C /* RichChatThreadInfoCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000001C /* RichChatThreadInfoCard.swift */; };
+		5C400000000000000000001D /* RichChatThreadView+Helpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000001D /* RichChatThreadView+Helpers.swift */; };
+		5C400000000000000000001E /* RichChatBackgroundTaskDetailsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000001E /* RichChatBackgroundTaskDetailsView.swift */; };
+		5C400000000000000000001F /* RichChatComposerControlsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000001F /* RichChatComposerControlsSheet.swift */; };
+		5C4000000000000000000020 /* RichFollowUpQueueEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000020 /* RichFollowUpQueueEditor.swift */; };
+		5C4000000000000000000021 /* SettingsDocumentSaveButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000021 /* SettingsDocumentSaveButton.swift */; };
+		5C4000000000000000000022 /* SettingsGenerationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000022 /* SettingsGenerationView.swift */; };
+		5C4000000000000000000023 /* SettingsGitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000023 /* SettingsGitView.swift */; };
+		5C4000000000000000000024 /* SettingsMemoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000024 /* SettingsMemoryView.swift */; };
+		5C4000000000000000000025 /* SettingsSearchExclusionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000025 /* SettingsSearchExclusionsView.swift */; };
+		5C4000000000000000000026 /* SettingsWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000026 /* SettingsWorkspaceView.swift */; };
+		5C4000000000000000000027 /* SettingsDevicesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000027 /* SettingsDevicesView.swift */; };
+		5C4000000000000000000028 /* SettingsRouteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000028 /* SettingsRouteView.swift */; };
+		5C4000000000000000000029 /* TerminalVirtualKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3000000000000000000029 /* TerminalVirtualKeyboard.swift */; };
+		5C400000000000000000002A /* ThreadDetailActionMenu+Actions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000002A /* ThreadDetailActionMenu+Actions.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1223,7 +1271,15 @@
 		B1000000000000000000000B /* RemoteWebSocketClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteWebSocketClient.swift; sourceTree = "<group>"; };
 		B1000000000000000000000C /* AppSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSession.swift; sourceTree = "<group>"; };
 		B1000000000000000000000D /* StateViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StateViews.swift; sourceTree = "<group>"; };
-		B1000000000000000000000E /* GlassHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassHelpers.swift; sourceTree = "<group>"; };
+		5C1000000000000000000001 /* PoracodeSurfaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeSurfaces.swift; sourceTree = "<group>"; };
+		5C1000000000000000000002 /* PoracodeBottomBars.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeBottomBars.swift; sourceTree = "<group>"; };
+		5C1000000000000000000003 /* PoracodePanelResizeHandle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodePanelResizeHandle.swift; sourceTree = "<group>"; };
+		5C1000000000000000000004 /* PoracodeLayoutModifiers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeLayoutModifiers.swift; sourceTree = "<group>"; };
+		5C1000000000000000000005 /* PoracodeDismissibleSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeDismissibleSheet.swift; sourceTree = "<group>"; };
+		5C1000000000000000000006 /* PoracodeNoticeBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeNoticeBanner.swift; sourceTree = "<group>"; };
+		5C1000000000000000000007 /* PoracodeSelectableRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeSelectableRow.swift; sourceTree = "<group>"; };
+		5C1000000000000000000008 /* PoracodeTextSizeSlider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeTextSizeSlider.swift; sourceTree = "<group>"; };
+		5C1000000000000000000009 /* PoracodeRowActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeRowActions.swift; sourceTree = "<group>"; };
 		ABF1C0F3AF583DEBDA0BAE5E /* JavaScriptString.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JavaScriptString.swift; sourceTree = "<group>"; };
 		5FF1DFD19544F0B7F441406D /* NativeInputFocus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeInputFocus.swift; sourceTree = "<group>"; };
 		PG1000000000000000000001 /* PoracodeGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeGlass.swift; sourceTree = "<group>"; };
@@ -1438,7 +1494,6 @@
 		MC1000000000000000000001 /* ProjectMCPServerDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectMCPServerDraft.swift; sourceTree = "<group>"; };
 		MC1000000000000000000002 /* ProjectMCPSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectMCPSettingsView.swift; sourceTree = "<group>"; };
 		PJ1000000000000000000006 /* ProjectSettings.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = ProjectSettings.xcstrings; sourceTree = "<group>"; };
-		B10000000000000000000097 /* ProjectIntegrationsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectIntegrationsView.swift; sourceTree = "<group>"; };
 		B10000000000000000000098 /* ProjectNotesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectNotesView.swift; sourceTree = "<group>"; };
 		B1000000000000000000180 /* ProjectNoteDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectNoteDocument.swift; sourceTree = "<group>"; };
 		B1000000000000000000181 /* ProjectNotesPageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectNotesPageView.swift; sourceTree = "<group>"; };
@@ -1646,7 +1701,6 @@
 		B100000000000000000000F2 /* SettingsComposition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsComposition.swift; sourceTree = "<group>"; };
 		B100000000000000000000F3 /* SettingsDocumentDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsDocumentDraft.swift; sourceTree = "<group>"; };
 		6BC7D61789EF29B0356EF78A /* SettingsGenerationModelCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsGenerationModelCatalog.swift; sourceTree = "<group>"; };
-		B100000000000000000000F4 /* SettingsDocumentViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsDocumentViews.swift; sourceTree = "<group>"; };
 		B100000000000000000000F5 /* SettingsHostInformationViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsHostInformationViews.swift; sourceTree = "<group>"; };
 		SU2000000000000000000001 /* SettingsUsagePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsUsagePresentation.swift; sourceTree = "<group>"; };
 		UM2000000000000000000001 /* SettingsUsageWindowMeter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsUsageWindowMeter.swift; sourceTree = "<group>"; };
@@ -2012,6 +2066,48 @@
 		D12251240000000000000003 /* ProjectWorkspaceFileEditing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectWorkspaceFileEditing.swift; sourceTree = "<group>"; };
 		D12251240000000000000005 /* NativeUnifiedDiffDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeUnifiedDiffDocument.swift; sourceTree = "<group>"; };
 		D12251240000000000000007 /* RichChatActivityEditRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatActivityEditRun.swift; sourceTree = "<group>"; };
+		5C3000000000000000000001 /* GitHubWorkflowRunRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubWorkflowRunRow.swift; sourceTree = "<group>"; };
+		5C3000000000000000000002 /* HomeComposerActions+Attachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HomeComposerActions+Attachments.swift"; sourceTree = "<group>"; };
+		5C3000000000000000000003 /* HomeView+Navigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HomeView+Navigation.swift"; sourceTree = "<group>"; };
+		5C3000000000000000000004 /* HomeComposerCatalog+Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HomeComposerCatalog+Models.swift"; sourceTree = "<group>"; };
+		5C3000000000000000000005 /* HomeComposerBranchSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeComposerBranchSheets.swift; sourceTree = "<group>"; };
+		5C3000000000000000000006 /* HomeSheetRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeSheetRouter.swift; sourceTree = "<group>"; };
+		5C3000000000000000000007 /* HomeSplitShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeSplitShellView.swift; sourceTree = "<group>"; };
+		5C3000000000000000000008 /* ProjectGitBranchDetailsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectGitBranchDetailsView.swift; sourceTree = "<group>"; };
+		5C3000000000000000000009 /* ProjectGitChangeRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectGitChangeRow.swift; sourceTree = "<group>"; };
+		5C300000000000000000000A /* ProjectManagementRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectManagementRow.swift; sourceTree = "<group>"; };
+		5C300000000000000000000B /* ProjectWorkspaceEntryRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectWorkspaceEntryRow.swift; sourceTree = "<group>"; };
+		5C300000000000000000000C /* ProjectWorkspaceView+Lifecycle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProjectWorkspaceView+Lifecycle.swift"; sourceTree = "<group>"; };
+		5C300000000000000000000D /* ProjectEntryEditorSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectEntryEditorSupport.swift; sourceTree = "<group>"; };
+		5C300000000000000000000E /* ProjectMCPServerEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectMCPServerEditorView.swift; sourceTree = "<group>"; };
+		5C300000000000000000000F /* RemoteIntegrationsScheduleRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteIntegrationsScheduleRow.swift; sourceTree = "<group>"; };
+		5C3000000000000000000010 /* RemoteIntegrationsScheduleAgentCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteIntegrationsScheduleAgentCatalog.swift; sourceTree = "<group>"; };
+		5C3000000000000000000011 /* RemoteIntegrationsScheduleListModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteIntegrationsScheduleListModels.swift; sourceTree = "<group>"; };
+		5C3000000000000000000012 /* NativeVisualDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeVisualDocument.swift; sourceTree = "<group>"; };
+		5C3000000000000000000013 /* RichBackgroundTaskPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichBackgroundTaskPresentation.swift; sourceTree = "<group>"; };
+		5C3000000000000000000014 /* RichChatComposerControlCatalog+Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RichChatComposerControlCatalog+Models.swift"; sourceTree = "<group>"; };
+		5C3000000000000000000015 /* RichChatMediaIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatMediaIndex.swift; sourceTree = "<group>"; };
+		5C3000000000000000000016 /* RichChatPlanGoalPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatPlanGoalPresentation.swift; sourceTree = "<group>"; };
+		5C3000000000000000000017 /* RichChatImageCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatImageCache.swift; sourceTree = "<group>"; };
+		5C3000000000000000000018 /* RichChatMediaGalleryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatMediaGalleryView.swift; sourceTree = "<group>"; };
+		5C3000000000000000000019 /* RichChatMessageContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatMessageContent.swift; sourceTree = "<group>"; };
+		5C300000000000000000001A /* RichChatRightPanelTabStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatRightPanelTabStrip.swift; sourceTree = "<group>"; };
+		5C300000000000000000001B /* RichChatStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatStatusView.swift; sourceTree = "<group>"; };
+		5C300000000000000000001C /* RichChatThreadInfoCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatThreadInfoCard.swift; sourceTree = "<group>"; };
+		5C300000000000000000001D /* RichChatThreadView+Helpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RichChatThreadView+Helpers.swift"; sourceTree = "<group>"; };
+		5C300000000000000000001E /* RichChatBackgroundTaskDetailsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatBackgroundTaskDetailsView.swift; sourceTree = "<group>"; };
+		5C300000000000000000001F /* RichChatComposerControlsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatComposerControlsSheet.swift; sourceTree = "<group>"; };
+		5C3000000000000000000020 /* RichFollowUpQueueEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichFollowUpQueueEditor.swift; sourceTree = "<group>"; };
+		5C3000000000000000000021 /* SettingsDocumentSaveButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsDocumentSaveButton.swift; sourceTree = "<group>"; };
+		5C3000000000000000000022 /* SettingsGenerationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsGenerationView.swift; sourceTree = "<group>"; };
+		5C3000000000000000000023 /* SettingsGitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsGitView.swift; sourceTree = "<group>"; };
+		5C3000000000000000000024 /* SettingsMemoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsMemoryView.swift; sourceTree = "<group>"; };
+		5C3000000000000000000025 /* SettingsSearchExclusionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSearchExclusionsView.swift; sourceTree = "<group>"; };
+		5C3000000000000000000026 /* SettingsWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWorkspaceView.swift; sourceTree = "<group>"; };
+		5C3000000000000000000027 /* SettingsDevicesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsDevicesView.swift; sourceTree = "<group>"; };
+		5C3000000000000000000028 /* SettingsRouteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsRouteView.swift; sourceTree = "<group>"; };
+		5C3000000000000000000029 /* TerminalVirtualKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalVirtualKeyboard.swift; sourceTree = "<group>"; };
+		5C300000000000000000002A /* ThreadDetailActionMenu+Actions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ThreadDetailActionMenu+Actions.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -2617,6 +2713,7 @@
 				GA1000000000000000000003 /* GitHubWorkflowRunsView.swift */,
 				GA1000000000000000000004 /* GitHubWorkflowRunDetailView.swift */,
 				GA1000000000000000000005 /* GitHubWorkflowDispatchView.swift */,
+				5C5000000000000000000001 /* Components */,
 			);
 			path = GitHubActions;
 			sourceTree = "<group>";
@@ -2649,7 +2746,6 @@
 				PJ1000000000000000000005 /* ProjectSettingsStrings.swift */,
 				MC1000000000000000000001 /* ProjectMCPServerDraft.swift */,
 				MC1000000000000000000002 /* ProjectMCPSettingsView.swift */,
-				B10000000000000000000097 /* ProjectIntegrationsView.swift */,
 				B10000000000000000000098 /* ProjectNotesView.swift */,
 				B1000000000000000000180 /* ProjectNoteDocument.swift */,
 				B1000000000000000000181 /* ProjectNotesPageView.swift */,
@@ -2685,6 +2781,7 @@
 				B30000000000000000000037 /* ProjectWorkspaceSelectionSource.swift */,
 				D12251240000000000000003 /* ProjectWorkspaceFileEditing.swift */,
 				B3000000000000000000F001 /* ProjectWorkspaceSessionLifetime.swift */,
+				5C5000000000000000000005 /* Controllers */,
 			);
 			name = "Workspace UI";
 			sourceTree = "<group>";
@@ -2694,6 +2791,10 @@
 			children = (
 				WC1000000000000000000001 /* ProjectWorkspaceBottomControls.swift */,
 				PWMP10000000000000000001 /* ProjectWorkspaceModePicker.swift */,
+				5C3000000000000000000008 /* ProjectGitBranchDetailsView.swift */,
+				5C3000000000000000000009 /* ProjectGitChangeRow.swift */,
+				5C300000000000000000000A /* ProjectManagementRow.swift */,
+				5C300000000000000000000B /* ProjectWorkspaceEntryRow.swift */,
 			);
 			path = Components;
 			sourceTree = "<group>";
@@ -2710,6 +2811,8 @@
 			isa = PBXGroup;
 			children = (
 				PWVW10000000000000000001 /* ProjectWorkspaceSplitView.swift */,
+				5C300000000000000000000D /* ProjectEntryEditorSupport.swift */,
+				5C300000000000000000000E /* ProjectMCPServerEditorView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -2729,6 +2832,7 @@
 				B2000000000000000000000A /* TerminalRawKeyInput.swift */,
 				FE2000000004 /* ProjectShellTerminalView.swift */,
 				FE2000000003 /* ProjectShellTerminalSession.swift */,
+				5C3000000000000000000029 /* TerminalVirtualKeyboard.swift */,
 			);
 			path = Terminal;
 			sourceTree = "<group>";
@@ -2761,6 +2865,7 @@
 				B1000000000000000000009A /* RichChatGatewayContracts.swift */,
 				B100000000000000000000B3 /* RichChatSessionComposition.swift */,
 				RS2000000000000000000001 /* RichChatResumePlan.swift */,
+				5C5000000000000000000008 /* Models */,
 			);
 			path = RichChat;
 			sourceTree = "<group>";
@@ -2869,6 +2974,9 @@
 				PA2200000000000000000001 /* RichChatThreadPageState.swift */,
 				B7E18B550C0543D0870133F4 /* RichChatThreadLifecycle.swift */,
 				RS2000000000000000000004 /* RichChatThreadResume.swift */,
+				5C5000000000000000000009 /* Components */,
+				5C500000000000000000000A /* Pages */,
+				5C500000000000000000000B /* Views */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -2921,6 +3029,8 @@
 				BF8EFA78D03F4CE687E53E62 /* RemoteIntegrationsStateViews.swift */,
 				F2F0F65ABD7C4D96B8FA9A43 /* RemoteIntegrationsStrings.swift */,
 				596E11DB4FB544D2B497EB97 /* RemoteIntegrationsUpdateView.swift */,
+				5C5000000000000000000006 /* Components */,
+				5C5000000000000000000007 /* Models */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -2934,7 +3044,6 @@
 				B100000000000000000000F2 /* SettingsComposition.swift */,
 				B100000000000000000000F3 /* SettingsDocumentDraft.swift */,
 				6BC7D61789EF29B0356EF78A /* SettingsGenerationModelCatalog.swift */,
-				B100000000000000000000F4 /* SettingsDocumentViews.swift */,
 				B100000000000000000000F5 /* SettingsHostInformationViews.swift */,
 				6493061354442A9ADB6EED15 /* ModelVisibilityStrings.swift */,
 				6CF10F4CFBB506473A4C70B3 /* SettingsModelVisibilityView.swift */,
@@ -2959,6 +3068,9 @@
 				5EFA8EA042BA44C637DF142C /* TerminalSettingsView.swift */,
 				42B39C32ECEECCBBBBC8A1D0 /* NotificationSettingsView.swift */,
 				DF93C08ED82E373424764540 /* GeneralSettingsView.swift */,
+				5C500000000000000000000C /* Components */,
+				5C500000000000000000000D /* Pages */,
+				5C500000000000000000000E /* Views */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -2983,6 +3095,7 @@
 				DF1000000000000000000001 /* ThreadWorktreeMoveController.swift */,
 				DH1000000000000000000001 /* ThreadDetailTitleView.swift */,
 				DL1000000000000000000001 /* ThreadWorkspaceBar.swift */,
+				5C500000000000000000000F /* Views */,
 			);
 			path = Threads;
 			sourceTree = "<group>";
@@ -3018,7 +3131,15 @@
 			isa = PBXGroup;
 			children = (
 				B1000000000000000000000D /* StateViews.swift */,
-				B1000000000000000000000E /* GlassHelpers.swift */,
+				5C1000000000000000000001 /* PoracodeSurfaces.swift */,
+				5C1000000000000000000002 /* PoracodeBottomBars.swift */,
+				5C1000000000000000000003 /* PoracodePanelResizeHandle.swift */,
+				5C1000000000000000000004 /* PoracodeLayoutModifiers.swift */,
+				5C1000000000000000000005 /* PoracodeDismissibleSheet.swift */,
+				5C1000000000000000000006 /* PoracodeNoticeBanner.swift */,
+				5C1000000000000000000007 /* PoracodeSelectableRow.swift */,
+				5C1000000000000000000008 /* PoracodeTextSizeSlider.swift */,
+				5C1000000000000000000009 /* PoracodeRowActions.swift */,
 				ABF1C0F3AF583DEBDA0BAE5E /* JavaScriptString.swift */,
 				5FF1DFD19544F0B7F441406D /* NativeInputFocus.swift */,
 				PG1000000000000000000001 /* PoracodeGlass.swift */,
@@ -3095,6 +3216,9 @@
 				HA2000000000000000000002 /* HomeSplitSidebarView.swift */,
 				C37A105CF28B49CBBDCF1151 /* HomeSidebarUsageRail.swift */,
 				HA2000000000000000000003 /* HomeSplitDetailEmptyView.swift */,
+				5C5000000000000000000002 /* Controllers */,
+				5C5000000000000000000003 /* Models */,
+				5C5000000000000000000004 /* Views */,
 			);
 			path = Home;
 			sourceTree = "<group>";
@@ -3711,6 +3835,146 @@
 			path = SessionImport;
 			sourceTree = "<group>";
 		};
+		5C5000000000000000000001 /* Components */ = {
+			isa = PBXGroup;
+			children = (
+				5C3000000000000000000001 /* GitHubWorkflowRunRow.swift */,
+			);
+			path = Components;
+			sourceTree = "<group>";
+		};
+		5C5000000000000000000002 /* Controllers */ = {
+			isa = PBXGroup;
+			children = (
+				5C3000000000000000000002 /* HomeComposerActions+Attachments.swift */,
+				5C3000000000000000000003 /* HomeView+Navigation.swift */,
+			);
+			path = Controllers;
+			sourceTree = "<group>";
+		};
+		5C5000000000000000000003 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				5C3000000000000000000004 /* HomeComposerCatalog+Models.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		5C5000000000000000000004 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				5C3000000000000000000005 /* HomeComposerBranchSheets.swift */,
+				5C3000000000000000000006 /* HomeSheetRouter.swift */,
+				5C3000000000000000000007 /* HomeSplitShellView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		5C5000000000000000000005 /* Controllers */ = {
+			isa = PBXGroup;
+			children = (
+				5C300000000000000000000C /* ProjectWorkspaceView+Lifecycle.swift */,
+			);
+			path = Controllers;
+			sourceTree = "<group>";
+		};
+		5C5000000000000000000006 /* Components */ = {
+			isa = PBXGroup;
+			children = (
+				5C300000000000000000000F /* RemoteIntegrationsScheduleRow.swift */,
+			);
+			path = Components;
+			sourceTree = "<group>";
+		};
+		5C5000000000000000000007 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				5C3000000000000000000010 /* RemoteIntegrationsScheduleAgentCatalog.swift */,
+				5C3000000000000000000011 /* RemoteIntegrationsScheduleListModels.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		5C5000000000000000000008 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				5C3000000000000000000012 /* NativeVisualDocument.swift */,
+				5C3000000000000000000013 /* RichBackgroundTaskPresentation.swift */,
+				5C3000000000000000000014 /* RichChatComposerControlCatalog+Models.swift */,
+				5C3000000000000000000015 /* RichChatMediaIndex.swift */,
+				5C3000000000000000000016 /* RichChatPlanGoalPresentation.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		5C5000000000000000000009 /* Components */ = {
+			isa = PBXGroup;
+			children = (
+				5C3000000000000000000017 /* RichChatImageCache.swift */,
+				5C3000000000000000000018 /* RichChatMediaGalleryView.swift */,
+				5C3000000000000000000019 /* RichChatMessageContent.swift */,
+				5C300000000000000000001A /* RichChatRightPanelTabStrip.swift */,
+				5C300000000000000000001B /* RichChatStatusView.swift */,
+				5C300000000000000000001C /* RichChatThreadInfoCard.swift */,
+			);
+			path = Components;
+			sourceTree = "<group>";
+		};
+		5C500000000000000000000A /* Pages */ = {
+			isa = PBXGroup;
+			children = (
+				5C300000000000000000001D /* RichChatThreadView+Helpers.swift */,
+			);
+			path = Pages;
+			sourceTree = "<group>";
+		};
+		5C500000000000000000000B /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				5C300000000000000000001E /* RichChatBackgroundTaskDetailsView.swift */,
+				5C300000000000000000001F /* RichChatComposerControlsSheet.swift */,
+				5C3000000000000000000020 /* RichFollowUpQueueEditor.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		5C500000000000000000000C /* Components */ = {
+			isa = PBXGroup;
+			children = (
+				5C3000000000000000000021 /* SettingsDocumentSaveButton.swift */,
+			);
+			path = Components;
+			sourceTree = "<group>";
+		};
+		5C500000000000000000000D /* Pages */ = {
+			isa = PBXGroup;
+			children = (
+				5C3000000000000000000022 /* SettingsGenerationView.swift */,
+				5C3000000000000000000023 /* SettingsGitView.swift */,
+				5C3000000000000000000024 /* SettingsMemoryView.swift */,
+				5C3000000000000000000025 /* SettingsSearchExclusionsView.swift */,
+				5C3000000000000000000026 /* SettingsWorkspaceView.swift */,
+			);
+			path = Pages;
+			sourceTree = "<group>";
+		};
+		5C500000000000000000000E /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				5C3000000000000000000027 /* SettingsDevicesView.swift */,
+				5C3000000000000000000028 /* SettingsRouteView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		5C500000000000000000000F /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				5C300000000000000000002A /* ThreadDetailActionMenu+Actions.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -4215,7 +4479,15 @@
 				A1000000000000000000003A /* SessionDurableReconcile.swift in Sources */,
 				A1000000000000000000000C /* AppSession.swift in Sources */,
 				A1000000000000000000000D /* StateViews.swift in Sources */,
-				A1000000000000000000000E /* GlassHelpers.swift in Sources */,
+				5C2000000000000000000001 /* PoracodeSurfaces.swift in Sources */,
+				5C2000000000000000000002 /* PoracodeBottomBars.swift in Sources */,
+				5C2000000000000000000003 /* PoracodePanelResizeHandle.swift in Sources */,
+				5C2000000000000000000004 /* PoracodeLayoutModifiers.swift in Sources */,
+				5C2000000000000000000005 /* PoracodeDismissibleSheet.swift in Sources */,
+				5C2000000000000000000006 /* PoracodeNoticeBanner.swift in Sources */,
+				5C2000000000000000000007 /* PoracodeSelectableRow.swift in Sources */,
+				5C2000000000000000000008 /* PoracodeTextSizeSlider.swift in Sources */,
+				5C2000000000000000000009 /* PoracodeRowActions.swift in Sources */,
 				7847973F2C15653DD3AE2529 /* JavaScriptString.swift in Sources */,
 				D229809955058C18E76001B1 /* NativeInputFocus.swift in Sources */,
 				PG2000000000000000000001 /* PoracodeGlass.swift in Sources */,
@@ -4364,7 +4636,6 @@
 				PJ2000000000000000000005 /* ProjectSettingsStrings.swift in Sources */,
 				MC2000000000000000000001 /* ProjectMCPServerDraft.swift in Sources */,
 				MC2000000000000000000002 /* ProjectMCPSettingsView.swift in Sources */,
-				A10000000000000000000097 /* ProjectIntegrationsView.swift in Sources */,
 				A10000000000000000000098 /* ProjectNotesView.swift in Sources */,
 				A1000000000000000000180 /* ProjectNoteDocument.swift in Sources */,
 				A1000000000000000000181 /* ProjectNotesPageView.swift in Sources */,
@@ -4573,7 +4844,6 @@
 				A100000000000000000000F2 /* SettingsComposition.swift in Sources */,
 				A100000000000000000000F3 /* SettingsDocumentDraft.swift in Sources */,
 				8E4B2A903AC764AB19FCDB62 /* SettingsGenerationModelCatalog.swift in Sources */,
-				A100000000000000000000F4 /* SettingsDocumentViews.swift in Sources */,
 				A100000000000000000000F5 /* SettingsHostInformationViews.swift in Sources */,
 				341A0F05D200E9944E6654F4 /* ModelVisibilityStrings.swift in Sources */,
 				E6941B40607ACA3B58BFB311 /* SettingsModelVisibilityView.swift in Sources */,
@@ -4645,6 +4915,48 @@
 				A2000000000000000000000A /* TerminalRawKeyInput.swift in Sources */,
 				FE1000000004 /* ProjectShellTerminalView.swift in Sources */,
 				FE1000000003 /* ProjectShellTerminalSession.swift in Sources */,
+				5C4000000000000000000001 /* GitHubWorkflowRunRow.swift in Sources */,
+				5C4000000000000000000002 /* HomeComposerActions+Attachments.swift in Sources */,
+				5C4000000000000000000003 /* HomeView+Navigation.swift in Sources */,
+				5C4000000000000000000004 /* HomeComposerCatalog+Models.swift in Sources */,
+				5C4000000000000000000005 /* HomeComposerBranchSheets.swift in Sources */,
+				5C4000000000000000000006 /* HomeSheetRouter.swift in Sources */,
+				5C4000000000000000000007 /* HomeSplitShellView.swift in Sources */,
+				5C4000000000000000000008 /* ProjectGitBranchDetailsView.swift in Sources */,
+				5C4000000000000000000009 /* ProjectGitChangeRow.swift in Sources */,
+				5C400000000000000000000A /* ProjectManagementRow.swift in Sources */,
+				5C400000000000000000000B /* ProjectWorkspaceEntryRow.swift in Sources */,
+				5C400000000000000000000C /* ProjectWorkspaceView+Lifecycle.swift in Sources */,
+				5C400000000000000000000D /* ProjectEntryEditorSupport.swift in Sources */,
+				5C400000000000000000000E /* ProjectMCPServerEditorView.swift in Sources */,
+				5C400000000000000000000F /* RemoteIntegrationsScheduleRow.swift in Sources */,
+				5C4000000000000000000010 /* RemoteIntegrationsScheduleAgentCatalog.swift in Sources */,
+				5C4000000000000000000011 /* RemoteIntegrationsScheduleListModels.swift in Sources */,
+				5C4000000000000000000012 /* NativeVisualDocument.swift in Sources */,
+				5C4000000000000000000013 /* RichBackgroundTaskPresentation.swift in Sources */,
+				5C4000000000000000000014 /* RichChatComposerControlCatalog+Models.swift in Sources */,
+				5C4000000000000000000015 /* RichChatMediaIndex.swift in Sources */,
+				5C4000000000000000000016 /* RichChatPlanGoalPresentation.swift in Sources */,
+				5C4000000000000000000017 /* RichChatImageCache.swift in Sources */,
+				5C4000000000000000000018 /* RichChatMediaGalleryView.swift in Sources */,
+				5C4000000000000000000019 /* RichChatMessageContent.swift in Sources */,
+				5C400000000000000000001A /* RichChatRightPanelTabStrip.swift in Sources */,
+				5C400000000000000000001B /* RichChatStatusView.swift in Sources */,
+				5C400000000000000000001C /* RichChatThreadInfoCard.swift in Sources */,
+				5C400000000000000000001D /* RichChatThreadView+Helpers.swift in Sources */,
+				5C400000000000000000001E /* RichChatBackgroundTaskDetailsView.swift in Sources */,
+				5C400000000000000000001F /* RichChatComposerControlsSheet.swift in Sources */,
+				5C4000000000000000000020 /* RichFollowUpQueueEditor.swift in Sources */,
+				5C4000000000000000000021 /* SettingsDocumentSaveButton.swift in Sources */,
+				5C4000000000000000000022 /* SettingsGenerationView.swift in Sources */,
+				5C4000000000000000000023 /* SettingsGitView.swift in Sources */,
+				5C4000000000000000000024 /* SettingsMemoryView.swift in Sources */,
+				5C4000000000000000000025 /* SettingsSearchExclusionsView.swift in Sources */,
+				5C4000000000000000000026 /* SettingsWorkspaceView.swift in Sources */,
+				5C4000000000000000000027 /* SettingsDevicesView.swift in Sources */,
+				5C4000000000000000000028 /* SettingsRouteView.swift in Sources */,
+				5C4000000000000000000029 /* TerminalVirtualKeyboard.swift in Sources */,
+				5C400000000000000000002A /* ThreadDetailActionMenu+Actions.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

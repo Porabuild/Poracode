@@ -15,6 +15,10 @@ struct ProjectFileDetailView: View {
   let onSave: () -> Void
   let onReload: () -> Void
 
+  @State private var showsFindReplace = false
+  @State private var findQuery = ""
+  @State private var replaceQuery = ""
+
   var body: some View {
     Group {
       if let selectedEntry {
@@ -38,12 +42,32 @@ struct ProjectFileDetailView: View {
       "editor.toggle-markdown-preview": .init(enabled: isSurfaceActive && canPreviewMarkdown) { _ in editor.showsMarkdownPreview.toggle() },
     ])
     .poracodeTopBar {
-      if controller.fileWritePath == selectedEntry?.path,
-        case .failed(let failure) = controller.fileWrite.loadState,
-        ProjectWorkspaceSaveRecovery.classify(failure) == .none
-      {
-        saveFailure(failure)
+      VStack(spacing: 0) {
+        if showsFindReplace && canFindReplace {
+          EditorFindReplaceBar(
+            query: $findQuery,
+            replacement: $replaceQuery,
+            matchCount: findMatchCount,
+            onReplaceAll: replaceAllMatches,
+            onClose: {
+              showsFindReplace = false
+              findQuery = ""
+              replaceQuery = ""
+            }
+          )
+        }
+        if controller.fileWritePath == selectedEntry?.path,
+          case .failed(let failure) = controller.fileWrite.loadState,
+          ProjectWorkspaceSaveRecovery.classify(failure) == .none
+        {
+          saveFailure(failure)
+        }
       }
+    }
+    .onChange(of: selectedEntry?.path) { _, _ in
+      showsFindReplace = false
+      findQuery = ""
+      replaceQuery = ""
     }
   }
 
@@ -119,6 +143,7 @@ struct ProjectFileDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
         .padding()
+        .poracodeReadableWidth(760)
         .accessibilityLabel(ProjectWorkspaceStrings.fileContentsLabel)
     }
   }
@@ -157,9 +182,20 @@ struct ProjectFileDetailView: View {
           .accessibilityLabel(title)
           .accessibilityIdentifier("native-e2e.project-file.save")
         }
+        if canFindReplace {
+          editorToolbarButton(
+            ProjectWorkspaceStrings.findAndReplace,
+            systemImage: "magnifyingglass"
+          ) {
+            showsFindReplace.toggle()
+          }
+          .accessibilityIdentifier("native-e2e.project-file.find-replace")
+        }
         if canPreviewMarkdown {
           editorToolbarButton(
-            editor.showsMarkdownPreview ? ProjectWorkspaceStrings.editorLabel : ProjectWorkspaceStrings.fileContentsLabel,
+            editor.showsMarkdownPreview
+              ? ProjectWorkspaceStrings.editSource
+              : ProjectWorkspaceStrings.previewMarkdown,
             systemImage: editor.showsMarkdownPreview ? "chevron.left.forwardslash.chevron.right" : "eye"
           ) {
             editor.showsMarkdownPreview.toggle()
@@ -208,22 +244,42 @@ struct ProjectFileDetailView: View {
     controller.fileWritePath == selectedEntry?.path && controller.fileWrite.loadState == .loading
   }
 
+  private var canFindReplace: Bool {
+    access.permitsWrite && !editor.showsMarkdownPreview
+      && controller.fileRead.value?.path == selectedEntry?.path
+      && controller.fileRead.value?.status == .ready
+  }
+
+  private var findMatchCount: Int {
+    guard !findQuery.isEmpty else { return 0 }
+    var count = 0
+    var range = editor.draft.startIndex..<editor.draft.endIndex
+    while let found = editor.draft.range(of: findQuery, options: .caseInsensitive, range: range) {
+      count += 1
+      range = found.upperBound..<editor.draft.endIndex
+    }
+    return count
+  }
+
+  private func replaceAllMatches() {
+    guard !findQuery.isEmpty, findMatchCount > 0 else { return }
+    editor.draft = editor.draft.replacingOccurrences(
+      of: findQuery,
+      with: replaceQuery,
+      options: .caseInsensitive
+    )
+  }
+
   private var isSurfaceActive: Bool { !embeddedInInspector || inspectorVisible }
 
   private func saveFailure(_ failure: ProjectOperationFailure) -> some View {
-    HStack(spacing: 10) {
-      Image(systemName: "exclamationmark.triangle")
-        .accessibilityHidden(true)
-      Text(ProjectWorkspaceStrings.failureMessage(failure))
-        .font(.footnote)
-      Spacer(minLength: 8)
-      Button(ProjectWorkspaceStrings.retry, systemImage: "arrow.clockwise", action: onSave)
-        .disabled(!canSave)
-    }
-    .padding(12)
-    .frame(maxWidth: .infinity)
-    .poracodeGlassBackground()
-    .padding()
-    .accessibilityElement(children: .contain)
+    PoracodeNoticeBanner(
+      message: ProjectWorkspaceStrings.failureMessage(failure),
+      tone: .error,
+      actionTitle: canSave ? ProjectWorkspaceStrings.retry : nil,
+      action: canSave ? onSave : nil
+    )
+    .padding(.horizontal)
+    .padding(.vertical, 8)
   }
 }

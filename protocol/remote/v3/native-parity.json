@@ -1612,7 +1612,11 @@
           "ui": {
             "disposition": "partial",
             "evidence": [
-              "ios/App/App/Features/Settings/UI/SettingsDocumentViews.swift",
+              "ios/App/App/Features/Settings/UI/Pages/SettingsGenerationView.swift",
+              "ios/App/App/Features/Settings/UI/Pages/SettingsWorkspaceView.swift",
+              "ios/App/App/Features/Settings/UI/Pages/SettingsGitView.swift",
+              "ios/App/App/Features/Settings/UI/Pages/SettingsMemoryView.swift",
+              "ios/App/App/Features/Settings/UI/Pages/SettingsSearchExclusionsView.swift",
               "ios/App/App/Features/Settings/UI/SettingsHostInformationViews.swift",
               "ios/App/App/Features/Projects/ProjectSearchSettingsView.swift",
               "ios/App/App/Features/ComposerTools/ComposerToolsView.swift",
@@ -1656,7 +1660,11 @@
           "ui": {
             "disposition": "partial",
             "evidence": [
-              "ios/App/App/Features/Settings/UI/SettingsDocumentViews.swift",
+              "ios/App/App/Features/Settings/UI/Pages/SettingsGenerationView.swift",
+              "ios/App/App/Features/Settings/UI/Pages/SettingsWorkspaceView.swift",
+              "ios/App/App/Features/Settings/UI/Pages/SettingsGitView.swift",
+              "ios/App/App/Features/Settings/UI/Pages/SettingsMemoryView.swift",
+              "ios/App/App/Features/Settings/UI/Pages/SettingsSearchExclusionsView.swift",
               "ios/App/App/Features/Settings/UI/SettingsHostInformationViews.swift",
               "ios/App/App/Features/ComposerTools/ComposerToolsView.swift",
               "ios/App/App/Features/Crews/CrewsSettingsView.swift",

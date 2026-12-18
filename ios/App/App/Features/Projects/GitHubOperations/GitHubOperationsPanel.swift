@@ -22,8 +22,10 @@ struct GitHubOperationsPanel: View {
         }
       }
       .padding()
+      .poracodeReadableWidth(760)
     }
     .navigationTitle(GitHubOperationsStrings.title)
+    .navigationBarTitleDisplayMode(.inline)
     .task(id: GitHubOperationsActivationID(context)) { await loadInitialState() }
     .refreshable { await loadInitialState() }
     .onChange(of: context?.lease) { _, _ in presentedProcedure = nil }
@@ -38,6 +40,7 @@ struct GitHubOperationsPanel: View {
       ) { request in
         await submit(request, expectedLease: lease)
       }
+      .poracodeFormSheetSizing()
     }
     .confirmationDialog(
       confirmationTitle,

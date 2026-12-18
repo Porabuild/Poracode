@@ -20,6 +20,7 @@ struct RichChatControlPanel: View {
   var crewStatuses: [AgentStatusRecord] = []
   var savedCrews: [SavedCrew] = []
   var openCrew: (() -> Void)?
+  var workflowActivity: WorkflowActivityStore? = nil
 
   @AppStorage("ios.layout.inspectorCards.v1") private var storedPreferences = ""
   @State private var isRefreshingAuthentication = false
@@ -27,7 +28,12 @@ struct RichChatControlPanel: View {
   private var items: [RichRuntimeItem] { suite.transcript.state.transcript?.itemsInOrder ?? [] }
   private var goal: RichGoalPresentation? { RichChatPresentation.latestGoal(in: items) }
   private var plan: RichPlanPresentation? { RichChatPresentation.latestActivePlan(in: items) }
-  private var agents: [RichDelegatedAgentPresentation] { RichChatPresentation.activeDelegatedAgents(in: items) }
+  private var agents: [RichDelegatedAgentPresentation] {
+    let delegated = RichChatPresentation.activeDelegatedAgents(in: items)
+    guard let workflowActivity else { return delegated }
+    return delegated.filter { $0.kind != .workflow }
+      + workflowActivity.delegatedPresentations(for: suite.transcript.state.target)
+  }
   private var crew: ThreadCrewBinding? { ThreadCrewBinding(wire: config["crew"]?.jsonValue) }
   private var tasks: [RichBackgroundTaskPresentation] {
     (suite.transcript.state.backgroundTasks ?? []).map(RichBackgroundTaskPresentation.init)

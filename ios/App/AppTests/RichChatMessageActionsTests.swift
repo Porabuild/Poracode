@@ -137,7 +137,10 @@ final class RichChatMessageActionsTests: XCTestCase {
       "App/Features/RichChat/Controllers/RichChatConversationController.swift"
     )
 
-    XCTAssertTrue(components.contains(".contextMenu { messageActions }"))
+    let rowActions = try Self.source("App/Features/Components/PoracodeRowActions.swift")
+    XCTAssertTrue(components.contains(".poracodeRowActions { messageActions }"))
+    XCTAssertTrue(rowActions.contains("contextMenu {"))
+    XCTAssertTrue(rowActions.contains("accessibilityActions {"))
     XCTAssertTrue(components.contains("UIPasteboard.general.string = text"))
     XCTAssertTrue(components.contains("actions.revertPlan(itemID: item.id)"))
     let interactions = try Self.source("App/Features/RichChat/UI/RichChatTimelineInteractions.swift")
@@ -401,7 +404,7 @@ final class RichChatMessageActionsTests: XCTestCase {
       JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
     )
     let strings = try XCTUnwrap(root["strings"] as? [String: Any])
-    XCTAssertEqual(strings.count, 33)
+    XCTAssertEqual(strings.count, 48)
     XCTAssertNotNil(strings["rich.fork.defaultName"])
     XCTAssertNotNil(strings["rich.code.wrap"])
 

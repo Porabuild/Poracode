@@ -82,17 +82,20 @@ final class RemoteUserNotificationPresentationCenter {
   private var dismissTask: Task<Void, Never>?
   private let deduplicationWindow: TimeInterval
   private let bannerDuration: Duration
+  private let defaults: UserDefaults
   private let playSound: @MainActor () -> Void
 
   init(
     deduplicationWindow: TimeInterval = 15,
     bannerDuration: Duration = .seconds(6),
+    defaults: UserDefaults = .standard,
     playSound: @escaping @MainActor () -> Void = {
       RemoteUserNotificationSoundPlayer.shared.play()
     }
   ) {
     self.deduplicationWindow = deduplicationWindow
     self.bannerDuration = bannerDuration
+    self.defaults = defaults
     self.playSound = playSound
   }
 
@@ -116,14 +119,16 @@ final class RemoteUserNotificationPresentationCenter {
     route: NotificationRoute,
     isReplay: Bool,
     isThreadOpen: Bool,
-    deliveryEnabled: Bool = NotificationDeliveryPreference.isEnabled(),
-    preference: NotificationAlertPreference = .current(),
+    deliveryEnabled: Bool? = nil,
+    preference: NotificationAlertPreference? = nil,
     now: Date = Date(),
     schedulesDismiss: Bool = true
   ) {
-    guard !isReplay, isForeground, deliveryEnabled,
-      preference.foregroundMode == .always,
-      preference.allows(notification.category)
+    let resolvedDeliveryEnabled = deliveryEnabled ?? NotificationDeliveryPreference.isEnabled(in: defaults)
+    let resolvedPreference = preference ?? NotificationAlertPreference.current(in: defaults)
+    guard !isReplay, isForeground, resolvedDeliveryEnabled,
+      resolvedPreference.foregroundMode == .always,
+      resolvedPreference.allows(notification.category)
     else { return }
 
     prune(now: now)
@@ -140,7 +145,7 @@ final class RemoteUserNotificationPresentationCenter {
       notification: notification
     )
     banner = next
-    if preference.soundEnabled { playSound() }
+    if resolvedPreference.soundEnabled { playSound() }
     dismissTask?.cancel()
     guard schedulesDismiss else { return }
     dismissTask = Task { [weak self] in

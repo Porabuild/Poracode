@@ -17,6 +17,7 @@ struct RichChatTranscriptItemView: View {
   let mediaController: RichChatMediaController
   let actions: RichChatTimelineActions
   @Environment(\.richChatFindHighlight) private var find
+  @Environment(\.richChatSubmitAsyncReply) private var submitAsyncReply
 
   private var text: String { RichChatPresentation.text(for: item) }
   private var bodyText: String { RichChatPresentation.messageBody(for: item) }
@@ -65,10 +66,12 @@ struct RichChatTranscriptItemView: View {
       case RichItemType.modelSwitch:
         RichChatModelSwitchRow(item: item)
       case "question_answer":
-        RichChatQuestionAnswerView(
-          entries: RichQuestionAnswerPresentation.entries(for: item),
-          duration: nil
-        )
+        let unanswered = RichChatAsyncQuestionPayload.unansweredQuestions(in: item)
+        if !unanswered.isEmpty, let submitAsyncReply {
+          RichChatAsyncQuestionReplyForm(sourceItemId: item.id, questions: unanswered, onSubmit: submitAsyncReply)
+        } else {
+          RichChatQuestionAnswerView(entries: RichQuestionAnswerPresentation.entries(for: item), duration: nil)
+        }
       default:
         RichToolActivityItemView(item: item, fallbackText: bodyText, mediaController: mediaController)
       }
@@ -76,8 +79,7 @@ struct RichChatTranscriptItemView: View {
     }
     .environment(\.richChatFindHighlight, RichChatFindHighlight(query: find.query, active: find.active, itemID: item.id))
     .accessibilityElement(children: .contain)
-    .contextMenu { messageActions }
-    .accessibilityActions { messageActions }
+    .poracodeRowActions { messageActions }
   }
 
   @ViewBuilder
@@ -159,13 +161,13 @@ struct RichChatTranscriptItemView: View {
     if !isWorking, hasInlineAction {
       HStack(spacing: 0) {
         if actions.canCopy(item: item, text: text) {
-          actionButton(RichChatMessageActionStrings.copy, systemImage: "doc.on.doc") {
+          actionButton(RichChatMessageActionStrings.copy, icon: .copy) {
             UIPasteboard.general.string = text
             UINotificationFeedbackGenerator().notificationOccurred(.success)
           }
         }
         if actions.canTruncate(itemID: item.id), let requestTruncate = actions.requestTruncate {
-          actionButton(RichChatStrings.truncateAction, systemImage: "text.badge.minus") {
+          actionButton(RichChatStrings.truncateAction, icon: .truncate) {
             requestTruncate(item.id)
           }
         }
@@ -173,7 +175,7 @@ struct RichChatTranscriptItemView: View {
           let anchor = actions.forkAnchorItemID(for: item.id),
           let requestFork = actions.requestFork
         {
-          actionButton(RichChatMessageActionStrings.forkAction, systemImage: "arrow.triangle.branch") {
+          actionButton(RichChatMessageActionStrings.forkAction, icon: .fork) {
             requestFork(anchor)
           }
         }
@@ -195,10 +197,10 @@ struct RichChatTranscriptItemView: View {
   }
 
   private func actionButton(
-    _ label: String, systemImage: String, action: @escaping () -> Void
+    _ label: String, icon: RichChatIcon.Kind, action: @escaping () -> Void
   ) -> some View {
     Button(action: action) {
-      Image(systemName: systemImage)
+      RichChatIcon(icon)
         .font(.callout)
         .frame(width: 44, height: 44)
         .contentShape(Rectangle())
@@ -303,52 +305,5 @@ struct RichChatMessageSurface<Content: View>: View {
 
   private var palette: PoracodeThemeVariant {
     theme.variant(for: colorScheme)
-  }
-}
-
-private struct RichChatMessageContent: View {
-  let text: String
-  let role: PoracodeChatTextRole
-  let collapses: Bool
-  let rendersMarkdown: Bool
-  /// Settled replies render `poracode-html` fences as sandboxed previews.
-  let rendersVisuals: Bool
-  let isAssistant: Bool
-  let supplements: [RichMessageSupplementPresentation]
-  let images: [RichImagePresentation]
-  let mediaController: RichChatMediaController
-  let duration: String?
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 7) {
-      if !text.isEmpty {
-        if rendersMarkdown,
-          let blocks = RichInlineVisualParser.blocks(for: text, settled: rendersVisuals)
-        {
-          RichChatInlineVisualBlocksView(blocks: blocks)
-        } else if rendersMarkdown {
-          RichChatMarkdownView(source: text)
-        } else {
-          RichChatMessageText(
-            text: RichChatAttributedText.presentation(text),
-            role: role,
-            collapses: collapses
-          )
-        }
-      }
-      ForEach(Array(supplements.enumerated()), id: \.offset) { index, supplement in
-        RichChatMessageSupplementView(supplement: supplement, isAssistant: isAssistant,
-          findPart: isAssistant ? nil : .supplement(index))
-      }
-      ForEach(images) { source in
-        RichChatImageView(source: source, controller: mediaController)
-      }
-      if let duration {
-        Text(duration)
-          .poracodeChatText(.metadata)
-          .foregroundStyle(.tertiary)
-          .padding(.top, 40)
-      }
-    }
   }
 }

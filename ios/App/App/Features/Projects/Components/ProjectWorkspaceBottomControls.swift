@@ -18,7 +18,6 @@ struct ProjectWorkspaceBottomControls: View {
     } trailing: {
       trailing
     }
-    .poracodeAvoidKeyboard(isActive: isSearchPresented)
   }
 
   @ViewBuilder
@@ -36,7 +35,8 @@ struct ProjectWorkspaceBottomControls: View {
   @ViewBuilder
   private var center: some View {
     if isSearchPresented && mode == .files {
-      searchField.frame(maxWidth: 220)
+      searchField
+        .frame(maxWidth: 420)
     } else if showsModePicker {
       ProjectWorkspaceModePicker(
         selection: $mode,
@@ -86,7 +86,9 @@ struct ProjectWorkspaceBottomControls: View {
 
   @ToolbarContentBuilder var fileToolbar: some ToolbarContent {
     ToolbarItem(placement: .bottomBar) {
-      systemSearch
+      Button(searchLabel, systemImage: searchSymbol, action: toggleSearch)
+        .tint(.primary)
+        .accessibilityIdentifier("native-e2e.project-files.search-action")
     }
     ToolbarItem(placement: .bottomBar) {
       systemCreateMenu

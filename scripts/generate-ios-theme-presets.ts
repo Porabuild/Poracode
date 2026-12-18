@@ -16,7 +16,11 @@ for (const [index, spec] of THEME_SPECS.entries()) {
   for (const mode of ["light", "dark"] as const) {
     const anchor = spec[mode];
     const vars = APP_THEME_PRESETS[index]![mode];
-    const values = [
+    const sidebarRowActive = vars["--sidebar-row-active"]?.startsWith("#")
+      ? vars["--sidebar-row-active"]
+      : null;
+    const composer = spec.id === "default" ? null : vars["--composer-surface"]!;
+    const values: (string | null)[] = [
       anchor.bg,
       anchor.surface,
       anchor.fg,
@@ -24,12 +28,16 @@ for (const [index, spec] of THEME_SPECS.entries()) {
       anchor.border,
       anchor.sidebar ?? anchor.surface,
       anchor.content ?? anchor.bg,
-      vars["--content-surface-fill"],
-      vars["--composer-surface"],
-      vars["--field-placeholder"],
+      vars["--content-surface-fill"]!,
+      vars["--composer-surface"]!,
+      vars["--field-placeholder"]!,
+      vars["--muted"]!,
+      vars["--accent-foreground"]!,
+      composer,
+      sidebarRowActive,
     ];
     lines.push(
-      `      ${mode}: (${values.map((v) => JSON.stringify(v)).join(", ")})${mode === "light" ? "," : ""}`,
+      `      ${mode}: (${values.map((v) => (v === null ? "nil" : JSON.stringify(v))).join(", ")})${mode === "light" ? "," : ""}`,
     );
   }
   lines.push("    ),");

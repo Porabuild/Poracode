@@ -1,5 +1,9 @@
 import SwiftUI
 
+enum RichChatTimelineScrollAnchor: Hashable {
+  case bottom
+}
+
 /// Selection-bound timeline actions and confirmation-time command guards.
 /// The view retains its UI state; these methods never own runtime state.
 extension RichChatTimelineView {
@@ -101,6 +105,71 @@ extension RichChatTimelineView {
       parts.append(RichChatMessageActionStrings.sharedTreeWarning(sharedTreeThreadCount))
     }
     return parts.joined(separator: "\n\n")
+  }
+
+  func jumpToBottom(_ proxy: ScrollViewProxy) {
+    find.rememberLatestPosition()
+    stopKeepingFindSelectionVisible()
+    disclosures?.clearFocus()
+    followsBottom = true
+    withAnimation(.easeOut(duration: 0.2)) {
+      proxy.scrollTo(RichChatTimelineScrollAnchor.bottom, anchor: .bottom)
+    }
+  }
+
+  func restoreInitialScroll(_ proxy: ScrollViewProxy) {
+    guard !completedInitialScroll, let projection = controller.timeline, !projection.rawItems.isEmpty else { return }
+    // A rebuilt adaptive column already has expanded rows from the window
+    // store. Let the scroll view place them before the next user gesture;
+    // forcing a large lazy group to its top while it is being measured can
+    // leave the lazy layout in a placement loop after rotation.
+    if let target = find.viewportRevealTarget {
+      revealFindMatch(target, proxy: proxy)
+    } else if disclosures?.focusID != nil {
+      followsBottom = false
+    } else {
+      proxy.scrollTo(RichChatTimelineScrollAnchor.bottom, anchor: .bottom)
+    }
+    completedInitialScroll = true
+  }
+
+  func revealFindMatch(_ target: RichChatFindTarget, proxy: ScrollViewProxy) {
+    followsBottom = false
+    keepsFindSelectionVisible = true
+    pendingFindReveal = target
+    proxy.scrollTo(target.match.rowID, anchor: .center)
+  }
+
+  var maintainedFindTarget: RichChatFindTarget? {
+    keepsFindSelectionVisible ? find.viewportRevealTarget : nil
+  }
+
+  func findViewportWidthChanged(_ proxy: ScrollViewProxy) {
+    guard completedInitialScroll else { return }
+    if let target = maintainedFindTarget { revealFindMatch(target, proxy: proxy) }
+    else { keepLatestVisibleAfterResize(proxy) }
+  }
+
+  func findViewportHeightChanged(_ proxy: ScrollViewProxy) {
+    // The keyboard can resize the viewport after a button has already
+    // revealed the match. Keep that line clear of the new viewport edge.
+    if let target = maintainedFindTarget { pendingFindReveal = target }
+    else { keepLatestVisibleAfterResize(proxy) }
+  }
+
+  func keepLatestVisibleAfterResize(_ proxy: ScrollViewProxy) {
+    guard completedInitialScroll, followsBottom, find.isPresented, find.followsLatestOnRestore else { return }
+    // The keyboard and transcript can settle at different times during a
+    // display change. Pin against the final layout on the next main-loop turn.
+    DispatchQueue.main.async {
+      guard followsBottom, find.isPresented, find.followsLatestOnRestore else { return }
+      proxy.scrollTo(RichChatTimelineScrollAnchor.bottom, anchor: .bottom)
+    }
+  }
+
+  func stopKeepingFindSelectionVisible() {
+    keepsFindSelectionVisible = false
+    pendingFindReveal = nil
   }
 }
 

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct GitHubWorkflowRunDetailView: View {
+  @Environment(\.dismiss) private var dismiss
   @Environment(\.openURL) private var openURL
 
   let context: GitHubControllerContext?
@@ -89,7 +90,10 @@ struct GitHubWorkflowRunDetailView: View {
                 openURL(url)
               } label: {
                 Image(systemName: "safari")
+                  .frame(minWidth: 32, minHeight: 28)
+                  .contentShape(Rectangle())
               }
+              .tint(.secondary)
               .accessibilityLabel(PullRequestsStrings.openExternally)
             }
           }
@@ -97,6 +101,7 @@ struct GitHubWorkflowRunDetailView: View {
       }
     }
     .listStyle(.insetGrouped)
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(760)
     .navigationTitle(run.title.isEmpty ? run.workflowName : run.title)
     .navigationBarTitleDisplayMode(.inline)
@@ -140,8 +145,10 @@ struct GitHubWorkflowRunDetailView: View {
             }
           }
         } label: {
-          Image(systemName: "ellipsis")
+          Label(GitHubOperationsStrings.detail, systemImage: "ellipsis")
+            .symbolRenderingMode(.monochrome)
         }
+        .tint(.primary)
         .disabled(mutations.state.isBusy)
         .accessibilityLabel(GitHubOperationsStrings.detail)
       }
@@ -158,9 +165,15 @@ struct GitHubWorkflowRunDetailView: View {
       titleVisibility: .visible
     ) {
       Button(confirmationTitle, role: .destructive) {
+        let isDeletingRun =
+          mutations.state.pendingConfirmation?.request.procedure == .ghDeleteWorkflowRun
         Task {
           await mutations.confirmPendingMutation()
-          await load()
+          if isDeletingRun, mutations.state.failure == nil {
+            dismiss()
+          } else {
+            await load()
+          }
         }
       }
       Button(GitHubOperationsStrings.cancel, role: .cancel) {

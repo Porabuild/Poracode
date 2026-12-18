@@ -21,7 +21,14 @@ enum RemoteIntegrationsRecurrenceKind: String, CaseIterable, Identifiable, Senda
   var id: Self { self }
 }
 
-struct RemoteIntegrationsScheduleDraft: Equatable, Sendable {
+protocol RemoteIntegrationsAgentSelectionDraft {
+  var agentKind: String { get set }
+  var model: String { get set }
+  var effort: String { get set }
+  var fast: Bool { get set }
+}
+
+struct RemoteIntegrationsScheduleDraft: RemoteIntegrationsAgentSelectionDraft, Equatable, Sendable {
   var name = ""
   var prompt = ""
   var agentKind = "codex"
@@ -173,7 +180,7 @@ struct RemoteIntegrationsScheduleDraft: Equatable, Sendable {
   }
 }
 
-struct RemoteIntegrationsPRWatchDraft: Equatable, Sendable {
+struct RemoteIntegrationsPRWatchDraft: RemoteIntegrationsAgentSelectionDraft, Equatable, Sendable {
   static let maximumPRNumber = 9_007_199_254_740_991
 
   var projectId = ""

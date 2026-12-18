@@ -8,8 +8,11 @@ struct AppearanceSettingsView: View {
     PoracodeAppearanceMode.defaultMode.rawValue
   @AppStorage(PoracodeChatTextSize.storageKey) private var chatTextSize =
     PoracodeChatTextSize.defaultValue
+  @AppStorage(PoracodeAppearancePreferences.colorfulProjectBadgesKey)
+  private var colorfulProjectBadges = false
+  @AppStorage(PoracodeAppearancePreferences.translucentSidebarKey)
+  private var translucentSidebar = true
   @Environment(\.colorScheme) private var colorScheme
-  @Environment(\.poracodeTheme) private var activeTheme
 
   var body: some View {
     List {
@@ -23,7 +26,7 @@ struct AppearanceSettingsView: View {
         .labelsHidden()
         .settingsSearchAnchor(.appearanceMode)
       }
-      .listRowBackground(activeTheme.variant(for: colorScheme).surface)
+      .poracodeGroupedRowSurface()
 
       Section {
         NavigationLink {
@@ -40,17 +43,17 @@ struct AppearanceSettingsView: View {
         .accessibilityIdentifier("native-e2e.settings.custom-themes")
         .settingsSearchAnchor(.customTheme)
       }
-      .listRowBackground(activeTheme.variant(for: colorScheme).surface)
+      .poracodeGroupedRowSurface()
 
       Section {
         ForEach(PoracodeThemePreset.all) { theme in
-          Button {
-            selectedThemeID = theme.id
-          } label: {
-            themeRow(theme)
+          PoracodeSelectableRow(
+            title: theme.name,
+            isSelected: theme.id == selectedThemeID,
+            action: { selectedThemeID = theme.id }
+          ) {
+            ThemeSwatch(variant: theme.variant(for: resolvedColorScheme))
           }
-          .buttonStyle(.plain)
-          .accessibilityAddTraits(theme.id == selectedThemeID ? .isSelected : [])
           .settingsSearchAnchor(theme.id == PoracodeThemePreset.defaultID ? .theme : nil)
         }
       } header: {
@@ -58,72 +61,58 @@ struct AppearanceSettingsView: View {
       } footer: {
         Text(SettingsUIStrings.themeDescription)
       }
-      .listRowBackground(activeTheme.variant(for: colorScheme).surface)
+      .poracodeGroupedRowSurface()
 
       Section {
-        HStack(spacing: 12) {
-          Image(systemName: "textformat.size.smaller")
-            .foregroundStyle(.secondary)
-            .accessibilityHidden(true)
-          Slider(
-            value: chatTextSizeBinding,
-            in: chatTextSizeRange,
-            step: 1
-          )
-          .accessibilityLabel(SettingsUIStrings.chatTextSize)
-          Image(systemName: "textformat.size.larger")
-            .foregroundStyle(.secondary)
-            .accessibilityHidden(true)
-          Text(verbatim: String(PoracodeChatTextSize.resolve(chatTextSize)))
-            .monospacedDigit()
-            .foregroundStyle(.secondary)
-            .frame(minWidth: 24, alignment: .trailing)
-        }
+        PoracodeTextSizeSlider(
+          value: $chatTextSize,
+          range: PoracodeChatTextSize.range,
+          accessibilityLabel: SettingsUIStrings.chatTextSize
+        )
         .settingsSearchAnchor(.chatTextSize)
       } header: {
         Text(SettingsUIStrings.chatTextSize)
       } footer: {
         Text(SettingsUIStrings.chatTextSizeDescription)
       }
-      .listRowBackground(activeTheme.variant(for: colorScheme).surface)
+      .poracodeGroupedRowSurface()
+
+      Section {
+        Toggle(isOn: $colorfulProjectBadges) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(SettingsUIStrings.colorfulProjectBadges)
+            Text(SettingsUIStrings.colorfulProjectBadgesDescription)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        }
+        .poracodeSwitchStyle()
+        .settingsSearchAnchor(.colorfulProjectBadges)
+        .accessibilityIdentifier("native-e2e.settings.appearance.colorful-project-badges")
+
+        Toggle(isOn: $translucentSidebar) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(SettingsUIStrings.translucentSidebar)
+            Text(SettingsUIStrings.translucentSidebarDescription)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        }
+        .poracodeSwitchStyle()
+        .settingsSearchAnchor(.translucentSidebar)
+        .accessibilityIdentifier("native-e2e.settings.appearance.translucent-sidebar")
+      }
+      .poracodeGroupedRowSurface()
     }
+    .poracodeGroupedListTheme()
     .poracodeReadableListMargins(740)
     .settingsSearchScroll()
-    .scrollContentBackground(.hidden)
-    .background(activeTheme.variant(for: colorScheme).background)
     .navigationTitle(SettingsUIStrings.appearanceTitle)
     .navigationBarTitleDisplayMode(.inline)
   }
 
-  private func themeRow(_ theme: PoracodeThemePreset) -> some View {
-    let variant = theme.variant(for: resolvedColorScheme)
-    return HStack(spacing: 12) {
-      ThemeSwatch(variant: variant)
-      Text(verbatim: theme.name)
-        .foregroundStyle(.primary)
-      Spacer(minLength: 8)
-      if theme.id == selectedThemeID {
-        Image(systemName: "checkmark")
-          .font(.subheadline.weight(.semibold))
-          .foregroundStyle(.primary)
-      }
-    }
-    .contentShape(Rectangle())
-  }
-
   private var resolvedColorScheme: ColorScheme {
     PoracodeAppearanceMode.resolve(appearanceModeID).preferredColorScheme ?? colorScheme
-  }
-
-  private var chatTextSizeBinding: Binding<Double> {
-    Binding(
-      get: { Double(PoracodeChatTextSize.resolve(chatTextSize)) },
-      set: { chatTextSize = PoracodeChatTextSize.resolve(Int($0.rounded())) }
-    )
-  }
-
-  private var chatTextSizeRange: ClosedRange<Double> {
-    Double(PoracodeChatTextSize.range.lowerBound)...Double(PoracodeChatTextSize.range.upperBound)
   }
 }
 

@@ -67,9 +67,15 @@ struct ProjectCreationView: View {
           }
         }
         if let failure = controller.state.failure {
-          Section { ProjectFailureBanner(failure: failure) }
+          Section {
+            Label(ProjectFailureText.message(for: failure), systemImage: "exclamationmark.triangle")
+              .foregroundStyle(.red)
+          }
         }
       }
+      .poracodeGroupedListTheme()
+      .poracodeReadableListMargins(760)
+      .scrollDismissesKeyboard(.interactively)
       .navigationTitle(ProjectManagementStrings.add)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -101,6 +107,7 @@ struct ProjectCreationView: View {
         if current != target.lease { dismiss() }
       }
     }
+    .tint(.primary)
   }
 
   private var canSubmit: Bool {

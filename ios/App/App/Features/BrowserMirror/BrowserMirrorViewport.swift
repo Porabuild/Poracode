@@ -27,6 +27,7 @@
               onRetry: onRetry,
               onCreateTab: { Task { await controller.perform(.createTab) } }
             )
+            .environment(\.colorScheme, .dark)
           }
         }
       }

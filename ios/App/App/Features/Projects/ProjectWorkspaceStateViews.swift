@@ -59,30 +59,19 @@ struct ProjectWorkspaceFailureView: View {
   let retry: (() -> Void)?
 
   var body: some View {
-    ContentUnavailableView {
-      Label(ProjectWorkspaceStrings.errorTitle, systemImage: "exclamationmark.triangle")
-    } description: {
-      Text(ProjectWorkspaceStrings.failureMessage(failure))
-    } actions: {
-      if let retry {
-        Button(ProjectWorkspaceStrings.retry, action: retry)
-          .poracodeGlassButtonStyle()
-      }
-    }
-    .accessibilityElement(children: .contain)
+    ErrorStateView(
+      message: ProjectWorkspaceStrings.failureMessage(failure),
+      title: ProjectWorkspaceStrings.errorTitle,
+      systemImage: "exclamationmark.triangle",
+      retryTitle: ProjectWorkspaceStrings.retry,
+      retry: retry
+    )
   }
 }
 
 struct ProjectWorkspaceLoadingView: View {
   var body: some View {
-    VStack(spacing: 12) {
-      ProgressView()
-      Text(ProjectWorkspaceStrings.loading)
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .accessibilityElement(children: .combine)
+    LoadingStateView(message: ProjectWorkspaceStrings.loading)
   }
 }
 
