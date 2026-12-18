@@ -66,6 +66,7 @@ pub struct DesktopHttpRuntimeDeps {
     pub service_support: Option<Arc<EmbeddedServiceSupport>>,
     pub native_requests: Option<Arc<NativeRequestManager>>,
     pub host_capabilities: Arc<Mutex<Option<Value>>>,
+    pub computer_use: Option<Arc<crate::computer_use::ComputerUseService>>,
 }
 
 struct ActiveDesktopListener {
@@ -822,6 +823,9 @@ impl DesktopRemoteAccessController {
         }
         if let Some(app_controls) = &self.deps.app_controls {
             state = state.with_app_controls(Arc::clone(app_controls));
+        }
+        if let Some(computer_use) = &self.deps.computer_use {
+            state = state.with_computer_use(Arc::clone(computer_use));
         }
         if let Some(hook_secret) = &self.deps.hook_secret {
             state = state.with_hook_secret(hook_secret.clone());

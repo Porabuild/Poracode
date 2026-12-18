@@ -34,6 +34,7 @@ use super::execd_client::{
 use super::providers::{
     ProviderEventSink, ProviderExecutor, ProviderSessionConfig, ProviderSessionHandle,
 };
+use crate::computer_use::ComputerUseService;
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 use crate::scrollback::{
@@ -94,6 +95,7 @@ const THREAD_EXECUTION_CONTROL_VERSION: u64 = 2;
 const THREAD_EXECUTION_RESERVATION_VERSION: u64 = 1;
 const CONTROLLED_THREAD_REQUEST_VERSION: u64 = 2;
 const APP_THREAD_REQUESTS_VERSION: u64 = 1;
+const MAX_RETAINED_TERMINALS: usize = 16;
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
@@ -818,11 +820,63 @@ impl LiveThreadSession {
 }
 
 #[derive(Default)]
+struct RetainedTerminalCache {
+    entries: HashMap<String, RetainedTerminalSnapshot>,
+    lru_order: VecDeque<String>,
+}
+
+impl RetainedTerminalCache {
+    fn contains_key(&self, thread_id: &str) -> bool {
+        self.entries.contains_key(thread_id)
+    }
+
+    fn get(&mut self, thread_id: &str) -> Option<&RetainedTerminalSnapshot> {
+        if !self.entries.contains_key(thread_id) {
+            return None;
+        }
+        self.touch(thread_id);
+        self.entries.get(thread_id)
+    }
+
+    fn insert(&mut self, thread_id: String, snapshot: RetainedTerminalSnapshot) {
+        self.lru_order.retain(|id| id != &thread_id);
+        self.entries.insert(thread_id.clone(), snapshot);
+        self.lru_order.push_back(thread_id);
+        while self.entries.len() > MAX_RETAINED_TERMINALS {
+            let Some(oldest) = self.lru_order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
+
+    fn remove(&mut self, thread_id: &str) -> Option<RetainedTerminalSnapshot> {
+        self.lru_order.retain(|id| id != thread_id);
+        self.entries.remove(thread_id)
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.lru_order.clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn touch(&mut self, thread_id: &str) {
+        self.lru_order.retain(|id| id != thread_id);
+        self.lru_order.push_back(thread_id.to_owned());
+    }
+}
+
+#[derive(Default)]
 struct SessionsState {
     sessions: BTreeMap<String, LiveThreadSession>,
     sessions_by_provider_session_id: HashMap<String, String>,
     follow_up_queues: HashMap<String, ThreadFollowUpQueue>,
-    retained_terminals: HashMap<String, RetainedTerminalSnapshot>,
+    retained_terminals: RetainedTerminalCache,
     controlled_executions: HashMap<String, ControlledExecution>,
     controlled_owners: HashMap<String, String>,
     reservations: HashMap<String, ExecutionReservation>,
@@ -868,8 +922,49 @@ struct ThreadSessionInner {
     hook_coordinator: Arc<HookCoordinator>,
     event_buffer: RuntimeEventBuffer,
     backend: Arc<dyn ProviderBackend>,
+    computer_use: Mutex<Option<Arc<ComputerUseService>>>,
+    extra_env: Mutex<BTreeMap<String, String>>,
     state: Mutex<SessionsState>,
     disposed: AtomicBool,
+}
+
+/// Returns `true` if a thread reopen payload carries non-empty new input or a
+/// provider switch (matching the remote-v3 `invalid_reopen` contract).
+pub(crate) fn has_reopen_input_or_switch(payload: &Value) -> bool {
+    let has_prompt = payload.get("prompt").is_some_and(|v| match v {
+        Value::Null => false,
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    });
+    let has_segments = payload.get("segments").is_some_and(|v| match v {
+        Value::Null => false,
+        Value::Array(arr) => !arr.is_empty(),
+        _ => true,
+    });
+    let has_switch = payload.get("providerSwitch").is_some_and(|v| !v.is_null());
+    let has_user_item_id = payload.get("userMessageItemId").is_some_and(|v| match v {
+        Value::Null => false,
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    });
+    has_prompt || has_segments || has_switch || has_user_item_id
+}
+
+pub(crate) fn apply_reopen_worktree_location(
+    project_location: &Value,
+    worktree_path: &str,
+) -> Value {
+    match project_location.get("kind").and_then(Value::as_str) {
+        Some("wsl") => {
+            let mut loc = project_location.clone();
+            if let Some(obj) = loc.as_object_mut() {
+                obj.insert("linuxPath".to_owned(), json!(worktree_path));
+            }
+            loc
+        }
+        Some("windows") => json!({ "kind": "windows", "path": worktree_path }),
+        _ => json!({ "kind": "posix", "path": worktree_path }),
+    }
 }
 
 impl ThreadSessionService {
@@ -965,9 +1060,38 @@ impl ThreadSessionService {
                 hook_coordinator,
                 event_buffer: RuntimeEventBuffer::default(),
                 backend,
+                computer_use: Mutex::new(None),
+                extra_env: Mutex::new(BTreeMap::new()),
                 state: Mutex::new(SessionsState::default()),
                 disposed: AtomicBool::new(false),
             }),
+        }
+    }
+
+    /// Attach or replace the host's [`ComputerUseService`].
+    pub fn set_computer_use(&self, service: Option<Arc<ComputerUseService>>) {
+        *lock_unpoisoned(&self.inner.computer_use) = service;
+    }
+
+    /// Borrow the attached [`ComputerUseService`], if configured.
+    pub fn computer_use(&self) -> Option<Arc<ComputerUseService>> {
+        lock_unpoisoned(&self.inner.computer_use).clone()
+    }
+
+    /// Merge host-provided supervisor environment variables (MCP URLs/tokens)
+    /// into subsequent provider/terminal launches.
+    pub fn set_extra_env(&self, extra: &BTreeMap<String, String>) {
+        let mut guard = lock_unpoisoned(&self.inner.extra_env);
+        for (k, v) in extra {
+            guard.insert(k.clone(), v.clone());
+        }
+    }
+
+    /// Notify Computer Use of a supervisor reset/restart.
+    pub fn reset_computer_use_turns(&self) {
+        if let Some(cu) = lock_unpoisoned(&self.inner.computer_use).clone() {
+            cu.stop_all_vision();
+            cu.reset_thread_turns();
         }
     }
 
@@ -1237,6 +1361,7 @@ impl ThreadSessionService {
                 }
             }
             guard.follow_up_queues.clear();
+            guard.retained_terminals.clear();
             guard.controlled_executions.clear();
             guard.controlled_owners.clear();
             guard.subagents.buffers.clear();
@@ -1263,6 +1388,10 @@ impl ThreadSessionService {
                 let _ = handle.close();
             }
             let _ = self.inner.scrollback.flush_thread(&tid);
+        }
+        if let Some(cu) = lock_unpoisoned(&self.inner.computer_use).clone() {
+            cu.stop_all_vision();
+            cu.reset_thread_turns();
         }
         let _ = self.inner.scrollback.flush_all();
     }
@@ -1322,7 +1451,7 @@ impl ThreadSessionService {
 
     /// Read in-memory or retained terminal scrollback for a thread.
     pub fn read_terminal_scrollback(&self, thread_id: &str) -> Option<String> {
-        let guard = lock_unpoisoned(&self.inner.state);
+        let mut guard = lock_unpoisoned(&self.inner.state);
         if let Some(session) = guard.sessions.get(thread_id)
             && let Some(term) = &session.terminal
         {
@@ -1336,7 +1465,7 @@ impl ThreadSessionService {
 
     /// Read live or retained terminal size for a thread.
     pub fn read_terminal_size(&self, thread_id: &str) -> Option<(u16, u16)> {
-        let guard = lock_unpoisoned(&self.inner.state);
+        let mut guard = lock_unpoisoned(&self.inner.state);
         if let Some(session) = guard.sessions.get(thread_id)
             && let Some(term) = &session.terminal
         {
@@ -1350,7 +1479,7 @@ impl ThreadSessionService {
 
     /// Read live or retained terminal snapshot for cursor-sync watches.
     pub fn read_terminal_snapshot(&self, thread_id: &str) -> Option<Value> {
-        let guard = lock_unpoisoned(&self.inner.state);
+        let mut guard = lock_unpoisoned(&self.inner.state);
         if let Some(session) = guard.sessions.get(thread_id)
             && session.presentation_mode == PresentationMode::Terminal
             && let Some(term) = &session.terminal
@@ -1418,13 +1547,7 @@ impl ThreadSessionService {
 
     fn ensure_thread_running(&self, payload: &Value) -> Result<Value, String> {
         let thread_id = req_str(payload, "threadId")?;
-        let prompt = payload.get("prompt").and_then(Value::as_str).unwrap_or("");
-        let has_segments = payload
-            .get("segments")
-            .and_then(Value::as_array)
-            .is_some_and(|arr| !arr.is_empty());
-        let has_switch = payload.get("providerSwitch").is_some_and(|v| !v.is_null());
-        if !prompt.is_empty() || has_segments || has_switch {
+        if has_reopen_input_or_switch(payload) {
             return Err(
                 "Thread reopen requires an existing id and no new input or provider switch."
                     .to_owned(),
@@ -1441,7 +1564,86 @@ impl ThreadSessionService {
         if already_live {
             return Ok(json!({ "threadId": thread_id }));
         }
-        self.start_thread(payload, false)
+
+        let needs_hydration = !payload.get("agentKind").is_some_and(|v| v.is_string())
+            || !payload.get("config").is_some_and(|v| v.is_object())
+            || !payload
+                .get("projectLocation")
+                .is_some_and(|v| v.is_object());
+        if !needs_hydration {
+            return self.start_thread(payload, false);
+        }
+
+        let persisted = self
+            .inner
+            .db
+            .execute_op("read_thread", &json!({ "id": thread_id }))
+            .map_err(|e| e.message)?;
+        if persisted.is_null() {
+            return Err(format!("Thread \"{thread_id}\" not found."));
+        }
+        let project_id = persisted
+            .get("projectId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("Thread \"{thread_id}\" is missing projectId."))?;
+        let project = self
+            .inner
+            .db
+            .execute_op("read_project", &json!({ "id": project_id }))
+            .map_err(|e| e.message)?;
+        if project.is_null() {
+            return Err(format!("Project \"{project_id}\" not found."));
+        }
+
+        let mut hydrated = payload.as_object().cloned().unwrap_or_default();
+        hydrated
+            .entry("projectLocation".to_owned())
+            .or_insert_with(|| {
+                match persisted
+                    .get("worktreePath")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    Some(wp) => apply_reopen_worktree_location(&project["location"], wp),
+                    None => project["location"].clone(),
+                }
+            });
+        hydrated.entry("agentKind".to_owned()).or_insert_with(|| {
+            persisted
+                .get("agentKind")
+                .cloned()
+                .unwrap_or_else(|| json!("claude"))
+        });
+        hydrated.entry("config".to_owned()).or_insert_with(|| {
+            persisted
+                .get("config")
+                .filter(|v| v.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({}))
+        });
+        if !hydrated.contains_key("agentInstanceId")
+            && let Some(inst) = persisted.get("agentInstanceId").filter(|v| !v.is_null())
+        {
+            hydrated.insert("agentInstanceId".to_owned(), inst.clone());
+        }
+        if !hydrated.contains_key("sessionRef")
+            && let Some(sref) = persisted.get("sessionRef").filter(|v| v.is_object())
+        {
+            hydrated.insert("sessionRef".to_owned(), sref.clone());
+        }
+        if !hydrated.contains_key("presentationMode")
+            && let Some(mode) = persisted.get("presentationMode").and_then(Value::as_str)
+        {
+            hydrated.insert("presentationMode".to_owned(), json!(mode));
+        }
+        if !hydrated.contains_key("canResumeWithConfig")
+            && let Some(can_resume) = persisted
+                .get("canResumeWithConfig")
+                .and_then(Value::as_bool)
+        {
+            hydrated.insert("canResumeWithConfig".to_owned(), json!(can_resume));
+        }
+        self.start_thread(&Value::Object(hydrated), false)
     }
 
     fn start_thread(&self, payload: &Value, controlled: bool) -> Result<Value, String> {
@@ -1601,7 +1803,7 @@ impl ThreadSessionService {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         let mut args_override = parse_string_array(payload.get("argsOverride"));
-        let mut env = BTreeMap::new();
+        let mut env = self.inner.collect_mcp_env();
         if let Some(inst_id) = launch_plan.instance_id.as_deref()
             && let Some(inst) = self.resolve_agent_instance_launch(inst_id)?
         {
@@ -1635,7 +1837,11 @@ impl ThreadSessionService {
             .map_err(|err| err.to_string())?;
 
         let mcp_title = first_line_trimmed(&prompt);
-        let can_resume = initial_session_ref.is_some();
+        let can_resume = initial_session_ref.is_some()
+            || payload
+                .get("canResumeWithConfig")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
         let initial_provider_sid = initial_session_ref
             .as_ref()
             .and_then(|sr| sr.get("providerSessionId"))
@@ -1826,10 +2032,19 @@ impl ThreadSessionService {
                     .map(|m| m.binary.clone())
                     .filter(|b| !b.is_empty())
             })
+            .or_else(|| {
+                super::detection_usage::find_detection_spec(&provider_id)
+                    .and_then(|spec| spec.binaries.first().copied())
+                    .map(str::to_owned)
+            })
             .unwrap_or_else(|| provider_id.clone());
         let args = parse_string_array(payload.get("argsOverride"));
+        let (resolved_cmd, resolved_args) =
+            super::binary_exec::resolve_launch_command(&command, &args);
 
-        let mut env = parse_env_map(payload.get("env"));
+        let mut env = super::binary_exec::collect_sanitized_env_with_merged_path();
+        env.extend(self.inner.collect_mcp_env());
+        env.extend(parse_env_map(payload.get("env")));
         env.insert("PORACODE_THREAD_ID".to_owned(), thread_id.clone());
         env.entry("TERM".to_owned())
             .or_insert_with(|| "xterm-256color".to_owned());
@@ -1914,8 +2129,8 @@ impl ThreadSessionService {
             }
         }
 
-        let mut params = ExecdStartParams::new(thread_id.clone(), command, cwd);
-        params.args = args;
+        let mut params = ExecdStartParams::new(thread_id.clone(), resolved_cmd, cwd);
+        params.args = resolved_args;
         params.env = env;
         params.cols = cols;
         params.rows = rows;
@@ -2246,7 +2461,12 @@ impl ThreadSessionService {
                     None,
                 );
             }
-            let _ = inner.scrollback.flush_thread(&tid_exit);
+            let _ =
+                inner
+                    .scrollback
+                    .handle_event(crate::scrollback::ScrollbackEvent::ThreadExited {
+                        thread_id: tid_exit.clone(),
+                    });
             inner.publish_thread_state(&state_event);
             inner.events.publish(json!({
                 "type": "terminal-exited",
@@ -4110,7 +4330,11 @@ impl ThreadSessionService {
                 }
                 Err(_) => confirmed = false,
             }
-            let _ = self.inner.scrollback.flush_thread(thread_id);
+            let _ = self.inner.scrollback.handle_event(
+                crate::scrollback::ScrollbackEvent::ThreadExited {
+                    thread_id: thread_id.to_owned(),
+                },
+            );
         }
 
         let _ = &self.inner.base_dir;
@@ -4169,7 +4393,31 @@ impl Drop for ThreadSessionService {
 // ---------------------------------------------------------------------------
 
 impl ThreadSessionInner {
+    fn collect_mcp_env(&self) -> BTreeMap<String, String> {
+        let mut env = lock_unpoisoned(&self.extra_env).clone();
+        if let Some(cu) = lock_unpoisoned(&self.computer_use).clone()
+            && let Some(info) = cu.mcp_info()
+        {
+            env.insert("PORACODE_COMPUTER_USE_MCP_URL".to_owned(), info.url);
+            env.insert("PORACODE_COMPUTER_USE_MCP_TOKEN".to_owned(), info.token);
+        }
+        env
+    }
+
     fn publish_thread_state(&self, event: &Value) {
+        if let Some(cu) = lock_unpoisoned(&self.computer_use).clone()
+            && let Some(thread_id) = event
+                .get("threadId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            let status = event.get("status").and_then(Value::as_str).unwrap_or("");
+            let active = matches!(status, "working" | "launching");
+            if !active {
+                cu.stop_vision(thread_id);
+            }
+            cu.set_thread_turn_active(thread_id, active);
+        }
         let _ = self.db.persist_thread_state_event(event);
         self.events.publish(event.clone());
     }
@@ -5926,6 +6174,78 @@ mod tests {
         assert_eq!(reopened, json!({ "threadId": "gui-1" }));
         assert_eq!(h.backend.opened_configs().len(), 1);
 
+        // ensureThreadRunning accepts empty prompt/segments/userMessageItemId and hydrates from DB
+        h.db.upsert_project(
+            &json!({
+                "id": "p-reopen",
+                "name": "Reopen Repo",
+                "location": { "kind": "posix", "path": "/tmp/reopen-repo" },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &h.events,
+        )
+        .expect("reopen project");
+        h.db.upsert_thread(
+            &json!({
+                "id": "gui-db-reopen",
+                "projectId": "p-reopen",
+                "title": "Persisted thread",
+                "agentKind": "mock-acp",
+                "config": { "model": "persisted-model" },
+                "sessionRef": { "providerSessionId": "persisted-sid-1", "discoveredAt": "2026-01-01T00:00:00.000Z" },
+                "worktreePath": "/tmp/reopen-wt",
+                "status": "idle",
+                "attention": "none",
+                "canResumeWithConfig": true,
+                "archived": false,
+                "done": false,
+                "starred": false,
+                "presentationMode": "gui",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &h.events,
+        )
+        .expect("reopen thread");
+        let hydrated_reopen = h
+            .service
+            .dispatch(
+                "ensureThreadRunning",
+                &json!({
+                    "threadId": "gui-db-reopen",
+                    "prompt": "",
+                    "segments": [],
+                    "userMessageItemId": ""
+                }),
+            )
+            .expect("ensureThreadRunning hydrated");
+        assert_eq!(hydrated_reopen, json!({ "threadId": "gui-db-reopen" }));
+        let opened_after_hydrate = h.backend.opened_configs();
+        assert_eq!(opened_after_hydrate.len(), 2);
+        assert_eq!(opened_after_hydrate[1].cwd, "/tmp/reopen-wt");
+        assert_eq!(
+            opened_after_hydrate[1].resume_session_id.as_deref(),
+            Some("persisted-sid-1")
+        );
+        assert_eq!(
+            opened_after_hydrate[1].model.as_deref(),
+            Some("persisted-model")
+        );
+        for bad_reopen in [
+            json!({ "threadId": "gui-1", "prompt": "hi" }),
+            json!({ "threadId": "gui-1", "segments": [{ "kind": "text", "text": "hi" }] }),
+            json!({ "threadId": "gui-1", "providerSwitch": { "fromAgentKind": "claude" } }),
+            json!({ "threadId": "gui-1", "userMessageItemId": "msg-1" }),
+        ] {
+            let err = h
+                .service
+                .dispatch("ensureThreadRunning", &bad_reopen)
+                .expect_err("non-empty reopen must fail");
+            assert!(err.contains("Thread reopen"), "unexpected error: {err}");
+        }
+
         // stageThreadInput rejects GUI threads
         let err = h
             .service
@@ -6812,5 +7132,53 @@ mod tests {
         );
 
         h.service.clean_shutdown();
+    }
+
+    #[test]
+    fn retained_terminals_evicts_least_recently_used_beyond_16_entries() {
+        let make_snapshot = |idx: usize| RetainedTerminalSnapshot {
+            generation: format!("gen-{idx}"),
+            from_cursor: 0,
+            to_cursor: idx,
+            data: format!("scrollback-{idx}"),
+            cols: 120,
+            rows: 30,
+            column_changes: Vec::new(),
+        };
+
+        let mut cache = RetainedTerminalCache::default();
+        for i in 0..MAX_RETAINED_TERMINALS {
+            cache.insert(format!("t-{i}"), make_snapshot(i));
+        }
+        assert_eq!(cache.len(), MAX_RETAINED_TERMINALS);
+
+        // Reading t-0 promotes it to most-recently-used, making t-1 the LRU victim.
+        assert_eq!(
+            cache.get("t-0").map(|s| s.data.as_str()),
+            Some("scrollback-0")
+        );
+
+        // Inserting a 17th entry evicts t-1 while retaining t-0 and t-16.
+        cache.insert("t-16".to_owned(), make_snapshot(16));
+        assert_eq!(cache.len(), MAX_RETAINED_TERMINALS);
+        assert!(cache.contains_key("t-0"));
+        assert!(!cache.contains_key("t-1"));
+        assert!(cache.contains_key("t-16"));
+
+        // Re-inserting an existing key updates it without growing past the cap.
+        cache.insert("t-2".to_owned(), make_snapshot(200));
+        assert_eq!(cache.len(), MAX_RETAINED_TERMINALS);
+        assert_eq!(
+            cache.get("t-2").map(|s| s.data.as_str()),
+            Some("scrollback-200")
+        );
+
+        // Removing an entry shrinks the cache and allows another without eviction.
+        assert!(cache.remove("t-2").is_some());
+        assert_eq!(cache.len(), MAX_RETAINED_TERMINALS - 1);
+        cache.insert("t-17".to_owned(), make_snapshot(17));
+        assert_eq!(cache.len(), MAX_RETAINED_TERMINALS);
+        assert!(cache.contains_key("t-0"));
+        assert!(cache.contains_key("t-17"));
     }
 }

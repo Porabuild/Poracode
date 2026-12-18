@@ -6,13 +6,18 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use notify::{
+    Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+};
+use poracode_paths::watch::{git_noise, ignored_tree};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -61,7 +66,12 @@ const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const GIT_HELPER_BINARY_NAME: &str = "poracode-git-helper";
 const GIT_HELPER_PROTOCOL_VERSION: u32 = 6;
-const WATCHER_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const WATCHER_DEBOUNCE: Duration = Duration::from_millis(150);
+const WATCHER_EVENT_QUEUE_CAPACITY: usize = 2048;
+const HELPER_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_UNTRACKED_LINE_COUNT_BYTES: usize = 2 * 1024 * 1024;
+const LOCK_MAP_PRUNE_THRESHOLD: usize = 64;
+const MAX_FETCH_PROBLEMS: usize = 128;
 const FILE_SAVE_CONFLICT_MESSAGE: &str = "The file changed on disk. Reload it before saving.";
 const UTF8_BOM: &[u8; 3] = &[0xEF, 0xBB, 0xBF];
 const BINARY_SCAN_BYTES: usize = 8000;
@@ -669,7 +679,7 @@ fn read_bounded_stream<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u
     Ok(out)
 }
 
-fn kill_child_process_tree(child: &mut Child) {
+fn signal_child_process_tree(child: &mut Child) {
     #[cfg(unix)]
     {
         let pid = child.id();
@@ -697,7 +707,139 @@ fn kill_child_process_tree(child: &mut Child) {
         }
     }
     let _ = child.kill();
-    let _ = child.wait();
+}
+
+fn kill_child(child: &mut Child, kill_tree: bool) {
+    if kill_tree {
+        signal_child_process_tree(child);
+    } else {
+        let _ = child.kill();
+    }
+}
+
+enum ChildWaitError {
+    TimedOut,
+    Failed(String),
+}
+
+fn wait_child_with_timeout(
+    child: &mut Child,
+    timeout: Duration,
+    kill_tree: bool,
+) -> Result<ExitStatus, ChildWaitError> {
+    match child.try_wait() {
+        Ok(Some(status)) => return Ok(status),
+        Ok(None) => {}
+        Err(err) => {
+            kill_child(child, kill_tree);
+            let _ = child.wait();
+            return Err(ChildWaitError::Failed(err.to_string()));
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let pid = child.id();
+        let pair = Arc::new((Mutex::new(false), Condvar::new()));
+        let pair_bg = Arc::clone(&pair);
+        let waiter = thread::Builder::new()
+            .name("poracode-git-wait".to_owned())
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let raw_pid = libc::id_t::from(pid);
+                loop {
+                    // SAFETY: `siginfo_t` is plain C POD; zeroing before `waitid` is standard.
+                    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                    // SAFETY: `raw_pid` is an unreaped direct child of this process; `WNOWAIT`
+                    // blocks until exit without reaping so the caller can safely kill or reap.
+                    let rc = unsafe {
+                        libc::waitid(
+                            libc::P_PID,
+                            raw_pid,
+                            &mut info,
+                            libc::WEXITED | libc::WNOWAIT,
+                        )
+                    };
+                    if rc == 0 {
+                        break;
+                    }
+                    if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                        break;
+                    }
+                }
+                let mut done = pair_bg.0.lock().unwrap_or_else(|p| p.into_inner());
+                *done = true;
+                pair_bg.1.notify_all();
+            });
+
+        match waiter {
+            Ok(waiter_handle) => {
+                let deadline = Instant::now() + timeout;
+                let timed_out = {
+                    let mut done = pair.0.lock().unwrap_or_else(|p| p.into_inner());
+                    while !*done {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        let (guard, _) = pair
+                            .1
+                            .wait_timeout(done, remaining)
+                            .unwrap_or_else(|p| p.into_inner());
+                        done = guard;
+                    }
+                    !*done
+                };
+                if timed_out {
+                    kill_child(child, kill_tree);
+                    let _ = waiter_handle.join();
+                    let _ = child.wait();
+                    return Err(ChildWaitError::TimedOut);
+                }
+                let _ = waiter_handle.join();
+                child
+                    .wait()
+                    .map_err(|err| ChildWaitError::Failed(err.to_string()))
+            }
+            Err(err) => {
+                kill_child(child, kill_tree);
+                let _ = child.wait();
+                Err(ChildWaitError::Failed(format!(
+                    "failed to spawn wait thread: {err}"
+                )))
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let deadline = Instant::now() + timeout;
+        let sleep_pair = (Mutex::new(()), Condvar::new());
+        let mut slice_ms = 1u64;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        kill_child(child, kill_tree);
+                        let _ = child.wait();
+                        return Err(ChildWaitError::TimedOut);
+                    }
+                    let remaining = deadline.saturating_duration_since(now);
+                    let wait_dur = Duration::from_millis(slice_ms).min(remaining);
+                    let guard = sleep_pair.0.lock().unwrap_or_else(|p| p.into_inner());
+                    let _ = sleep_pair.1.wait_timeout(guard, wait_dur);
+                    slice_ms = (slice_ms * 2).min(50);
+                }
+                Err(err) => {
+                    kill_child(child, kill_tree);
+                    let _ = child.wait();
+                    return Err(ChildWaitError::Failed(err.to_string()));
+                }
+            }
+        }
+    }
 }
 
 fn run_command_bounded(
@@ -763,37 +905,29 @@ fn run_command_bounded(
         }
     });
 
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    kill_child_process_tree(&mut child);
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
-                    return Err(GitCommandError {
-                        command: args.first().cloned().unwrap_or_else(|| program.to_owned()),
-                        code: None,
-                        stdout: String::new(),
-                        stderr: String::new(),
-                        message: format!("{program} timed out after {}ms", timeout.as_millis()),
-                    });
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            Err(err) => {
-                kill_child_process_tree(&mut child);
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
-                return Err(GitCommandError {
-                    command: args.first().cloned().unwrap_or_else(|| program.to_owned()),
-                    code: None,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    message: format!("Failed waiting on {program}: {err}"),
-                });
-            }
+    let status = match wait_child_with_timeout(&mut child, timeout, true) {
+        Ok(status) => status,
+        Err(ChildWaitError::TimedOut) => {
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
+            return Err(GitCommandError {
+                command: args.first().cloned().unwrap_or_else(|| program.to_owned()),
+                code: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                message: format!("{program} timed out after {}ms", timeout.as_millis()),
+            });
+        }
+        Err(ChildWaitError::Failed(err)) => {
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
+            return Err(GitCommandError {
+                command: args.first().cloned().unwrap_or_else(|| program.to_owned()),
+                code: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                message: format!("Failed waiting on {program}: {err}"),
+            });
         }
     };
 
@@ -1041,32 +1175,22 @@ fn verify_git_helper_hello(path: &Path) -> bool {
     else {
         return false;
     };
-    let deadline = Instant::now() + HELPER_HELLO_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return false;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
+    let stdout_pipe = child.stdout.take();
+    let stdout_handle = thread::spawn(move || -> Vec<u8> {
+        match stdout_pipe {
+            Some(pipe) => read_bounded_stream(pipe, 16 * 1024).unwrap_or_default(),
+            None => Vec::new(),
         }
+    });
+    let Ok(status) = wait_child_with_timeout(&mut child, HELPER_HELLO_TIMEOUT, false) else {
+        let _ = stdout_handle.join();
+        return false;
     };
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
     if !status.success() {
         return false;
     }
-    let Ok(output) = child.wait_with_output() else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = String::from_utf8_lossy(&stdout_bytes);
     let line = text.lines().next().unwrap_or("").trim();
     let Ok(parsed) = serde_json::from_str::<Value>(line) else {
         return false;
@@ -1081,6 +1205,7 @@ struct HelperDaemon {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
+    last_used: Instant,
 }
 
 impl HelperDaemon {
@@ -1105,10 +1230,12 @@ impl HelperDaemon {
             stdin,
             stdout: BufReader::new(stdout),
             next_id: 1,
+            last_used: Instant::now(),
         })
     }
 
     fn request(&mut self, mut payload: Value) -> Result<Value, String> {
+        self.last_used = Instant::now();
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         if let Some(obj) = payload.as_object_mut() {
@@ -1149,12 +1276,17 @@ impl HelperDaemon {
                 .unwrap_or("git-helper error");
             return Err(msg.to_owned());
         }
+        self.last_used = Instant::now();
         Ok(parsed)
     }
 
-    fn shutdown(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+    fn shutdown(mut self) {
+        drop(self.stdin);
+        drop(self.stdout);
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 
@@ -1162,6 +1294,8 @@ struct HelperState {
     probed: bool,
     binary: Option<PathBuf>,
     daemon: Option<HelperDaemon>,
+    stopped: bool,
+    reaper_active: bool,
 }
 
 impl HelperState {
@@ -1170,6 +1304,8 @@ impl HelperState {
             probed: false,
             binary: None,
             daemon: None,
+            stopped: false,
+            reaper_active: false,
         }
     }
 
@@ -1181,32 +1317,178 @@ impl HelperState {
         self.binary.clone()
     }
 
-    fn query(&mut self, base_dir: &Path, payload: Value) -> Option<Value> {
+    fn take_idle_or_exited_daemon(&mut self, max_idle: Duration) -> Option<HelperDaemon> {
+        let should_reap = match self.daemon.as_mut() {
+            Some(daemon) => {
+                daemon.last_used.elapsed() >= max_idle
+                    || matches!(daemon.child.try_wait(), Ok(Some(_)))
+            }
+            None => false,
+        };
+        if should_reap {
+            self.daemon.take()
+        } else {
+            None
+        }
+    }
+}
+
+struct HelperManager {
+    state: Mutex<HelperState>,
+    wakeup: Condvar,
+    reaper_handle: Mutex<Option<JoinHandle<()>>>,
+    idle_timeout: Duration,
+}
+
+impl HelperManager {
+    fn new() -> Arc<Self> {
+        Self::with_idle_timeout(HELPER_IDLE_TIMEOUT)
+    }
+
+    fn with_idle_timeout(idle_timeout: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(HelperState::new()),
+            wakeup: Condvar::new(),
+            reaper_handle: Mutex::new(None),
+            idle_timeout,
+        })
+    }
+
+    fn ensure_reaper_started(self: &Arc<Self>) {
+        // Lock `reaper_handle` before `state` to match `shutdown()` and prevent ABBA deadlock.
+        let mut handle_guard = self.reaper_handle.lock().unwrap_or_else(|p| p.into_inner());
+        if handle_guard.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(finished) = handle_guard.take()
+        {
+            let _ = finished.join();
+        }
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if st.stopped || st.reaper_active || st.daemon.is_none() {
+            return;
+        }
+        if let Some(prev) = handle_guard.take() {
+            drop(st);
+            let _ = prev.join();
+            st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if st.stopped || st.reaper_active || st.daemon.is_none() {
+                return;
+            }
+        }
+        st.reaper_active = true;
+        let me = Arc::clone(self);
+        match thread::Builder::new()
+            .name("poracode-git-helper-reaper".to_owned())
+            .stack_size(512 * 1024)
+            .spawn(move || me.reaper_loop())
+        {
+            Ok(join) => {
+                *handle_guard = Some(join);
+            }
+            Err(_) => {
+                st.reaper_active = false;
+            }
+        }
+    }
+
+    fn reaper_loop(self: Arc<Self>) {
+        loop {
+            let expired = {
+                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                loop {
+                    if st.stopped {
+                        st.reaper_active = false;
+                        return;
+                    }
+                    if let Some(daemon) = st.take_idle_or_exited_daemon(self.idle_timeout) {
+                        break Some(daemon);
+                    }
+                    let Some(daemon) = st.daemon.as_ref() else {
+                        st.reaper_active = false;
+                        return;
+                    };
+                    let remaining = self
+                        .idle_timeout
+                        .saturating_sub(daemon.last_used.elapsed())
+                        .max(Duration::from_millis(1));
+                    let (guard, _) = self
+                        .wakeup
+                        .wait_timeout(st, remaining)
+                        .unwrap_or_else(|p| p.into_inner());
+                    st = guard;
+                }
+            };
+            if let Some(daemon) = expired {
+                daemon.shutdown();
+            }
+        }
+    }
+
+    fn query(self: &Arc<Self>, base_dir: &Path, payload: Value) -> Option<Value> {
         if std::env::var_os("GIT_CONFIG_COUNT").is_some()
             || std::env::var_os("GIT_CONFIG_PARAMETERS").is_some()
             || std::env::var_os("GIT_INDEX_FILE").is_some()
         {
             return None;
         }
-        let bin = self.resolve_binary(base_dir)?;
-        if self.daemon.is_none() {
-            self.daemon = HelperDaemon::spawn(&bin).ok();
-        }
-        let daemon = self.daemon.as_mut()?;
-        match daemon.request(payload) {
-            Ok(resp) => Some(resp),
-            Err(_) => {
-                if let Some(mut old) = self.daemon.take() {
+        let (result, stale_daemon, failed_daemon, spawned_new) = {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if st.stopped {
+                return None;
+            }
+            let stale_daemon = st.take_idle_or_exited_daemon(self.idle_timeout);
+            let Some(bin) = st.resolve_binary(base_dir) else {
+                drop(st);
+                if let Some(old) = stale_daemon {
                     old.shutdown();
                 }
-                None
+                return None;
+            };
+            let spawned_new = if st.daemon.is_none() {
+                st.daemon = HelperDaemon::spawn(&bin).ok();
+                st.daemon.is_some()
+            } else {
+                false
+            };
+            let Some(daemon) = st.daemon.as_mut() else {
+                drop(st);
+                if let Some(old) = stale_daemon {
+                    old.shutdown();
+                }
+                return None;
+            };
+            match daemon.request(payload) {
+                Ok(resp) => (Some(resp), stale_daemon, None, spawned_new),
+                Err(_) => (None, stale_daemon, st.daemon.take(), spawned_new),
             }
+        };
+        if let Some(old) = stale_daemon {
+            old.shutdown();
         }
+        if let Some(old) = failed_daemon {
+            old.shutdown();
+        }
+        if spawned_new {
+            self.ensure_reaper_started();
+        }
+        result
     }
 
-    fn shutdown(&mut self) {
-        if let Some(mut daemon) = self.daemon.take() {
-            daemon.shutdown();
+    fn shutdown(&self) {
+        let (daemon, join) = {
+            let mut handle_guard = self.reaper_handle.lock().unwrap_or_else(|p| p.into_inner());
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.stopped = true;
+            let daemon = st.daemon.take();
+            self.wakeup.notify_all();
+            drop(st);
+            let join = handle_guard.take();
+            (daemon, join)
+        };
+        if let Some(d) = daemon {
+            d.shutdown();
+        }
+        if let Some(join) = join {
+            let _ = join.join();
         }
     }
 }
@@ -1603,33 +1885,83 @@ fn expand_untracked_entries(parsed: &mut ParsedPorcelainStatus, ls_files_output:
     }
 }
 
-fn is_probably_binary(bytes: &[u8]) -> bool {
-    let scan_len = bytes.len().min(BINARY_SCAN_BYTES);
-    if scan_len == 0 {
-        return false;
-    }
-    let mut suspicious = 0usize;
-    for &b in &bytes[..scan_len] {
-        if b == 0 {
-            return true;
-        }
-        if b < 7 || (b > 13 && b < 32) {
-            suspicious += 1;
-        }
-    }
-    suspicious * 10 > scan_len * 3
-}
-
-fn count_text_lines(bytes: &[u8]) -> usize {
-    if bytes.is_empty() {
+fn count_untracked_file_insertions(path: &Path, max_bytes: usize) -> usize {
+    let Ok(mut file) = fs::File::open(path) else {
+        return 0;
+    };
+    if let Ok(meta) = file.metadata()
+        && meta.len() > max_bytes as u64
+    {
         return 0;
     }
-    let text = String::from_utf8_lossy(bytes);
-    if text.ends_with('\n') {
-        text.split('\n').count().saturating_sub(1)
-    } else {
-        text.split('\n').count()
+
+    let mut buf = [0u8; 8192];
+    let mut total_read = 0usize;
+    let mut scan_len = 0usize;
+    let mut suspicious = 0usize;
+    let mut binary_checked = false;
+    let mut newlines = 0usize;
+    let mut last_byte = 0u8;
+
+    loop {
+        let n = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return 0,
+        };
+        if total_read.saturating_add(n) > max_bytes {
+            return 0;
+        }
+        let chunk = &buf[..n];
+
+        if !binary_checked {
+            let remaining_scan = BINARY_SCAN_BYTES.saturating_sub(scan_len);
+            let to_scan = n.min(remaining_scan);
+            for &b in &chunk[..to_scan] {
+                if b == 0 {
+                    return 0;
+                }
+                if b < 7 || (b > 13 && b < 32) {
+                    suspicious += 1;
+                }
+            }
+            scan_len += to_scan;
+            if scan_len >= BINARY_SCAN_BYTES {
+                if suspicious * 10 > scan_len * 3 {
+                    return 0;
+                }
+                binary_checked = true;
+            }
+        }
+
+        newlines += chunk.iter().filter(|&&b| b == b'\n').count();
+        last_byte = chunk[n - 1];
+        total_read += n;
     }
+
+    if total_read == 0 {
+        return 0;
+    }
+    if !binary_checked && suspicious * 10 > scan_len * 3 {
+        return 0;
+    }
+    if last_byte == b'\n' {
+        newlines
+    } else {
+        newlines + 1
+    }
+}
+
+fn acquire_keyed_lock(
+    map_mutex: &Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    key: String,
+) -> Arc<Mutex<()>> {
+    let mut map = map_mutex.lock().unwrap_or_else(|p| p.into_inner());
+    if map.len() >= LOCK_MAP_PRUNE_THRESHOLD && !map.contains_key(&key) {
+        map.retain(|_, arc| Arc::strong_count(arc) > 1);
+    }
+    Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
 }
 
 fn non_repo_status() -> GitStatusResult {
@@ -2237,10 +2569,7 @@ impl GitWorkspaceService {
         let key = location
             .with_worktree_path(common_dir.trim_end())
             .identity();
-        let lock = {
-            let mut map = self.config_locks.lock().unwrap_or_else(|p| p.into_inner());
-            Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
-        };
+        let lock = acquire_keyed_lock(&self.config_locks, key);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         exec_git_accepted(location, args, accepted)?;
         Ok(())
@@ -2261,8 +2590,21 @@ impl GitWorkspaceService {
             .fetch_problems
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        let key = location.identity();
+        if !map.contains_key(&key) {
+            while map.len() >= MAX_FETCH_PROBLEMS {
+                let Some(oldest_key) = map
+                    .iter()
+                    .min_by(|a, b| a.1.failed_at.cmp(&b.1.failed_at))
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                map.remove(&oldest_key);
+            }
+        }
         map.insert(
-            location.identity(),
+            key,
             GitRemoteFetchProblem {
                 remote: remote.to_owned(),
                 message: redact_fetch_problem_message(err),
@@ -2293,8 +2635,7 @@ impl GitWorkspaceService {
                     GitProcessEnvironment::from_kind(location.kind_str()),
                     Some("status"),
                 )?;
-                let mut helper = self.helper.lock().unwrap_or_else(|p| p.into_inner());
-                helper.query(
+                self.helper.query(
                     &self.base_dir,
                     json!({
                         "kind": "statusBatch",
@@ -2581,13 +2922,10 @@ impl GitWorkspaceService {
                 return *ins;
             }
         }
-        let Ok(bytes) = fs::read(&full) else {
-            return 0;
-        };
-        let insertions = if is_probably_binary(&bytes) {
+        let insertions = if meta.len() > MAX_UNTRACKED_LINE_COUNT_BYTES as u64 {
             0
         } else {
-            count_text_lines(&bytes)
+            count_untracked_file_insertions(&full, MAX_UNTRACKED_LINE_COUNT_BYTES)
         };
         let mut cache = self
             .untracked_stats_cache
@@ -3978,7 +4316,7 @@ fn same_repository_identity(host_a: &str, repo_a: &str, host_b: &str, repo_b: &s
 
 pub struct GitWorkspaceService {
     base_dir: PathBuf,
-    helper: Mutex<HelperState>,
+    helper: Arc<HelperManager>,
     config_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     repo_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     file_write_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -3994,7 +4332,7 @@ impl GitWorkspaceService {
     pub fn new(base_dir: PathBuf, events: Arc<EventBus>) -> Self {
         Self {
             base_dir,
-            helper: Mutex::new(HelperState::new()),
+            helper: HelperManager::new(),
             config_locks: Mutex::new(HashMap::new()),
             repo_locks: Mutex::new(HashMap::new()),
             file_write_locks: Mutex::new(HashMap::new()),
@@ -4016,10 +4354,27 @@ impl GitWorkspaceService {
             return;
         }
         self.watcher.shutdown();
-        self.helper
+        self.helper.shutdown();
+        self.config_locks
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .shutdown();
+            .clear();
+        self.repo_locks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.file_write_locks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.fetch_problems
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.untracked_stats_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         self.tree_search_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -4135,25 +4490,13 @@ fn required_str<'a>(payload: &'a Value, key: &str) -> Result<&'a str, String> {
 impl GitWorkspaceService {
     fn with_repo_lock<T>(&self, location: &ProjectLocation, op: impl FnOnce() -> T) -> T {
         let key = location.identity();
-        let lock = {
-            let mut map = self.repo_locks.lock().unwrap_or_else(|p| p.into_inner());
-            Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
-        };
+        let lock = acquire_keyed_lock(&self.repo_locks, key);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         op()
     }
 
     fn with_file_write_lock<T>(&self, key: &str, op: impl FnOnce() -> T) -> T {
-        let lock = {
-            let mut map = self
-                .file_write_locks
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            Arc::clone(
-                map.entry(key.to_owned())
-                    .or_insert_with(|| Arc::new(Mutex::new(()))),
-            )
-        };
+        let lock = acquire_keyed_lock(&self.file_write_locks, key.to_owned());
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         op()
     }
@@ -4169,8 +4512,7 @@ impl GitWorkspaceService {
             .unwrap_or_else(|p| p.into_inner())
             .invalidate_prefix(&prefix);
         if !location.is_wsl() {
-            let mut helper = self.helper.lock().unwrap_or_else(|p| p.into_inner());
-            let _ = helper.query(
+            let _ = self.helper.query(
                 &self.base_dir,
                 json!({
                     "kind": "invalidateSearch",
@@ -6879,9 +7221,8 @@ impl GitWorkspaceService {
         }
         let message = format!("Poracode checkpoint\n\n{}\n", Value::Object(meta_obj));
 
-        if !location.is_wsl() {
-            let mut helper = self.helper.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(resp) = helper.query(
+        if !location.is_wsl()
+            && let Some(resp) = self.helper.query(
                 &self.base_dir,
                 json!({
                     "kind": "checkpoint",
@@ -6890,19 +7231,19 @@ impl GitWorkspaceService {
                     "message": message,
                     "timeoutMs": CHECKPOINT_TIMEOUT_MS,
                 }),
-            ) && let Some(commit) = resp.get("commit").and_then(Value::as_str)
-            {
-                return Ok(FileCheckpointMetadata {
-                    thread_id: thread_id.to_owned(),
-                    checkpoint_item_id: checkpoint_item_id.to_owned(),
-                    ref_name,
-                    commit: commit.to_owned(),
-                    captured_at,
-                    base_checkpoint_item_id: base_checkpoint_item_id.map(str::to_owned),
-                    base_ref: base_ref.map(str::to_owned),
-                    changed_files: changed_files.map(<[FileCheckpointChangedFile]>::to_vec),
-                });
-            }
+            )
+            && let Some(commit) = resp.get("commit").and_then(Value::as_str)
+        {
+            return Ok(FileCheckpointMetadata {
+                thread_id: thread_id.to_owned(),
+                checkpoint_item_id: checkpoint_item_id.to_owned(),
+                ref_name,
+                commit: commit.to_owned(),
+                captured_at,
+                base_checkpoint_item_id: base_checkpoint_item_id.map(str::to_owned),
+                base_ref: base_ref.map(str::to_owned),
+                changed_files: changed_files.map(<[FileCheckpointChangedFile]>::to_vec),
+            });
         }
 
         exec_git(location, &["rev-parse", "--is-inside-work-tree"])?;
@@ -7172,216 +7513,539 @@ impl GitWorkspaceService {
 // Group 4: Filesystem Watchers & Clean Shutdown
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DirSignature {
-    git_sig: u64,
-    tree_sig: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum WatchScope {
+    Git,
+    Tree,
 }
 
-fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(1_099_511_628_211);
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum WatchTargetKey {
+    Project(String),
+    Worktree {
+        project_id: String,
+        worktree_path: String,
+    },
+}
+
+struct WatchedTarget {
+    key: WatchTargetKey,
+    project_id: String,
+    worktree_path: Option<String>,
+    root: PathBuf,
+    git_dirs: Vec<PathBuf>,
+    paths: HashSet<PathBuf>,
+    pending: HashMap<WatchScope, Instant>,
+}
+
+enum WatcherCommand {
+    WatchProject {
+        project_id: String,
+        location: ProjectLocation,
+        ack: mpsc::SyncSender<()>,
+    },
+    WatchWorktrees {
+        project_id: String,
+        worktree_paths: Vec<String>,
+        ack: mpsc::SyncSender<()>,
+    },
+    UnwatchProject {
+        project_id: String,
+    },
+    UnwatchWorktree {
+        path: String,
+    },
+    Shutdown,
+}
+
+enum WatcherInput {
+    Event(notify::Result<Event>),
+    Wake,
+}
+
+fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
     }
-    hash
+    path.to_path_buf()
 }
 
-fn mtime_nanos(meta: &fs::Metadata) -> u128 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
-}
-
-fn is_ignored_watch_rel_path(rel: &str) -> bool {
-    const PREFIXES: &[&str] = &[
-        "node_modules/",
-        ".poracode/worktrees/",
-        ".next/",
-        "dist/",
-        "build/",
-        ".turbo/",
-        "__pycache__/",
-        ".venv/",
-        "target/debug/",
-        "target/release/",
-        ".vite/",
-        ".cache/",
-        ".swc/",
-        ".parcel-cache/",
-        ".tmp/",
-    ];
-    if rel == ".git" || rel.starts_with(".git/") || rel.contains("/.git/") {
-        return true;
+fn relative_watch_name(base: &Path, path: &Path) -> Option<String> {
+    let base_clean = strip_windows_verbatim(base);
+    let path_clean = strip_windows_verbatim(path);
+    if let Ok(rel) = path_clean.strip_prefix(&base_clean) {
+        let s = rel.to_string_lossy().replace('\\', "/");
+        return (!s.is_empty()).then_some(s);
     }
-    if PREFIXES.iter().any(|p| rel.starts_with(p)) {
-        return true;
-    }
-    false
-}
-
-fn is_known_git_noise_rel(rel: &str) -> bool {
-    rel == "FETCH_HEAD"
-        || rel == "index"
-        || rel == "index.lock"
-        || rel.starts_with(".watchman-cookie-")
-        || rel.starts_with("logs/")
-        || rel.starts_with("objects/")
-        || (rel.starts_with("worktrees/") && {
-            let rest = &rel["worktrees/".len()..];
-            !rest.contains('/') || rest.ends_with("/index") || rest.ends_with("/index.lock")
-        })
-}
-
-fn resolve_git_dir_for_watch(root: &Path) -> Option<PathBuf> {
-    let dot_git = root.join(".git");
-    let meta = fs::symlink_metadata(&dot_git).ok()?;
-    if meta.is_dir() {
-        return Some(dot_git);
-    }
-    if meta.is_file() {
-        let content = fs::read_to_string(&dot_git).ok()?;
-        let line = content.lines().next()?.trim();
-        let raw = line.strip_prefix("gitdir:")?.trim();
-        let path = PathBuf::from(raw);
-        return Some(if path.is_absolute() {
-            path
-        } else {
-            root.join(path)
-        });
+    #[cfg(windows)]
+    {
+        let base_str = to_forward_slash(&base_clean.to_string_lossy());
+        let path_str = to_forward_slash(&path_clean.to_string_lossy());
+        let base_trim = base_str.trim_end_matches('/');
+        if path_str.len() > base_trim.len()
+            && path_str[..base_trim.len()].eq_ignore_ascii_case(base_trim)
+            && path_str.as_bytes()[base_trim.len()] == b'/'
+        {
+            let rest = &path_str[base_trim.len() + 1..];
+            return (!rest.is_empty()).then(|| rest.to_owned());
+        }
     }
     None
 }
 
-fn hash_tree_recursive(dir: &Path, prefix: &str, hash: &mut u64, budget: &mut usize) {
-    if *budget == 0 {
+fn path_starts_with_norm(path: &Path, parent: &Path) -> bool {
+    #[cfg(not(windows))]
+    {
+        path.starts_with(parent)
+            || strip_windows_verbatim(path).starts_with(strip_windows_verbatim(parent))
+    }
+    #[cfg(windows)]
+    {
+        if path.starts_with(parent) {
+            return true;
+        }
+        let p_clean = strip_windows_verbatim(path);
+        let par_clean = strip_windows_verbatim(parent);
+        if p_clean.starts_with(&par_clean) {
+            return true;
+        }
+        let p_str = to_forward_slash(&p_clean.to_string_lossy());
+        let par_str = to_forward_slash(&par_clean.to_string_lossy());
+        let par_trim = par_str.trim_end_matches('/');
+        p_str.eq_ignore_ascii_case(par_trim)
+            || (p_str.len() > par_trim.len()
+                && p_str[..par_trim.len()].eq_ignore_ascii_case(par_trim)
+                && p_str.as_bytes()[par_trim.len()] == b'/')
+    }
+}
+
+fn resolve_git_dirs_for_watch(root: &Path) -> Vec<PathBuf> {
+    let dot_git = root.join(".git");
+    let Ok(meta) = fs::symlink_metadata(&dot_git) else {
+        return Vec::new();
+    };
+    if meta.is_dir() {
+        return fs::canonicalize(&dot_git)
+            .map(|p| strip_windows_verbatim(&p))
+            .into_iter()
+            .collect();
+    }
+    if meta.is_file() {
+        let Ok(content) = fs::read_to_string(&dot_git) else {
+            return Vec::new();
+        };
+        let Some(raw) = content
+            .lines()
+            .next()
+            .map(str::trim)
+            .and_then(|l| l.strip_prefix("gitdir:"))
+            .map(str::trim)
+        else {
+            return Vec::new();
+        };
+        let joined = if Path::new(raw).is_absolute() {
+            PathBuf::from(raw)
+        } else {
+            root.join(raw)
+        };
+        let Ok(git_dir) = fs::canonicalize(&joined).map(|p| strip_windows_verbatim(&p)) else {
+            return Vec::new();
+        };
+        let mut dirs = vec![git_dir.clone()];
+        if let Ok(pointer) = fs::read_to_string(git_dir.join("commondir"))
+            && let Ok(common_dir) =
+                fs::canonicalize(git_dir.join(pointer.trim())).map(|p| strip_windows_verbatim(&p))
+            && common_dir != git_dir
+        {
+            dirs.push(common_dir);
+        }
+        return dirs;
+    }
+    Vec::new()
+}
+
+fn publish_notify_event(
+    sender: &SyncSender<WatcherInput>,
+    overflow: &AtomicU8,
+    event: notify::Result<Event>,
+) {
+    if event
+        .as_ref()
+        .is_ok_and(|ev| matches!(ev.kind, EventKind::Access(_)) && !ev.need_rescan())
+    {
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut items: Vec<(String, fs::DirEntry)> = entries
-        .filter_map(Result::ok)
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e))
-        .collect();
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, entry) in items {
-        if *budget == 0 {
-            break;
+    let is_error = event.is_err();
+    if let Err(TrySendError::Full(_)) = sender.try_send(WatcherInput::Event(event)) {
+        overflow.fetch_or(if is_error { 2 } else { 1 }, Ordering::Relaxed);
+        let _ = sender.try_send(WatcherInput::Wake);
+    }
+}
+
+struct WatcherActor {
+    events: Arc<EventBus>,
+    watcher: RecommendedWatcher,
+    targets: HashMap<WatchTargetKey, WatchedTarget>,
+    path_refs: HashMap<PathBuf, usize>,
+    registered: HashSet<PathBuf>,
+}
+
+impl WatcherActor {
+    fn new(events: Arc<EventBus>, watcher: RecommendedWatcher) -> Self {
+        Self {
+            events,
+            watcher,
+            targets: HashMap::new(),
+            path_refs: HashMap::new(),
+            registered: HashSet::new(),
         }
-        let rel = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
+    }
+
+    fn add_path(&mut self, path: &Path) -> bool {
+        if let Some(count) = self.path_refs.get_mut(path) {
+            *count += 1;
+            return true;
+        }
+        self.path_refs.insert(path.to_path_buf(), 1);
+        if self.sync_paths().is_err() {
+            self.path_refs.remove(path);
+            let _ = self.sync_paths();
+            return false;
+        }
+        true
+    }
+
+    fn remove_path(&mut self, path: &Path) {
+        let Some(count) = self.path_refs.get_mut(path) else {
+            return;
         };
-        if is_ignored_watch_rel_path(&rel) {
-            continue;
+        *count -= 1;
+        if *count == 0 {
+            self.path_refs.remove(path);
+            let _ = self.sync_paths();
         }
-        *budget = budget.saturating_sub(1);
-        *hash = fnv1a_update(*hash, rel.as_bytes());
-        *hash = fnv1a_update(*hash, b"\0");
-        if let Ok(meta) = fs::symlink_metadata(entry.path()) {
-            let kind_byte = if meta.is_dir() {
-                b'd'
-            } else if meta.is_file() {
-                b'f'
-            } else {
-                b'o'
-            };
-            *hash = fnv1a_update(*hash, &[kind_byte]);
-            *hash = fnv1a_update(*hash, &meta.len().to_le_bytes());
-            *hash = fnv1a_update(*hash, &mtime_nanos(&meta).to_le_bytes());
-            if meta.is_dir() && !meta.file_type().is_symlink() {
-                let dir_rel = format!("{rel}/");
-                if !is_ignored_watch_rel_path(&dir_rel) {
-                    hash_tree_recursive(&entry.path(), &rel, hash, budget);
+    }
+
+    fn sync_paths(&mut self) -> notify::Result<()> {
+        let desired: HashSet<PathBuf> = self
+            .path_refs
+            .keys()
+            .filter(|path| {
+                !self
+                    .path_refs
+                    .keys()
+                    .any(|parent| *parent != **path && path_starts_with_norm(path, parent))
+            })
+            .cloned()
+            .collect();
+        let added: Vec<PathBuf> = desired.difference(&self.registered).cloned().collect();
+        for path in added {
+            if !path.is_dir() {
+                continue;
+            }
+            self.watcher.watch(&path, RecursiveMode::Recursive)?;
+            self.registered.insert(path);
+        }
+        let removed: Vec<PathBuf> = self.registered.difference(&desired).cloned().collect();
+        for path in &removed {
+            let _ = self.watcher.unwatch(path);
+            self.registered.remove(path);
+        }
+        Ok(())
+    }
+
+    fn insert_target(
+        &mut self,
+        key: WatchTargetKey,
+        project_id: String,
+        worktree_path: Option<String>,
+        fs_path: &Path,
+    ) {
+        self.remove_target(&key);
+        let Ok(root) = fs::canonicalize(fs_path).map(|p| strip_windows_verbatim(&p)) else {
+            return;
+        };
+        if !root.is_dir() {
+            return;
+        }
+        let git_dirs = resolve_git_dirs_for_watch(&root);
+        let mut paths = HashSet::from([root.clone()]);
+        paths.extend(
+            git_dirs
+                .iter()
+                .filter(|dir| !path_starts_with_norm(dir, &root))
+                .cloned(),
+        );
+        let mut watched_paths = HashSet::new();
+        for p in paths {
+            if self.add_path(&p) {
+                watched_paths.insert(p);
+            }
+        }
+        self.targets.insert(
+            key.clone(),
+            WatchedTarget {
+                key,
+                project_id,
+                worktree_path,
+                root,
+                git_dirs,
+                paths: watched_paths,
+                pending: HashMap::new(),
+            },
+        );
+    }
+
+    fn remove_target(&mut self, key: &WatchTargetKey) {
+        if let Some(target) = self.targets.remove(key) {
+            for p in &target.paths {
+                self.remove_path(p);
+            }
+        }
+    }
+
+    fn refresh_target_metadata(&mut self, key: &WatchTargetKey) -> bool {
+        let Some(target) = self.targets.get(key) else {
+            return false;
+        };
+        let dirs = resolve_git_dirs_for_watch(&target.root);
+        if dirs == target.git_dirs {
+            return false;
+        }
+        let mut desired = HashSet::from([target.root.clone()]);
+        desired.extend(
+            dirs.iter()
+                .filter(|dir| !path_starts_with_norm(dir, &target.root))
+                .cloned(),
+        );
+        let old = target.paths.clone();
+        for p in desired.difference(&old) {
+            self.add_path(p);
+        }
+        for p in old.difference(&desired) {
+            self.remove_path(p);
+        }
+        if let Some(target) = self.targets.get_mut(key) {
+            target.git_dirs = dirs;
+            target.paths = desired;
+        }
+        true
+    }
+
+    fn handle_command(&mut self, cmd: WatcherCommand) -> bool {
+        match cmd {
+            WatcherCommand::WatchProject {
+                project_id,
+                location,
+                ack,
+            } => {
+                let key = WatchTargetKey::Project(project_id.clone());
+                if location.is_wsl() {
+                    self.remove_target(&key);
+                } else {
+                    let fs_path = PathBuf::from(location.fs_path());
+                    self.insert_target(key, project_id, None, &fs_path);
+                }
+                let _ = ack.send(());
+                false
+            }
+            WatcherCommand::WatchWorktrees {
+                project_id,
+                worktree_paths,
+                ack,
+            } => {
+                let desired: HashSet<String> = worktree_paths.iter().cloned().collect();
+                let to_remove: Vec<WatchTargetKey> = self
+                    .targets
+                    .keys()
+                    .filter(|k| match k {
+                        WatchTargetKey::Worktree {
+                            project_id: pid,
+                            worktree_path,
+                        } => pid == &project_id && !desired.contains(worktree_path),
+                        WatchTargetKey::Project(_) => false,
+                    })
+                    .cloned()
+                    .collect();
+                for k in to_remove {
+                    self.remove_target(&k);
+                }
+                for wt_path in worktree_paths {
+                    let key = WatchTargetKey::Worktree {
+                        project_id: project_id.clone(),
+                        worktree_path: wt_path.clone(),
+                    };
+                    if !self.targets.contains_key(&key) {
+                        self.insert_target(
+                            key,
+                            project_id.clone(),
+                            Some(wt_path.clone()),
+                            Path::new(&wt_path),
+                        );
+                    }
+                }
+                let _ = ack.send(());
+                false
+            }
+            WatcherCommand::UnwatchProject { project_id } => {
+                let to_remove: Vec<WatchTargetKey> = self
+                    .targets
+                    .values()
+                    .filter(|t| t.project_id == project_id)
+                    .map(|t| t.key.clone())
+                    .collect();
+                for k in to_remove {
+                    self.remove_target(&k);
+                }
+                false
+            }
+            WatcherCommand::UnwatchWorktree { path } => {
+                let target_norm = to_forward_slash(&path).to_lowercase();
+                let to_remove: Vec<WatchTargetKey> = self
+                    .targets
+                    .values()
+                    .filter_map(|t| {
+                        t.worktree_path.as_deref().and_then(|wp| {
+                            (to_forward_slash(wp).to_lowercase() == target_norm)
+                                .then(|| t.key.clone())
+                        })
+                    })
+                    .collect();
+                for k in to_remove {
+                    self.remove_target(&k);
+                }
+                false
+            }
+            WatcherCommand::Shutdown => true,
+        }
+    }
+
+    fn handle_event(&mut self, event: Event) {
+        if matches!(event.kind, EventKind::Access(_)) && !event.need_rescan() {
+            return;
+        }
+        let now = Instant::now();
+        let deadline = now + WATCHER_DEBOUNCE;
+        let mut refresh_keys: Vec<WatchTargetKey> = Vec::new();
+        let mut dirty: Vec<(WatchTargetKey, WatchScope)> = Vec::new();
+
+        for target in self.targets.values() {
+            if event.need_rescan() {
+                dirty.push((target.key.clone(), WatchScope::Git));
+                dirty.push((target.key.clone(), WatchScope::Tree));
+                refresh_keys.push(target.key.clone());
+                continue;
+            }
+            for path in &event.paths {
+                if let Some(name) = relative_watch_name(&target.root, path) {
+                    if name == ".git" {
+                        refresh_keys.push(target.key.clone());
+                        if path.is_file() {
+                            dirty.push((target.key.clone(), WatchScope::Git));
+                        }
+                    } else if let Some(git_rel) = name.strip_prefix(".git/") {
+                        if target.git_dirs.is_empty() || git_rel == "commondir" {
+                            refresh_keys.push(target.key.clone());
+                        }
+                        if !git_noise(git_rel) {
+                            dirty.push((target.key.clone(), WatchScope::Git));
+                        }
+                    } else if !ignored_tree(&name) {
+                        dirty.push((target.key.clone(), WatchScope::Tree));
+                    }
+                }
+                for (index, git_dir) in target.git_dirs.iter().enumerate() {
+                    if path_starts_with_norm(git_dir, &target.root) {
+                        continue;
+                    }
+                    let Some(git_rel) = relative_watch_name(git_dir, path) else {
+                        continue;
+                    };
+                    if index > 0 && git_rel.starts_with("worktrees/") {
+                        continue;
+                    }
+                    if git_noise(&git_rel) {
+                        continue;
+                    }
+                    if git_rel == "commondir" {
+                        refresh_keys.push(target.key.clone());
+                    }
+                    dirty.push((target.key.clone(), WatchScope::Git));
                 }
             }
         }
-    }
-}
 
-fn hash_git_dir_recursive(dir: &Path, prefix: &str, hash: &mut u64, budget: &mut usize) {
-    if *budget == 0 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut items: Vec<(String, fs::DirEntry)> = entries
-        .filter_map(Result::ok)
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e))
-        .collect();
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, entry) in items {
-        if *budget == 0 {
-            break;
+        for key in refresh_keys {
+            if self.refresh_target_metadata(&key) {
+                dirty.push((key, WatchScope::Git));
+            }
         }
-        let rel = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        if is_known_git_noise_rel(&rel) {
-            continue;
-        }
-        *budget = budget.saturating_sub(1);
-        *hash = fnv1a_update(*hash, rel.as_bytes());
-        *hash = fnv1a_update(*hash, b"\0");
-        if let Ok(meta) = fs::symlink_metadata(entry.path()) {
-            *hash = fnv1a_update(*hash, &meta.len().to_le_bytes());
-            *hash = fnv1a_update(*hash, &mtime_nanos(&meta).to_le_bytes());
-            if meta.is_dir() && !meta.file_type().is_symlink() {
-                hash_git_dir_recursive(&entry.path(), &rel, hash, budget);
+        for (key, scope) in dirty {
+            if let Some(target) = self.targets.get_mut(&key) {
+                target.pending.entry(scope).or_insert(deadline);
             }
         }
     }
-}
 
-fn compute_dir_signature(root: &Path) -> DirSignature {
-    const OFFSET_BASIS: u64 = 14_695_981_039_346_656_037;
-    let mut tree_sig = OFFSET_BASIS;
-    let mut tree_budget = 20_000usize;
-    if root.is_dir() {
-        hash_tree_recursive(root, "", &mut tree_sig, &mut tree_budget);
+    fn mark_all_rescan(&mut self) {
+        let deadline = Instant::now() + WATCHER_DEBOUNCE;
+        for target in self.targets.values_mut() {
+            target.pending.entry(WatchScope::Git).or_insert(deadline);
+            target.pending.entry(WatchScope::Tree).or_insert(deadline);
+        }
     }
 
-    let mut git_sig = OFFSET_BASIS;
-    if let Some(git_dir) = resolve_git_dir_for_watch(root) {
-        let mut git_budget = 4_000usize;
-        hash_git_dir_recursive(&git_dir, "", &mut git_sig, &mut git_budget);
+    fn next_deadline(&self) -> Option<Instant> {
+        self.targets
+            .values()
+            .flat_map(|t| t.pending.values())
+            .min()
+            .copied()
     }
 
-    DirSignature { git_sig, tree_sig }
-}
-
-struct WatchedProjectTarget {
-    project_id: String,
-    fs_path: PathBuf,
-    is_wsl: bool,
-    last_sig: DirSignature,
-}
-
-struct WatchedWorktreeTarget {
-    project_id: String,
-    worktree_path: String,
-    fs_path: PathBuf,
-    is_wsl: bool,
-    last_sig: DirSignature,
-}
-
-struct WatcherState {
-    projects: HashMap<String, WatchedProjectTarget>,
-    worktrees: HashMap<String, WatchedWorktreeTarget>,
-    stopped: bool,
-    thread_started: bool,
+    fn flush_due(&mut self) {
+        let now = Instant::now();
+        let mut emit_events: Vec<Value> = Vec::new();
+        for target in self.targets.values_mut() {
+            let due: Vec<WatchScope> = target
+                .pending
+                .iter()
+                .filter(|(_, ts)| **ts <= now)
+                .map(|(scope, _)| *scope)
+                .collect();
+            for scope in due {
+                target.pending.remove(&scope);
+                let event_type = match scope {
+                    WatchScope::Git => "git-changed",
+                    WatchScope::Tree => "project-tree-changed",
+                };
+                let mut obj = Map::new();
+                obj.insert("type".to_owned(), json!(event_type));
+                obj.insert("projectId".to_owned(), json!(target.project_id));
+                if let Some(ref wp) = target.worktree_path {
+                    obj.insert("worktreePath".to_owned(), json!(wp));
+                }
+                emit_events.push(Value::Object(obj));
+            }
+        }
+        for ev in emit_events {
+            self.events.publish(ev);
+        }
+    }
 }
 
 struct WatcherCoordinator {
     events: Arc<EventBus>,
-    state: Mutex<WatcherState>,
-    wakeup: Condvar,
+    stopped: AtomicBool,
+    commands: Mutex<VecDeque<WatcherCommand>>,
+    sender: Mutex<Option<SyncSender<WatcherInput>>>,
     handle: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -7389,273 +8053,171 @@ impl WatcherCoordinator {
     fn new(events: Arc<EventBus>) -> Arc<Self> {
         Arc::new(Self {
             events,
-            state: Mutex::new(WatcherState {
-                projects: HashMap::new(),
-                worktrees: HashMap::new(),
-                stopped: false,
-                thread_started: false,
-            }),
-            wakeup: Condvar::new(),
+            stopped: AtomicBool::new(false),
+            commands: Mutex::new(VecDeque::new()),
+            sender: Mutex::new(None),
             handle: Mutex::new(None),
         })
     }
 
-    fn ensure_started(self: &Arc<Self>) {
-        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if st.stopped || st.thread_started {
-            return;
+    fn ensure_started(self: &Arc<Self>) -> Option<SyncSender<WatcherInput>> {
+        if self.stopped.load(Ordering::Acquire) {
+            return None;
         }
-        st.thread_started = true;
-        drop(st);
+        let mut sender_guard = self.sender.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = sender_guard.as_ref() {
+            return Some(existing.clone());
+        }
+        let (tx, rx) = mpsc::sync_channel::<WatcherInput>(WATCHER_EVENT_QUEUE_CAPACITY);
+        let event_tx = tx.clone();
+        let overflow = Arc::new(AtomicU8::new(0));
+        let event_overflow = Arc::clone(&overflow);
+        let Ok(watcher) = RecommendedWatcher::new(
+            move |event| publish_notify_event(&event_tx, &event_overflow, event),
+            NotifyConfig::default().with_follow_symlinks(false),
+        ) else {
+            return None;
+        };
 
         let me = Arc::clone(self);
-        if let Ok(join) = thread::Builder::new()
+        let Ok(join) = thread::Builder::new()
             .name("poracode-git-watcher".to_owned())
-            .spawn(move || me.run_loop())
+            .spawn(move || me.run_loop(watcher, rx, overflow))
+        else {
+            return None;
+        };
+        *sender_guard = Some(tx.clone());
+        *self.handle.lock().unwrap_or_else(|p| p.into_inner()) = Some(join);
+        Some(tx)
+    }
+
+    fn enqueue(&self, cmd: WatcherCommand) {
+        self.commands
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push_back(cmd);
+        if let Some(tx) = self
+            .sender
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
         {
-            *self.handle.lock().unwrap_or_else(|p| p.into_inner()) = Some(join);
-        } else {
-            self.state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .thread_started = false;
+            let _ = tx.try_send(WatcherInput::Wake);
         }
     }
 
     fn watch_project(self: &Arc<Self>, project_id: &str, location: ProjectLocation) {
-        let fs_path = PathBuf::from(location.fs_path());
-        let is_wsl = location.is_wsl();
-        let last_sig = if is_wsl {
-            DirSignature {
-                git_sig: 0,
-                tree_sig: 0,
-            }
-        } else {
-            compute_dir_signature(&fs_path)
-        };
-        {
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if st.stopped {
-                return;
-            }
-            st.projects.insert(
-                project_id.to_owned(),
-                WatchedProjectTarget {
-                    project_id: project_id.to_owned(),
-                    fs_path,
-                    is_wsl,
-                    last_sig,
-                },
-            );
+        if location.is_wsl() {
+            self.unwatch_project(project_id);
+            return;
         }
-        self.ensure_started();
-        self.wakeup.notify_all();
+        if self.ensure_started().is_some() {
+            let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+            self.enqueue(WatcherCommand::WatchProject {
+                project_id: project_id.to_owned(),
+                location,
+                ack: ack_tx,
+            });
+            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+        }
     }
 
     fn watch_worktrees(self: &Arc<Self>, project_id: &str, worktree_paths: Vec<String>) {
-        let desired: HashSet<String> = worktree_paths.iter().cloned().collect();
-        let (is_wsl, new_targets): (bool, Vec<(String, PathBuf, DirSignature)>) = {
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if st.stopped {
-                return;
-            }
-            st.worktrees
-                .retain(|path, entry| entry.project_id != project_id || desired.contains(path));
-            let is_wsl = st.projects.get(project_id).is_some_and(|p| p.is_wsl);
-            let mut to_add = Vec::new();
-            for wt_path in worktree_paths {
-                if !st.worktrees.contains_key(&wt_path) {
-                    to_add.push(wt_path);
-                }
-            }
-            drop(st);
-            let computed = to_add
-                .into_iter()
-                .map(|wt_path| {
-                    let fs_path = PathBuf::from(&wt_path);
-                    let sig = if is_wsl {
-                        DirSignature {
-                            git_sig: 0,
-                            tree_sig: 0,
-                        }
-                    } else {
-                        compute_dir_signature(&fs_path)
-                    };
-                    (wt_path, fs_path, sig)
-                })
-                .collect();
-            (is_wsl, computed)
-        };
-
-        if !new_targets.is_empty() {
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if st.stopped {
-                return;
-            }
-            for (wt_path, fs_path, last_sig) in new_targets {
-                st.worktrees
-                    .entry(wt_path.clone())
-                    .or_insert(WatchedWorktreeTarget {
-                        project_id: project_id.to_owned(),
-                        worktree_path: wt_path,
-                        fs_path,
-                        is_wsl,
-                        last_sig,
-                    });
-            }
+        if worktree_paths.is_empty()
+            && self
+                .sender
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_none()
+        {
+            return;
         }
-        self.ensure_started();
-        self.wakeup.notify_all();
+        if self.ensure_started().is_some() {
+            let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+            self.enqueue(WatcherCommand::WatchWorktrees {
+                project_id: project_id.to_owned(),
+                worktree_paths,
+                ack: ack_tx,
+            });
+            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+        }
     }
 
     fn unwatch_project(&self, project_id: &str) {
-        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.projects.remove(project_id);
-        st.worktrees
-            .retain(|_, entry| entry.project_id != project_id);
-        self.wakeup.notify_all();
+        if self
+            .sender
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+        {
+            self.enqueue(WatcherCommand::UnwatchProject {
+                project_id: project_id.to_owned(),
+            });
+        }
     }
 
     fn unwatch_worktree(&self, path: &str) {
-        let target_norm = to_forward_slash(path).to_lowercase();
-        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.worktrees
-            .retain(|wt_path, _| to_forward_slash(wt_path).to_lowercase() != target_norm);
-        self.wakeup.notify_all();
+        if self
+            .sender
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+        {
+            self.enqueue(WatcherCommand::UnwatchWorktree {
+                path: path.to_owned(),
+            });
+        }
     }
 
     fn shutdown(&self) {
-        {
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            st.stopped = true;
-            st.projects.clear();
-            st.worktrees.clear();
-        }
-        self.wakeup.notify_all();
+        self.stopped.store(true, Ordering::Release);
+        self.enqueue(WatcherCommand::Shutdown);
         if let Some(join) = self.handle.lock().unwrap_or_else(|p| p.into_inner()).take() {
             let _ = join.join();
         }
+        *self.sender.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
-    fn run_loop(self: Arc<Self>) {
+    fn run_loop(
+        self: Arc<Self>,
+        watcher: RecommendedWatcher,
+        rx: Receiver<WatcherInput>,
+        overflow: Arc<AtomicU8>,
+    ) {
+        let mut actor = WatcherActor::new(Arc::clone(&self.events), watcher);
         loop {
-            let snapshot: Vec<(bool, String, Option<String>, PathBuf, DirSignature)> = {
-                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                loop {
-                    if st.stopped {
-                        return;
-                    }
-                    let (guard, timeout_res) = self
-                        .wakeup
-                        .wait_timeout(st, WATCHER_POLL_INTERVAL)
-                        .unwrap_or_else(|p| p.into_inner());
-                    st = guard;
-                    if st.stopped {
-                        return;
-                    }
-                    if timeout_res.timed_out()
-                        && (!st.projects.is_empty() || !st.worktrees.is_empty())
-                    {
-                        break;
-                    }
-                }
-                let mut list = Vec::with_capacity(st.projects.len() + st.worktrees.len());
-                for proj in st.projects.values() {
-                    if !proj.is_wsl {
-                        list.push((
-                            false,
-                            proj.project_id.clone(),
-                            None,
-                            proj.fs_path.clone(),
-                            proj.last_sig.clone(),
-                        ));
-                    }
-                }
-                for wt in st.worktrees.values() {
-                    if !wt.is_wsl {
-                        list.push((
-                            true,
-                            wt.project_id.clone(),
-                            Some(wt.worktree_path.clone()),
-                            wt.fs_path.clone(),
-                            wt.last_sig.clone(),
-                        ));
-                    }
-                }
-                list
-            };
-
-            let mut updates: Vec<(bool, String, Option<String>, DirSignature, bool, bool)> =
-                Vec::new();
-            for (is_wt, project_id, wt_path, fs_path, old_sig) in snapshot {
-                if self.state.lock().unwrap_or_else(|p| p.into_inner()).stopped {
+            loop {
+                let next_cmd = self
+                    .commands
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .pop_front();
+                let Some(cmd) = next_cmd else {
+                    break;
+                };
+                if actor.handle_command(cmd) || self.stopped.load(Ordering::Acquire) {
                     return;
                 }
-                let next_sig = compute_dir_signature(&fs_path);
-                let git_changed = next_sig.git_sig != old_sig.git_sig;
-                let tree_changed = next_sig.tree_sig != old_sig.tree_sig;
-                if git_changed || tree_changed {
-                    updates.push((
-                        is_wt,
-                        project_id,
-                        wt_path,
-                        next_sig,
-                        git_changed,
-                        tree_changed,
-                    ));
-                }
             }
+            if self.stopped.load(Ordering::Acquire) {
+                return;
+            }
+            if overflow.swap(0, Ordering::Relaxed) != 0 {
+                actor.mark_all_rescan();
+            }
+            actor.flush_due();
 
-            if !updates.is_empty() {
-                let mut emit_events: Vec<Value> = Vec::new();
-                {
-                    let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                    if st.stopped {
-                        return;
-                    }
-                    for (is_wt, project_id, wt_path, next_sig, git_changed, tree_changed) in updates
-                    {
-                        let still_watched = if is_wt {
-                            if let Some(ref wp) = wt_path
-                                && let Some(entry) = st.worktrees.get_mut(wp)
-                            {
-                                entry.last_sig = next_sig;
-                                true
-                            } else {
-                                false
-                            }
-                        } else if let Some(entry) = st.projects.get_mut(&project_id) {
-                            entry.last_sig = next_sig;
-                            true
-                        } else {
-                            false
-                        };
-                        if !still_watched {
-                            continue;
-                        }
-                        if git_changed {
-                            let mut obj = Map::new();
-                            obj.insert("type".to_owned(), json!("git-changed"));
-                            obj.insert("projectId".to_owned(), json!(project_id));
-                            if let Some(ref wp) = wt_path {
-                                obj.insert("worktreePath".to_owned(), json!(wp));
-                            }
-                            emit_events.push(Value::Object(obj));
-                        }
-                        if tree_changed {
-                            let mut obj = Map::new();
-                            obj.insert("type".to_owned(), json!("project-tree-changed"));
-                            obj.insert("projectId".to_owned(), json!(project_id));
-                            if let Some(ref wp) = wt_path {
-                                obj.insert("worktreePath".to_owned(), json!(wp));
-                            }
-                            emit_events.push(Value::Object(obj));
-                        }
-                    }
+            let msg = match actor.next_deadline() {
+                Some(deadline) => {
+                    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 }
-                for ev in emit_events {
-                    self.events.publish(ev);
-                }
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match msg {
+                Ok(WatcherInput::Wake) | Err(RecvTimeoutError::Timeout) => {}
+                Ok(WatcherInput::Event(Ok(event))) => actor.handle_event(event),
+                Ok(WatcherInput::Event(Err(_))) => actor.mark_all_rescan(),
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     }
@@ -8379,9 +8941,8 @@ impl GitWorkspaceService {
             .unwrap_or("");
         let directory_path = normalize_project_relative_path(raw_dir)?;
 
-        if !location.is_wsl() {
-            let mut helper = self.helper.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(resp) = helper.query(
+        if !location.is_wsl()
+            && let Some(resp) = self.helper.query(
                 &self.base_dir,
                 json!({
                     "kind": "listTree",
@@ -8389,16 +8950,16 @@ impl GitWorkspaceService {
                     "directoryPath": directory_path,
                     "timeoutMs": GIT_DEFAULT_TIMEOUT.as_millis() as u64,
                 }),
-            ) && let Some(entries_val) = resp.get("treeEntries")
-                && let Ok(mut entries) =
-                    serde_json::from_value::<Vec<ProjectTreeEntry>>(entries_val.clone())
-            {
-                sort_project_tree_entries(&mut entries);
-                return Ok(json!({
-                    "directoryPath": directory_path,
-                    "entries": entries,
-                }));
-            }
+            )
+            && let Some(entries_val) = resp.get("treeEntries")
+            && let Ok(mut entries) =
+                serde_json::from_value::<Vec<ProjectTreeEntry>>(entries_val.clone())
+        {
+            sort_project_tree_entries(&mut entries);
+            return Ok(json!({
+                "directoryPath": directory_path,
+                "entries": entries,
+            }));
         }
 
         let root_path = PathBuf::from(location.fs_path());
@@ -9639,6 +10200,44 @@ mod tests {
     }
 
     #[test]
+    fn watcher_ignores_noisy_paths_and_emits_nothing_when_idle() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
+        init_git_repo(&repo);
+        let (svc, bus) = make_service(tmp.path());
+        let (_conn_id, rx) = bus.subscribe_v3(true);
+        let loc = posix_loc(&repo);
+
+        svc.dispatch(
+            "gitWatchProject",
+            &json!({ "projectId": "proj-noise", "projectLocation": loc }),
+        )
+        .unwrap();
+
+        // Drain any initial events from gitWatchProject setup if any.
+        while rx.recv_timeout(Duration::from_millis(50)).is_ok() {}
+
+        fs::write(repo.join("node_modules/pkg/index.js"), "console.log(1);").unwrap();
+        fs::write(repo.join(".git/index.lock"), "lock").unwrap();
+
+        let idle_deadline = Instant::now() + Duration::from_millis(450);
+        while Instant::now() < idle_deadline {
+            if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(50)) {
+                let kind = ev["type"].as_str().unwrap_or("");
+                assert!(
+                    kind != "project-tree-changed" && kind != "git-changed",
+                    "unexpected watcher event for ignored/idle repo: {ev}"
+                );
+            }
+        }
+
+        svc.dispatch("gitUnwatchProject", &json!({ "projectId": "proj-noise" }))
+            .unwrap();
+        svc.clean_shutdown();
+    }
+
+    #[test]
     fn experiments_snapshot_stats_and_removal() {
         let tmp = TempDir::new().unwrap();
         let repo = tmp.path().join("repo");
@@ -9978,5 +10577,140 @@ mod tests {
             "timeout hung on grandchild holding pipes: {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn read_untracked_insertions_streams_text_binary_and_large_files() {
+        let tmp = TempDir::new().unwrap();
+        let (svc, _) = make_service(tmp.path());
+        let loc = ProjectLocation::Posix {
+            path: tmp.path().to_string_lossy().into_owned(),
+            remote_server_id: None,
+        };
+        let root_fs = tmp.path().to_string_lossy().into_owned();
+
+        // Empty file -> 0 insertions
+        fs::write(tmp.path().join("empty.txt"), b"").unwrap();
+        assert_eq!(
+            svc.read_untracked_insertions(&loc, &root_fs, "empty.txt"),
+            0
+        );
+
+        // Trailing newline and non-trailing newline across >8 KiB chunks
+        fs::write(tmp.path().join("two.txt"), "a\nb\n").unwrap();
+        assert_eq!(svc.read_untracked_insertions(&loc, &root_fs, "two.txt"), 2);
+
+        fs::write(tmp.path().join("no_eol.txt"), "a\nb\nc").unwrap();
+        assert_eq!(
+            svc.read_untracked_insertions(&loc, &root_fs, "no_eol.txt"),
+            3
+        );
+
+        // Multi-chunk text file (> 16 KiB)
+        let mut big_text = String::new();
+        for i in 0..1000 {
+            big_text.push_str(&format!("line {i:04} padding_text_for_chunking\n"));
+        }
+        fs::write(tmp.path().join("multi_chunk.txt"), &big_text).unwrap();
+        assert_eq!(
+            svc.read_untracked_insertions(&loc, &root_fs, "multi_chunk.txt"),
+            1000
+        );
+
+        // Early NUL byte -> treated as binary (0)
+        let mut bin = b"line1\nline2\n".to_vec();
+        bin.push(0);
+        bin.extend_from_slice(b"line3\n");
+        fs::write(tmp.path().join("bin.dat"), &bin).unwrap();
+        assert_eq!(svc.read_untracked_insertions(&loc, &root_fs, "bin.dat"), 0);
+
+        // Large file exceeding MAX_UNTRACKED_LINE_COUNT_BYTES -> skipped (0)
+        let oversized = vec![b'x'; MAX_UNTRACKED_LINE_COUNT_BYTES + 128];
+        fs::write(tmp.path().join("oversized.txt"), &oversized).unwrap();
+        assert_eq!(
+            svc.read_untracked_insertions(&loc, &root_fs, "oversized.txt"),
+            0
+        );
+        // Also verify direct helper caps at custom max_bytes
+        assert_eq!(
+            count_untracked_file_insertions(&tmp.path().join("multi_chunk.txt"), 1024),
+            0
+        );
+
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn lock_map_and_fetch_problems_prune_idle_and_bounded_entries() {
+        let tmp = TempDir::new().unwrap();
+        let (svc, _) = make_service(tmp.path());
+
+        let pinned = acquire_keyed_lock(&svc.repo_locks, "pinned-key".to_owned());
+        for i in 0..(LOCK_MAP_PRUNE_THRESHOLD + 25) {
+            let guard = acquire_keyed_lock(&svc.repo_locks, format!("idle-{i}"));
+            drop(guard);
+        }
+        {
+            let map = svc.repo_locks.lock().unwrap();
+            assert!(
+                map.len() <= LOCK_MAP_PRUNE_THRESHOLD,
+                "expected idle locks pruned, got len {}",
+                map.len()
+            );
+            assert!(map.contains_key("pinned-key"), "in-use lock must remain");
+        }
+        drop(pinned);
+
+        for i in 0..(MAX_FETCH_PROBLEMS + 30) {
+            let loc = ProjectLocation::Posix {
+                path: format!("/tmp/repo-{i}"),
+                remote_server_id: None,
+            };
+            svc.record_fetch_problem(&loc, "origin", "auth failed");
+        }
+        {
+            let problems = svc.fetch_problems.lock().unwrap();
+            assert_eq!(problems.len(), MAX_FETCH_PROBLEMS);
+        }
+        svc.clean_shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_manager_reaps_idle_daemon_without_zombie() {
+        let manager = HelperManager::with_idle_timeout(Duration::from_millis(50));
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        {
+            let mut st = manager.state.lock().unwrap();
+            st.daemon = Some(HelperDaemon {
+                child,
+                stdin,
+                stdout: BufReader::new(stdout),
+                next_id: 1,
+                last_used: Instant::now(),
+            });
+        }
+        manager.ensure_reaper_started();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if manager.state.lock().unwrap().daemon.is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            manager.state.lock().unwrap().daemon.is_none(),
+            "expected idle helper daemon to be reaped"
+        );
+        manager.shutdown();
     }
 }

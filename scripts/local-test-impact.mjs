@@ -81,7 +81,7 @@ const KNOWN_PREFIX_CONSUMERS = [
       "protocol/remote/v3/docs-counts.test.ts",
     ],
   ],
-  ["native/computer-use-helper/", ["src/main/computer-use-host/helper/contract.test.ts"]],
+  ["native/computer-use-helper/", ["src/shared/contracts/computerUseHelperContract.test.ts"]],
   [
     "android/",
     [
@@ -109,17 +109,7 @@ const KNOWN_PREFIX_CONSUMERS = [
 
 // Entries bundled, forked, or executed by path. Their transitive import
 // closure is computed below; the static Vitest graph cannot see these edges.
-const IMPLICIT_ENTRY_CONSUMERS = new Map([
-  ["src/supervisor/mcp/mcpStdioWorker.ts", ["src/supervisor/mcp/mcpStdioWorker.test.ts"]],
-  [
-    "src/main/ssh-host/runtimeBundleColdWork.processFixture.ts",
-    [
-      "src/main/ssh-host/runtimeBundleColdWork.process.test.ts",
-      "src/main/ssh/sshEnvironmentSupervisor.test.ts",
-      "src/main/ssh-host/sshEnvironmentWorkerService.test.ts",
-    ],
-  ],
-]);
+const IMPLICIT_ENTRY_CONSUMERS = new Map([]);
 
 const RUNTIME_ENTRIES = new Set([
   "src/main/main.ts",

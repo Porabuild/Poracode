@@ -13,7 +13,7 @@ import {
 import type { ProjectLocation, RuntimeEvent, SessionRef, ThreadConfig } from "@/shared/contracts";
 import type { CreateStructuredSessionInput, StructuredSessionHandle } from "../agents/base";
 
-const CLAUDE_MODULE_SPECIFIER = "@/supervisor/agents/claude";
+const CLAUDE_MODULE_SPECIFIER = "@/supervisor/agents/claude/sdkSession";
 const CURSOR_MODULE_SPECIFIER = "@/supervisor/agents/cursor";
 
 const TOOL_ITEM_TYPES = new Set<string>([
@@ -59,8 +59,11 @@ interface ManagedSession {
 }
 
 function providerIdFromSpecifier(specifier: string): string {
-  const slash = specifier.lastIndexOf("/");
-  return slash >= 0 ? specifier.slice(slash + 1) : specifier;
+  const match = /^@\/supervisor\/agents\/([^/]+)/.exec(specifier);
+  if (!match?.[1]) {
+    throw new Error(`Invalid provider module specifier: ${specifier}`);
+  }
+  return match[1];
 }
 
 function toProjectLocation(cwd: string): ProjectLocation {
@@ -123,16 +126,8 @@ function mapToolStatus(
 async function createClaudeSession(
   input: CreateStructuredSessionInput,
 ): Promise<StructuredSessionHandle> {
-  const { createClaudeAdapter } = await import("@/supervisor/agents/claude");
-  const adapter = createClaudeAdapter();
-  if (!adapter.createStructuredSession) {
-    throw new Error("Claude adapter does not support structured sessions.");
-  }
-  const session = await adapter.createStructuredSession(input);
-  if (!session) {
-    throw new Error("Claude adapter declined structured session creation.");
-  }
-  return session;
+  const { ClaudeSdkSession } = await import("@/supervisor/agents/claude/sdkSession");
+  return ClaudeSdkSession.create(input);
 }
 
 async function createCursorSession(

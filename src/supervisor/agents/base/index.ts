@@ -38,7 +38,6 @@ import {
 } from "./shellBasics";
 import { detectPowerShell, type DetectedPowerShell } from "../../shellPreference";
 import { mergeSpawnEnv, withBaseSpawnEnv } from "./spawnEnv";
-export { resolveAgentProjectLocation, WSL_HOST_BROWSER_ENV } from "./executionEnvironment";
 import type {
   AgentAdapter,
   AgentLaunchCapabilityContext,
@@ -65,8 +64,6 @@ export class StructuredSessionUnavailableError extends DiagnosticError {
 }
 
 export type {
-  AcpEmptyResponseErrorResolver,
-  AcpSessionUpdateTransform,
   AgentAcpAuth,
   AgentAdapter,
   AgentArgvSpec,
@@ -122,17 +119,11 @@ export type {
   ThreadHistoryEntry,
 } from "./types";
 export { isCompletedWithoutTurn } from "./types";
-export * from "./terminalHints";
-export * from "./expectedRuntimeError";
-export * from "./oneShotModel";
-export * from "./oneShotSelection";
 export * from "./promptSession";
 export * from "./processRuntime";
-export * from "./powershellClixml";
 export * from "./shellBasics";
 export * from "./spawnEnv";
 export type { DetectedPowerShell } from "../../shellPreference";
-export * from "./sessionFs";
 export function buildWindowsCmdCommand(cwd: string, command: string, args: string[]): CommandSpec {
   return {
     command: "C:\\Windows\\System32\\cmd.exe",

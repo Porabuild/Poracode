@@ -6,10 +6,11 @@ import {
 } from "./runtimeCodeManifest.ts";
 
 // v4 declares source, captured code and resource identities. v5 retires
-// `supervisor` in favor of the on-demand `sidecarEntry` runtime entry; older
-// v4 readers reject unknown entries and v5 readers reject retired `supervisor`
-// manifests before staging or capture.
-export const SSH_RUNTIME_MANIFEST_VERSION = 5 as const;
+// `supervisor` in favor of the on-demand `sidecarEntry` runtime entry; v6
+// retires `claudeSdkProbeWorker`. Older v5 readers reject unknown entries and
+// v6 readers reject retired `claudeSdkProbeWorker` / v5 manifests before
+// staging or capture.
+export const SSH_RUNTIME_MANIFEST_VERSION = 6 as const;
 
 /** The production sidecar does not activate the settings reverse service. */
 export const SUPERVISOR_SETTINGS_SERVICE_VERSION = 0 as const;
@@ -17,7 +18,6 @@ export const SUPERVISOR_SETTINGS_SERVICE_VERSION = 0 as const;
 export const SSH_RUNTIME_ENTRY_CONFIG = {
   server: [],
   sidecarEntry: ["@sentry/node"],
-  claudeSdkProbeWorker: [],
   cursorSdkWorker: [],
 } as const satisfies Record<string, readonly string[]>;
 

@@ -1842,13 +1842,15 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
         None => None,
     };
+    let computer_use = Arc::new(poracode_hostd::computer_use::ComputerUseService::new());
+    poracode_hostd::computer_use::install_settings_listener(&computer_use, &settings);
     let native_supervisor = if supervisor_attachment.is_none() {
         let explicit_dispatcher = options
             .acp_manifests
             .is_some()
             .then_some(&provider_dispatcher);
         let execd = serve_execd.unwrap_or_else(|| build_execd_client(&root, options.execd.clone()));
-        Some(build_native_supervisor(
+        let native = build_native_supervisor(
             &root,
             execd,
             &db,
@@ -1858,13 +1860,49 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             &supervisor_sessions,
             explicit_dispatcher,
             &options,
-        ))
+        );
+        native.set_computer_use(Some(Arc::clone(&computer_use)));
+        let native_weak = Arc::downgrade(&native);
+        computer_use.set_pooled_identity_resolver(Some(Arc::new(move |metadata, server_id| {
+            let Some(sup) = native_weak.upgrade() else {
+                return Ok(None);
+            };
+            let req = json!({
+                "metadata": metadata,
+                "serverId": server_id,
+            });
+            poracode_hostd::computer_use::parse_pooled_identity_response(
+                sup.try_dispatch("resolveMcpSessionIdentity", &req),
+            )
+        })));
+        if let Some(helper_root) =
+            poracode_hostd::computer_use::driver::resolve_default_helper_root()
+        {
+            let (locked_enabled, dim_display) =
+                poracode_hostd::computer_use::read_initial_locked_use_flags(
+                    Some(&settings),
+                    Some(&db),
+                );
+            let cu_config = poracode_hostd::computer_use::ComputerUseConfig {
+                helper_root_dir: helper_root,
+                state_dir: root.join("computer-use"),
+                locked_use_resources_dir: None,
+                observation_settle_ms: None,
+            };
+            if let Err(err) =
+                computer_use.configure_and_start(cu_config, locked_enabled, dim_display)
+            {
+                host_log.write(&format!("computer-use start failed: {err}"));
+            }
+        }
+        Some(native)
     } else {
         None
     };
     state = state
         .with_events(Arc::clone(&events))
         .with_settings(Arc::clone(&settings))
+        .with_computer_use(Arc::clone(&computer_use))
         .with_media_stores(uploads, local_images, image_store, child_media);
     if let Some(native) = &native_supervisor {
         state = state.with_native_supervisor(Arc::clone(native));
@@ -2202,6 +2240,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     if let Some(native) = &native_supervisor {
         native.clean_shutdown();
     }
+    computer_use.dispose();
     let _ = scrollback.drain(None);
     supervisor.shutdown(options.shutdown_drain_ms);
     // Clean embedded-DB shutdown (WAL checkpoint) before the fence drops.
@@ -2511,6 +2550,13 @@ fn run() -> Result<(), String> {
     {
         return poracode_hostd::managed_supervisor::internal_read_resolv_conf(distro);
     }
+    if let [mode, flag] = args.as_slice()
+        && mode == "--ssh-transport"
+        && flag == "--cancel-on-stdin-eof"
+    {
+        return poracode_hostd::managed_ssh::serve_with_cancel_on_eof(true)
+            .map_err(|e| e.to_string());
+    }
     if let [mode] = args.as_slice() {
         match mode.as_str() {
             "--ssh-transport" => {
@@ -2593,7 +2639,7 @@ fn run() -> Result<(), String> {
     if args.first().map(String::as_str) == Some("--ssh-pair")
         && let Some((root, preset)) = parse_ssh_pair_args(&args[1..])
     {
-        return poracode_hostd::managed_ssh::run_ssh_pair_with_preset(
+        return poracode_hostd::managed_ssh::run_ssh_pair(
             std::path::Path::new(&root),
             preset.as_deref(),
         );
@@ -2832,6 +2878,9 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         explicit_dispatcher,
         &options,
     );
+    let computer_use = Arc::new(poracode_hostd::computer_use::ComputerUseService::new());
+    poracode_hostd::computer_use::install_settings_listener(&computer_use, &settings);
+    native_supervisor.set_computer_use(Some(Arc::clone(&computer_use)));
     let owner_generation = custody_holder.generation().to_owned();
     let desktop_host_id = poracode_hostd::remote_profile::identity(&root, "Poracode Desktop")
         .ok()
@@ -2945,6 +2994,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         service_support: Some(Arc::clone(&support)),
         native_requests: Some(Arc::clone(&native_requests)),
         host_capabilities: Arc::clone(&host_capabilities),
+        computer_use: Some(Arc::clone(&computer_use)),
     }));
 
     let http_addr = match remote_access.start_initial() {
@@ -3014,6 +3064,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
                 db_options: Default::default(),
             },
         )
+        .with_computer_use(Arc::clone(&computer_use))
         .with_event_bridge()
         .with_browser_sink(Arc::new(EventBusBrowserSink(Arc::clone(&events))))
         .with_on_initialize(Arc::new(move |init| {
@@ -3078,7 +3129,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             let channel = DesktopIpcChannel::from_unix_fd(fd).map_err(|e| e.to_string())?;
             serve_desktop_channel(
                 channel,
-                router,
+                Arc::clone(&router),
                 &DesktopHandshakeConfig::child_pipe(),
                 shutdown_arc,
             )
@@ -3122,6 +3173,9 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
 
     request_shutdown();
     remote_access.shutdown();
+    let _ = poracode_hostd::desktop_ipc::protocol::DesktopIpcRequestHandler::handle_dispose(
+        router.as_ref(),
+    );
     supervisor_launcher.clean_shutdown();
     native_supervisor.clean_shutdown();
     durable.shutdown();

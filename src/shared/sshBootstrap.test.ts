@@ -18,13 +18,13 @@ import { dirname, join } from "node:path";
 import { afterEach, assert, describe, expect, it } from "vitest";
 import { tryResolveHostdBinary } from "./native/hostdBinary";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "./remote/protocol";
-import { SSH_FIXTURE_SERVER_SOURCE } from "@/main/ssh-host/sshBootstrapFixtureServer";
+import { SSH_FIXTURE_SERVER_SOURCE } from "./sshBootstrapFixtureServer.testFixtures";
 import {
   createSshFixtureLifecycle,
   FIXTURE_CLOSED_REGISTRATION_DIR,
   FIXTURE_REGISTRATION_DIR,
   waitForFixtureExit as waitForExit,
-} from "@/main/ssh-host/sshFixtureLifecycle.testFixtures";
+} from "./sshFixtureLifecycle.testFixtures";
 import { parsePairingCredential } from "./ssh";
 import {
   INSTALL_REMOTE_RUNTIME_SCRIPT,

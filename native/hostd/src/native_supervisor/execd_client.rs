@@ -1052,6 +1052,11 @@ impl DirectProcessExecution {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(super::binary_exec::CREATE_NO_WINDOW);
+        }
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to spawn command {}: {e}", params.command))?;

@@ -673,6 +673,7 @@ pub(crate) fn serve_connection_v3(
     let closed_for_delivery = Arc::clone(&closed_flag);
     let delivery_handle = std::thread::Builder::new()
         .name("poracode-ws-out".to_owned())
+        .stack_size(512 * 1024)
         .spawn(move || {
             'delivery: while let Ok(first) = delivery_rx.recv() {
                 if closed_for_delivery.load(Ordering::Acquire) {
@@ -2717,11 +2718,25 @@ mod tests {
             );
         });
 
-        // Never read from `client` while server emits far more than socket buffer + 8 KiB.
+        // Publish while the server thread starts and fills past both the OS
+        // socket buffer and the 8 KiB outbound cap, then verify prompt eviction.
         let big = "Z".repeat(256 * 1024);
-        for i in 0..32 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        for i in 0..512 {
+            if handle.is_finished() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "slow receiver was not evicted within 10s"
+            );
             bus.publish(json!({ "type": "settings-updated", "idx": i, "pad": big }));
+            std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(
+            handle.is_finished(),
+            "server should exit promptly once outbound budget is exceeded"
+        );
         handle.join().expect("server exits cleanly on eviction");
         drop(client);
     }

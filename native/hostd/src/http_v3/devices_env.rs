@@ -716,6 +716,7 @@ mod tests {
             service_support: None,
             native_requests: None,
             host_capabilities: None,
+            computer_use: None,
         };
 
         // Without supervisor bridge, experiment-command returns 501 experiments_unavailable.
@@ -795,6 +796,7 @@ mod tests {
             service_support: None,
             native_requests: None,
             host_capabilities: None,
+            computer_use: None,
         };
 
         let env = super::super::session::build_environment_descriptor(&ctx);

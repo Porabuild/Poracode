@@ -11,10 +11,10 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use poracode_forge_http::tls_config;
@@ -22,18 +22,28 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use super::binary_exec::{
+    command_for_binary, resolve_binary, resolve_binary_with_search, run_command_with_timeout,
+    user_home_dir,
+};
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 
 const STATUS_CACHE_VERSION: u32 = 91;
 const MIN_COMPAT_STATUS_CACHE_VERSION: u32 = 67;
-const USAGE_CACHE_VERSION: u32 = 21;
+use super::usage::UsageService;
 const ACP_REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 const MAX_HTTP_BYTES: usize = 8 * 1024 * 1024;
 const MAX_LSP_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const HEX_ENGINE_VERSION: &str = "0.2.0";
 const HEX_MAX_AUDIO_BYTES: usize = 16_000 * 2 * 300 + 44;
+const HEX_JOBS_MAX_ENTRIES: usize = 16;
+const HEX_JOB_TERMINAL_TTL_MS: u128 = 300_000;
+const ACCOUNT_CACHE_TTL_MS: u128 = 60_000;
+const ACCOUNT_CACHE_MAX_ENTRIES: usize = 64;
+const ACP_AUTH_OPS_MAX_ENTRIES: usize = 64;
+const ACP_AUTH_OP_TTL_MS: u128 = 15 * 60 * 1000;
 
 const HANDLED_METHODS: &[&str] = &[
     "getAgentStatuses",
@@ -70,20 +80,6 @@ const HANDLED_METHODS: &[&str] = &[
 
 // ── Declarative Provider Detection Registry ────────────────────────────────
 
-#[derive(Clone, Copy, Debug)]
-pub struct UsageFieldSpecDef {
-    pub timestamp_field: &'static str,
-    pub dedup_key_fields: &'static [&'static str],
-    pub model_field: &'static str,
-    pub usage_field: &'static str,
-    pub record_type_field: &'static str,
-    pub record_type_value: &'static str,
-    pub input_field: &'static str,
-    pub output_field: &'static str,
-    pub cache_read_field: &'static str,
-    pub cache_write_field: &'static str,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelProbeStrategy {
     None,
@@ -101,16 +97,24 @@ pub struct AgentDetectionSpec {
     pub auth_files: &'static [&'static str],
     pub config_files: &'static [&'static str],
     pub login_command: Option<&'static str>,
+    pub base_spawn_env: &'static [(&'static str, &'static str)],
+    pub built_in_update: Option<(&'static str, &'static [&'static str])>,
+    pub verify_built_in_version_change: bool,
+    pub prefer_package_manager_on_windows: &'static [&'static str],
+    pub windows_npm_install_args: &'static [&'static str],
     pub npm_package: Option<&'static str>,
     pub homebrew_cask: Option<&'static str>,
     pub brew_formula: Option<&'static str>,
+    pub winget: Option<&'static str>,
+    pub installer_posix: Option<(&'static str, &'static [&'static str])>,
+    pub installer_windows: Option<(&'static str, &'static [&'static str])>,
+    pub latest_version_urls: &'static [&'static str],
+    pub auth_logout_supported: bool,
     pub first_class_acp_registry_id: Option<&'static str>,
     pub hook_plugin_dir_name: Option<&'static str>,
     pub hook_plugin_bundled_version: &'static str,
     pub session_roots: &'static [&'static str],
     pub session_ext: Option<&'static str>,
-    pub usage_roots: &'static [&'static str],
-    pub usage_field_spec: Option<UsageFieldSpecDef>,
     pub supports_one_shot: bool,
     pub supports_resume: bool,
     pub presentation_mode: &'static str,
@@ -125,19 +129,6 @@ pub struct AgentDetectionSpec {
     pub model_probe: ModelProbeStrategy,
 }
 
-const STANDARD_CLAUDE_USAGE_SPEC: UsageFieldSpecDef = UsageFieldSpecDef {
-    timestamp_field: "timestamp",
-    dedup_key_fields: &["message.id", "requestId"],
-    model_field: "message.model",
-    usage_field: "message.usage",
-    record_type_field: "type",
-    record_type_value: "assistant",
-    input_field: "input_tokens",
-    output_field: "output_tokens",
-    cache_read_field: "cache_read_input_tokens",
-    cache_write_field: "cache_creation_input_tokens",
-};
-
 pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
     AgentDetectionSpec {
         kind: "claude",
@@ -147,22 +138,30 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_env_vars: &["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
         auth_files: &[".claude/.credentials.json", ".claude.json"],
         config_files: &[".claude/settings.json"],
-        login_command: Some("claude login"),
+        login_command: Some("claude auth login"),
+        base_spawn_env: &[],
+        built_in_update: Some(("claude", &["update"])),
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
         npm_package: Some("@anthropic-ai/claude-code"),
-        homebrew_cask: Some("claude-code"),
-        brew_formula: None,
+        homebrew_cask: None,
+        brew_formula: Some("claude"),
+        winget: Some("Anthropic.ClaudeCode"),
+        installer_posix: None,
+        installer_windows: None,
+        latest_version_urls: &[],
+        auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: Some("claude-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[".claude/projects"],
         session_ext: Some("jsonl"),
-        usage_roots: &[".claude/projects"],
-        usage_field_spec: Some(STANDARD_CLAUDE_USAGE_SPEC),
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
-        mcp_scope_terminal: "none",
+        mcp_scope_terminal: "launch",
         mcp_scope_gui: "always",
         default_models: &[
             ("claude-fable-5-1", "Fable 5.1"),
@@ -188,23 +187,31 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
     },
     AgentDetectionSpec {
         kind: "codex",
-        label: "Codex CLI",
+        label: "Codex",
         binaries: &["codex"],
         version_args: &["--version"],
         auth_env_vars: &["OPENAI_API_KEY", "CODEX_API_KEY"],
         auth_files: &[".codex/auth.json"],
         config_files: &[".codex/config.toml"],
         login_command: Some("codex login"),
+        base_spawn_env: &[],
+        built_in_update: Some(("codex", &["update"])),
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &["npm-global", "pnpm-global", "bun-global"],
+        windows_npm_install_args: &[],
         npm_package: Some("@openai/codex"),
-        homebrew_cask: Some("codex"),
+        homebrew_cask: None,
         brew_formula: None,
+        winget: None,
+        installer_posix: None,
+        installer_windows: None,
+        latest_version_urls: &[],
+        auth_logout_supported: true,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: Some("codex-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[".codex/sessions"],
         session_ext: Some("jsonl"),
-        usage_roots: &[".codex/sessions"],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -232,23 +239,35 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
     },
     AgentDetectionSpec {
         kind: "gemini",
-        label: "Gemini CLI",
+        label: "Gemini",
         binaries: &["gemini"],
         version_args: &["--version"],
         auth_env_vars: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-        auth_files: &[".gemini/oauth_creds.json"],
+        auth_files: &[
+            ".gemini/oauth_creds.json",
+            ".gemini/google_accounts.json",
+            ".gemini/gemini-credentials.json",
+        ],
         config_files: &[".gemini/settings.json"],
-        login_command: Some("gemini"),
+        login_command: Some("gemini /auth"),
+        base_spawn_env: &[],
+        built_in_update: None,
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
         npm_package: Some("@google/gemini-cli"),
         homebrew_cask: None,
         brew_formula: Some("gemini-cli"),
+        winget: None,
+        installer_posix: None,
+        installer_windows: None,
+        latest_version_urls: &[],
+        auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: Some("gemini-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[".gemini/tmp"],
         session_ext: Some("json"),
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -271,19 +290,27 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["copilot"],
         version_args: &["--version"],
         auth_env_vars: &["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"],
-        auth_files: &[".copilot/config.json"],
+        auth_files: &[".copilot/config.json", ".config/gh/hosts.yml"],
         config_files: &[".copilot/config.json"],
         login_command: Some("copilot login"),
+        base_spawn_env: &[],
+        built_in_update: Some(("copilot", &["update"])),
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
         npm_package: Some("@github/copilot"),
-        homebrew_cask: None,
+        homebrew_cask: Some("copilot-cli"),
         brew_formula: None,
+        winget: Some("GitHub.Copilot"),
+        installer_posix: None,
+        installer_windows: None,
+        latest_version_urls: &[],
+        auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -305,17 +332,25 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_env_vars: &["DASHSCOPE_API_KEY", "OPENAI_API_KEY"],
         auth_files: &[".qwen/oauth_creds.json"],
         config_files: &[".qwen/settings.json"],
-        login_command: Some("qwen"),
+        login_command: Some("qwen -i /auth"),
+        base_spawn_env: &[],
+        built_in_update: Some(("qwen", &["update"])),
+        verify_built_in_version_change: true,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
         npm_package: Some("@qwen-code/qwen-code"),
         homebrew_cask: None,
-        brew_formula: None,
+        brew_formula: Some("qwen-code"),
+        winget: None,
+        installer_posix: None,
+        installer_windows: None,
+        latest_version_urls: &[],
+        auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -331,23 +366,31 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
     },
     AgentDetectionSpec {
         kind: "qoder",
-        label: "Qoder CLI",
+        label: "Qoder",
         binaries: &["qodercli"],
         version_args: &["--version"],
-        auth_env_vars: &["QODER_API_KEY"],
-        auth_files: &[".qoder/auth.json"],
+        auth_env_vars: &["QODER_PERSONAL_ACCESS_TOKEN", "QODER_API_KEY"],
+        auth_files: &[".qoder/.auth/user", ".qoder/auth.json"],
         config_files: &[".qoder/settings.json"],
         login_command: Some("qodercli login"),
-        npm_package: None,
+        base_spawn_env: &[],
+        built_in_update: Some(("qodercli", &["update"])),
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
+        npm_package: Some("@qoder-ai/qodercli"),
         homebrew_cask: None,
         brew_formula: None,
+        winget: None,
+        installer_posix: None,
+        installer_windows: None,
+        latest_version_urls: &[],
+        auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -363,23 +406,34 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
     },
     AgentDetectionSpec {
         kind: "grok",
-        label: "Grok Build CLI",
+        label: "Grok Build",
         binaries: &["grok"],
         version_args: &["--version"],
-        auth_env_vars: &["XAI_API_KEY"],
+        auth_env_vars: &["GROK_API_KEY", "XAI_API_KEY"],
         auth_files: &[".grok/auth.json"],
         config_files: &[".grok/config.toml"],
         login_command: Some("grok login"),
-        npm_package: Some("@vibe-kit/grok-cli"),
-        homebrew_cask: None,
+        base_spawn_env: &[],
+        built_in_update: Some(("grok", &["update"])),
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &["npm-global"],
+        windows_npm_install_args: &["--allow-scripts=@xai-official/grok"],
+        npm_package: Some("@xai-official/grok"),
+        homebrew_cask: Some("grok-build"),
         brew_formula: None,
+        winget: None,
+        installer_posix: None,
+        installer_windows: None,
+        latest_version_urls: &[
+            "https://x.ai/cli/stable",
+            "https://storage.googleapis.com/grok-build-public-artifacts/cli/stable",
+        ],
+        auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -399,19 +453,45 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["kimi"],
         version_args: &["--version"],
         auth_env_vars: &["KIMI_API_KEY", "MOONSHOT_API_KEY"],
-        auth_files: &[".kimi/credentials/kimi-code.json"],
+        auth_files: &[
+            ".kimi/credentials/kimi-code.json",
+            ".kimi-code/credentials/kimi-code.json",
+        ],
         config_files: &[".kimi/config.toml"],
-        login_command: Some("kimi login"),
-        npm_package: None,
+        login_command: Some("kimi acp --login"),
+        base_spawn_env: &[],
+        built_in_update: None,
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
+        npm_package: Some("@moonshot-ai/kimi-code"),
         homebrew_cask: None,
         brew_formula: None,
+        winget: None,
+        installer_posix: Some((
+            "sh",
+            &[
+                "-c",
+                "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+            ],
+        )),
+        installer_windows: Some((
+            "powershell.exe",
+            &[
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$env:PSModulePath = (Join-Path $PSHOME 'Modules') + [IO.Path]::PathSeparator + $env:PSModulePath; Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1') -Force -ErrorAction Stop; irm https://code.kimi.com/kimi-code/install.ps1 | iex",
+            ],
+        )),
+        latest_version_urls: &["https://code.kimi.com/kimi-code/latest"],
+        auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -427,23 +507,43 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
     },
     AgentDetectionSpec {
         kind: "muse",
-        label: "Muse",
+        label: "Muse Code",
         binaries: &["muse"],
         version_args: &["--version"],
-        auth_env_vars: &["MUSE_API_KEY"],
-        auth_files: &[".muse/auth.json"],
+        auth_env_vars: &["META_API_KEY", "MUSE_API_KEY"],
+        auth_files: &[".muse/credentials.json", ".muse/auth.json"],
         config_files: &[".muse/config.json"],
         login_command: Some("muse login"),
+        base_spawn_env: &[("MUSE_NO_AUTO_UPDATE", "1")],
+        built_in_update: None,
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
         npm_package: None,
         homebrew_cask: None,
         brew_formula: None,
+        winget: None,
+        installer_posix: Some((
+            "sh",
+            &["-c", "curl -fsSL https://dev.meta.ai/install.sh | bash"],
+        )),
+        installer_windows: Some((
+            "powershell.exe",
+            &[
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "irm https://dev.meta.ai/install.ps1 | iex",
+            ],
+        )),
+        latest_version_urls: &[],
+        auth_logout_supported: true,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -463,19 +563,29 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         binaries: &["agy"],
         version_args: &["--version"],
         auth_env_vars: &["AGY_API_KEY"],
-        auth_files: &[".gemini/antigravity/auth.json"],
+        auth_files: &[".gemini/antigravity/auth.json", ".agy/auth.json"],
         config_files: &[".gemini/antigravity/settings.json"],
-        login_command: Some("agy auth login"),
+        login_command: Some("agy"),
+        base_spawn_env: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
+        built_in_update: Some(("agy", &["update"])),
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
         npm_package: None,
         homebrew_cask: None,
         brew_formula: None,
+        winget: None,
+        installer_posix: None,
+        installer_windows: None,
+        latest_version_urls: &[
+            "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
+        ],
+        auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -492,22 +602,30 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
     AgentDetectionSpec {
         kind: "commandcode",
         label: "Command Code",
-        binaries: &["cmd"],
+        binaries: &["command-code"],
         version_args: &["--version"],
-        auth_env_vars: &["COMMANDCODE_API_KEY"],
-        auth_files: &[".commandcode/auth.json"],
+        auth_env_vars: &["COMMAND_CODE_API_KEY", "COMMANDCODE_API_KEY"],
+        auth_files: &[".commandcode/auth.json", ".commandcode/credentials.json"],
         config_files: &[".commandcode/config.json"],
-        login_command: Some("cmd auth login"),
-        npm_package: Some("@commandcode/cli"),
+        login_command: Some("command-code login"),
+        base_spawn_env: &[("COMMANDCODE_SKIP_UPDATES", "1")],
+        built_in_update: Some(("command-code", &["update"])),
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
+        npm_package: Some("command-code"),
         homebrew_cask: None,
         brew_formula: None,
+        winget: None,
+        installer_posix: None,
+        installer_windows: None,
+        latest_version_urls: &[],
+        auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: Some("commandcode-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -530,16 +648,37 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_files: &[".local/share/opencode/auth.json"],
         config_files: &[".config/opencode/opencode.json"],
         login_command: Some("opencode auth login"),
-        npm_package: Some("opencode-ai"),
+        base_spawn_env: &[],
+        built_in_update: None,
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
+        npm_package: None,
         homebrew_cask: None,
         brew_formula: Some("opencode"),
+        winget: None,
+        installer_posix: Some((
+            "sh",
+            &[
+                "-c",
+                "npm install --ignore-scripts --include=optional --prefix \"$HOME/.opencode2\" \"@opencode/cli@^2.0.0\" && npm --prefix \"$HOME/.opencode2/node_modules/@opencode/cli\" run postinstall && \"$HOME/.opencode2/node_modules/@opencode/cli/bin/opencode.exe\" --version",
+            ],
+        )),
+        installer_windows: Some((
+            "powershell.exe",
+            &[
+                "-NoProfile",
+                "-Command",
+                "$ErrorActionPreference = \"Stop\"; npm install --ignore-scripts --include=optional --prefix \"$env:USERPROFILE/.opencode2\" \"@opencode/cli@^2.0.0\"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npm --prefix \"$env:USERPROFILE/.opencode2/node_modules/@opencode/cli\" run postinstall; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & \"$env:USERPROFILE/.opencode2/node_modules/@opencode/cli/bin/opencode.exe\" --version; exit $LASTEXITCODE",
+            ],
+        )),
+        latest_version_urls: &["https://registry.npmjs.org/@opencode%2Fcli/latest"],
+        auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: Some("opencode-hook"),
         hook_plugin_bundled_version: "1.0.0",
         session_roots: &[],
         session_ext: None,
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -562,16 +701,31 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_files: &[".pi/agent/auth.json"],
         config_files: &[".pi/agent/settings.json"],
         login_command: Some("pi"),
-        npm_package: Some("@mariozechner/pi-coding-agent"),
+        base_spawn_env: &[],
+        built_in_update: Some(("pi", &["update", "self"])),
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
+        npm_package: Some("@earendil-works/pi-coding-agent"),
         homebrew_cask: None,
         brew_formula: None,
+        winget: None,
+        installer_posix: Some(("sh", &["-c", "curl -fsSL https://pi.dev/install.sh | sh"])),
+        installer_windows: Some((
+            "powershell.exe",
+            &[
+                "-NoProfile",
+                "-Command",
+                "irm https://pi.dev/install.ps1 | iex",
+            ],
+        )),
+        latest_version_urls: &[],
+        auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[".pi/agent/sessions"],
         session_ext: Some("jsonl"),
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -594,16 +748,24 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_files: &[".factory/auth.json"],
         config_files: &[".factory/settings.json"],
         login_command: Some("droid login"),
-        npm_package: None,
+        base_spawn_env: &[("DROID_DISABLE_AUTO_UPDATE", "true")],
+        built_in_update: Some(("droid", &["update"])),
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
+        npm_package: Some("droid"),
         homebrew_cask: None,
         brew_formula: None,
+        winget: None,
+        installer_posix: None,
+        installer_windows: None,
+        latest_version_urls: &[],
+        auth_logout_supported: false,
         first_class_acp_registry_id: Some("factory-droid"),
         hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -622,20 +784,40 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         label: "Devin",
         binaries: &["devin"],
         version_args: &["--version"],
-        auth_env_vars: &["DEVIN_API_KEY"],
-        auth_files: &[".devin/auth.json"],
+        auth_env_vars: &["WINDSURF_API_KEY", "DEVIN_API_KEY"],
+        auth_files: &[".local/share/devin/credentials.toml", ".devin/auth.json"],
         config_files: &[".devin/config.json"],
-        login_command: Some("devin login"),
+        login_command: Some("devin auth login"),
+        base_spawn_env: &[],
+        built_in_update: None,
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
         npm_package: None,
-        homebrew_cask: None,
+        homebrew_cask: Some("devin-cli"),
         brew_formula: None,
+        winget: Some("CognitionAI.DevinCLI"),
+        installer_posix: Some((
+            "sh",
+            &["-c", "curl -fsSL https://cli.devin.ai/install.sh | bash"],
+        )),
+        installer_windows: Some((
+            "powershell.exe",
+            &[
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$env:PSModulePath = (Join-Path $PSHOME 'Modules') + [IO.Path]::PathSeparator + $env:PSModulePath; Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1') -Force -ErrorAction Stop; irm https://static.devin.ai/cli/setup.ps1 | iex",
+            ],
+        )),
+        latest_version_urls: &["https://static.devin.ai/cli/current/manifest.json"],
+        auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -652,22 +834,30 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
     AgentDetectionSpec {
         kind: "deepseek",
         label: "DeepSeek Harness",
-        binaries: &["deepseek"],
+        binaries: &["dsh"],
         version_args: &["--version"],
         auth_env_vars: &["DEEPSEEK_API_KEY"],
-        auth_files: &[".deepseek/auth.json"],
+        auth_files: &[".deepseek/auth.json", ".dsh/auth.json"],
         config_files: &[".deepseek/config.json"],
-        login_command: Some("deepseek login"),
-        npm_package: None,
+        login_command: Some("dsh web --port 0"),
+        base_spawn_env: &[],
+        built_in_update: None,
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
+        npm_package: Some("@deepseek-ai/dsh"),
         homebrew_cask: None,
         brew_formula: None,
+        winget: None,
+        installer_posix: None,
+        installer_windows: None,
+        latest_version_urls: &[],
+        auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -686,23 +876,31 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
     },
     AgentDetectionSpec {
         kind: "fx",
-        label: "FX",
+        label: "fx",
         binaries: &["fx"],
         version_args: &["--version"],
-        auth_env_vars: &["FX_API_KEY"],
+        auth_env_vars: &["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN", "FX_API_KEY"],
         auth_files: &[".fx/auth.json"],
         config_files: &[".fx/config.json"],
         login_command: Some("fx login"),
+        base_spawn_env: &[("FX_AUTO_UPGRADE", "0")],
+        built_in_update: Some(("fx", &["upgrade"])),
+        verify_built_in_version_change: false,
+        prefer_package_manager_on_windows: &[],
+        windows_npm_install_args: &[],
         npm_package: None,
         homebrew_cask: None,
         brew_formula: None,
+        winget: None,
+        installer_posix: None,
+        installer_windows: None,
+        latest_version_urls: &["https://releases.fx.sh/latest.txt"],
+        auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
         session_roots: &[],
         session_ext: None,
-        usage_roots: &[],
-        usage_field_spec: None,
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -807,6 +1005,95 @@ struct HexVoiceJob {
     audio_bytes: Vec<u8>,
     transcript: Option<String>,
     cancelled: bool,
+    updated_at_ms: u128,
+}
+
+impl HexVoiceJob {
+    fn is_terminal(&self) -> bool {
+        self.cancelled
+            || matches!(
+                self.phase.as_str(),
+                "done" | "error" | "failed" | "cancelled"
+            )
+    }
+
+    fn release_audio_bytes(&mut self) -> bool {
+        let had_alloc = self.audio_bytes.capacity() > 0;
+        self.audio_bytes.clear();
+        self.audio_bytes.shrink_to_fit();
+        self.audio_bytes = Vec::new();
+        had_alloc
+    }
+}
+
+fn prune_hex_jobs(jobs: &mut HashMap<String, HexVoiceJob>, now: u128) {
+    jobs.retain(|_, job| {
+        !job.is_terminal() || now.saturating_sub(job.updated_at_ms) < HEX_JOB_TERMINAL_TTL_MS
+    });
+    while jobs.len() > HEX_JOBS_MAX_ENTRIES {
+        let evict_id = jobs
+            .iter()
+            .filter(|(_, job)| job.is_terminal())
+            .min_by_key(|(_, job)| job.updated_at_ms)
+            .or_else(|| jobs.iter().min_by_key(|(_, job)| job.updated_at_ms))
+            .map(|(id, _)| id.clone());
+        let Some(id) = evict_id else {
+            break;
+        };
+        jobs.remove(&id);
+    }
+}
+
+fn insert_account_cache_entry(
+    cache: &mut HashMap<String, (u128, Value)>,
+    key: String,
+    now: u128,
+    value: Value,
+) {
+    cache.retain(|_, (ts, _)| now.saturating_sub(*ts) < ACCOUNT_CACHE_TTL_MS);
+    if !cache.contains_key(&key) {
+        while cache.len() >= ACCOUNT_CACHE_MAX_ENTRIES {
+            let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, (ts, _))| *ts)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            cache.remove(&oldest_key);
+        }
+    }
+    cache.insert(key, (now, value));
+}
+
+fn insert_acp_auth_op(
+    ops: &mut HashMap<String, (u128, Arc<AtomicBool>)>,
+    op_id: String,
+    now: u128,
+    flag: Arc<AtomicBool>,
+) {
+    ops.retain(|_, (ts, existing_flag)| {
+        let alive = now.saturating_sub(*ts) < ACP_AUTH_OP_TTL_MS;
+        if !alive {
+            existing_flag.store(true, Ordering::Release);
+        }
+        alive
+    });
+    if !ops.contains_key(&op_id) {
+        while ops.len() >= ACP_AUTH_OPS_MAX_ENTRIES {
+            let Some(oldest_key) = ops
+                .iter()
+                .min_by_key(|(_, (ts, _))| *ts)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some((_, evicted_flag)) = ops.remove(&oldest_key) {
+                evicted_flag.store(true, Ordering::Release);
+            }
+        }
+    }
+    ops.insert(op_id, (now, flag));
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -814,13 +1101,6 @@ struct StatusCacheFile {
     version: u32,
     windows: Vec<Value>,
     wsl: Vec<Value>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UsageCacheFile {
-    version: u32,
-    snapshots: Vec<Value>,
 }
 
 pub struct DetectionUsageService {
@@ -834,11 +1114,12 @@ pub struct DetectionUsageService {
     discovery_epoch: Arc<AtomicU64>,
     startup_discovery_started: Arc<AtomicBool>,
     accepted_statuses: Arc<Mutex<(Vec<Value>, Vec<Value>)>>,
-    usage_snapshots: Mutex<Vec<Value>>,
-    acp_auth_ops: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    usage: UsageService,
+    acp_auth_ops: Mutex<HashMap<String, (u128, Arc<AtomicBool>)>>,
     lsp_sessions: Mutex<HashMap<String, LspSession>>,
     hex_jobs: Mutex<HashMap<String, HexVoiceJob>>,
     account_cache: Mutex<HashMap<String, (u128, Value)>>,
+    latest_version_cache: Mutex<HashMap<String, (Instant, Value)>>,
 }
 
 impl DetectionUsageService {
@@ -858,6 +1139,7 @@ impl DetectionUsageService {
                 .build()
                 .into(),
         };
+        let usage = UsageService::new(base_dir.clone(), Arc::clone(&db), None, Arc::clone(&events));
         let mut svc = Self {
             base_dir,
             db,
@@ -869,11 +1151,12 @@ impl DetectionUsageService {
             discovery_epoch: Arc::new(AtomicU64::new(0)),
             startup_discovery_started: Arc::new(AtomicBool::new(false)),
             accepted_statuses: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
-            usage_snapshots: Mutex::new(Vec::new()),
+            usage,
             acp_auth_ops: Mutex::new(HashMap::new()),
             lsp_sessions: Mutex::new(HashMap::new()),
             hex_jobs: Mutex::new(HashMap::new()),
             account_cache: Mutex::new(HashMap::new()),
+            latest_version_cache: Mutex::new(HashMap::new()),
         };
         svc.preload_caches();
         svc
@@ -885,11 +1168,6 @@ impl DetectionUsageService {
         {
             *guard = (w, l);
         }
-        if let Some(snaps) = self.read_usage_cache_from_disk()
-            && let Ok(mut guard) = self.usage_snapshots.lock()
-        {
-            *guard = snaps;
-        }
     }
 
     pub fn handles_method(&self, method: &str) -> bool {
@@ -900,15 +1178,27 @@ impl DetectionUsageService {
         mut self,
         settings: Arc<crate::settings_authority::SettingsAuthority>,
     ) -> Self {
-        self.settings = Some(settings);
+        self.settings = Some(Arc::clone(&settings));
+        self.usage.clean_shutdown();
+        self.usage = UsageService::new(
+            self.base_dir.clone(),
+            Arc::clone(&self.db),
+            Some(settings),
+            Arc::clone(&self.events),
+        );
         self
+    }
+
+    pub fn set_secret_storage_key(&self, key_b64: &str) {
+        self.usage.set_secret_storage_key(key_b64);
     }
 
     pub fn clean_shutdown(&self) {
         self.discovery_cancelled.store(true, Ordering::Release);
         self.discovery_epoch.fetch_add(1, Ordering::SeqCst);
+        self.usage.clean_shutdown();
         if let Ok(mut ops) = self.acp_auth_ops.lock() {
-            for (_, flag) in ops.drain() {
+            for (_, (_, flag)) in ops.drain() {
                 flag.store(true, Ordering::Release);
             }
         }
@@ -919,6 +1209,9 @@ impl DetectionUsageService {
         }
         if let Ok(mut jobs) = self.hex_jobs.lock() {
             jobs.clear();
+        }
+        if let Ok(mut cache) = self.account_cache.lock() {
+            cache.clear();
         }
     }
 
@@ -973,7 +1266,22 @@ impl DetectionUsageService {
         Some((cache.windows, cache.wsl))
     }
 
-    fn get_agent_statuses(&self, _params: &Value) -> Result<Value, String> {
+    fn parse_wsl_distros(params: &Value) -> Option<Vec<String>> {
+        params
+            .get("wslDistros")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+    }
+
+    fn get_agent_statuses(&self, params: &Value) -> Result<Value, String> {
+        let wsl_distros = Self::parse_wsl_distros(params);
         let result = if let Some((w, l)) = self.read_status_cache_from_disk() {
             if let Ok(mut guard) = self.accepted_statuses.lock() {
                 *guard = (w.clone(), l.clone());
@@ -1018,6 +1326,7 @@ impl DetectionUsageService {
                         &discovery_epoch,
                         &accepted_statuses,
                         None,
+                        wsl_distros,
                         epoch,
                         "agent-detected",
                     );
@@ -1070,6 +1379,7 @@ impl DetectionUsageService {
                     .filter_map(|v| v.as_str().map(str::to_owned))
                     .collect()
             });
+        let wsl_distros = Self::parse_wsl_distros(params);
 
         let (windows_out, wsl_out) = run_native_discovery_sweep(
             &self.base_dir,
@@ -1080,6 +1390,7 @@ impl DetectionUsageService {
             &self.discovery_epoch,
             &self.accepted_statuses,
             scope_kinds,
+            wsl_distros,
             epoch,
             "agent-status-updated",
         );
@@ -1093,162 +1404,12 @@ impl DetectionUsageService {
 
     // ── Usage ──────────────────────────────────────────────────────────
 
-    fn usage_cache_path(&self) -> PathBuf {
-        self.base_dir.join("cache").join("usage-cache.json")
-    }
-
-    fn read_usage_cache_from_disk(&self) -> Option<Vec<Value>> {
-        let text = fs::read_to_string(self.usage_cache_path()).ok()?;
-        let cache: UsageCacheFile = serde_json::from_str(&text).ok()?;
-        if cache.version != USAGE_CACHE_VERSION {
-            return None;
-        }
-        Some(cache.snapshots)
-    }
-
-    fn write_usage_cache_to_disk(&self, snapshots: &[Value]) {
-        let path = self.usage_cache_path();
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let payload = UsageCacheFile {
-            version: USAGE_CACHE_VERSION,
-            snapshots: snapshots.to_vec(),
-        };
-        if let Ok(encoded) = serde_json::to_string(&payload) {
-            let _ = fs::write(&path, encoded);
-        }
-    }
-
     fn get_provider_usage(&self, params: &Value) -> Result<Value, String> {
-        let filter_ids: Option<BTreeSet<String>> = params["providerIds"].as_array().map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        });
-        let cached = self.read_usage_cache_from_disk().unwrap_or_else(|| {
-            self.usage_snapshots
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default()
-        });
-        let snapshots: Vec<Value> = cached
-            .into_iter()
-            .filter(|s| {
-                filter_ids
-                    .as_ref()
-                    .is_none_or(|ids| s["providerId"].as_str().is_some_and(|p| ids.contains(p)))
-            })
-            .collect();
-        Ok(json!({
-            "snapshots": snapshots,
-            "fromCache": true,
-        }))
+        self.usage.get_provider_usage(params)
     }
 
     fn refresh_provider_usage(&self, params: &Value) -> Result<Value, String> {
-        let filter_ids: Option<BTreeSet<String>> = params["providerIds"].as_array().map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        });
-
-        let mut snapshots = self.read_usage_cache_from_disk().unwrap_or_else(|| {
-            self.usage_snapshots
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default()
-        });
-        let scanner_bin = self.find_usage_scanner_binary();
-        let home = user_home_dir();
-        let now = now_ms() as i64;
-        let since = now - 30 * 24 * 60 * 60 * 1000;
-
-        if let (Some(bin), Some(home_dir)) = (scanner_bin, home) {
-            for spec in AGENT_DETECTION_SPECS {
-                if let Some(ids) = &filter_ids
-                    && !ids.contains(spec.kind)
-                {
-                    continue;
-                }
-                let Some(field_spec) = spec.usage_field_spec else {
-                    continue;
-                };
-                let roots: Vec<String> = spec
-                    .usage_roots
-                    .iter()
-                    .map(|rel| home_dir.join(rel))
-                    .filter(|p| p.is_dir())
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect();
-                if roots.is_empty() {
-                    continue;
-                }
-                if let Some(scan_res) = run_usage_scanner(&bin, &roots, since, now, &field_spec) {
-                    let tokens = sum_scanner_tokens(&scan_res);
-                    let snapshot = json!({
-                        "providerId": spec.kind,
-                        "status": "ok",
-                        "windows": [],
-                        "tokens": tokens,
-                        "fetchedAt": now,
-                    });
-                    snapshots.retain(|s| s["providerId"].as_str() != Some(spec.kind));
-                    snapshots.push(snapshot.clone());
-                    self.events.publish(json!({
-                        "type": "provider-usage",
-                        "snapshot": snapshot,
-                    }));
-                }
-            }
-        }
-
-        if let Ok(mut guard) = self.usage_snapshots.lock() {
-            *guard = snapshots.clone();
-        }
-        self.write_usage_cache_to_disk(&snapshots);
-        self.events.publish(json!({
-            "type": "provider-usage-all",
-            "snapshots": snapshots,
-        }));
-
-        let filtered: Vec<Value> = snapshots
-            .into_iter()
-            .filter(|s| {
-                filter_ids
-                    .as_ref()
-                    .is_none_or(|ids| s["providerId"].as_str().is_some_and(|p| ids.contains(p)))
-            })
-            .collect();
-
-        Ok(json!({
-            "snapshots": filtered,
-            "fromCache": false,
-        }))
-    }
-
-    fn find_usage_scanner_binary(&self) -> Option<PathBuf> {
-        if let Ok(p) = env::var("PORACODE_USAGE_SCANNER_BIN") {
-            let path = PathBuf::from(p);
-            if path.is_file() {
-                return Some(path);
-            }
-        }
-        let bin_name = if cfg!(windows) {
-            "poracode-usage-scanner.exe"
-        } else {
-            "poracode-usage-scanner"
-        };
-        if let Ok(exe) = env::current_exe()
-            && let Some(dir) = exe.parent()
-        {
-            let sibling = dir.join(bin_name);
-            if sibling.is_file() {
-                return Some(sibling);
-            }
-        }
-        let staged = self.base_dir.join("helpers").join(bin_name);
-        staged.is_file().then_some(staged)
+        self.usage.refresh_provider_usage(params)
     }
 
     // ── ACP Registry & Agent Lifecycle ─────────────────────────────────
@@ -1385,86 +1546,441 @@ impl DetectionUsageService {
         fs::write(&path, encoded).map_err(|e| e.to_string())
     }
 
+    fn find_cached_status(
+        &self,
+        agent_kind: &str,
+        env_kind: &str,
+        wsl_distro: Option<&str>,
+    ) -> Option<Value> {
+        let guard = self.accepted_statuses.lock().ok()?;
+        let list = if env_kind == "wsl" {
+            &guard.1
+        } else {
+            &guard.0
+        };
+        list.iter()
+            .find(|entry| {
+                entry["kind"].as_str() == Some(agent_kind)
+                    && (env_kind != "wsl"
+                        || wsl_distro.is_none()
+                        || entry["wslDistro"].as_str() == wsl_distro)
+            })
+            .cloned()
+    }
+
     fn update_agent_binary(&self, params: &Value) -> Result<Value, String> {
         let agent_kind = params["agentKind"]
             .as_str()
             .ok_or_else(|| "agentKind is required".to_owned())?;
         let Some(spec) = find_detection_spec(agent_kind) else {
-            return Ok(json!({ "ok": false, "strategy": "unsupported" }));
+            return Ok(build_unsupported_update_result());
         };
-        if let Some(pkg) = spec.npm_package
-            && let Some(npm) = resolve_binary("npm")
+        let env_kind =
+            params["envKind"]
+                .as_str()
+                .unwrap_or(if cfg!(windows) { "windows" } else { "posix" });
+        let wsl_distro = params["wslDistro"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let cached_status = self.find_cached_status(agent_kind, env_kind, wsl_distro.as_deref());
+        let executable_path = params["executablePath"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| {
+                cached_status
+                    .as_ref()
+                    .and_then(|s| s["executablePath"].as_str())
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                if env_kind == "wsl" {
+                    None
+                } else {
+                    spec.binaries
+                        .iter()
+                        .find_map(|b| resolve_binary(b))
+                        .map(|p| p.to_string_lossy().into_owned())
+                }
+            });
+        let pre_version = cached_status
+            .as_ref()
+            .and_then(|s| s["version"].as_str())
+            .map(str::to_owned)
+            .or_else(|| {
+                if env_kind == "wsl" {
+                    None
+                } else {
+                    executable_path.as_deref().and_then(|p| {
+                        read_binary_version(Path::new(p), spec.version_args, spec.base_spawn_env)
+                    })
+                }
+            });
+
+        let install_path = if env_kind == "wsl" {
+            None
+        } else {
+            executable_path
+                .as_deref()
+                .and_then(|p| fs::canonicalize(p).ok())
+                .map(|p| p.to_string_lossy().into_owned())
+                .filter(|canon| Some(canon.as_str()) != executable_path.as_deref())
+        };
+
+        let mut command = resolve_update_command_with_install_path(
+            spec,
+            executable_path.as_deref(),
+            install_path.as_deref(),
+            env_kind,
+            false,
+        );
+        let mut fallback = command
+            .as_ref()
+            .filter(|c| c.strategy == "built-in")
+            .and_then(|_| {
+                resolve_update_command_with_install_path(
+                    spec,
+                    executable_path.as_deref(),
+                    install_path.as_deref(),
+                    env_kind,
+                    true,
+                )
+            });
+
+        let Some(ref mut primary_cmd) = command else {
+            return Ok(build_unsupported_update_result());
+        };
+
+        if env_kind == "windows"
+            && (primary_cmd.strategy == "pnpm-global"
+                || fallback
+                    .as_ref()
+                    .is_some_and(|f| f.strategy == "pnpm-global"))
+            && let Some(npm) = spec.npm_package
+            && let Ok(latest) = self.get_latest_agent_version(&json!({ "agentKind": agent_kind }))
+            && let Some(ver) = latest["version"].as_str()
+            && is_version_in_window(ver, None, None)
         {
-            let out = Command::new(npm)
-                .args(["install", "-g", &format!("{pkg}@latest")])
-                .output()
-                .map_err(|e| format!("Failed running npm update: {e}"))?;
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let tail = combined
-                .chars()
-                .rev()
-                .take(4096)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect::<String>();
-            return Ok(json!({
-                "ok": out.status.success(),
-                "output": tail,
-                "strategy": "npm-global",
-            }));
+            let latest_tag = format!("{npm}@latest");
+            let pinned_tag = format!("{npm}@{ver}");
+            let pin = |plan: &mut UpdateCommandPlan| {
+                if plan.strategy == "pnpm-global" {
+                    for arg in &mut plan.args {
+                        if *arg == latest_tag {
+                            *arg = pinned_tag.clone();
+                        }
+                    }
+                }
+            };
+            pin(primary_cmd);
+            if let Some(fb) = fallback.as_mut() {
+                pin(fb);
+            }
         }
-        if let Some(formula) = spec.brew_formula
-            && let Some(brew) = resolve_binary("brew")
-        {
-            let out = Command::new(brew)
-                .args(["upgrade", formula])
-                .output()
-                .map_err(|e| format!("Failed running brew upgrade: {e}"))?;
-            return Ok(json!({
-                "ok": out.status.success(),
-                "output": String::from_utf8_lossy(&out.stderr).trim(),
-                "strategy": "brew",
-            }));
+
+        let probe_version = || -> Option<String> {
+            if env_kind == "wsl" {
+                #[cfg(windows)]
+                if let Some(distro) = wsl_distro.as_deref() {
+                    let batch = probe_wsl_distro_batch(distro, &[spec], &BTreeSet::new());
+                    return batch
+                        .first()
+                        .and_then(|s| s["version"].as_str())
+                        .map(str::to_owned);
+                }
+                None
+            } else {
+                let bin = executable_path
+                    .as_deref()
+                    .map(PathBuf::from)
+                    .or_else(|| spec.binaries.iter().find_map(|b| resolve_binary(b)))?;
+                read_binary_version(&bin, spec.version_args, spec.base_spawn_env)
+            }
+        };
+
+        let result = run_update_with_executor(
+            spec,
+            primary_cmd,
+            fallback.as_ref(),
+            pre_version.as_deref(),
+            |plan| execute_update_command(plan, env_kind, wsl_distro.as_deref()),
+            probe_version,
+        );
+
+        if result["ok"].as_bool() == Some(true) {
+            self.reprobe_and_publish_single(spec, env_kind, wsl_distro.as_deref());
         }
-        Ok(json!({ "ok": false, "strategy": "unsupported" }))
+
+        Ok(result)
+    }
+
+    fn reprobe_and_publish_single(
+        &self,
+        spec: &'static AgentDetectionSpec,
+        env_kind: &str,
+        wsl_distro: Option<&str>,
+    ) {
+        let updated_status = if env_kind == "wsl" {
+            #[cfg(windows)]
+            if let Some(distro) = wsl_distro {
+                probe_wsl_distro_batch(distro, &[spec], &BTreeSet::new())
+                    .into_iter()
+                    .next()
+            } else {
+                None
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = wsl_distro;
+                None
+            }
+        } else {
+            Some(probe_spec_native(spec, None))
+        };
+
+        let Some(status) = updated_status else {
+            return;
+        };
+
+        let (windows_out, wsl_out) = {
+            let mut guard = self
+                .accepted_statuses
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if env_kind == "wsl" {
+                guard.1.retain(|s| {
+                    !(s["kind"].as_str() == Some(spec.kind)
+                        && (wsl_distro.is_none() || s["wslDistro"].as_str() == wsl_distro))
+                });
+                guard.1.push(status.clone());
+            } else {
+                guard.0.retain(|s| s["kind"].as_str() != Some(spec.kind));
+                guard.0.push(status.clone());
+            }
+            (guard.0.clone(), guard.1.clone())
+        };
+
+        write_status_cache_to_disk_at(&self.base_dir, &windows_out, &wsl_out);
+        self.events.publish(json!({
+            "type": "agent-status-updated",
+            "status": status,
+        }));
+        self.events.publish(json!({
+            "type": if env_kind == "wsl" { "wsl-agent-statuses" } else { "windows-agent-statuses" },
+            "statuses": if env_kind == "wsl" { &wsl_out } else { &windows_out },
+        }));
+    }
+
+    fn fetch_text_with_limit(&self, url: &str, accept: &str, max_bytes: usize) -> Option<String> {
+        let resp = self
+            .http_agent
+            .get(url)
+            .header("Accept", accept)
+            .call()
+            .ok()?;
+        let code = resp.status().as_u16();
+        if !(200..300).contains(&code) {
+            return None;
+        }
+        let mut raw = Vec::new();
+        resp.into_body()
+            .as_reader()
+            .take(max_bytes as u64)
+            .read_to_end(&mut raw)
+            .ok()?;
+        String::from_utf8(raw).ok()
     }
 
     fn get_latest_agent_version(&self, params: &Value) -> Result<Value, String> {
+        const LATEST_VERSION_TTL: Duration = Duration::from_secs(15 * 60);
         let agent_kind = params["agentKind"]
             .as_str()
             .ok_or_else(|| "agentKind is required".to_owned())?;
-        let npm_pkg = params["npmPackage"]["name"]
-            .as_str()
-            .or_else(|| find_detection_spec(agent_kind).and_then(|s| s.npm_package));
-        if let Some(pkg) = npm_pkg {
-            let url = format!("https://registry.npmjs.org/{pkg}/latest");
-            if let Ok(resp) = self
-                .http_agent
-                .get(&url)
-                .header("Accept", "application/json")
-                .call()
-                && resp.status().as_u16() == 200
+
+        if let Some(pkg_obj) = params.get("npmPackage").and_then(Value::as_object)
+            && let Some(pkg_name) = pkg_obj.get("name").and_then(Value::as_str)
+            && !pkg_name.trim().is_empty()
+        {
+            let min_ver = pkg_obj
+                .get("minVersion")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let max_major = pkg_obj.get("maxExclusiveMajor").and_then(Value::as_u64);
+            let cache_key = format!(
+                "npm-pkg|{pkg_name}|{}|{}",
+                min_ver.unwrap_or(""),
+                max_major.map_or_else(String::new, |m| m.to_string())
+            );
+            if let Ok(guard) = self.latest_version_cache.lock()
+                && let Some((ts, cached)) = guard.get(&cache_key)
+                && ts.elapsed() < LATEST_VERSION_TTL
             {
-                let mut raw = Vec::new();
-                if resp
-                    .into_body()
-                    .as_reader()
-                    .take(256 * 1024)
-                    .read_to_end(&mut raw)
-                    .is_ok()
-                    && let Ok(parsed) = serde_json::from_slice::<Value>(&raw)
-                    && let Some(ver) = parsed["version"].as_str()
+                return Ok(cached.clone());
+            }
+
+            let mut result = json!({ "source": "unknown" });
+            if min_ver.is_some() || max_major.is_some() {
+                let encoded = encode_npm_package_for_url(pkg_name);
+                let url = format!("https://registry.npmjs.org/{encoded}");
+                if let Some(body) = self.fetch_text_with_limit(
+                    &url,
+                    "application/vnd.npm.install-v1+json, application/json",
+                    4 * 1024 * 1024,
+                ) && let Ok(parsed) = serde_json::from_str::<Value>(&body)
+                    && let Some(versions) = parsed["versions"].as_object()
+                    && let Some(best) = pick_latest_version_in_window(
+                        versions.keys().map(String::as_str),
+                        min_ver,
+                        max_major,
+                    )
                 {
-                    return Ok(json!({ "version": ver, "source": "npm" }));
+                    result = json!({ "version": best, "source": "npm" });
+                }
+            } else if let Some(ver) = self.fetch_npm_latest_version(pkg_name) {
+                result = json!({ "version": ver, "source": "npm" });
+            }
+
+            if let Ok(mut guard) = self.latest_version_cache.lock() {
+                guard.insert(cache_key, (Instant::now(), result.clone()));
+            }
+            return Ok(result);
+        }
+
+        let Some(spec) = find_detection_spec(agent_kind) else {
+            return Ok(json!({ "source": "unknown" }));
+        };
+
+        let wsl_distro = params["wslDistro"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let env_kind = params["envKind"]
+            .as_str()
+            .unwrap_or(if wsl_distro.is_some() {
+                "wsl"
+            } else if cfg!(windows) {
+                "windows"
+            } else {
+                "posix"
+            });
+        let cached_status = self.find_cached_status(agent_kind, env_kind, wsl_distro);
+        let executable_path = params["executablePath"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| {
+                cached_status
+                    .as_ref()
+                    .and_then(|s| s["executablePath"].as_str())
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                if env_kind == "wsl" {
+                    None
+                } else {
+                    spec.binaries
+                        .iter()
+                        .find_map(|b| resolve_binary(b))
+                        .map(|p| p.to_string_lossy().into_owned())
+                }
+            });
+
+        let use_brew_formula = if let Some(formula) = spec.brew_formula
+            && spec.built_in_update.is_none()
+            && env_kind != "windows"
+            && let Some(exec_path) = executable_path.as_deref()
+        {
+            let install_path = fs::canonicalize(exec_path)
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned());
+            resolve_update_command_with_install_path(
+                spec,
+                Some(exec_path),
+                install_path.as_deref(),
+                env_kind,
+                false,
+            )
+            .is_some_and(|cmd| cmd.strategy == "brew")
+            .then_some(formula)
+        } else {
+            None
+        };
+
+        let cache_key = format!(
+            "{agent_kind}|{}|{}|{}|{}",
+            use_brew_formula.unwrap_or(""),
+            spec.latest_version_urls.join(","),
+            spec.homebrew_cask.unwrap_or(""),
+            spec.npm_package.unwrap_or("")
+        );
+        if let Ok(guard) = self.latest_version_cache.lock()
+            && let Some((ts, cached)) = guard.get(&cache_key)
+            && ts.elapsed() < LATEST_VERSION_TTL
+        {
+            return Ok(cached.clone());
+        }
+
+        let mut result = json!({ "source": "unknown" });
+        if let Some(formula) = use_brew_formula {
+            let url = format!("https://formulae.brew.sh/api/formula/{formula}.json");
+            if let Some(body) = self.fetch_text_with_limit(&url, "application/json", 256 * 1024)
+                && let Ok(parsed) = serde_json::from_str::<Value>(&body)
+                && let Some(ver) = parsed["versions"]["stable"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                result = json!({ "version": ver, "source": "version-url" });
+            }
+        } else if !spec.latest_version_urls.is_empty() {
+            for url in spec.latest_version_urls {
+                if let Some(body) =
+                    self.fetch_text_with_limit(url, "application/json, text/plain", 256 * 1024)
+                    && let Some(ver) = parse_version_from_url_body(&body)
+                {
+                    result = json!({ "version": ver, "source": "version-url" });
+                    break;
                 }
             }
+        } else if let Some(cask) = spec.homebrew_cask {
+            let url = format!("https://formulae.brew.sh/api/cask/{cask}.json");
+            if let Some(body) = self.fetch_text_with_limit(&url, "application/json", 256 * 1024)
+                && let Ok(parsed) = serde_json::from_str::<Value>(&body)
+                && let Some(ver) = parsed["version"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                let clean = ver.split(',').next().unwrap_or(ver).trim();
+                result = json!({ "version": clean, "source": "homebrew-cask" });
+            } else if let Some(pkg) = spec.npm_package
+                && let Some(ver) = self.fetch_npm_latest_version(pkg)
+            {
+                result = json!({ "version": ver, "source": "npm" });
+            }
+        } else if let Some(pkg) = spec.npm_package
+            && let Some(ver) = self.fetch_npm_latest_version(pkg)
+        {
+            result = json!({ "version": ver, "source": "npm" });
         }
-        Ok(json!({}))
+
+        if let Ok(mut guard) = self.latest_version_cache.lock() {
+            guard.insert(cache_key, (Instant::now(), result.clone()));
+        }
+        Ok(result)
+    }
+
+    fn fetch_npm_latest_version(&self, pkg: &str) -> Option<String> {
+        let encoded = encode_npm_package_for_url(pkg);
+        let url = format!("https://registry.npmjs.org/{encoded}/latest");
+        let body = self.fetch_text_with_limit(&url, "application/json", 256 * 1024)?;
+        let parsed = serde_json::from_str::<Value>(&body).ok()?;
+        parsed["version"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
     }
 
     fn resolve_agent_account(&self, params: &Value) -> Result<Value, String> {
@@ -1477,7 +1993,7 @@ impl DetectionUsageService {
         let now = now_ms();
         if let Ok(cache) = self.account_cache.lock()
             && let Some((ts, val)) = cache.get(agent_kind)
-            && now.saturating_sub(*ts) < 60_000
+            && now.saturating_sub(*ts) < ACCOUNT_CACHE_TTL_MS
         {
             return Ok(val.clone());
         }
@@ -1487,7 +2003,7 @@ impl DetectionUsageService {
             None => json!({}),
         };
         if let Ok(mut cache) = self.account_cache.lock() {
-            cache.insert(agent_kind.to_owned(), (now, result.clone()));
+            insert_account_cache_entry(&mut cache, agent_kind.to_owned(), now, result.clone());
         }
         Ok(result)
     }
@@ -1526,8 +2042,9 @@ impl DetectionUsageService {
         match action {
             "start" => {
                 let flag = Arc::new(AtomicBool::new(false));
+                let now = now_ms();
                 if let Ok(mut ops) = self.acp_auth_ops.lock() {
-                    ops.insert(op_id.to_owned(), Arc::clone(&flag));
+                    insert_acp_auth_op(&mut ops, op_id.to_owned(), now, Arc::clone(&flag));
                 }
                 let res = self.authenticate_acp_agent(params);
                 if let Ok(mut ops) = self.acp_auth_ops.lock() {
@@ -1537,7 +2054,7 @@ impl DetectionUsageService {
             }
             "cancel" => {
                 if let Ok(ops) = self.acp_auth_ops.lock()
-                    && let Some(flag) = ops.get(op_id)
+                    && let Some((_, flag)) = ops.get(op_id)
                 {
                     flag.store(true, Ordering::Release);
                 }
@@ -2078,9 +2595,9 @@ impl DetectionUsageService {
             "languageId": language_id,
         }));
 
-        let mut cmd = Command::new(&bin);
-        cmd.args(args)
-            .stdin(Stdio::piped())
+        let owned_args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+        let mut cmd = command_for_binary(&bin, &owned_args);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         if let Some(dir) = &cwd
@@ -2301,6 +2818,7 @@ impl DetectionUsageService {
                     .to_owned();
                 let model = params["model"].as_str().unwrap_or("default").to_owned();
                 let language = params["language"].as_str().unwrap_or("en").to_owned();
+                let now = now_ms();
                 let job = HexVoiceJob {
                     id: id.clone(),
                     model,
@@ -2309,9 +2827,11 @@ impl DetectionUsageService {
                     audio_bytes: Vec::new(),
                     transcript: None,
                     cancelled: false,
+                    updated_at_ms: now,
                 };
                 if let Ok(mut jobs) = self.hex_jobs.lock() {
                     jobs.insert(id.clone(), job);
+                    prune_hex_jobs(&mut jobs, now);
                 }
                 Ok(json!({
                     "kind": "job",
@@ -2329,12 +2849,15 @@ impl DetectionUsageService {
                 let Some(job) = jobs.get_mut(id) else {
                     return Ok(json!({ "kind": "error", "code": "invalid_request" }));
                 };
-                if offset != job.audio_bytes.len()
+                if job.cancelled
+                    || job.phase != "uploading"
+                    || offset != job.audio_bytes.len()
                     || job.audio_bytes.len() + chunk.len() > HEX_MAX_AUDIO_BYTES
                 {
                     return Ok(json!({ "kind": "error", "code": "invalid_request" }));
                 }
                 job.audio_bytes.extend_from_slice(&chunk);
+                job.updated_at_ms = now_ms();
                 Ok(json!({
                     "kind": "job",
                     "job": { "id": id, "phase": "uploading", "supportsWait": true }
@@ -2342,29 +2865,56 @@ impl DetectionUsageService {
             }
             "finish" => {
                 let id = params["id"].as_str().unwrap_or("");
-                let mut jobs = self.hex_jobs.lock().unwrap_or_else(|p| p.into_inner());
-                let Some(job) = jobs.get_mut(id) else {
-                    return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                };
-                if !is_valid_wav_16khz(&job.audio_bytes) {
-                    return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                }
-                let Some(hex_path) = engine_bin else {
-                    return Ok(json!({ "kind": "error", "code": "unavailable" }));
-                };
-                let _ = (&hex_path, &job.model, &job.language);
-                job.phase = "done".to_owned();
-                job.transcript = Some(String::new());
-                Ok(json!({
-                    "kind": "job",
-                    "job": {
-                        "id": job.id,
-                        "phase": "done",
-                        "progress": 100,
-                        "transcript": "",
-                        "supportsWait": true,
+                let now = now_ms();
+                let (outcome, should_trim) = {
+                    let mut jobs = self.hex_jobs.lock().unwrap_or_else(|p| p.into_inner());
+                    let Some(job) = jobs.get_mut(id) else {
+                        return Ok(json!({ "kind": "error", "code": "invalid_request" }));
+                    };
+                    if job.cancelled {
+                        let freed = job.release_audio_bytes();
+                        job.updated_at_ms = now;
+                        prune_hex_jobs(&mut jobs, now);
+                        (Ok(json!({ "kind": "cancelled" })), freed)
+                    } else if !is_valid_wav_16khz(&job.audio_bytes) {
+                        job.phase = "error".to_owned();
+                        job.updated_at_ms = now;
+                        let freed = job.release_audio_bytes();
+                        prune_hex_jobs(&mut jobs, now);
+                        (
+                            Ok(json!({ "kind": "error", "code": "invalid_request" })),
+                            freed,
+                        )
+                    } else if let Some(hex_path) = engine_bin {
+                        let _ = (&hex_path, &job.model, &job.language);
+                        job.phase = "done".to_owned();
+                        job.transcript = Some(String::new());
+                        job.updated_at_ms = now;
+                        let freed = job.release_audio_bytes();
+                        let resp = json!({
+                            "kind": "job",
+                            "job": {
+                                "id": job.id,
+                                "phase": "done",
+                                "progress": 100,
+                                "transcript": "",
+                                "supportsWait": true,
+                            }
+                        });
+                        prune_hex_jobs(&mut jobs, now);
+                        (Ok(resp), freed)
+                    } else {
+                        job.phase = "error".to_owned();
+                        job.updated_at_ms = now;
+                        let freed = job.release_audio_bytes();
+                        prune_hex_jobs(&mut jobs, now);
+                        (Ok(json!({ "kind": "error", "code": "unavailable" })), freed)
                     }
-                }))
+                };
+                if should_trim {
+                    crate::allocator::trim_memory();
+                }
+                outcome
             }
             "status" | "wait" => {
                 let id = params["id"].as_str().unwrap_or("");
@@ -2387,10 +2937,23 @@ impl DetectionUsageService {
             }
             "cancel" => {
                 let id = params["id"].as_str().unwrap_or("");
-                if let Ok(mut jobs) = self.hex_jobs.lock()
-                    && let Some(job) = jobs.get_mut(id)
-                {
-                    job.cancelled = true;
+                let now = now_ms();
+                let should_trim = if let Ok(mut jobs) = self.hex_jobs.lock() {
+                    let freed = if let Some(job) = jobs.get_mut(id) {
+                        job.cancelled = true;
+                        job.phase = "cancelled".to_owned();
+                        job.updated_at_ms = now;
+                        job.release_audio_bytes()
+                    } else {
+                        false
+                    };
+                    prune_hex_jobs(&mut jobs, now);
+                    freed
+                } else {
+                    false
+                };
+                if should_trim {
+                    crate::allocator::trim_memory();
                 }
                 Ok(json!({ "kind": "cancelled" }))
             }
@@ -2420,6 +2983,724 @@ fn write_status_cache_to_disk_at(base_dir: &Path, windows: &[Value], wsl: &[Valu
     }
 }
 
+fn build_unsupported_update_result() -> Value {
+    json!({
+        "ok": false,
+        "strategy": "unsupported",
+        "output": "No updater available for this agent in this environment.",
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UpdateCommandPlan {
+    binary: String,
+    args: Vec<String>,
+    strategy: &'static str,
+}
+
+impl UpdateCommandPlan {
+    fn command_line(&self) -> String {
+        if self.args.is_empty() {
+            self.binary.clone()
+        } else {
+            format!("{} {}", self.binary, self.args.join(" "))
+        }
+    }
+}
+
+fn normalize_command_path(path: Option<&str>) -> Option<String> {
+    path.map(|p| p.replace('\\', "/").to_ascii_lowercase())
+}
+
+fn looks_like_npm_install_path(path: Option<&str>) -> bool {
+    let Some(norm) = normalize_command_path(path) else {
+        return false;
+    };
+    norm.contains("/node_modules/")
+        || norm.contains("/.npm-global/")
+        || norm.contains("/appdata/roaming/npm/")
+        || norm.contains("/appdata/roaming/fnm/")
+        || norm.contains("/appdata/local/fnm_multishells/")
+        || norm.contains("/n/versions/")
+        || norm.contains("/.nvm/versions/node/")
+        || norm.contains("/.volta/")
+        || norm.contains("/.fnm/")
+        || norm.contains("/asdf/installs/nodejs/")
+}
+
+fn looks_like_brew_path(path: Option<&str>) -> bool {
+    let Some(norm) = normalize_command_path(path) else {
+        return false;
+    };
+    norm.contains("/homebrew/cellar/")
+        || norm.contains("/homebrew/caskroom/")
+        || norm.contains("/usr/local/cellar/")
+        || norm.contains("/usr/local/caskroom/")
+        || norm.contains("/.linuxbrew/cellar/")
+        || norm.contains("/.linuxbrew/caskroom/")
+        || norm.starts_with("/opt/homebrew/bin/")
+        || norm.starts_with("/home/linuxbrew/.linuxbrew/bin/")
+}
+
+fn looks_like_winget_path(path: Option<&str>) -> bool {
+    let Some(norm) = normalize_command_path(path) else {
+        return false;
+    };
+    norm.contains("/winget/packages/")
+        || (norm.contains("/users/") && norm.contains("/appdata/local/microsoft/winget/"))
+}
+
+fn looks_like_pnpm_global_path(path: Option<&str>) -> bool {
+    let Some(norm) = normalize_command_path(path) else {
+        return false;
+    };
+    norm.contains("/.pnpm/") || norm.contains("/pnpm/") || norm.ends_with("/pnpm")
+}
+
+fn looks_like_bun_global_path(path: Option<&str>) -> bool {
+    let Some(norm) = normalize_command_path(path) else {
+        return false;
+    };
+    norm.contains("/.bun/bin/") || norm.contains("/.bun/install/global/")
+}
+
+fn build_npm_global_plan(
+    npm: &str,
+    env_kind: &str,
+    windows_npm_install_args: &[&str],
+) -> UpdateCommandPlan {
+    let mut args = vec![
+        "install".to_owned(),
+        "-g".to_owned(),
+        format!("{npm}@latest"),
+    ];
+    if env_kind == "windows" {
+        args.extend(windows_npm_install_args.iter().map(|s| (*s).to_owned()));
+    }
+    UpdateCommandPlan {
+        binary: "npm".to_owned(),
+        args,
+        strategy: "npm-global",
+    }
+}
+
+fn resolve_shared_update_command(
+    spec: &AgentDetectionSpec,
+    executable_path: Option<&str>,
+    env_kind: &str,
+    skip_built_in: bool,
+    installed_package_manager_only: bool,
+) -> Option<UpdateCommandPlan> {
+    if !skip_built_in
+        && !installed_package_manager_only
+        && let Some((bin, args)) = spec.built_in_update
+    {
+        if env_kind == "windows"
+            && !spec.prefer_package_manager_on_windows.is_empty()
+            && let Some(manager) =
+                resolve_shared_update_command(spec, executable_path, env_kind, true, true)
+            && spec
+                .prefer_package_manager_on_windows
+                .contains(&manager.strategy)
+        {
+            return Some(manager);
+        }
+        return Some(UpdateCommandPlan {
+            binary: bin.to_owned(),
+            args: args.iter().map(|s| (*s).to_owned()).collect(),
+            strategy: "built-in",
+        });
+    }
+
+    let is_brew = looks_like_brew_path(executable_path);
+    if let Some(formula) = spec.brew_formula
+        && is_brew
+    {
+        return Some(UpdateCommandPlan {
+            binary: "brew".to_owned(),
+            args: vec!["upgrade".to_owned(), formula.to_owned()],
+            strategy: "brew",
+        });
+    }
+    if let Some(cask) = spec.homebrew_cask
+        && is_brew
+    {
+        return Some(UpdateCommandPlan {
+            binary: "brew".to_owned(),
+            args: vec!["upgrade".to_owned(), "--cask".to_owned(), cask.to_owned()],
+            strategy: "brew",
+        });
+    }
+    if let Some(winget) = spec.winget
+        && looks_like_winget_path(executable_path)
+        && env_kind == "windows"
+    {
+        return Some(UpdateCommandPlan {
+            binary: "winget".to_owned(),
+            args: vec![
+                "upgrade".to_owned(),
+                "--id".to_owned(),
+                winget.to_owned(),
+                "--silent".to_owned(),
+                "--accept-package-agreements".to_owned(),
+            ],
+            strategy: "winget",
+        });
+    }
+    if let Some(npm) = spec.npm_package
+        && looks_like_pnpm_global_path(executable_path)
+    {
+        return Some(UpdateCommandPlan {
+            binary: "pnpm".to_owned(),
+            args: vec!["add".to_owned(), "-g".to_owned(), format!("{npm}@latest")],
+            strategy: "pnpm-global",
+        });
+    }
+    if let Some(npm) = spec.npm_package
+        && looks_like_bun_global_path(executable_path)
+    {
+        return Some(UpdateCommandPlan {
+            binary: "bun".to_owned(),
+            args: vec!["i".to_owned(), "-g".to_owned(), format!("{npm}@latest")],
+            strategy: "bun-global",
+        });
+    }
+    if let Some(npm) = spec.npm_package
+        && looks_like_npm_install_path(executable_path)
+    {
+        return Some(build_npm_global_plan(
+            npm,
+            env_kind,
+            spec.windows_npm_install_args,
+        ));
+    }
+
+    if installed_package_manager_only {
+        return None;
+    }
+
+    let installer = if env_kind == "windows" {
+        spec.installer_windows
+    } else {
+        spec.installer_posix
+    };
+    if let Some((bin, args)) = installer {
+        return Some(UpdateCommandPlan {
+            binary: bin.to_owned(),
+            args: args.iter().map(|s| (*s).to_owned()).collect(),
+            strategy: "installer",
+        });
+    }
+
+    if let Some(npm) = spec.npm_package {
+        return Some(build_npm_global_plan(
+            npm,
+            env_kind,
+            spec.windows_npm_install_args,
+        ));
+    }
+    if let Some(formula) = spec.brew_formula {
+        return Some(UpdateCommandPlan {
+            binary: "brew".to_owned(),
+            args: vec!["upgrade".to_owned(), formula.to_owned()],
+            strategy: "brew",
+        });
+    }
+    None
+}
+
+fn resolve_update_command_with_install_path(
+    spec: &AgentDetectionSpec,
+    executable_path: Option<&str>,
+    install_path: Option<&str>,
+    env_kind: &str,
+    skip_built_in: bool,
+) -> Option<UpdateCommandPlan> {
+    if let Some(install_p) = install_path
+        && Some(install_p) != executable_path
+        && let Some(manager) =
+            resolve_shared_update_command(spec, Some(install_p), env_kind, true, true)
+    {
+        if skip_built_in || spec.built_in_update.is_none() {
+            return Some(manager);
+        }
+        return resolve_shared_update_command(spec, Some(install_p), env_kind, false, false);
+    }
+    resolve_shared_update_command(spec, executable_path, env_kind, skip_built_in, false)
+}
+
+fn trim_update_output(output: &str, max_chars: usize) -> String {
+    let char_count = output.chars().count();
+    if char_count <= max_chars {
+        return output.to_owned();
+    }
+    let tail: String = output
+        .chars()
+        .rev()
+        .take(max_chars)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    format!("…\n{tail}")
+}
+
+fn execute_update_command(
+    plan: &UpdateCommandPlan,
+    env_kind: &str,
+    wsl_distro: Option<&str>,
+) -> (bool, String) {
+    let timeout = Duration::from_secs(300);
+    if env_kind == "wsl" {
+        let Some(distro) = wsl_distro else {
+            return (false, "Missing WSL distro name for WSL update.".to_owned());
+        };
+        let mut sh_cmd = quote_posix_sh(&plan.binary);
+        for arg in &plan.args {
+            sh_cmd.push(' ');
+            sh_cmd.push_str(&quote_posix_sh(arg));
+        }
+        let mut cmd = Command::new("wsl.exe");
+        cmd.args(["-d", distro, "--exec", "sh", "-lc", &sh_cmd]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(super::binary_exec::CREATE_NO_WINDOW);
+        }
+        return match run_command_with_timeout(cmd, timeout) {
+            Ok(out) => {
+                let combined = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                )
+                .trim()
+                .to_owned();
+                (out.status.success(), trim_update_output(&combined, 4096))
+            }
+            Err(err) => (false, trim_update_output(&err, 4096)),
+        };
+    }
+
+    let resolved_bin = resolve_binary(&plan.binary).unwrap_or_else(|| PathBuf::from(&plan.binary));
+    let cmd = command_for_binary(&resolved_bin, &plan.args);
+    match run_command_with_timeout(cmd, timeout) {
+        Ok(out) => {
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+            .trim()
+            .to_owned();
+            (out.status.success(), trim_update_output(&combined, 4096))
+        }
+        Err(err) => (false, trim_update_output(&err, 4096)),
+    }
+}
+
+fn run_update_with_executor<F, P>(
+    spec: &AgentDetectionSpec,
+    primary: &UpdateCommandPlan,
+    fallback: Option<&UpdateCommandPlan>,
+    pre_version: Option<&str>,
+    mut exec_fn: F,
+    mut probe_version: P,
+) -> Value
+where
+    F: FnMut(&UpdateCommandPlan) -> (bool, String),
+    P: FnMut() -> Option<String>,
+{
+    let (ok, output) = exec_fn(primary);
+    let unchanged_builtin = ok
+        && primary.strategy == "built-in"
+        && spec.verify_built_in_version_change
+        && pre_version.is_some()
+        && probe_version().as_deref() == pre_version;
+    let needs_fallback = primary.strategy == "built-in" && (!ok || unchanged_builtin);
+    if !needs_fallback {
+        let mut obj = Map::new();
+        obj.insert("ok".into(), json!(ok));
+        obj.insert("strategy".into(), json!(primary.strategy));
+        if !output.is_empty() {
+            obj.insert("output".into(), json!(output));
+        }
+        return Value::Object(obj);
+    }
+
+    let Some(fb) = fallback.filter(|c| c.strategy != "built-in") else {
+        let mut obj = Map::new();
+        obj.insert("ok".into(), json!(false));
+        obj.insert("strategy".into(), json!(primary.strategy));
+        if !output.is_empty() {
+            obj.insert("output".into(), json!(output));
+        }
+        return Value::Object(obj);
+    };
+
+    let (fb_ok, fb_output) = exec_fn(fb);
+    let mut obj = Map::new();
+    obj.insert("ok".into(), json!(fb_ok));
+    obj.insert("strategy".into(), json!(fb.strategy));
+    if fb_ok {
+        if !fb_output.is_empty() {
+            obj.insert("output".into(), json!(fb_output));
+        }
+    } else {
+        let primary_text = if output.trim().is_empty() {
+            "(no output)"
+        } else {
+            output.trim()
+        };
+        let fb_text = if fb_output.trim().is_empty() {
+            "(no output)"
+        } else {
+            fb_output.trim()
+        };
+        let combined = format!(
+            "Built-in updater failed ({}):\n{}\nFallback updater failed ({}):\n{}",
+            primary.command_line(),
+            primary_text,
+            fb.command_line(),
+            fb_text
+        );
+        obj.insert("output".into(), json!(trim_update_output(&combined, 4096)));
+    }
+    Value::Object(obj)
+}
+
+fn encode_npm_package_for_url(pkg: &str) -> String {
+    pkg.trim().replace('/', "%2F")
+}
+
+fn parse_version_from_url_body(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        let raw = val["version"]
+            .as_str()
+            .or_else(|| val["tag_name"].as_str())
+            .map(|s| s.trim().trim_start_matches('v'))
+            .filter(|s| !s.is_empty());
+        if let Some(v) = raw {
+            return extract_semver_like(v);
+        }
+        return None;
+    }
+    let clean = trimmed.trim_start_matches('v');
+    if clean.starts_with(|c: char| c.is_ascii_digit()) {
+        return extract_semver_like(clean);
+    }
+    None
+}
+
+fn split_semver_parts(version: &str) -> Option<(Vec<u64>, String)> {
+    let trimmed = version.trim().trim_start_matches('v');
+    let mut split = trimmed.splitn(2, '-');
+    let core = split.next()?;
+    let rest = split.next().unwrap_or("").to_owned();
+    let mut numeric = Vec::new();
+    for seg in core.split('.') {
+        if seg.is_empty() || !seg.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        numeric.push(seg.parse::<u64>().ok()?);
+    }
+    if numeric.is_empty() {
+        return None;
+    }
+    Some((numeric, rest))
+}
+
+fn is_newer_version(latest: &str, installed: &str) -> bool {
+    let (Some((a_num, a_rest)), Some((b_num, b_rest))) =
+        (split_semver_parts(latest), split_semver_parts(installed))
+    else {
+        return latest != installed;
+    };
+    let max_len = a_num.len().max(b_num.len());
+    for i in 0..max_len {
+        let l = *a_num.get(i).unwrap_or(&0);
+        let r = *b_num.get(i).unwrap_or(&0);
+        if l != r {
+            return l > r;
+        }
+    }
+    if a_rest == b_rest {
+        return false;
+    }
+    if a_rest.is_empty() {
+        return true;
+    }
+    if b_rest.is_empty() {
+        return false;
+    }
+    a_rest > b_rest
+}
+
+fn is_version_in_window(
+    version: &str,
+    min_version: Option<&str>,
+    max_exclusive_major: Option<u64>,
+) -> bool {
+    let trimmed = version.trim();
+    let body = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    let segments: Vec<&str> = body.split('.').collect();
+    if !(1..=3).contains(&segments.len())
+        || !segments
+            .iter()
+            .all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+    {
+        return false;
+    }
+    let Ok(major) = segments[0].parse::<u64>() else {
+        return false;
+    };
+    if let Some(max_major) = max_exclusive_major
+        && major >= max_major
+    {
+        return false;
+    }
+    if let Some(min_v) = min_version
+        && is_newer_version(min_v, trimmed)
+    {
+        return false;
+    }
+    true
+}
+
+fn pick_latest_version_in_window<'a, I>(
+    versions: I,
+    min_version: Option<&str>,
+    max_exclusive_major: Option<u64>,
+) -> Option<String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut best: Option<String> = None;
+    for ver in versions {
+        if !is_version_in_window(ver, min_version, max_exclusive_major) {
+            continue;
+        }
+        let candidate = ver.trim();
+        let replace = best
+            .as_deref()
+            .is_none_or(|b| is_newer_version(candidate, b));
+        if replace {
+            best = Some(candidate.to_owned());
+        }
+    }
+    best
+}
+
+fn build_update_value(spec: &AgentDetectionSpec) -> Value {
+    let mut update = Map::new();
+    if let Some((bin, args)) = spec.built_in_update {
+        update.insert("builtIn".into(), json!({ "binary": bin, "args": args }));
+    }
+    if spec.verify_built_in_version_change {
+        update.insert("verifyBuiltInVersionChange".into(), json!(true));
+    }
+    if !spec.prefer_package_manager_on_windows.is_empty() {
+        update.insert(
+            "preferPackageManagerOnWindows".into(),
+            json!(spec.prefer_package_manager_on_windows),
+        );
+    }
+    if !spec.windows_npm_install_args.is_empty() {
+        update.insert(
+            "windowsNpmInstallArgs".into(),
+            json!(spec.windows_npm_install_args),
+        );
+    }
+    if let Some(npm) = spec.npm_package {
+        update.insert("npm".into(), json!(npm));
+    }
+    if let Some(cask) = spec.homebrew_cask {
+        update.insert("homebrewCask".into(), json!(cask));
+    }
+    if let Some(brew) = spec.brew_formula {
+        update.insert("brew".into(), json!(brew));
+    }
+    if let Some(winget) = spec.winget {
+        update.insert("winget".into(), json!(winget));
+    }
+    if let (Some((p_bin, p_args)), Some((w_bin, w_args))) =
+        (spec.installer_posix, spec.installer_windows)
+    {
+        update.insert(
+            "installer".into(),
+            json!({
+                "posix": { "binary": p_bin, "args": p_args },
+                "windows": { "binary": w_bin, "args": w_args },
+            }),
+        );
+    }
+    if !spec.latest_version_urls.is_empty() {
+        update.insert("latestVersionUrls".into(), json!(spec.latest_version_urls));
+    }
+    Value::Object(update)
+}
+
+#[allow(dead_code)]
+fn quote_posix_sh(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+#[cfg(windows)]
+fn probe_wsl_distro_batch(
+    distro: &str,
+    specs: &[&'static AgentDetectionSpec],
+    disabled_agents: &BTreeSet<String>,
+) -> Vec<Value> {
+    if specs.is_empty() {
+        return Vec::new();
+    }
+    let mut script = String::from(
+        "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin:$HOME/.kimi-code/bin:$HOME/.grok/bin:$HOME/.opencode2/node_modules/@opencode/cli/bin:/usr/local/bin:/usr/bin:/bin:$PATH\"; export PATH\n",
+    );
+    let mut out = Vec::with_capacity(specs.len());
+    let mut active_indices = Vec::new();
+
+    for (idx, spec) in specs.iter().enumerate() {
+        if disabled_agents.contains(spec.kind) {
+            let mut obj = Map::new();
+            obj.insert("kind".into(), json!(spec.kind));
+            obj.insert("label".into(), json!(spec.label));
+            obj.insert("installed".into(), json!(true));
+            obj.insert("authState".into(), json!("unknown"));
+            obj.insert("capabilities".into(), build_spec_capabilities(spec));
+            obj.insert("envKind".into(), json!("wsl"));
+            obj.insert("wslDistro".into(), json!(distro));
+            out.push((idx, Value::Object(obj)));
+            continue;
+        }
+        active_indices.push((idx, *spec));
+        script.push_str("p=\"\"; v=\"\"; a=\"unknown\";\n");
+        for bin in spec.binaries {
+            let q = quote_posix_sh(bin);
+            script.push_str(&format!(
+                "if [ -z \"$p\" ]; then p=$(command -v {q} 2>/dev/null || true); fi\n"
+            ));
+        }
+        script.push_str("if [ -n \"$p\" ]; then\n");
+        let env_prefix: String = spec
+            .base_spawn_env
+            .iter()
+            .map(|(k, v)| format!("{k}={} ", quote_posix_sh(v)))
+            .collect();
+        let ver_args: String = spec
+            .version_args
+            .iter()
+            .map(|a| quote_posix_sh(a))
+            .collect::<Vec<_>>()
+            .join(" ");
+        script.push_str(&format!(
+            "  if command -v timeout >/dev/null 2>&1; then raw=$({env_prefix}timeout 3 \"$p\" {ver_args} 2>&1 </dev/null || true); else raw=$({env_prefix}\"$p\" {ver_args} 2>&1 </dev/null || true); fi\n"
+        ));
+        script.push_str("  v=$(printf '%s' \"$raw\" | tr '\\r\\n|' '   ' | cut -c1-120)\n");
+        for var in spec.auth_env_vars {
+            script.push_str(&format!(
+                "  if [ -n \"${{{var}:-}}\" ]; then a=\"authenticated\"; fi\n"
+            ));
+        }
+        for file in spec.auth_files {
+            let qf = quote_posix_sh(file);
+            script.push_str(&format!(
+                "  if [ \"$a\" != \"authenticated\" ] && [ -s \"$HOME\"/{qf} ]; then a=\"authenticated\"; fi\n"
+            ));
+        }
+        script.push_str(&format!(
+            "  printf '__PORA_{idx}|1|%s|%s|%s\\n' \"$p\" \"$v\" \"$a\"\nelse\n  printf '__PORA_{idx}|0|||unknown\\n'\nfi\n"
+        ));
+    }
+
+    let mut parsed_rows: HashMap<usize, (bool, Option<String>, Option<String>, String)> =
+        HashMap::new();
+    if !active_indices.is_empty() {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("wsl.exe");
+        cmd.args(["-d", distro, "--exec", "sh", "-lc", &script]);
+        cmd.creation_flags(super::binary_exec::CREATE_NO_WINDOW);
+        if let Ok(output) = run_command_with_timeout(cmd, Duration::from_secs(12)) {
+            let text = String::from_utf8_lossy(&output.stdout);
+            for line in text.lines() {
+                let Some(rest) = line.strip_prefix("__PORA_") else {
+                    continue;
+                };
+                let mut parts = rest.splitn(5, '|');
+                let Some(idx) = parts.next().and_then(|s| s.parse::<usize>().ok()) else {
+                    continue;
+                };
+                let installed = parts.next() == Some("1");
+                let exec_path = parts
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let version = parts.next().and_then(extract_semver_like);
+                let auth_state = parts
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("unknown")
+                    .to_owned();
+                parsed_rows.insert(idx, (installed, exec_path, version, auth_state));
+            }
+        }
+    }
+
+    for (idx, spec) in active_indices {
+        let (installed, exec_path, version, auth_state) =
+            parsed_rows
+                .remove(&idx)
+                .unwrap_or((false, None, None, "unknown".to_owned()));
+        let mut caps = build_spec_capabilities(spec);
+        if spec.auth_logout_supported
+            && let Some(cap_obj) = caps.as_object_mut()
+        {
+            cap_obj.insert("authLogoutSupported".into(), json!(true));
+        }
+        let update_val = build_update_value(spec);
+        let mut obj = Map::new();
+        obj.insert("kind".into(), json!(spec.kind));
+        obj.insert("label".into(), json!(spec.label));
+        obj.insert("installed".into(), json!(installed));
+        if let Some(bin) = exec_path {
+            obj.insert("executablePath".into(), json!(bin));
+        }
+        if let Some(ver) = version {
+            obj.insert("version".into(), json!(ver));
+        }
+        obj.insert("authState".into(), json!(auth_state));
+        if let Some(login) = spec.login_command {
+            obj.insert("loginCommand".into(), json!(login));
+        }
+        if update_val.as_object().is_some_and(|m| !m.is_empty()) {
+            obj.insert("update".into(), update_val);
+        }
+        obj.insert("capabilities".into(), caps);
+        obj.insert("envKind".into(), json!("wsl"));
+        obj.insert("wslDistro".into(), json!(distro));
+        out.push((idx, Value::Object(obj)));
+    }
+
+    out.sort_by_key(|(idx, _)| *idx);
+    out.into_iter().map(|(_, v)| v).collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_native_discovery_sweep(
     base_dir: &Path,
@@ -2430,6 +3711,7 @@ fn run_native_discovery_sweep(
     discovery_epoch: &AtomicU64,
     accepted_statuses: &Mutex<(Vec<Value>, Vec<Value>)>,
     scope_kinds: Option<BTreeSet<String>>,
+    wsl_distros: Option<Vec<String>>,
     epoch: u64,
     incremental_event_type: &str,
 ) -> (Vec<Value>, Vec<Value>) {
@@ -2444,7 +3726,7 @@ fn run_native_discovery_sweep(
             })
             .unwrap_or_default();
 
-    let specs_to_probe: Vec<&AgentDetectionSpec> = AGENT_DETECTION_SPECS
+    let filtered_specs: Vec<&'static AgentDetectionSpec> = AGENT_DETECTION_SPECS
         .iter()
         .filter(|spec| {
             scope_kinds
@@ -2452,18 +3734,25 @@ fn run_native_discovery_sweep(
                 .is_none_or(|filter| filter.contains(spec.kind))
         })
         .collect();
-    let results: Vec<Option<Value>> = std::thread::scope(|s| {
-        let handles: Vec<_> = specs_to_probe
-            .iter()
-            .map(|&spec| {
-                let is_disabled = disabled_agents.contains(spec.kind);
-                s.spawn(move || {
+
+    let worker_count = filtered_specs.len().clamp(1, 6);
+    let next_idx = AtomicUsize::new(0);
+    let results: Mutex<Vec<Option<Value>>> = Mutex::new(vec![None; filtered_specs.len()]);
+
+    thread::scope(|s| {
+        for _ in 0..worker_count {
+            s.spawn(|| {
+                loop {
                     if discovery_cancelled.load(Ordering::Acquire)
                         || discovery_epoch.load(Ordering::Acquire) != epoch
                     {
-                        return None;
+                        break;
                     }
-                    let status = if is_disabled {
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    let Some(&spec) = filtered_specs.get(idx) else {
+                        break;
+                    };
+                    let status = if disabled_agents.contains(spec.kind) {
                         json!({
                             "kind": spec.kind,
                             "label": spec.label,
@@ -2475,41 +3764,73 @@ fn run_native_discovery_sweep(
                     } else {
                         probe_spec_native(spec, None)
                     };
-                    if discovery_cancelled.load(Ordering::Acquire)
-                        || discovery_epoch.load(Ordering::Acquire) != epoch
-                    {
-                        return None;
-                    }
                     events.publish(json!({
                         "type": incremental_event_type,
                         "status": status,
                     }));
-                    Some(status)
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().unwrap_or(None))
-            .collect()
+                    if let Ok(mut guard) = results.lock() {
+                        guard[idx] = Some(status);
+                    }
+                }
+            });
+        }
     });
-    let mut windows_out: Vec<Value> = results.into_iter().flatten().collect();
 
-    if let Some(filter) = &scope_kinds {
-        let mut guard = accepted_statuses.lock().unwrap_or_else(|p| p.into_inner());
-        guard
-            .0
-            .retain(|s| s["kind"].as_str().is_none_or(|k| !filter.contains(k)));
-        guard.0.extend(windows_out);
-        windows_out = guard.0.clone();
-    } else if let Ok(mut guard) = accepted_statuses.lock() {
-        guard.0 = windows_out.clone();
+    let mut windows_out: Vec<Value> = results
+        .into_inner()
+        .unwrap_or_else(|p| p.into_inner())
+        .into_iter()
+        .flatten()
+        .collect();
+
+    let mut wsl_probed: Vec<Value> = Vec::new();
+    #[cfg(windows)]
+    if !DetectionUsageService::is_mock_agents_mode()
+        && let Some(distros) = &wsl_distros
+    {
+        for distro in distros {
+            if discovery_cancelled.load(Ordering::Acquire)
+                || discovery_epoch.load(Ordering::Acquire) != epoch
+            {
+                break;
+            }
+            let batch = probe_wsl_distro_batch(distro, &filtered_specs, &disabled_agents);
+            for status in batch {
+                events.publish(json!({
+                    "type": incremental_event_type,
+                    "status": status,
+                }));
+                wsl_probed.push(status);
+            }
+        }
     }
+    #[cfg(not(windows))]
+    let _ = (&wsl_distros, &mut wsl_probed);
 
-    let wsl_out = accepted_statuses
-        .lock()
-        .map(|g| g.1.clone())
-        .unwrap_or_default();
+    let wsl_out = {
+        let mut guard = accepted_statuses.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(filter) = &scope_kinds {
+            guard
+                .0
+                .retain(|s| s["kind"].as_str().is_none_or(|k| !filter.contains(k)));
+            guard.0.extend(windows_out);
+            windows_out = guard.0.clone();
+
+            if !wsl_probed.is_empty() {
+                guard
+                    .1
+                    .retain(|s| s["kind"].as_str().is_none_or(|k| !filter.contains(k)));
+                guard.1.extend(wsl_probed);
+            }
+            guard.1.clone()
+        } else {
+            guard.0 = windows_out.clone();
+            if wsl_distros.is_some() {
+                guard.1 = wsl_probed;
+            }
+            guard.1.clone()
+        }
+    };
 
     write_status_cache_to_disk_at(base_dir, &windows_out, &wsl_out);
     events.publish(json!({
@@ -2769,14 +4090,12 @@ fn sandbox_mode_label(id: &str) -> &str {
 }
 
 fn probe_codex_app_server_capabilities(bin: &Path) -> Option<ProbedCapabilities> {
-    let mut child = Command::new(bin)
-        .arg("app-server")
-        .env("TERM", "xterm-256color")
+    let mut cmd = command_for_binary(bin, &["app-server".to_owned()]);
+    cmd.env("TERM", "xterm-256color")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
     let mut stdin = child.stdin.take()?;
     let stdout = child.stdout.take()?;
 
@@ -2891,13 +4210,11 @@ fn probe_codex_app_server_capabilities(bin: &Path) -> Option<ProbedCapabilities>
 }
 
 fn probe_opencode_models_cli(bin: &Path) -> Option<ProbedCapabilities> {
-    let mut child = Command::new(bin)
-        .arg("models")
-        .stdin(Stdio::null())
+    let mut cmd = command_for_binary(bin, &["models".to_owned()]);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let (tx, rx) = mpsc::channel::<String>();
     let _reader = thread::Builder::new()
@@ -2947,7 +4264,7 @@ pub fn probe_spec_native(spec: &AgentDetectionSpec, path_override: Option<&[Path
     let installed = resolved_bin.is_some();
     let version = resolved_bin
         .as_ref()
-        .and_then(|bin| read_binary_version(bin, spec.version_args));
+        .and_then(|bin| read_binary_version(bin, spec.version_args, spec.base_spawn_env));
     let auth_state = if is_mock {
         "unknown"
     } else {
@@ -2962,17 +4279,13 @@ pub fn probe_spec_native(spec: &AgentDetectionSpec, path_override: Option<&[Path
     {
         apply_probed_capabilities(&mut capabilities, probed);
     }
+    if spec.auth_logout_supported
+        && let Some(cap_obj) = capabilities.as_object_mut()
+    {
+        cap_obj.insert("authLogoutSupported".into(), json!(true));
+    }
 
-    let mut update = Map::new();
-    if let Some(npm) = spec.npm_package {
-        update.insert("npm".into(), json!(npm));
-    }
-    if let Some(cask) = spec.homebrew_cask {
-        update.insert("homebrewCask".into(), json!(cask));
-    }
-    if let Some(brew) = spec.brew_formula {
-        update.insert("brew".into(), json!(brew));
-    }
+    let update_val = build_update_value(spec);
 
     let mut obj = Map::new();
     obj.insert("kind".into(), json!(spec.kind));
@@ -2988,8 +4301,8 @@ pub fn probe_spec_native(spec: &AgentDetectionSpec, path_override: Option<&[Path
     if let Some(login) = spec.login_command {
         obj.insert("loginCommand".into(), json!(login));
     }
-    if !update.is_empty() {
-        obj.insert("update".into(), Value::Object(update));
+    if update_val.as_object().is_some_and(|m| !m.is_empty()) {
+        obj.insert("update".into(), update_val);
     }
     obj.insert("capabilities".into(), capabilities);
     obj.insert(
@@ -3016,11 +4329,17 @@ fn detect_auth_state_from_spec(spec: &AgentDetectionSpec) -> &'static str {
     "unknown"
 }
 
-fn read_binary_version(bin: &Path, version_args: &[&str]) -> Option<String> {
-    let out = Command::new(bin).args(version_args).output().ok()?;
-    if !out.status.success() {
-        return None;
+fn read_binary_version(
+    bin: &Path,
+    version_args: &[&str],
+    base_spawn_env: &[(&str, &str)],
+) -> Option<String> {
+    let args: Vec<String> = version_args.iter().map(|s| (*s).to_owned()).collect();
+    let mut cmd = command_for_binary(bin, &args);
+    for (k, v) in base_spawn_env {
+        cmd.env(k, v);
     }
+    let out = run_command_with_timeout(cmd, Duration::from_secs(6)).ok()?;
     let text = format!(
         "{} {}",
         String::from_utf8_lossy(&out.stdout),
@@ -3029,18 +4348,44 @@ fn read_binary_version(bin: &Path, version_args: &[&str]) -> Option<String> {
     extract_semver_like(&text)
 }
 
-fn extract_semver_like(text: &str) -> Option<String> {
-    for token in text.split_whitespace() {
-        let cleaned = token
-            .trim_start_matches('v')
-            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-');
-        let parts: Vec<&str> = cleaned.split('.').collect();
-        if parts.len() >= 2 && parts[0].chars().all(|c| c.is_ascii_digit()) && !parts[0].is_empty()
-        {
-            return Some(cleaned.to_owned());
-        }
+fn is_numeric_part(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
+}
+
+fn parse_semver_token(raw: &str) -> Option<(String, bool)> {
+    let cleaned = raw
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+        .trim_start_matches(['v', 'V'])
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    if cleaned.is_empty() {
+        return None;
+    }
+    let core = cleaned.split('-').next().unwrap_or(cleaned);
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() >= 3 && parts.iter().take(3).all(|p| is_numeric_part(p)) {
+        return Some((cleaned.to_owned(), true));
+    }
+    if parts.len() == 2 && is_numeric_part(parts[0]) && is_numeric_part(parts[1]) {
+        return Some((cleaned.to_owned(), false));
     }
     None
+}
+
+fn extract_semver_like(text: &str) -> Option<String> {
+    let mut fallback_two_part: Option<String> = None;
+    for token in
+        text.split(|c: char| c.is_whitespace() || matches!(c, '/' | ',' | '=' | ':' | '(' | ')'))
+    {
+        if let Some((ver, is_three_part)) = parse_semver_token(token) {
+            if is_three_part {
+                return Some(ver);
+            }
+            if fallback_two_part.is_none() {
+                fallback_two_part = Some(ver);
+            }
+        }
+    }
+    fallback_two_part
 }
 
 fn read_account_from_spec(spec: &AgentDetectionSpec) -> Option<Value> {
@@ -3095,71 +4440,6 @@ fn read_config_defaults_from_spec(spec: &AgentDetectionSpec) -> Map<String, Valu
         }
     }
     defaults
-}
-
-fn run_usage_scanner(
-    bin: &Path,
-    roots: &[String],
-    since_ms: i64,
-    now_ms: i64,
-    spec: &UsageFieldSpecDef,
-) -> Option<Value> {
-    let req = json!({
-        "roots": roots,
-        "sinceMs": since_ms,
-        "nowMs": now_ms,
-        "fieldSpec": {
-            "timestampField": spec.timestamp_field,
-            "dedupKeyFields": spec.dedup_key_fields,
-            "modelField": spec.model_field,
-            "usageField": spec.usage_field,
-            "recordType": { "field": spec.record_type_field, "value": spec.record_type_value },
-            "tokenFields": {
-                "input": spec.input_field,
-                "output": spec.output_field,
-                "cacheRead": spec.cache_read_field,
-                "cacheWrite": spec.cache_write_field,
-            }
-        }
-    })
-    .to_string();
-    let mut child = Command::new(bin)
-        .arg("--scan")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(req.as_bytes());
-    }
-    let out = child.wait_with_output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    serde_json::from_slice(&out.stdout).ok()
-}
-
-fn sum_scanner_tokens(scan: &Value) -> Value {
-    let mut input = 0u64;
-    let mut output = 0u64;
-    let mut cache_read = 0u64;
-    let mut cache_write = 0u64;
-    if let Some(per_model) = scan["perModel"].as_object() {
-        for (_m, v) in per_model {
-            input = input.saturating_add(v["input"].as_u64().unwrap_or(0));
-            output = output.saturating_add(v["output"].as_u64().unwrap_or(0));
-            cache_read = cache_read.saturating_add(v["cacheRead"].as_u64().unwrap_or(0));
-            cache_write = cache_write.saturating_add(v["cacheWrite"].as_u64().unwrap_or(0));
-        }
-    }
-    json!({
-        "input": input,
-        "output": output,
-        "cacheRead": cache_read,
-        "cacheWrite": cache_write,
-        "total": input + output + cache_read + cache_write,
-    })
 }
 
 // ── LSP Framing & Resolution ───────────────────────────────────────────────
@@ -3374,65 +4654,6 @@ fn is_valid_wav_16khz(audio: &[u8]) -> bool {
         && data_size as usize == audio.len() - 44
 }
 
-fn resolve_binary_with_search(name: &str, custom_dirs: Option<&[PathBuf]>) -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) && !name.ends_with(".exe") {
-        format!("{name}.exe")
-    } else {
-        name.to_owned()
-    };
-    if let Some(dirs) = custom_dirs {
-        for dir in dirs {
-            let candidate = dir.join(&exe_name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        return None;
-    }
-    resolve_binary(name)
-}
-
-fn resolve_binary(name: &str) -> Option<PathBuf> {
-    let candidate = Path::new(name);
-    if candidate.is_absolute() && candidate.is_file() {
-        return Some(candidate.to_path_buf());
-    }
-    let exe_name = if cfg!(windows) && !name.ends_with(".exe") {
-        format!("{name}.exe")
-    } else {
-        name.to_owned()
-    };
-    if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
-            let full = dir.join(&exe_name);
-            if full.is_file() {
-                return Some(full);
-            }
-        }
-    }
-    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
-        let full = Path::new(dir).join(&exe_name);
-        if full.is_file() {
-            return Some(full);
-        }
-    }
-    if let Some(home) = user_home_dir() {
-        for rel in [".local/bin", ".bun/bin", ".cargo/bin", ".npm-global/bin"] {
-            let full = home.join(rel).join(&exe_name);
-            if full.is_file() {
-                return Some(full);
-            }
-        }
-    }
-    None
-}
-
-fn user_home_dir() -> Option<PathBuf> {
-    env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-}
-
 fn sha256_hex_str(text: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -3480,6 +4701,7 @@ fn iso_from_ms(ms: u128) -> String {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::native_supervisor::usage::USAGE_CACHE_VERSION;
     use std::io::Cursor;
 
     fn test_service() -> (tempfile::TempDir, DetectionUsageService) {
@@ -3794,5 +5016,502 @@ mod tests {
             Some(&json!(["low", "high"]))
         );
         assert!(!parsed.model_efforts.contains_key("gpt-5.5"));
+    }
+
+    #[test]
+    fn commandcode_and_deepseek_specs_do_not_match_generic_system_binaries() {
+        let cc = find_detection_spec("commandcode").expect("commandcode spec");
+        assert_eq!(cc.binaries, &["command-code"]);
+        let dsh = find_detection_spec("deepseek").expect("deepseek spec");
+        assert_eq!(dsh.binaries, &["dsh"]);
+
+        #[cfg(windows)]
+        {
+            let sys_dir = PathBuf::from(r"C:\Windows\System32");
+            let status = probe_spec_native(cc, Some(&[sys_dir]));
+            assert_eq!(status["installed"], json!(false));
+        }
+    }
+
+    #[test]
+    fn probe_spec_native_emits_full_update_metadata() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let empty = [dir.path().to_path_buf()];
+
+        let claude = find_detection_spec("claude").expect("claude");
+        let claude_status = probe_spec_native(claude, Some(&empty));
+        assert_eq!(
+            claude_status["update"]["builtIn"],
+            json!({ "binary": "claude", "args": ["update"] })
+        );
+        assert_eq!(
+            claude_status["update"]["winget"],
+            json!("Anthropic.ClaudeCode")
+        );
+
+        let grok = find_detection_spec("grok").expect("grok");
+        let grok_status = probe_spec_native(grok, Some(&empty));
+        assert_eq!(grok_status["update"]["npm"], json!("@xai-official/grok"));
+        assert_eq!(
+            grok_status["update"]["preferPackageManagerOnWindows"],
+            json!(["npm-global"])
+        );
+        assert_eq!(
+            grok_status["update"]["windowsNpmInstallArgs"],
+            json!(["--allow-scripts=@xai-official/grok"])
+        );
+
+        let kimi = find_detection_spec("kimi").expect("kimi");
+        let kimi_status = probe_spec_native(kimi, Some(&empty));
+        assert!(kimi_status["update"]["installer"]["windows"]["binary"].is_string());
+        assert!(kimi_status["update"]["installer"]["posix"]["binary"].is_string());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn probes_windows_cmd_shim_and_extracts_version() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin_dir = dir.path().join("npm");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let shim = bin_dir.join("codex.cmd");
+        fs::write(&shim, "@echo off\r\necho codex-cli 0.99.4\r\n").unwrap();
+
+        let spec = find_detection_spec("codex").expect("codex");
+        let status = probe_spec_native(spec, Some(&[bin_dir]));
+        assert_eq!(status["installed"], json!(true));
+        assert_eq!(status["version"], json!("0.99.4"));
+        assert!(
+            status["executablePath"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("codex.cmd"))
+        );
+    }
+
+    #[test]
+    fn extract_semver_like_handles_various_cli_version_formats() {
+        assert_eq!(
+            extract_semver_like("2.1.348 (Claude Code)").as_deref(),
+            Some("2.1.348")
+        );
+        assert_eq!(extract_semver_like("agy/1.5.32").as_deref(), Some("1.5.32"));
+        assert_eq!(
+            extract_semver_like("kimi, version 2.10.1").as_deref(),
+            Some("2.10.1")
+        );
+        assert_eq!(
+            extract_semver_like("v1.0.112-beta.1").as_deref(),
+            Some("1.0.112-beta.1")
+        );
+        assert_eq!(
+            extract_semver_like(
+                "GitHub Copilot CLI 1.0.128.\nRun 'copilot update' to check for updates."
+            )
+            .as_deref(),
+            Some("1.0.128")
+        );
+        assert_eq!(extract_semver_like("(v1.2.3).").as_deref(), Some("1.2.3"));
+    }
+
+    #[test]
+    fn resolve_update_command_respects_windows_pm_precedence_winget_pnpm_bun_and_installers() {
+        let grok = find_detection_spec("grok").expect("grok");
+        let grok_npm_win = resolve_update_command_with_install_path(
+            grok,
+            Some(r"C:\Users\me\AppData\Roaming\npm\grok.cmd"),
+            None,
+            "windows",
+            false,
+        )
+        .expect("grok npm windows");
+        assert_eq!(grok_npm_win.strategy, "npm-global");
+        assert_eq!(
+            grok_npm_win.args,
+            vec![
+                "install",
+                "-g",
+                "@xai-official/grok@latest",
+                "--allow-scripts=@xai-official/grok"
+            ]
+        );
+
+        let grok_native_win = resolve_update_command_with_install_path(
+            grok,
+            Some(r"C:\Users\me\.grok\bin\grok.exe"),
+            None,
+            "windows",
+            false,
+        )
+        .expect("grok built-in");
+        assert_eq!(grok_native_win.strategy, "built-in");
+
+        let claude = find_detection_spec("claude").expect("claude");
+        let claude_winget = resolve_update_command_with_install_path(
+            claude,
+            Some(r"C:\Users\me\AppData\Local\Microsoft\WinGet\Links\claude.exe"),
+            Some(r"C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\Anthropic.ClaudeCode\claude.exe"),
+            "windows",
+            true,
+        )
+        .expect("claude winget");
+        assert_eq!(claude_winget.strategy, "winget");
+        assert_eq!(claude_winget.binary, "winget");
+
+        let kimi = find_detection_spec("kimi").expect("kimi");
+        let kimi_inst = resolve_update_command_with_install_path(
+            kimi,
+            Some(r"C:\Users\me\.kimi-code\bin\kimi.exe"),
+            None,
+            "windows",
+            false,
+        )
+        .expect("kimi installer");
+        assert_eq!(kimi_inst.strategy, "installer");
+        assert_eq!(kimi_inst.binary, "powershell.exe");
+
+        let gemini = find_detection_spec("gemini").expect("gemini");
+        let gemini_pnpm = resolve_update_command_with_install_path(
+            gemini,
+            Some(r"C:\Users\me\AppData\Local\pnpm\gemini.cmd"),
+            None,
+            "windows",
+            false,
+        )
+        .expect("gemini pnpm");
+        assert_eq!(gemini_pnpm.strategy, "pnpm-global");
+
+        let cc = find_detection_spec("commandcode").expect("commandcode");
+        let cc_builtin = resolve_update_command_with_install_path(
+            cc,
+            Some(r"C:\Users\me\.bun\bin\command-code.exe"),
+            None,
+            "windows",
+            false,
+        )
+        .expect("cc built-in");
+        assert_eq!(cc_builtin.strategy, "built-in");
+        let cc_bun = resolve_update_command_with_install_path(
+            cc,
+            Some(r"C:\Users\me\.bun\bin\command-code.exe"),
+            None,
+            "windows",
+            true,
+        )
+        .expect("cc bun fallback");
+        assert_eq!(cc_bun.strategy, "bun-global");
+    }
+
+    #[test]
+    fn run_update_with_executor_falls_back_on_builtin_failure_or_unchanged_version() {
+        let qwen = find_detection_spec("qwen").expect("qwen");
+        let primary = UpdateCommandPlan {
+            binary: "qwen".to_owned(),
+            args: vec!["update".to_owned()],
+            strategy: "built-in",
+        };
+        let fallback = UpdateCommandPlan {
+            binary: "npm".to_owned(),
+            args: vec![
+                "install".to_owned(),
+                "-g".to_owned(),
+                "@qwen-code/qwen-code@latest".to_owned(),
+            ],
+            strategy: "npm-global",
+        };
+
+        // Built-in exits 0 without changing version when verify_built_in_version_change = true.
+        let mut called = Vec::new();
+        let res = run_update_with_executor(
+            qwen,
+            &primary,
+            Some(&fallback),
+            Some("1.0.0"),
+            |plan| {
+                called.push(plan.strategy);
+                (true, format!("ran {}", plan.strategy))
+            },
+            || Some("1.0.0".to_owned()),
+        );
+        assert_eq!(called, vec!["built-in", "npm-global"]);
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["strategy"], json!("npm-global"));
+
+        // Both primary and fallback fail -> combined error tail.
+        let res_fail = run_update_with_executor(
+            qwen,
+            &primary,
+            Some(&fallback),
+            Some("1.0.0"),
+            |plan| (false, format!("{} err", plan.strategy)),
+            || Some("1.0.0".to_owned()),
+        );
+        assert_eq!(res_fail["ok"], json!(false));
+        assert_eq!(res_fail["strategy"], json!("npm-global"));
+        let err_out = res_fail["output"].as_str().unwrap();
+        assert!(err_out.contains("Built-in updater failed (qwen update):"));
+        assert!(
+            err_out
+                .contains("Fallback updater failed (npm install -g @qwen-code/qwen-code@latest):")
+        );
+    }
+
+    #[test]
+    fn version_window_and_url_body_parsing_match_update_resolver() {
+        let picked = pick_latest_version_in_window(
+            ["1.0.0", "2.1.3-beta.1", "2.0.5", "3.0.0", "invalid"],
+            Some("2.0.0"),
+            Some(3),
+        );
+        assert_eq!(picked.as_deref(), Some("2.0.5"));
+
+        assert_eq!(
+            parse_version_from_url_body(r#"{"version":"v1.2.3"}"#).as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            parse_version_from_url_body(r#"{"tag_name":"v2.4.0"}"#).as_deref(),
+            Some("2.4.0")
+        );
+        assert_eq!(
+            parse_version_from_url_body("v0.5.1\n").as_deref(),
+            Some("0.5.1")
+        );
+        assert_eq!(parse_version_from_url_body("<html>login</html>"), None);
+        assert_eq!(parse_version_from_url_body("404 Not Found"), None);
+        assert_eq!(
+            parse_version_from_url_body(r#"{"name":"not a version"}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn get_latest_agent_version_uses_wsl_cache_when_wsl_distro_is_provided() {
+        let (_dir, svc) = test_service();
+        {
+            let mut guard = svc.accepted_statuses.lock().unwrap();
+            guard.0.push(json!({
+                "kind": "claude",
+                "envKind": "windows",
+                "installed": true,
+                "version": "1.0.0",
+            }));
+            guard.1.push(json!({
+                "kind": "claude",
+                "envKind": "wsl",
+                "wslDistro": "Ubuntu",
+                "installed": true,
+                "version": "9.9.9",
+                "executablePath": "/home/user/.local/bin/claude",
+            }));
+        }
+        let found = svc
+            .find_cached_status("claude", "wsl", Some("Ubuntu"))
+            .expect("cached wsl status");
+        assert_eq!(found["version"], json!("9.9.9"));
+        let latest = svc
+            .get_latest_agent_version(&json!({ "agentKind": "nonexistent", "wslDistro": "Ubuntu" }))
+            .unwrap();
+        assert_eq!(latest["source"], json!("unknown"));
+    }
+
+    #[test]
+    fn get_latest_agent_version_supports_url_and_npm_window_over_local_http() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = thread::spawn(move || {
+            for _ in 0..1 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let body = r#"{"versions":{"1.0.0":{},"1.2.0":{},"2.0.0":{},"1.5.0-rc.1":{}}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let (_dir, svc) = test_service();
+        let body = svc
+            .fetch_text_with_limit(
+                &format!("http://{addr}/pkg"),
+                "application/json",
+                256 * 1024,
+            )
+            .expect("local fetch");
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        let picked = pick_latest_version_in_window(
+            parsed["versions"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str),
+            Some("1.0.0"),
+            Some(2),
+        );
+        assert_eq!(picked.as_deref(), Some("1.2.0"));
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn hex_voice_releases_audio_bytes_on_completion_failure_and_cancellation() {
+        let (_dir, svc) = test_service();
+        let mut wav = Vec::with_capacity(44 + 4096);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&((36 + 4096) as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&16_000u32.to_le_bytes());
+        wav.extend_from_slice(&32_000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&4096u32.to_le_bytes());
+        wav.resize(44 + 4096, 0x2Au8);
+        let wav_b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
+
+        // 1. Finish (either "done" if hex exists or "unavailable" error if not) releases buffer
+        svc.dispatch("hexVoice", &json!({ "action": "begin", "id": "job-fin" }))
+            .unwrap();
+        svc.dispatch(
+            "hexVoice",
+            &json!({ "action": "append", "id": "job-fin", "offset": 0, "audioBase64": wav_b64 }),
+        )
+        .unwrap();
+        assert!(
+            svc.hex_jobs.lock().unwrap()["job-fin"]
+                .audio_bytes
+                .capacity()
+                > 0
+        );
+        svc.dispatch("hexVoice", &json!({ "action": "finish", "id": "job-fin" }))
+            .unwrap();
+        {
+            let jobs = svc.hex_jobs.lock().unwrap();
+            let job = &jobs["job-fin"];
+            assert!(job.audio_bytes.is_empty());
+            assert_eq!(job.audio_bytes.capacity(), 0);
+            assert!(job.is_terminal());
+        }
+
+        // 2. Invalid WAV on finish also transitions to error and releases buffer
+        let bad_b64 = base64::engine::general_purpose::STANDARD.encode(vec![0x11u8; 1024]);
+        svc.dispatch("hexVoice", &json!({ "action": "begin", "id": "job-bad" }))
+            .unwrap();
+        svc.dispatch(
+            "hexVoice",
+            &json!({ "action": "append", "id": "job-bad", "offset": 0, "audioBase64": bad_b64 }),
+        )
+        .unwrap();
+        let bad_res = svc
+            .dispatch("hexVoice", &json!({ "action": "finish", "id": "job-bad" }))
+            .unwrap();
+        assert_eq!(bad_res["kind"], "error");
+        {
+            let jobs = svc.hex_jobs.lock().unwrap();
+            let job = &jobs["job-bad"];
+            assert_eq!(job.phase, "error");
+            assert!(job.audio_bytes.is_empty());
+            assert_eq!(job.audio_bytes.capacity(), 0);
+        }
+
+        // 3. Cancel releases buffer immediately
+        svc.dispatch("hexVoice", &json!({ "action": "begin", "id": "job-can" }))
+            .unwrap();
+        svc.dispatch(
+            "hexVoice",
+            &json!({ "action": "append", "id": "job-can", "offset": 0, "audioBase64": wav_b64 }),
+        )
+        .unwrap();
+        svc.dispatch("hexVoice", &json!({ "action": "cancel", "id": "job-can" }))
+            .unwrap();
+        {
+            let jobs = svc.hex_jobs.lock().unwrap();
+            let job = &jobs["job-can"];
+            assert!(job.cancelled);
+            assert!(job.audio_bytes.is_empty());
+            assert_eq!(job.audio_bytes.capacity(), 0);
+        }
+    }
+
+    #[test]
+    fn hex_jobs_account_cache_and_acp_auth_ops_are_bounded() {
+        let (_dir, svc) = test_service();
+
+        // Bound hex_jobs via dispatch and verify TTL pruning
+        for i in 0..(HEX_JOBS_MAX_ENTRIES + 8) {
+            let id = format!("job-{i}");
+            svc.dispatch("hexVoice", &json!({ "action": "begin", "id": id }))
+                .unwrap();
+            svc.dispatch("hexVoice", &json!({ "action": "cancel", "id": id }))
+                .unwrap();
+        }
+        {
+            let mut jobs = svc.hex_jobs.lock().unwrap();
+            assert!(
+                jobs.len() <= HEX_JOBS_MAX_ENTRIES,
+                "hex_jobs exceeded cap: {}",
+                jobs.len()
+            );
+            if let Some(first) = jobs.values_mut().next() {
+                first.updated_at_ms = 1;
+            }
+            let now = HEX_JOB_TERMINAL_TTL_MS + 1000;
+            prune_hex_jobs(&mut jobs, now);
+            assert!(jobs.values().all(|j| j.updated_at_ms != 1));
+        }
+
+        // Bound account_cache by max entries and TTL
+        {
+            let mut cache = svc.account_cache.lock().unwrap();
+            for i in 0..(ACCOUNT_CACHE_MAX_ENTRIES + 10) {
+                insert_account_cache_entry(
+                    &mut cache,
+                    format!("agent-{i}"),
+                    1000 + i as u128,
+                    json!({ "account": format!("user-{i}") }),
+                );
+            }
+            assert_eq!(cache.len(), ACCOUNT_CACHE_MAX_ENTRIES);
+            assert!(!cache.contains_key("agent-0"));
+            insert_account_cache_entry(
+                &mut cache,
+                "fresh".to_owned(),
+                1000 + ACCOUNT_CACHE_TTL_MS + 500,
+                json!({}),
+            );
+            assert_eq!(cache.len(), 1);
+            assert!(cache.contains_key("fresh"));
+        }
+
+        // Bound acp_auth_ops by max entries and TTL, setting cancel flag on eviction
+        {
+            let mut ops = svc.acp_auth_ops.lock().unwrap();
+            let first_flag = Arc::new(AtomicBool::new(false));
+            insert_acp_auth_op(&mut ops, "op-0".to_owned(), 1000, Arc::clone(&first_flag));
+            for i in 1..(ACP_AUTH_OPS_MAX_ENTRIES + 5) {
+                insert_acp_auth_op(
+                    &mut ops,
+                    format!("op-{i}"),
+                    1000 + i as u128,
+                    Arc::new(AtomicBool::new(false)),
+                );
+            }
+            assert_eq!(ops.len(), ACP_AUTH_OPS_MAX_ENTRIES);
+            assert!(first_flag.load(Ordering::Acquire));
+
+            let stale_flag = Arc::new(AtomicBool::new(false));
+            insert_acp_auth_op(
+                &mut ops,
+                "op-fresh".to_owned(),
+                1000 + ACP_AUTH_OP_TTL_MS + 500,
+                stale_flag,
+            );
+            assert_eq!(ops.len(), 1);
+            assert!(ops.contains_key("op-fresh"));
+        }
     }
 }

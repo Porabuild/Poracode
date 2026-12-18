@@ -89,17 +89,16 @@ pub fn run_ssh_probe(port: u16) -> i32 {
     }
 }
 
-/// Mint a one-time pairing URL from the live `HostControlServer` under `root`.
 /// Connect to the live `HostControlServer` under `root`, request a new
 /// single-use pairing token, and print its full `{ pairingUrl, ... }` JSON object.
-pub fn run_ssh_pair(root: &Path) -> Result<(), String> {
-    run_ssh_pair_with_preset(root, None)
-}
-
-/// Request a pairing token with an optional scope preset (`"viewer"` | `"operator"`).
-pub fn run_ssh_pair_with_preset(root: &Path, preset: Option<&str>) -> Result<(), String> {
-    let payload = match preset {
-        Some(p) => json!({ "preset": p }),
+pub fn run_ssh_pair(root: &Path, scope: Option<&str>) -> Result<(), String> {
+    let payload = match scope {
+        Some(preset @ ("operator" | "viewer")) => json!({ "preset": preset }),
+        Some(other) => {
+            return Err(format!(
+                "Invalid pairing scope {other:?}; expected operator or viewer."
+            ));
+        }
         None => json!({}),
     };
     let resp = call_host_control(root, "issue-pairing", payload)?;
@@ -802,6 +801,12 @@ mod tests {
             .as_str()
             .ok_or_else(|| "missing pairingUrl".to_owned())?;
         assert!(pairing_url.starts_with("http://127.0.0.1:49210/#token="));
+
+        run_ssh_pair(&root, Some("viewer"))?;
+        let Err(bad_scope) = run_ssh_pair(&root, Some("admin")) else {
+            return Err("invalid pairing scope must be rejected".to_owned());
+        };
+        assert!(bad_scope.contains("Invalid pairing scope"), "{bad_scope}");
 
         svc.shutdown();
         let mut lease = lease;

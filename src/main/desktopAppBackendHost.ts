@@ -263,6 +263,9 @@ function createNativeEventHandler(trayFeed: DesktopTrayFeed): (event: BackendNat
         );
         return;
       }
+      case "computer-use-activity":
+        desktopApp.computerUseDesktopOverlay?.setActivity(event.event);
+        return;
     }
   };
 }

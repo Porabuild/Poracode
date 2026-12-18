@@ -24,6 +24,9 @@ use crate::events::EventBus;
 /// Default row cap applied to each conversation-search query. Bounded so a
 /// broad term cannot materialize the whole database per request.
 pub const SEARCH_LIMIT: usize = 50;
+/// Estimated read payload threshold (256 KiB) above which SQLite page cache
+/// and OS heap pages are trimmed after a read completes.
+const LARGE_READ_SHRINK_THRESHOLD_BYTES: usize = 256 * 1024;
 
 /// `app_state` key holding the merged shared-settings object.
 pub const SETTINGS_KEY: &str = "shared-settings";
@@ -242,7 +245,10 @@ impl EmbeddedDb {
         if thread_row_locked(&conn, thread_id)?.is_none() {
             return Ok(None);
         }
-        let rows = thread_items_locked(&conn, thread_id)?;
+        let (rows, bytes) = thread_items_locked(&conn, thread_id)?;
+        shrink_sqlite_memory_locked(&conn, bytes);
+        drop(conn);
+        trim_allocator_after_large_read(bytes);
         Ok(Some(json!({ "threadId": thread_id, "items": rows })))
     }
 
@@ -253,10 +259,14 @@ impl EmbeddedDb {
         if thread_row_locked(&conn, thread_id)?.is_none() {
             return Ok(None);
         }
-        let rows = thread_turns_locked(&conn, thread_id)?;
+        let (rows, bytes) = thread_turns_locked(&conn, thread_id)?;
+        shrink_sqlite_memory_locked(&conn, bytes);
+        drop(conn);
+        let turns_copy = rows.clone();
+        trim_allocator_after_large_read(bytes);
         Ok(Some(json!({
             "threadId": thread_id,
-            "turns": rows.clone(),
+            "turns": turns_copy,
             "completedTurns": rows,
         })))
     }
@@ -269,13 +279,18 @@ impl EmbeddedDb {
         let Some(thread) = thread_row_locked(&conn, thread_id)? else {
             return Ok(None);
         };
-        let items = thread_items_locked(&conn, thread_id)?;
-        let turns = thread_turns_locked(&conn, thread_id)?;
+        let (items, item_bytes) = thread_items_locked(&conn, thread_id)?;
+        let (turns, turn_bytes) = thread_turns_locked(&conn, thread_id)?;
+        let total_bytes = item_bytes.saturating_add(turn_bytes);
+        shrink_sqlite_memory_locked(&conn, total_bytes);
+        drop(conn);
+        let turns_copy = turns.clone();
+        trim_allocator_after_large_read(total_bytes);
         Ok(Some(json!({
             "threadId": thread_id,
             "thread": thread,
             "items": items,
-            "turns": turns.clone(),
+            "turns": turns_copy,
             "completedTurns": turns,
         })))
     }
@@ -1271,7 +1286,10 @@ impl EmbeddedDb {
             &json!({ "threadId": source_thread_id }),
         )
         .map_err(|e| ForkThreadError::Db(e.message))?;
-        let mut kept_items = source_items_val.as_array().cloned().unwrap_or_default();
+        let mut kept_items = match source_items_val {
+            Value::Array(items) => items,
+            _ => Vec::new(),
+        };
         if let Some(target_id) = through_item_id {
             let Some(pos) = kept_items
                 .iter()
@@ -1297,7 +1315,10 @@ impl EmbeddedDb {
             &json!({ "threadId": source_thread_id }),
         )
         .map_err(|e| ForkThreadError::Db(e.message))?;
-        let mut kept_turns = source_turns_val.as_array().cloned().unwrap_or_default();
+        let mut kept_turns = match source_turns_val {
+            Value::Array(turns) => turns,
+            _ => Vec::new(),
+        };
         if through_item_id.is_some() {
             kept_turns.retain(|turn| {
                 turn.get("anchorItemId")
@@ -1606,7 +1627,7 @@ impl EmbeddedDb {
             &[],
         );
         Ok(json!({
-            "prWatches": rows.iter().cloned().map(with_camel_aliases).collect::<Vec<_>>(),
+            "prWatches": rows.into_iter().map(with_camel_aliases).collect::<Vec<_>>(),
         }))
     }
 
@@ -1726,17 +1747,17 @@ impl EmbeddedDb {
         }
         let limit = limit.clamp(1, 500);
         let fetch_limit = (limit as i64 + 1).to_string();
-        let mut rows = match before_position {
+        let (mut rows, estimated_bytes) = match before_position {
             Some(before) => {
                 let before_text = before.to_string();
-                query_rows(
+                query_rows_with_bytes(
                     &conn,
                     "SELECT * FROM thread_runtime_items WHERE thread_id = ? AND position < ? \
                      ORDER BY position DESC LIMIT ?",
                     &[thread_id, before_text.as_str(), fetch_limit.as_str()],
                 )?
             }
-            None => query_rows(
+            None => query_rows_with_bytes(
                 &conn,
                 "SELECT * FROM thread_runtime_items WHERE thread_id = ? \
                  ORDER BY position DESC LIMIT ?",
@@ -1747,6 +1768,9 @@ impl EmbeddedDb {
         rows.truncate(limit);
         rows.reverse();
         let items: Vec<Value> = rows.into_iter().map(item_row_view).collect();
+        shrink_sqlite_memory_locked(&conn, estimated_bytes);
+        drop(conn);
+        trim_allocator_after_large_read(estimated_bytes);
         let next_cursor = if has_more {
             items.first().and_then(|item| item.get("position").cloned())
         } else {
@@ -1861,17 +1885,17 @@ impl EmbeddedDb {
             },
         };
         let fetch_limit = (limit as i64 + 1).to_string();
-        let mut rows = match before_idx {
+        let (mut rows, estimated_bytes) = match before_idx {
             Some(before) => {
                 let before_text = before.to_string();
-                query_rows(
+                query_rows_with_bytes(
                     &conn,
                     "SELECT * FROM thread_completed_turns WHERE thread_id = ? AND idx < ? \
                      ORDER BY idx DESC LIMIT ?",
                     &[thread_id, before_text.as_str(), fetch_limit.as_str()],
                 )?
             }
-            None => query_rows(
+            None => query_rows_with_bytes(
                 &conn,
                 "SELECT * FROM thread_completed_turns WHERE thread_id = ? \
                  ORDER BY idx DESC LIMIT ?",
@@ -1882,14 +1906,18 @@ impl EmbeddedDb {
         rows.truncate(limit);
         rows.reverse();
         let turns: Vec<Value> = rows.into_iter().map(turn_row_view).collect();
+        shrink_sqlite_memory_locked(&conn, estimated_bytes);
+        drop(conn);
+        trim_allocator_after_large_read(estimated_bytes);
         let next_cursor = if has_more {
             turns.first().and_then(|turn| turn.get("idx").cloned())
         } else {
             None
         };
+        let turns_copy = turns.clone();
         Ok(Some(json!({
             "threadId": thread_id,
-            "turns": turns.clone(),
+            "turns": turns_copy,
             "completedTurns": turns,
             "hasMore": has_more,
             "nextCursor": next_cursor.unwrap_or(Value::Null),
@@ -1908,53 +1936,93 @@ impl EmbeddedDb {
         let conn = self.lock();
         let pattern = format!("%{query}%");
         let mut results: Vec<Value> = Vec::new();
-        for row in query_rows_opt(
-            &conn,
-            &format!(
-                "SELECT id, title, project_id FROM threads WHERE title LIKE ? \
-                 ORDER BY id ASC LIMIT {SEARCH_LIMIT}"
-            ),
-            &[pattern.as_str()],
-        ) {
-            results.push(json!({
-                "type": "thread",
-                "threadId": row.get("id").cloned().unwrap_or(Value::Null),
-                "title": row.get("title").cloned().unwrap_or(Value::Null),
-                "projectId": row.get("project_id").cloned().unwrap_or(Value::Null),
-                "text": row.get("title").cloned().unwrap_or(Value::Null),
-            }));
+        let mut total_bytes = 0usize;
+        {
+            let (rows, bytes) = query_rows_opt_with_bytes(
+                &conn,
+                &format!(
+                    "SELECT id, title, project_id FROM threads WHERE title LIKE ? \
+                     ORDER BY id ASC LIMIT {SEARCH_LIMIT}"
+                ),
+                &[pattern.as_str()],
+            );
+            total_bytes = total_bytes.saturating_add(bytes);
+            for mut row in rows {
+                let map = row.as_object_mut();
+                let (thread_id_val, title_val, project_id_val) = match map {
+                    Some(m) => (
+                        m.remove("id").unwrap_or(Value::Null),
+                        m.remove("title").unwrap_or(Value::Null),
+                        m.remove("project_id").unwrap_or(Value::Null),
+                    ),
+                    None => (Value::Null, Value::Null, Value::Null),
+                };
+                results.push(json!({
+                    "type": "thread",
+                    "threadId": thread_id_val,
+                    "title": title_val.clone(),
+                    "projectId": project_id_val,
+                    "text": title_val,
+                }));
+            }
         }
-        for row in query_rows_opt(
-            &conn,
-            &format!(
-                "SELECT thread_id, item_id, type, payload FROM thread_runtime_items \
-                 WHERE payload LIKE ? ORDER BY thread_id ASC, position ASC, item_id ASC \
-                 LIMIT {SEARCH_LIMIT}"
-            ),
-            &[pattern.as_str()],
-        ) {
-            results.push(json!({
-                "type": "runtime_item",
-                "threadId": row.get("thread_id").cloned().unwrap_or(Value::Null),
-                "itemId": row.get("item_id").cloned().unwrap_or(Value::Null),
-                "text": row.get("payload").cloned().unwrap_or(Value::Null),
-            }));
+        {
+            let (rows, bytes) = query_rows_opt_with_bytes(
+                &conn,
+                &format!(
+                    "SELECT thread_id, item_id, type, payload FROM thread_runtime_items \
+                     WHERE payload LIKE ? ORDER BY thread_id ASC, position ASC, item_id ASC \
+                     LIMIT {SEARCH_LIMIT}"
+                ),
+                &[pattern.as_str()],
+            );
+            total_bytes = total_bytes.saturating_add(bytes);
+            for mut row in rows {
+                let (thread_id_val, item_id_val, payload_val) = match row.as_object_mut() {
+                    Some(m) => (
+                        m.remove("thread_id").unwrap_or(Value::Null),
+                        m.remove("item_id").unwrap_or(Value::Null),
+                        m.remove("payload").unwrap_or(Value::Null),
+                    ),
+                    None => (Value::Null, Value::Null, Value::Null),
+                };
+                results.push(json!({
+                    "type": "runtime_item",
+                    "threadId": thread_id_val,
+                    "itemId": item_id_val,
+                    "text": payload_val,
+                }));
+            }
         }
-        for row in query_rows_opt(
-            &conn,
-            &format!(
-                "SELECT thread_id, item_id, text FROM conversation_search_documents \
-                 WHERE text LIKE ? ORDER BY thread_id ASC, item_id ASC LIMIT {SEARCH_LIMIT}"
-            ),
-            &[pattern.as_str()],
-        ) {
-            results.push(json!({
-                "type": "conversation",
-                "threadId": row.get("thread_id").cloned().unwrap_or(Value::Null),
-                "itemId": row.get("item_id").cloned().unwrap_or(Value::Null),
-                "text": row.get("text").cloned().unwrap_or(Value::Null),
-            }));
+        {
+            let (rows, bytes) = query_rows_opt_with_bytes(
+                &conn,
+                &format!(
+                    "SELECT thread_id, item_id, text FROM conversation_search_documents \
+                     WHERE text LIKE ? ORDER BY thread_id ASC, item_id ASC LIMIT {SEARCH_LIMIT}"
+                ),
+                &[pattern.as_str()],
+            );
+            total_bytes = total_bytes.saturating_add(bytes);
+            for mut row in rows {
+                let (thread_id_val, item_id_val, text_val) = match row.as_object_mut() {
+                    Some(m) => (
+                        m.remove("thread_id").unwrap_or(Value::Null),
+                        m.remove("item_id").unwrap_or(Value::Null),
+                        m.remove("text").unwrap_or(Value::Null),
+                    ),
+                    None => (Value::Null, Value::Null, Value::Null),
+                };
+                results.push(json!({
+                    "type": "conversation",
+                    "threadId": thread_id_val,
+                    "itemId": item_id_val,
+                    "text": text_val,
+                }));
+            }
         }
+        drop(conn);
+        trim_allocator_after_large_read(total_bytes);
         let count = results.len();
         Ok(json!({ "query": query, "results": results, "count": count }))
     }
@@ -1980,9 +2048,15 @@ impl EmbeddedDb {
         let mut by_kind = Map::new();
         let mut kinds = Vec::new();
         let mut total_events: i64 = 0;
-        for row in &rows {
-            let kind = row.get("kind").cloned().unwrap_or(Value::Null);
-            let events = row.get("events").and_then(Value::as_i64).unwrap_or(0);
+        for mut row in rows {
+            let (kind, events, total_value) = match row.as_object_mut() {
+                Some(m) => (
+                    m.remove("kind").unwrap_or(Value::Null),
+                    m.get("events").and_then(Value::as_i64).unwrap_or(0),
+                    m.remove("total_value").unwrap_or(Value::Null),
+                ),
+                None => (Value::Null, 0, Value::Null),
+            };
             total_events += events;
             if let Some(name) = kind.as_str() {
                 by_kind.insert(name.to_owned(), json!(events));
@@ -1990,7 +2064,7 @@ impl EmbeddedDb {
             kinds.push(json!({
                 "kind": kind,
                 "events": events,
-                "totalValue": row.get("total_value").cloned().unwrap_or(Value::Null),
+                "totalValue": total_value,
             }));
         }
         Ok(json!({
@@ -2014,8 +2088,9 @@ impl EmbeddedDb {
             total += row.get("last_counter").and_then(Value::as_i64).unwrap_or(0);
         }
         let count = rows.len();
+        let ledger_copy = rows.clone();
         Ok(json!({
-            "ledger": rows.clone(),
+            "ledger": ledger_copy,
             "entries": rows,
             "count": count,
             "totalLastCounter": total,
@@ -2098,44 +2173,87 @@ fn project_row_locked(conn: &Connection, project_id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// Runtime items for one thread on the caller's locked connection.
-fn thread_items_locked(conn: &Connection, thread_id: &str) -> Result<Vec<Value>, String> {
-    query_rows(
+/// Runtime items and estimated byte size for one thread on the caller's locked connection.
+fn thread_items_locked(conn: &Connection, thread_id: &str) -> Result<(Vec<Value>, usize), String> {
+    query_rows_with_bytes(
         conn,
         "SELECT * FROM thread_runtime_items WHERE thread_id = ? ORDER BY position ASC",
         &[thread_id],
     )
 }
 
-/// Completed turns for one thread on the caller's locked connection.
-fn thread_turns_locked(conn: &Connection, thread_id: &str) -> Result<Vec<Value>, String> {
-    query_rows(
+/// Completed turns and estimated byte size for one thread on the caller's locked connection.
+fn thread_turns_locked(conn: &Connection, thread_id: &str) -> Result<(Vec<Value>, usize), String> {
+    query_rows_with_bytes(
         conn,
         "SELECT * FROM thread_completed_turns WHERE thread_id = ? ORDER BY idx ASC",
         &[thread_id],
     )
 }
 
+fn sqlite_value_estimated_bytes(raw: &rusqlite::types::Value) -> usize {
+    match raw {
+        rusqlite::types::Value::Null => 0,
+        rusqlite::types::Value::Integer(_) | rusqlite::types::Value::Real(_) => 8,
+        rusqlite::types::Value::Text(text) => text.len(),
+        rusqlite::types::Value::Blob(bytes) => bytes.len().saturating_mul(2),
+    }
+}
+
+fn shrink_sqlite_memory_locked(conn: &Connection, estimated_bytes: usize) {
+    if estimated_bytes > LARGE_READ_SHRINK_THRESHOLD_BYTES {
+        let _ = conn.execute_batch("PRAGMA shrink_memory;");
+    }
+}
+
+fn trim_allocator_after_large_read(estimated_bytes: usize) {
+    if estimated_bytes > LARGE_READ_SHRINK_THRESHOLD_BYTES {
+        crate::allocator::trim_memory();
+    }
+}
+
+/// Run a `SELECT` and map every row to a JSON object keyed by column name,
+/// returning both the rows and an estimated payload byte size.
+fn query_rows_with_bytes(
+    conn: &Connection,
+    sql: &str,
+    params: &[&str],
+) -> Result<(Vec<Value>, usize), String> {
+    let mut estimated_bytes = 0usize;
+    let rows = {
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
+        let mut rows = Vec::new();
+        let row_iter = stmt
+            .query(rusqlite::params_from_iter(params.iter()))
+            .map_err(|e| e.to_string())?;
+        let mut mapped = row_iter.mapped(|row| {
+            let mut map = Map::new();
+            let mut row_bytes = 0usize;
+            for (index, name) in names.iter().enumerate() {
+                let raw: rusqlite::types::Value =
+                    row.get(index).unwrap_or(rusqlite::types::Value::Null);
+                row_bytes = row_bytes.saturating_add(name.len());
+                row_bytes = row_bytes.saturating_add(sqlite_value_estimated_bytes(&raw));
+                map.insert(name.clone(), sqlite_value_to_json(&raw));
+            }
+            Ok((Value::Object(map), row_bytes))
+        });
+        for item in &mut mapped {
+            let (val, row_bytes) = item.map_err(|e| e.to_string())?;
+            estimated_bytes = estimated_bytes.saturating_add(row_bytes);
+            rows.push(val);
+        }
+        rows
+    };
+    Ok((rows, estimated_bytes))
+}
+
 /// Run a `SELECT` and map every row to a JSON object keyed by column name.
 /// Blob values render as lowercase hex (the writer's convention).
 fn query_rows(conn: &Connection, sql: &str, params: &[&str]) -> Result<Vec<Value>, String> {
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-    let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
-    let mut rows = Vec::new();
-    let row_iter = stmt
-        .query(rusqlite::params_from_iter(params.iter()))
-        .map_err(|e| e.to_string())?;
-    for row in row_iter.mapped(move |row| {
-        let mut map = Map::new();
-        for (index, name) in names.iter().enumerate() {
-            let raw: rusqlite::types::Value =
-                row.get(index).unwrap_or(rusqlite::types::Value::Null);
-            map.insert(name.clone(), sqlite_value_to_json(&raw));
-        }
-        Ok(Value::Object(map))
-    }) {
-        rows.push(row.map_err(|e| e.to_string())?);
-    }
+    let (rows, estimated_bytes) = query_rows_with_bytes(conn, sql, params)?;
+    shrink_sqlite_memory_locked(conn, estimated_bytes);
     Ok(rows)
 }
 
@@ -2144,6 +2262,16 @@ fn query_rows(conn: &Connection, sql: &str, params: &[&str]) -> Result<Vec<Value
 /// empty instead of failing the whole request.
 fn query_rows_opt(conn: &Connection, sql: &str, params: &[&str]) -> Vec<Value> {
     query_rows(conn, sql, params).unwrap_or_default()
+}
+
+fn query_rows_opt_with_bytes(conn: &Connection, sql: &str, params: &[&str]) -> (Vec<Value>, usize) {
+    match query_rows_with_bytes(conn, sql, params) {
+        Ok((rows, estimated_bytes)) => {
+            shrink_sqlite_memory_locked(conn, estimated_bytes);
+            (rows, estimated_bytes)
+        }
+        Err(_) => (Vec::new(), 0),
+    }
 }
 
 /// `app_state` settings-version read on the caller's locked connection.
@@ -2171,7 +2299,10 @@ fn settings_object_locked(conn: &Connection) -> Map<String, Value> {
         .ok();
     value
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|parsed| parsed.as_object().cloned())
+        .and_then(|parsed| match parsed {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })
         .unwrap_or_default()
 }
 
@@ -2473,19 +2604,19 @@ fn is_forbidden_setting_key(key: &str) -> bool {
 /// Add camelCase aliases for snake_case keys (`project_id` -> `projectId`)
 /// and, for project rows, a structured `location` object. Raw columns are
 /// kept verbatim so no stored field is hidden.
-fn with_camel_aliases(mut row: Value) -> Value {
-    let Some(map) = row.as_object().cloned() else {
+fn with_camel_aliases(row: Value) -> Value {
+    let Value::Object(mut out) = row else {
         return row;
     };
-    let mut out = map.clone();
-    for (key, value) in &map {
-        let camel = snake_to_camel(key);
-        if camel != *key {
-            out.insert(camel, value.clone());
-        }
-    }
-    if map.contains_key("location_kind") {
-        let text = |key: &str| map.get(key).cloned().unwrap_or(Value::Null);
+    let aliases: Vec<(String, Value)> = out
+        .iter()
+        .filter_map(|(key, value)| {
+            let camel = snake_to_camel(key);
+            (camel != *key).then(|| (camel, value.clone()))
+        })
+        .collect();
+    if out.contains_key("location_kind") {
+        let text = |key: &str| out.get(key).cloned().unwrap_or(Value::Null);
         out.insert(
             "location".to_owned(),
             json!({
@@ -2497,8 +2628,10 @@ fn with_camel_aliases(mut row: Value) -> Value {
             }),
         );
     }
-    row = Value::Object(out);
-    row
+    for (camel, value) in aliases {
+        out.insert(camel, value);
+    }
+    Value::Object(out)
 }
 
 fn snake_to_camel(key: &str) -> String {
@@ -2946,5 +3079,103 @@ mod tests {
         assert_eq!(column_view["seq"], json!(5));
         assert_eq!(column_view["payload"], json!({ "title": "from column" }));
         assert_eq!(column_view["streams"], json!({ "text": "column stream" }));
+    }
+
+    #[test]
+    fn embedded_db_configures_bounded_cache_and_disables_mmap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");
+        {
+            let conn = db.lock();
+            let cache_size: i64 = conn
+                .pragma_query_value(None, "cache_size", |row| row.get(0))
+                .expect("cache_size");
+            let mmap_size: i64 = conn
+                .pragma_query_value(None, "mmap_size", |row| row.get(0))
+                .expect("mmap_size");
+            let journal_mode: String = conn
+                .pragma_query_value(None, "journal_mode", |row| row.get(0))
+                .expect("journal_mode");
+            assert_eq!(cache_size, -2048);
+            assert_eq!(mmap_size, 0);
+            assert_eq!(journal_mode, "wal");
+        }
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn large_read_shrinks_sqlite_memory_without_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");
+        let bus = EventBus::new();
+        db.upsert_project(
+            &json!({
+                "id": "p-large",
+                "name": "Large",
+                "location": { "kind": "posix", "path": "/tmp/p-large" },
+                "createdAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &bus,
+        )
+        .expect("project");
+        db.upsert_thread(
+            &json!({
+                "id": "t-large",
+                "projectId": "p-large",
+                "title": "Large thread",
+                "agentKind": "claude",
+                "config": { "model": "m" },
+                "status": "inactive",
+                "attention": "none",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z"
+            }),
+            0,
+            &bus,
+        )
+        .expect("thread");
+
+        let large_text = "a".repeat(160_000);
+        let events = vec![
+            json!({
+                "type": "item.started",
+                "itemId": "item-1",
+                "itemType": "assistant_message",
+                "payload": { "text": &large_text }
+            }),
+            json!({
+                "type": "item.completed",
+                "itemId": "item-1",
+                "itemType": "assistant_message",
+                "payload": { "text": &large_text }
+            }),
+            json!({
+                "type": "item.started",
+                "itemId": "item-2",
+                "itemType": "assistant_message",
+                "payload": { "text": &large_text }
+            }),
+            json!({
+                "type": "item.completed",
+                "itemId": "item-2",
+                "itemType": "assistant_message",
+                "payload": { "text": &large_text }
+            }),
+        ];
+        db.apply_thread_runtime_events("t-large", &events, &bus)
+            .expect("apply large events");
+
+        let history = db
+            .thread_history("t-large")
+            .expect("history")
+            .expect("present");
+        assert_eq!(history["items"].as_array().map(Vec::len), Some(2));
+        let page = db
+            .thread_history_items_page("t-large", 10, None)
+            .expect("page")
+            .expect("present");
+        assert_eq!(page["items"].as_array().map(Vec::len), Some(2));
+        db.clean_shutdown();
     }
 }

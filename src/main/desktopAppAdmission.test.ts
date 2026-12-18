@@ -33,14 +33,15 @@ import { desktopApp } from "./desktopAppState";
 const roots: string[] = [];
 const leases: HostOwnerLease[] = [];
 
-afterEach(() => {
+afterEach(async () => {
   desktopApp.deferredStandaloneProbe = null;
   desktopApp.desktopOwnerAcquisitionError = null;
-  desktopApp.desktopOwnerLease?.release();
+  await desktopApp.desktopOwnerLease?.close();
   desktopApp.desktopOwnerLease = null;
   desktopApp.poracodePaths = null;
-  for (const lease of leases.splice(0)) if (!lease) continue;
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  for (const lease of leases.splice(0)) await lease?.close();
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 /**

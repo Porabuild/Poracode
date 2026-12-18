@@ -331,3 +331,149 @@ name = "poracode-orphan"
     ["crate:poracode-orphan"],
   );
 });
+
+void test("an unreachable src/supervisor file fails the closure audit while reachable entrypoints pass", () => {
+  const root = cleanFixture();
+  writeFixtureFile(
+    root,
+    "tsdown.config.ts",
+    `export default [{ entry: { sidecarEntry: "src/supervisor/sidecar/main.ts" } }];\n`,
+  );
+  writeFixtureFile(
+    root,
+    "src/supervisor/sidecar/main.ts",
+    `import { helper } from "../helper";\nexport const run = () => helper();\n`,
+  );
+  writeFixtureFile(root, "src/supervisor/helper.ts", `export const helper = () => 1;\n`);
+
+  const passed = runClosureAudit({ repoRoot: root });
+  assert.equal(passed.ok, true);
+  assert.deepEqual(passed.findings, []);
+
+  writeFixtureFile(root, "src/supervisor/orphan.ts", `export const unused = true;\n`);
+  const failed = runClosureAudit({ repoRoot: root });
+  assert.equal(failed.ok, false);
+  assert.deepEqual(
+    failed.blocking.map((finding) => finding.id),
+    ["supervisor-orphan:src/supervisor/orphan.ts"],
+  );
+});
+
+void test("an external non-test import into src/supervisor fails the closure audit", () => {
+  const root = cleanFixture();
+  writeFixtureFile(
+    root,
+    "tsdown.config.ts",
+    `export default [{ entry: { sidecarEntry: "src/supervisor/sidecar/main.ts" } }];\n`,
+  );
+  writeFixtureFile(root, "src/supervisor/sidecar/main.ts", `export const ok = true;\n`);
+  writeFixtureFile(
+    root,
+    "src/shared/leak.ts",
+    `import { ok } from "@/supervisor/sidecar/main";\nexport const leaked = ok;\n`,
+  );
+
+  const report = runClosureAudit({ repoRoot: root });
+  assert.equal(report.ok, false);
+  assert.deepEqual(
+    report.blocking.map((finding) => finding.id),
+    ["external-supervisor-import:src/shared/leak.ts"],
+  );
+});
+
+void test("retired subtrees and @agentclientprotocol/sdk dependency cannot be reintroduced", () => {
+  const root = cleanFixture();
+  writeFixtureFile(
+    root,
+    "tsdown.config.ts",
+    `export default [{ entry: { sidecarEntry: "src/supervisor/sidecar/main.ts" } }];\n`,
+  );
+  writeFixtureFile(
+    root,
+    "src/supervisor/sidecar/main.ts",
+    `import "@agentclientprotocol/sdk";\nexport const ok = true;\n`,
+  );
+  writeFixtureFile(root, "src/supervisor/agents/acp/session.ts", `export const acp = true;\n`);
+  writeFixtureFile(root, "src/main/ssh-host/SshConnectionManager.ts", `export const ssh = true;\n`);
+  writeFixtureFile(root, "src/main/ssh/sshEnvironmentSupervisor.ts", `export const sup = true;\n`);
+  writeFixtureFile(
+    root,
+    "src/main/computer-use-host/ComputerUseMcpIngress.ts",
+    `export const cu = true;\n`,
+  );
+  writeFixtureFile(
+    root,
+    "src/shared/host/computer-use/drivers/helper.ts",
+    `export const cuHelper = true;\n`,
+  );
+  writeFixtureFile(root, "src/server/relay/relayServer.ts", `export const relay = true;\n`);
+  writeFixtureFile(root, "src/main/supervisor/capturedRuntime.ts", `export const cap = true;\n`);
+  writeFixtureFile(
+    root,
+    "src/shared/host/supervisor/stopSupervisorChild.ts",
+    `export const stop = true;\n`,
+  );
+  writeFixtureFile(
+    root,
+    "src/main/leak.ts",
+    `import { ssh } from "@/main/ssh-host/SshConnectionManager";\nexport const x = ssh;\n`,
+  );
+  writeFixtureFile(
+    root,
+    "package.json",
+    JSON.stringify({ dependencies: { "@agentclientprotocol/sdk": "2.12.0" } }),
+  );
+
+  const report = runClosureAudit({ repoRoot: root });
+  assert.equal(report.ok, false);
+  assert.deepEqual(
+    report.blocking.map((finding) => finding.id),
+    [
+      "retired-dependency:@agentclientprotocol/sdk:package.json",
+      "retired-dependency:@agentclientprotocol/sdk:src/supervisor/sidecar/main.ts",
+      "retired-import:src/main/leak.ts",
+      "retired-subtree:src/main/computer-use-host",
+      "retired-subtree:src/main/ssh",
+      "retired-subtree:src/main/ssh-host",
+      "retired-subtree:src/main/supervisor",
+      "retired-subtree:src/server/relay",
+      "retired-subtree:src/shared/host/computer-use",
+      "retired-subtree:src/shared/host/supervisor",
+      "retired-subtree:src/supervisor/agents/acp",
+      "supervisor-orphan:src/supervisor/agents/acp/session.ts",
+    ],
+  );
+});
+
+void test("packages/ non-test modules are scanned while node_modules, dist, build, and test directories are excluded", () => {
+  const root = cleanFixture();
+  writeFixtureFile(
+    root,
+    "packages/demo/src/index.ts",
+    `import { helper } from "@/supervisor/helper";\nexport const leaked = helper;\n`,
+  );
+  writeFixtureFile(
+    root,
+    "packages/demo/node_modules/ignored/index.ts",
+    `import "@agentclientprotocol/sdk";\n`,
+  );
+  writeFixtureFile(
+    root,
+    "packages/demo/dist/index.mjs",
+    `import { helper } from "@/supervisor/helper";\n`,
+  );
+  writeFixtureFile(root, "packages/demo/build/index.mjs", `import "@agentclientprotocol/sdk";\n`);
+  writeFixtureFile(
+    root,
+    "packages/demo/tests/helper.ts",
+    `import { helper } from "@/supervisor/helper";\n`,
+  );
+  writeFixtureFile(root, "packages/demo/test/helper.mjs", `import "@agentclientprotocol/sdk";\n`);
+
+  const report = runClosureAudit({ repoRoot: root });
+  assert.equal(report.ok, false);
+  assert.deepEqual(
+    report.blocking.map((finding) => finding.id),
+    ["external-supervisor-import:packages/demo/src/index.ts"],
+  );
+});

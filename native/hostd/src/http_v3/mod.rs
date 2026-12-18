@@ -342,6 +342,7 @@ pub struct V3DispatchContext<'a> {
     pub service_support: Option<&'a crate::desktop_ipc::service_rpc::EmbeddedServiceSupport>,
     pub native_requests: Option<&'a crate::desktop_ipc::protocol::NativeRequestManager>,
     pub host_capabilities: Option<&'a Mutex<Option<Value>>>,
+    pub computer_use: Option<&'a crate::computer_use::ComputerUseService>,
 }
 
 impl<'a> V3DispatchContext<'a> {
@@ -2016,6 +2017,7 @@ mod tests {
             service_support: None,
             native_requests: None,
             host_capabilities: None,
+            computer_use: None,
         }
     }
 

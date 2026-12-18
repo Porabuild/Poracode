@@ -45,6 +45,8 @@ import type { FramedIpcChannel } from "@/shared/ipc/transport/framedIpcTransport
 import { SupervisorIpcSender } from "@/shared/ipc/transport/supervisorIpcSender";
 
 const REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
+/** Covers worst-case SSH install (600s) + launch (180s) + probe/prepare/tunnel budgets. */
+const SSH_CONNECT_REQUEST_TIMEOUT_MS = 25 * 60 * 1000;
 /** Bound the main-process fallback queue shared by all renderer callers. */
 export const BACKEND_HOST_MAX_PENDING_REQUESTS = 128;
 // Bound initialization separately from long-running runtime requests.
@@ -741,9 +743,27 @@ export class BackendHostClient {
   ): Promise<BackendServiceResult<Name>> {
     return this.withNormalRequest(async () => {
       await this.waitUntilInitialized();
-      return this.request(createBackendServiceRequest(randomUUID(), name, payload)) as Promise<
-        BackendServiceResult<Name>
-      >;
+      const timeoutMs = name === "sshConnect" ? SSH_CONNECT_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+      try {
+        return (await this.request(
+          createBackendServiceRequest(randomUUID(), name, payload),
+          timeoutMs,
+        )) as BackendServiceResult<Name>;
+      } catch (error) {
+        if (
+          name === "sshConnect" &&
+          error instanceof Error &&
+          error.message.includes("timed out")
+        ) {
+          const connectionId = (payload as BackendServicePayload<"sshConnect">).connection?.id;
+          if (typeof connectionId === "string" && connectionId.length > 0 && this.sender) {
+            this.sender.sendMessage(
+              createBackendServiceRequest(randomUUID(), "sshDisconnect", { connectionId }),
+            );
+          }
+        }
+        throw error;
+      }
     });
   }
 

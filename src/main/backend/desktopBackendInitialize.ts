@@ -28,6 +28,7 @@ export function buildDesktopBackendInitialize(input: {
   localControl?: NonNullable<BackendHostInitializePayload["desktop"]>["localControl"];
   environmentAssets?: NonNullable<BackendHostInitializePayload["desktop"]>["environmentAssets"];
   hostCapabilities?: import("@/shared/hostControlProtocol").HostServiceCapabilities;
+  computerUse?: NonNullable<BackendHostInitializePayload["desktop"]>["computerUse"];
 }): BackendHostInitializePayload {
   return {
     baseDir: input.baseDir,
@@ -40,6 +41,7 @@ export function buildDesktopBackendInitialize(input: {
       ...(input.environmentAssets ? { environmentAssets: input.environmentAssets } : {}),
       ...(input.devServerUrl ? { devServerUrl: input.devServerUrl } : {}),
       ...(input.hostCapabilities ? { hostCapabilities: input.hostCapabilities } : {}),
+      ...(input.computerUse ? { computerUse: input.computerUse } : {}),
     },
     supervisor: input.supervisor,
   };

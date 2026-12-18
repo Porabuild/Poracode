@@ -165,6 +165,6 @@ jobs:
           winget install --id RussellBanks.Komac --exact --silent --accept-source-agreements --accept-package-agreements
           $base = "https://github.com/${{ github.repository }}/releases/download/v$env:RELEASE_VERSION"
           komac update Porabuild.Poracode --version $env:RELEASE_VERSION `
-            --urls "$base/Poracode-Setup-$env:RELEASE_VERSION-x64.exe" "$base/Poracode-Setup-$env:RELEASE_VERSION-arm64.exe" `
+            --urls "$base/Poracode-$env:RELEASE_VERSION-x64.exe" "$base/Poracode-$env:RELEASE_VERSION-arm64.exe" `
             --token $env:WINGET_TOKEN --submit
         shell: pwsh

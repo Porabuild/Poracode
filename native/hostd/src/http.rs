@@ -338,6 +338,7 @@ pub struct ServerState {
     image_store: Option<Arc<Mutex<crate::image_store::ImageStore>>>,
     child_media: Option<Arc<Mutex<crate::child_media::ChildMedia>>>,
     app_controls: Option<Arc<crate::app_controls::AppControlsMcpServer>>,
+    computer_use: Option<Arc<crate::computer_use::ComputerUseService>>,
     hook_secret: Option<String>,
     ws_active: Arc<AtomicU64>,
     ws_revocations: crate::ws::WsRevocationRegistry,
@@ -380,6 +381,7 @@ impl ServerState {
             image_store: None,
             child_media: None,
             app_controls: None,
+            computer_use: None,
             hook_secret: None,
             ws_active: Arc::new(AtomicU64::new(0)),
             ws_revocations: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
@@ -544,6 +546,7 @@ impl ServerState {
             service_support: self.service_support.as_deref(),
             native_requests: self.native_requests.as_deref(),
             host_capabilities: Some(&self.host_capabilities),
+            computer_use: self.computer_use.as_deref(),
         }
     }
 
@@ -702,6 +705,15 @@ impl ServerState {
         app_controls: Arc<crate::app_controls::AppControlsMcpServer>,
     ) -> Self {
         self.app_controls = Some(app_controls);
+        self
+    }
+
+    /// Attach the host-owned [`crate::computer_use::ComputerUseService`].
+    pub fn with_computer_use(
+        mut self,
+        computer_use: Arc<crate::computer_use::ComputerUseService>,
+    ) -> Self {
+        self.computer_use = Some(computer_use);
         self
     }
 

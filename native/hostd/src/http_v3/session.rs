@@ -2141,6 +2141,7 @@ mod tests {
             service_support: None,
             native_requests: None,
             host_capabilities: None,
+            computer_use: None,
         };
         (ctx, token)
     }

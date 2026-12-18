@@ -6,8 +6,8 @@ const NIGHTLY_TAG_PATTERN = /-nightly\./;
 export const PLATFORM_PATTERNS: Record<string, RegExp> = {
   "mac-arm64": /Poracode-.*-arm64\.dmg$/,
   "mac-x64": /Poracode-.*-x64\.dmg$/,
-  "win-x64": /Poracode-.*Setup-.*-x64\.exe$/,
-  "win-arm64": /Poracode-.*Setup-.*-arm64\.exe$/,
+  "win-x64": /^Poracode-.*-x64\.exe$/,
+  "win-arm64": /^Poracode-.*-arm64\.exe$/,
   "linux-x64": /Poracode-.*-x86_64\.AppImage$/,
   "linux-arm64": /Poracode-.*-arm64\.AppImage$/,
   "linux-pacman-x64": /Poracode-.*-x64\.pacman$/,

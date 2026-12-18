@@ -15,6 +15,7 @@
 //! - `poracode_supervisor` shared core (`SupervisorSessionRegistry`,
 //!   `RuntimeEventBuffer`, `HookCoordinator`, `ProviderRuntimeDispatcher`)
 
+pub mod binary_exec;
 pub mod detection_usage;
 pub mod execd_client;
 pub mod forges;
@@ -27,6 +28,7 @@ pub mod sessions;
 pub mod sidecar_host;
 pub mod skills_plugins;
 pub mod terminal;
+pub mod usage;
 pub mod wsl;
 
 use std::path::PathBuf;
@@ -287,6 +289,12 @@ impl NativeSupervisor {
         }
     }
 
+    /// Forward the Electron `safeStorage`-derived secret-sealing key to
+    /// runtime subsystems that decrypt stored provider secrets.
+    pub fn set_secret_storage_key(&self, key_b64: &str) {
+        self.detection_usage.set_secret_storage_key(key_b64);
+    }
+
     /// Whether any embedded Rust supervisor subsystem owns `method`.
     pub fn handles_method(&self, method: &str) -> bool {
         self.sessions_service.handles_method(method)
@@ -418,6 +426,27 @@ impl NativeSupervisor {
     /// Borrow the thread session coordinator.
     pub fn thread_sessions(&self) -> &ThreadSessionService {
         &self.sessions_service
+    }
+
+    /// Attach or replace the host [`crate::computer_use::ComputerUseService`].
+    pub fn set_computer_use(&self, service: Option<Arc<crate::computer_use::ComputerUseService>>) {
+        self.sessions_service.set_computer_use(service);
+    }
+
+    /// Borrow the attached [`crate::computer_use::ComputerUseService`].
+    pub fn computer_use(&self) -> Option<Arc<crate::computer_use::ComputerUseService>> {
+        self.sessions_service.computer_use()
+    }
+
+    /// Merge host-level extra environment variables (e.g. MCP URLs/tokens) for
+    /// spawned provider/terminal sessions.
+    pub fn set_extra_env(&self, extra_env: &std::collections::BTreeMap<String, String>) {
+        self.sessions_service.set_extra_env(extra_env);
+    }
+
+    /// Reset Computer Use turn/vision tracking across all threads.
+    pub fn reset_computer_use_turns(&self) {
+        self.sessions_service.reset_computer_use_turns();
     }
 
     /// Borrow the terminal & core service.

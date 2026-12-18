@@ -39,10 +39,6 @@ const deps = {
   // supervisor — left external, Node's ESM loader would try to load its raw
   // extensionless .ts imports at runtime and crash.
   alwaysBundle: [
-    // The pinned ACP dispatch-observer patch must ship with its callers.
-    // npm-staged externals do not apply pnpm patches; bundling preserves the
-    // qualified SDK API in desktop, server and SSH supervisor artifacts.
-    /^@agentclientprotocol\/sdk(?:\/|$)/,
     "electron-updater",
     "simple-git",
     "zod",
@@ -125,25 +121,6 @@ export default defineConfig(
       clean: false,
       plugins: [runtimeDeclaration("src/server/cli.ts", "server")],
       ...loggedShared,
-    },
-    {
-      entry: { claudeSdkProbeWorker: "src/supervisor/agents/claude/sdkProbeWorker.ts" },
-      clean: false,
-      plugins: [
-        runtimeDeclaration(
-          "src/supervisor/agents/claude/sdkProbeWorker.ts",
-          "claudeSdkProbeWorker",
-        ),
-      ],
-      outDir: "dist/main",
-      platform: "node" as const,
-      format: "esm" as const,
-      target: "node24" as const,
-      sourcemap,
-      dts: false,
-      minify: false,
-      define: buildDefines,
-      deps,
     },
     {
       // Self-contained transport shell. The user-installed @cursor/sdk entry is
