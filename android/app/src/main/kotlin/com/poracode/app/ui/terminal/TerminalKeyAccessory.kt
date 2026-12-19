@@ -10,23 +10,31 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.poracode.app.R
-import com.poracode.app.ui.components.PoracodeTagChip
+import com.poracode.app.ui.theme.GeistMono
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeRadius
 import com.poracode.app.ui.theme.PoracodeTheme
 import com.poracode.remote.v3.generated.TerminalHardwareKey
 
@@ -125,8 +133,8 @@ internal fun terminalHardwareKey(key: Key): TerminalHardwareKey? = when (key) {
 }
 
 /**
- * Compact Poracode-styled virtual key cap meeting 48dp touch target ergonomics while keeping
- * the terminal accessory row slim on phones, foldables, and tablets.
+ * Uniform 36dp monospace Poracode virtual keycap matching PWA `m-terminal-accessory__key`:
+ * calm Soft Hairline fill at rest, inverted neutral foreground/background fill when latched.
  */
 @Composable
 internal fun TerminalKeyButton(
@@ -136,22 +144,36 @@ internal fun TerminalKeyButton(
     label: String? = null,
     icon: ImageVector? = null,
     contentDescription: String? = null,
+    active: Boolean = false,
 ) {
     val colors = PoracodeTheme.colors
-    val contentColor = if (enabled) colors.foreground else colors.muted.copy(alpha = 0.5f)
+    val containerColor = if (active && enabled) colors.foreground else colors.paneCard
+    val borderColor = if (active && enabled) colors.foreground else colors.hairlineSoft
+    val contentColor = when {
+        !enabled -> colors.muted.copy(alpha = 0.5f)
+        active -> colors.background
+        else -> colors.foreground
+    }
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(8.dp),
-        color = colors.surfaceSecondary,
+        shape = RoundedCornerShape(PoracodeRadius.chip),
+        color = containerColor,
         contentColor = contentColor,
-        border = BorderStroke(1.dp, colors.separator),
+        border = BorderStroke(1.dp, borderColor),
         modifier = modifier
-            .minimumInteractiveComponentSize()
-            .heightIn(min = 34.dp),
+            .widthIn(min = 36.dp)
+            .heightIn(min = 36.dp)
+            .semantics {
+                if (contentDescription != null) this.contentDescription = contentDescription
+                if (active) {
+                    this.role = Role.Switch
+                    this.selected = true
+                }
+            },
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             when {
@@ -163,8 +185,13 @@ internal fun TerminalKeyButton(
                 )
                 label != null -> Text(
                     text = label,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = GeistMono,
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
                     color = contentColor,
+                    maxLines = 1,
                 )
             }
         }
@@ -172,8 +199,10 @@ internal fun TerminalKeyButton(
 }
 
 /**
- * PWA/iOS-parity virtual terminal key accessory row: Ctrl, Shift (`⇧`), Alt (`⌥`),
- * Tab, Esc, Backspace, Enter, arrows, T, C, D, L, and optional keyboard toggle.
+ * PWA/iOS-parity virtual terminal key accessory row:
+ * pinned modifier keycaps (`Ctrl`, `⇧`, `Alt`) on the leading edge, horizontally scrollable
+ * middle virtual keys (`Esc`, `Tab`, `⌫`, `↵`, arrows, `T`, `C`, `D`, `L`), and pinned
+ * `PoracodeIcons.Keyboard` toggle on the trailing edge.
  */
 @Composable
 fun TerminalKeyAccessory(
@@ -190,89 +219,102 @@ fun TerminalKeyAccessory(
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
     Row(
-        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TerminalKeyButton(
+                enabled = isEnabled,
+                label = stringResource(R.string.terminal_control_modifier),
+                active = ctrlActive,
+                onClick = onCtrlToggle,
+            )
+            if (onShiftToggle != null) {
+                TerminalKeyButton(
+                    enabled = isEnabled,
+                    label = "⇧",
+                    contentDescription = stringResource(R.string.terminal_key_shift),
+                    active = shiftActive,
+                    onClick = onShiftToggle,
+                )
+            }
+            if (onAltToggle != null) {
+                TerminalKeyButton(
+                    enabled = isEnabled,
+                    label = stringResource(R.string.terminal_key_alt),
+                    active = altActive,
+                    onClick = onAltToggle,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TerminalKeyButton(
+                enabled = isEnabled,
+                label = stringResource(R.string.terminal_key_escape),
+                onClick = { onKey(TerminalVirtualKey.Escape) },
+            )
+            TerminalKeyButton(
+                enabled = isEnabled,
+                label = stringResource(R.string.terminal_tab),
+                onClick = { onKey(TerminalVirtualKey.Tab) },
+            )
+            TerminalKeyButton(
+                enabled = isEnabled,
+                label = stringResource(R.string.terminal_key_enter),
+                onClick = { onKey(TerminalVirtualKey.Enter) },
+            )
+            TerminalKeyButton(
+                enabled = isEnabled,
+                label = stringResource(R.string.terminal_key_backspace),
+                onClick = { onKey(TerminalVirtualKey.Backspace) },
+            )
+            TerminalKeyButton(
+                enabled = isEnabled,
+                icon = PoracodeIcons.KeyboardArrowLeft,
+                contentDescription = stringResource(R.string.terminal_key_arrow_left),
+                onClick = { onKey(TerminalVirtualKey.Left) },
+            )
+            TerminalKeyButton(
+                enabled = isEnabled,
+                icon = PoracodeIcons.KeyboardArrowUp,
+                contentDescription = stringResource(R.string.terminal_key_arrow_up),
+                onClick = { onKey(TerminalVirtualKey.Up) },
+            )
+            TerminalKeyButton(
+                enabled = isEnabled,
+                icon = PoracodeIcons.KeyboardArrowDown,
+                contentDescription = stringResource(R.string.terminal_key_arrow_down),
+                onClick = { onKey(TerminalVirtualKey.Down) },
+            )
+            TerminalKeyButton(
+                enabled = isEnabled,
+                icon = PoracodeIcons.KeyboardArrowRight,
+                contentDescription = stringResource(R.string.terminal_key_arrow_right),
+                onClick = { onKey(TerminalVirtualKey.Right) },
+            )
+            TerminalKeyButton(enabled = isEnabled, label = "T", onClick = { onKey(TerminalVirtualKey.T) })
+            TerminalKeyButton(enabled = isEnabled, label = "C", onClick = { onKey(TerminalVirtualKey.C) })
+            TerminalKeyButton(enabled = isEnabled, label = "D", onClick = { onKey(TerminalVirtualKey.D) })
+            TerminalKeyButton(enabled = isEnabled, label = "L", onClick = { onKey(TerminalVirtualKey.L) })
+            trailingContent?.invoke(this)
+        }
         if (onToggleKeyboard != null) {
             TerminalKeyButton(
                 enabled = true,
-                icon = PoracodeIcons.KeyboardArrowDown,
+                icon = PoracodeIcons.Keyboard,
                 contentDescription = stringResource(R.string.terminal_key_keyboard),
                 onClick = onToggleKeyboard,
             )
         }
-        PoracodeTagChip(
-            text = stringResource(R.string.terminal_control_modifier),
-            selected = ctrlActive,
-            enabled = isEnabled,
-            onClick = onCtrlToggle,
-        )
-        if (onShiftToggle != null) {
-            PoracodeTagChip(
-                text = "⇧",
-                selected = shiftActive,
-                enabled = isEnabled,
-                onClick = onShiftToggle,
-                contentDescription = stringResource(R.string.terminal_key_shift),
-            )
-        }
-        if (onAltToggle != null) {
-            PoracodeTagChip(
-                text = stringResource(R.string.terminal_key_alt),
-                selected = altActive,
-                enabled = isEnabled,
-                onClick = onAltToggle,
-            )
-        }
-        TerminalKeyButton(
-            enabled = isEnabled,
-            label = stringResource(R.string.terminal_tab),
-            onClick = { onKey(TerminalVirtualKey.Tab) },
-        )
-        TerminalKeyButton(
-            enabled = isEnabled,
-            label = stringResource(R.string.terminal_key_escape),
-            onClick = { onKey(TerminalVirtualKey.Escape) },
-        )
-        TerminalKeyButton(
-            enabled = isEnabled,
-            label = stringResource(R.string.terminal_key_backspace),
-            onClick = { onKey(TerminalVirtualKey.Backspace) },
-        )
-        TerminalKeyButton(
-            enabled = isEnabled,
-            label = stringResource(R.string.terminal_key_enter),
-            onClick = { onKey(TerminalVirtualKey.Enter) },
-        )
-        TerminalKeyButton(
-            enabled = isEnabled,
-            icon = PoracodeIcons.KeyboardArrowLeft,
-            contentDescription = stringResource(R.string.terminal_key_arrow_left),
-            onClick = { onKey(TerminalVirtualKey.Left) },
-        )
-        TerminalKeyButton(
-            enabled = isEnabled,
-            icon = PoracodeIcons.KeyboardArrowUp,
-            contentDescription = stringResource(R.string.terminal_key_arrow_up),
-            onClick = { onKey(TerminalVirtualKey.Up) },
-        )
-        TerminalKeyButton(
-            enabled = isEnabled,
-            icon = PoracodeIcons.KeyboardArrowDown,
-            contentDescription = stringResource(R.string.terminal_key_arrow_down),
-            onClick = { onKey(TerminalVirtualKey.Down) },
-        )
-        TerminalKeyButton(
-            enabled = isEnabled,
-            icon = PoracodeIcons.KeyboardArrowRight,
-            contentDescription = stringResource(R.string.terminal_key_arrow_right),
-            onClick = { onKey(TerminalVirtualKey.Right) },
-        )
-        TerminalKeyButton(enabled = isEnabled, label = "T", onClick = { onKey(TerminalVirtualKey.T) })
-        TerminalKeyButton(enabled = isEnabled, label = "C", onClick = { onKey(TerminalVirtualKey.C) })
-        TerminalKeyButton(enabled = isEnabled, label = "D", onClick = { onKey(TerminalVirtualKey.D) })
-        TerminalKeyButton(enabled = isEnabled, label = "L", onClick = { onKey(TerminalVirtualKey.L) })
-        trailingContent?.invoke(this)
     }
 }

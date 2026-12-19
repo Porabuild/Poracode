@@ -1,14 +1,21 @@
 package com.poracode.app.ui.richchat
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -21,14 +28,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.poracode.app.R
 import com.poracode.app.chat.RichOpenRequest
 import com.poracode.app.chat.RichPendingSteer
 import com.poracode.app.chat.RichRequestOption
+import com.poracode.app.chat.RichRequestType
 import com.poracode.app.chat.RichRuntimeItem
 import com.poracode.app.transport.richchat.RequestResolution
 import com.poracode.app.transport.richchat.ThreadGoalUpdate
@@ -38,6 +49,7 @@ import com.poracode.app.ui.components.PoracodeCard
 import com.poracode.app.ui.components.PoracodeTagChip
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeRadius
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 
@@ -52,11 +64,6 @@ fun RichRequestCards(
     if (requests.isEmpty()) return
     val colors = PoracodeTheme.colors
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            stringResource(R.string.rich_chat_requests_title),
-            style = MaterialTheme.typography.titleSmall,
-            color = colors.foreground,
-        )
         if (!enabled) {
             Text(
                 stringResource(R.string.rich_chat_permission_denied),
@@ -68,6 +75,11 @@ fun RichRequestCards(
             RichRequestCard(request, resolving || !enabled, onResolve)
         }
     }
+}
+
+private fun isNegativeRequestOption(option: RichRequestOption): Boolean {
+    val value = "${option.optionId} ${option.label}".lowercase()
+    return NEGATIVE_OPTION_TOKENS.any(value::contains)
 }
 
 @Composable
@@ -88,6 +100,7 @@ private fun RichRequestCard(
     val planApproval = remember(request, options) { RichPlanApprovalDetails.extract(request, options) }
     val detailFields = remember(request.payload.details) { PermissionDetailsSummary.parse(request.payload.details) }
     val multiSelect = request.payload.multiSelect == true
+    val isQuestion = request.type == RichRequestType.TOOL_USER_INPUT && planApproval == null
     var selectedOptionIds by rememberSaveable(
         request.id.identityKey,
         options.map(RichRequestOption::optionId),
@@ -119,30 +132,76 @@ private fun RichRequestCard(
         )
     }
 
-    PoracodeCard(modifier = Modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = MAX_SUMMARY_HEIGHT_DP.dp)
-                .verticalScroll(rememberScrollState()),
+    val headerIcon = when {
+        planApproval != null -> PoracodeIcons.Checklist
+        isQuestion -> PoracodeIcons.Info
+        else -> PoracodeIcons.WarningAmber
+    }
+    val headerIconTint = if (planApproval != null || isQuestion) colors.muted else colors.warning
+
+    PoracodeCard(modifier = Modifier.fillMaxWidth(), verticalSpacing = 8.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                request.payload.summary,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.foreground,
+            Icon(
+                imageVector = headerIcon,
+                contentDescription = stringResource(R.string.rich_chat_requests_title),
+                tint = headerIconTint,
+                modifier = Modifier.padding(top = 2.dp).size(15.dp),
             )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(max = MAX_SUMMARY_HEIGHT_DP.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    request.payload.summary,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = colors.foreground,
+                )
+            }
         }
         if (detailFields.isNotEmpty()) {
-            PoracodeActionButton(
-                label = stringResource(
-                    if (showDetails) R.string.rich_chat_hide_details
-                    else R.string.rich_chat_show_details,
-                ),
-                variant = PoracodeButtonVariant.Outlined,
-                onClick = { showDetails = !showDetails },
-            )
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(PoracodeRadius.chip))
+                    .clickable(role = Role.Button) { showDetails = !showDetails }
+                    .heightIn(min = 32.dp)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = if (showDetails) PoracodeIcons.ExpandMore else PoracodeIcons.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.muted,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = stringResource(
+                        if (showDetails) R.string.rich_chat_hide_details
+                        else R.string.rich_chat_show_details,
+                    ),
+                    style = PoracodeTextStyles.rowMeta.copy(fontWeight = FontWeight.Medium),
+                    color = colors.muted,
+                )
+            }
             if (showDetails) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(PoracodeRadius.chip))
+                        .background(colors.foreground.copy(alpha = 0.04f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     detailFields.forEach { field ->
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
@@ -191,7 +250,7 @@ private fun RichRequestCard(
                 PoracodeActionButton(
                     label = stringResource(R.string.rich_chat_review_plan),
                     icon = PoracodeIcons.Checklist,
-                    variant = PoracodeButtonVariant.Tonal,
+                    variant = PoracodeButtonVariant.Outlined,
                     enabled = !resolving,
                     onClick = { showPlanSheet = true },
                 )
@@ -206,14 +265,14 @@ private fun RichRequestCard(
                 PoracodeActionButton(
                     label = stringResource(R.string.rich_chat_form_open),
                     icon = PoracodeIcons.Edit,
-                    variant = PoracodeButtonVariant.PrimaryNeutral,
+                    variant = PoracodeButtonVariant.Tonal,
                     enabled = !resolving,
                     onClick = { showFormSheet = true },
                 )
             } else if (multiSelect) {
                 PoracodeActionButton(
                     label = stringResource(R.string.rich_chat_submit),
-                    variant = PoracodeButtonVariant.PrimaryNeutral,
+                    variant = PoracodeButtonVariant.Tonal,
                     enabled = !resolving && selectedOptionIds.isNotEmpty(),
                     onClick = {
                         onResolve(
@@ -226,14 +285,15 @@ private fun RichRequestCard(
                     },
                 )
             } else {
-                options.forEachIndexed { index, option ->
+                // Desktop ApprovalActions parity: negative actions sit left (quiet outlined),
+                // positive actions sit right (calm tonal pill).
+                val orderedOptions = options.filter(::isNegativeRequestOption) +
+                    options.filterNot(::isNegativeRequestOption)
+                orderedOptions.forEach { option ->
+                    val negative = isNegativeRequestOption(option)
                     PoracodeActionButton(
                         label = option.label,
-                        variant = if (index == 0) {
-                            PoracodeButtonVariant.PrimaryNeutral
-                        } else {
-                            PoracodeButtonVariant.Outlined
-                        },
+                        variant = if (negative) PoracodeButtonVariant.Outlined else PoracodeButtonVariant.Tonal,
                         enabled = !resolving,
                         onClick = {
                             onResolve(
@@ -407,8 +467,9 @@ fun RichPendingSteerCard(
     }
 }
 
-private const val MAX_SUMMARY_HEIGHT_DP = 180
+private const val MAX_SUMMARY_HEIGHT_DP = 160
 private const val MAX_GOAL_LENGTH = 4_000
+private val NEGATIVE_OPTION_TOKENS = listOf("deny", "denied", "decline", "reject", "abort", "cancel", "keep")
 private val requestOptionSetSaver = listSaver<Set<String>, String>(
     save = { values -> values.toList() },
     restore = { values -> values.toSet() },

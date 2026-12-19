@@ -1,11 +1,21 @@
 package com.poracode.app.ui.richchat
 
+import android.icu.text.MeasureFormat
+import android.icu.text.NumberFormat
+import android.icu.util.Measure
+import android.icu.util.MeasureUnit
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import com.poracode.app.R
+import com.poracode.app.chat.RichCompletedTurn
 import com.poracode.app.chat.RichItemTypes
 import com.poracode.app.chat.RichRuntimeItem
+import com.poracode.app.chat.RichTimelineEntry
 import com.poracode.app.chat.RichVisibleTimelineNode
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -14,7 +24,69 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
+
+internal fun timelineEntryItemIds(entry: RichTimelineEntry): List<String> = when (entry) {
+    is RichTimelineEntry.Item -> listOf(entry.node.item.id)
+    is RichTimelineEntry.Group -> entry.members.map { it.item.id }
+}
+
+internal fun timelineEntryAllItemIds(entry: RichTimelineEntry): Set<String> = buildSet {
+    fun collectNode(node: RichVisibleTimelineNode) {
+        add(node.item.id)
+        node.children.forEach { child ->
+            when (child) {
+                is RichTimelineEntry.Item -> collectNode(child.node)
+                is RichTimelineEntry.Group -> child.members.forEach(::collectNode)
+            }
+        }
+    }
+    when (entry) {
+        is RichTimelineEntry.Item -> collectNode(entry.node)
+        is RichTimelineEntry.Group -> entry.members.forEach(::collectNode)
+    }
+}
+
+internal fun completedTurnTimestamp(
+    entry: RichTimelineEntry,
+    displayedTurns: List<RichCompletedTurn>,
+    formatter: DateFormat,
+): String? {
+    val itemIds = timelineEntryItemIds(entry)
+    val turn = displayedTurns.firstOrNull { it.anchorItemId in itemIds } ?: return null
+    val epochMs: Long = (turn.endedAtEpochMs.takeIf { it > 0L } ?: turn.startedAtEpochMs).takeIf { it > 0L } ?: return null
+    return formatter.format(Date(epochMs))
+}
+
+@Composable
+internal fun workedForLabel(
+    entry: RichTimelineEntry,
+    displayedTurns: List<RichCompletedTurn>,
+): String? {
+    val itemIds = timelineEntryItemIds(entry)
+    val turn = displayedTurns.firstOrNull { it.isDisplayable && it.anchorItemId in itemIds } ?: return null
+    val parts = RichChatUiLogic.completedTurnDurationParts(turn.durationMs) ?: return null
+    val locale = LocalConfiguration.current.locales[0]
+    val formatted = MeasureFormat.getInstance(
+        locale,
+        MeasureFormat.FormatWidth.NARROW,
+        NumberFormat.getIntegerInstance(locale),
+    ).formatMeasures(
+        *parts.map { (value, unit) ->
+            Measure(
+                value,
+                when (unit) {
+                    RichChatUiLogic.RichDurationUnit.Hour -> MeasureUnit.HOUR
+                    RichChatUiLogic.RichDurationUnit.Minute -> MeasureUnit.MINUTE
+                    RichChatUiLogic.RichDurationUnit.Second -> MeasureUnit.SECOND
+                },
+            )
+        }.toTypedArray(),
+    )
+    return stringResource(R.string.rich_chat_worked_for, formatted)
+}
 
 internal sealed interface RichActivityGroupEntry {
     data class Single(val node: RichVisibleTimelineNode) : RichActivityGroupEntry

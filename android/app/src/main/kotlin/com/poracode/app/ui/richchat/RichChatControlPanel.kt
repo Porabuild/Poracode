@@ -54,6 +54,8 @@ internal fun RichChatControlPanel(
     showBackgroundTasks: Boolean = true,
     /** Right Panel Thread Info tab passes false to match Desktop/PWA parity. */
     showSteerAndCheckpoints: Boolean = true,
+    /** Center composer already docks blocking requests on Desktop/Tablet; inspector passes false. */
+    showOpenRequests: Boolean = true,
     /** Compact sheets dismiss after Watch live so the chat is immediately visible. */
     onDelegatedWatchStarted: () -> Unit = {},
 ) {
@@ -75,7 +77,7 @@ internal fun RichChatControlPanel(
     val plan = RichChatRuntimeInfo.latestActivePlan(items)
     val hasGoal = RichChatUiLogic.latestGoal(items) != null
     val hasAnyContent = (authenticationRequired && agentStatus != null) ||
-        requests.isNotEmpty() ||
+        (showOpenRequests && requests.isNotEmpty()) ||
         visibleErrors.isNotEmpty() ||
         hasGoal ||
         plan != null ||
@@ -88,14 +90,16 @@ internal fun RichChatControlPanel(
         if (authenticationRequired && agentStatus != null) {
             RichAuthenticationRequiredCard(agentStatus, onOpenAgentSettings)
         }
-        RichRequestCards(
-            requests = requests,
-            resolving = busy,
-            enabled = canOperate && selection?.host?.scopes?.contains("requests:resolve") == true,
-            onResolve = { resolution ->
-                scope.launch { runtime.chat.resolveRequest(resolution) }
-            },
-        )
+        if (showOpenRequests) {
+            RichRequestCards(
+                requests = requests,
+                resolving = busy,
+                enabled = canOperate && selection?.host?.scopes?.contains("requests:resolve") == true,
+                onResolve = { resolution ->
+                    scope.launch { runtime.chat.resolveRequest(resolution) }
+                },
+            )
+        }
         RichErrorsCard(visibleErrors)
         RichGoalCard(
             items = items,

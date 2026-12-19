@@ -21,13 +21,14 @@ import com.poracode.app.ui.home.HomeAdaptiveLayoutPolicy
 @Composable
 fun PoracodeTwoPanePage(
     modifier: Modifier = Modifier,
-    splitBreakpointDp: Dp = 760.dp,
+    splitBreakpointDp: Dp = 720.dp,
     defaultSidebarWidthDp: Dp = 280.dp,
     wideSidebarBreakpointDp: Dp = 900.dp,
     wideSidebarWidthDp: Dp = defaultSidebarWidthDp,
     minSidebarWidthDp: Dp = 240.dp,
     minTrailingWidthDp: Dp = HomeAdaptiveLayoutPolicy.MINIMUM_DETAIL_WIDTH_DP.dp,
     centerDetailMaxWidth: Dp? = 720.dp,
+    detailHorizontalPadding: Dp = 0.dp,
     wrapDetailInPane: Boolean = true,
     applyDetailWindowInsets: Boolean = true,
     compactContent: @Composable () -> Unit,
@@ -58,7 +59,10 @@ fun PoracodeTwoPanePage(
                 sidebar = sidebar,
                 detail = {
                     if (centerDetailMaxWidth != null) {
-                        PoracodeCenteredDetail(maxWidth = centerDetailMaxWidth) { detail() }
+                        PoracodeCenteredDetail(
+                            maxWidth = centerDetailMaxWidth,
+                            horizontalPadding = detailHorizontalPadding,
+                        ) { detail() }
                     } else {
                         detail()
                     }

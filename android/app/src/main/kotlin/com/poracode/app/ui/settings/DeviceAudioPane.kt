@@ -11,6 +11,7 @@ import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -330,11 +331,13 @@ internal fun DeviceAudioPane(
                     },
                 )
                 if (selectedBackend == VoiceDictationBackend.HostHexVoice) {
+                    val wellShape = RoundedCornerShape(PoracodeRadius.chip)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(PoracodeRadius.contentSurface))
+                            .clip(wellShape)
                             .background(colors.background)
+                            .border(1.dp, colors.hairlineSoft, wellShape)
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -369,12 +372,14 @@ internal fun DeviceAudioPane(
         }
 
         item(key = "audio-dictation-test") {
+            val wellShape = RoundedCornerShape(PoracodeRadius.chip)
             SettingsSection(title = stringResource(R.string.settings_audio_dictation_test)) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(PoracodeRadius.contentSurface))
+                        .clip(wellShape)
                         .background(colors.background)
+                        .border(1.dp, colors.hairlineSoft, wellShape)
                         .padding(12.dp),
                 ) {
                     Text(

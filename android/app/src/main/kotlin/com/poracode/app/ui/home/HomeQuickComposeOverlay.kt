@@ -282,7 +282,19 @@ internal fun HomeQuickComposeOverlay(
                 queuedMentionSegments = queuedMentionSegments,
                 onRemoveMentionSegment = { queuedMentionSegments = queuedMentionSegments - it },
                 attachments = attachments, onRemoveAttachment = { attachments -= it },
-                selectedSkill = selectedSkill, modelSummary = resolveQuickComposeModelSummary(selectedCatalog, configuration),
+                selectedSkill = selectedSkill,
+                onClearSelectedSkill = {
+                    selectedSkill?.let { skill ->
+                        val cleaned = prompt
+                            .replace(skill.invocation, "")
+                            .replace(Regex("\\s{2,}"), " ")
+                            .trimStart()
+                        prompt = cleaned
+                        editorValue = TextFieldValue(cleaned, TextRange(cleaned.length))
+                    }
+                    selectedSkill = null
+                },
+                modelSummary = resolveQuickComposeModelSummary(selectedCatalog, configuration),
                 providerLabel = selectedAgent?.let { homeQuickComposeAgentLabel(it, normalizedMode) } ?: defaults?.agentKind.orEmpty(),
                 controlsEnabled = selectedCatalog != null && state.canSessionOperate,
                 onOpenControls = { showingControls = true }, canOperate = state.canSessionOperate,

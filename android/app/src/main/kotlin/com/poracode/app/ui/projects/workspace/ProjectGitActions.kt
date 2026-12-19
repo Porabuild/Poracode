@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -25,7 +26,10 @@ import com.poracode.app.session.projects.ProjectOperationFailure
 import com.poracode.app.ui.components.PoracodeActionButton
 import com.poracode.app.ui.components.PoracodeBannerTone
 import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeStatusBanner
+import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 
 @Composable
 internal fun ProjectGitActions(
@@ -46,33 +50,35 @@ internal fun ProjectGitActions(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        PoracodeActionButton(
-            label = stringResource(R.string.git_actions),
-            onClick = { expanded = true },
-            variant = PoracodeButtonVariant.Outlined,
-            enabled = enabled && !busy,
-            modifier = Modifier.fillMaxWidth().testTag("git_actions_open"),
-        )
-        if (onAutoCreatePr != null || onOpenReviewDetails != null) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (onAutoCreatePr != null) {
-                    PoracodeActionButton(
-                        label = stringResource(R.string.git_auto_create_pr),
-                        onClick = onAutoCreatePr,
-                        variant = PoracodeButtonVariant.Tonal,
-                        enabled = enabled && !busy,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (onOpenReviewDetails != null) {
-                    PoracodeActionButton(
-                        label = stringResource(R.string.review_details_title),
-                        onClick = onOpenReviewDetails,
-                        variant = PoracodeButtonVariant.Outlined,
-                        enabled = !busy,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PoracodeActionButton(
+                label = stringResource(R.string.git_actions),
+                onClick = { expanded = true },
+                variant = PoracodeButtonVariant.Outlined,
+                enabled = enabled && !busy,
+                modifier = Modifier.weight(1f).testTag("git_actions_open"),
+            )
+            if (onAutoCreatePr != null) {
+                PoracodeActionButton(
+                    label = stringResource(R.string.git_auto_create_pr),
+                    onClick = onAutoCreatePr,
+                    variant = PoracodeButtonVariant.Tonal,
+                    enabled = enabled && !busy,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (onOpenReviewDetails != null) {
+                PoracodeIconButton(
+                    icon = PoracodeIcons.Info,
+                    contentDescription = stringResource(R.string.review_details_title),
+                    onClick = onOpenReviewDetails,
+                    enabled = !busy,
+                    tint = PoracodeTheme.colors.muted,
+                )
             }
         }
         when (outcome) {

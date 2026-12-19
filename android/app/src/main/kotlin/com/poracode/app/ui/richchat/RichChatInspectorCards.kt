@@ -108,28 +108,16 @@ internal fun RichChatThreadInfoCard(
     var expanded by rememberSaveable(thread?.id) { mutableStateOf(false) }
     val collapsedSummary = resolvedBranch ?: projectName
 
-    PoracodeCard(modifier = modifier) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button, onClick = { expanded = !expanded }),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                PoracodeIcons.Folder,
-                contentDescription = null,
-                modifier = Modifier.size(15.dp),
-                tint = colors.muted,
-            )
-            Text(
-                stringResource(R.string.inspector_tab_info),
-                style = PoracodeTextStyles.sheetTitle,
-                color = colors.foreground,
-                maxLines = 1,
-            )
-            Spacer(Modifier.weight(1f))
-            if (!expanded && !collapsedSummary.isNullOrBlank()) {
+    RichChatInspectorDockCard(
+        title = stringResource(R.string.inspector_tab_info),
+        icon = PoracodeIcons.Folder,
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+        modifier = modifier,
+        bodySpacing = 0.dp,
+        bodyPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+        collapsedSummary = if (!collapsedSummary.isNullOrBlank()) {
+            {
                 val pillShape = RoundedCornerShape(16.dp)
                 Row(
                     modifier = Modifier
@@ -158,70 +146,25 @@ internal fun RichChatThreadInfoCard(
                     )
                 }
             }
-            Icon(
-                if (expanded) PoracodeIcons.ExpandMore else PoracodeIcons.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = colors.muted,
-            )
-        }
-
-        AnimatedVisibility(visible = expanded) {
-            SelectionContainer {
-                Column(Modifier.padding(top = 4.dp)) {
-                    rows.forEachIndexed { index, row ->
-                        if (index > 0) HorizontalDivider(color = colors.hairlineSoft)
-                        if (row.stacked) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(row.label, style = PoracodeTextStyles.rowMeta, color = colors.muted)
-                                    if (row.copyable) {
-                                        PoracodeIconButton(
-                                            icon = PoracodeIcons.ContentCopy,
-                                            contentDescription = "$copyLabel ${row.label}",
-                                            tint = colors.muted,
-                                            iconSize = 13.dp,
-                                            onClick = { copyToClipboard(context, row.label, row.value) },
-                                        )
-                                    }
-                                }
-                                Text(
-                                    row.value,
-                                    style = PoracodeTextStyles.monoMeta,
-                                    color = colors.foreground.copy(alpha = 0.9f),
-                                )
-                            }
-                        } else {
+        } else null,
+    ) {
+        SelectionContainer {
+            Column {
+                rows.forEachIndexed { index, row ->
+                    if (index > 0) HorizontalDivider(color = colors.hairlineSoft)
+                    if (row.stacked) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(row.label, style = PoracodeTextStyles.rowMeta, color = colors.muted)
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    row.value,
-                                    style = if (row.mono) {
-                                        PoracodeTextStyles.monoMeta
-                                    } else {
-                                        PoracodeTextStyles.rowDescription.copy(fontWeight = FontWeight.Medium)
-                                    },
-                                    color = colors.foreground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 180.dp),
-                                )
                                 if (row.copyable) {
                                     PoracodeIconButton(
                                         icon = PoracodeIcons.ContentCopy,
@@ -231,6 +174,43 @@ internal fun RichChatThreadInfoCard(
                                         onClick = { copyToClipboard(context, row.label, row.value) },
                                     )
                                 }
+                            }
+                            Text(
+                                row.value,
+                                style = PoracodeTextStyles.monoMeta,
+                                color = colors.foreground.copy(alpha = 0.9f),
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(row.label, style = PoracodeTextStyles.rowMeta, color = colors.muted)
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                row.value,
+                                style = if (row.mono) {
+                                    PoracodeTextStyles.monoMeta
+                                } else {
+                                    PoracodeTextStyles.rowDescription.copy(fontWeight = FontWeight.Medium)
+                                },
+                                color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 180.dp),
+                            )
+                            if (row.copyable) {
+                                PoracodeIconButton(
+                                    icon = PoracodeIcons.ContentCopy,
+                                    contentDescription = "$copyLabel ${row.label}",
+                                    tint = colors.muted,
+                                    iconSize = 13.dp,
+                                    onClick = { copyToClipboard(context, row.label, row.value) },
+                                )
                             }
                         }
                     }

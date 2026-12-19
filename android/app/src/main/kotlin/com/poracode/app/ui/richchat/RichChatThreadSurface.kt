@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -172,11 +173,7 @@ internal fun RichChatThreadSurface(
                                             footerHeight = with(density) { it.height.toDp() }
                                         },
                                 ) {
-                                    Box(
-                                        Modifier
-                                            .weight(1f, fill = false)
-                                            .verticalScroll(rememberScrollState()),
-                                    ) {
+                                    Box(Modifier.weight(1f, fill = false)) {
                                         auxiliaryControls()
                                     }
                                     bottomBar()
@@ -219,56 +216,52 @@ internal fun RichChatThreadSurface(
                                         RichChatThreadLayout(
                                             compact = compact,
                                             backdrop = backdrop,
-                                            composerClearance = if (floating) footerHeight else 0.dp,
+                                            composerClearance = 0.dp,
                                             inspectorOpen = showsInspector,
                                         ),
                                     )
                                 }
                             }
-                            if (floating) {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.BottomCenter,
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .widthIn(max = RichChatInspectorGeometry.MAX_READING_MEASURE_DP.dp)
-                                            .fillMaxWidth()
-                                            .then(if (!inSplitShell) Modifier.navigationBarsPadding() else Modifier)
-                                            .imePadding()
-                                            .onSizeChanged {
-                                                footerHeight = with(density) { it.height.toDp() }
-                                            },
-                                    ) {
-                                        if (!showsInspector) {
-                                            Box(
-                                                Modifier
-                                                    .weight(1f, fill = false)
-                                                    .verticalScroll(rememberScrollState()),
-                                            ) {
-                                                auxiliaryControls()
-                                            }
-                                        } else if (!inspectorShowsInfo && urgentControls != null) {
-                                            // Keep blocking approvals, open questions, and pending steer
-                                            // reachable even while the inspector shows Files/Git/Terminal/etc.
-                                            Box(
-                                                Modifier
-                                                    .weight(1f, fill = false)
-                                                    .verticalScroll(rememberScrollState()),
-                                            ) {
-                                                urgentControls()
-                                            }
-                                        }
-                                        bottomBar()
-                                    }
-                                }
-                            }
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = if (floating) footerHeight else 0.dp),
+                                    .padding(bottom = 8.dp),
                             ) {
                                 snackbarHost()
+                            }
+                        }
+                        if (floating) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(containerColor),
+                                contentAlignment = Alignment.BottomCenter,
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .widthIn(max = RichChatInspectorGeometry.MAX_READING_MEASURE_DP.dp)
+                                        .fillMaxWidth()
+                                        .then(if (!inSplitShell) Modifier.navigationBarsPadding() else Modifier)
+                                        .imePadding(),
+                                ) {
+                                    if (!showsInspector) {
+                                        // RichChatCompactControlDock bounds and scrolls only its urgent
+                                        // request/steer block so the floating info chips below never clip.
+                                        auxiliaryControls()
+                                    } else if (urgentControls != null) {
+                                        // Desktop parity: blocking approvals and pending steer always
+                                        // anchor above the center composer rather than the right panel.
+                                        Box(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 260.dp)
+                                                .verticalScroll(rememberScrollState()),
+                                        ) {
+                                            urgentControls()
+                                        }
+                                    }
+                                    bottomBar()
+                                }
                             }
                         }
                     }
@@ -322,7 +315,7 @@ internal fun RichChatThreadSurface(
                 }
             }
 
-            if (overlaysInspector && inspectorContent != null) {
+            if (overlaysInspector) {
                 val colors = PoracodeTheme.colors
                 // Edge-to-edge dialog keeps the Foldable Medium trailing side sheet flush to
                 // the physical right screen edge without the split shell's 8dp pane gutter.

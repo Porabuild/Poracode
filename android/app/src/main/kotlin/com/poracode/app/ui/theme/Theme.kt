@@ -24,6 +24,7 @@ val LocalPoracodeTranslucentSidebar = staticCompositionLocalOf { true }
 /** Corner radii aligned to Android Material 3 + Poracode Soft Hairline surfaces. */
 object PoracodeRadius {
     val small = 6.dp
+    val chip = 8.dp
     val contentSurface = 10.dp
     val field = 12.dp
     val control = 12.dp
@@ -42,10 +43,12 @@ object PoracodeMetrics {
     val paneInline = 12.dp
     /** Minimum touch target (Android accessibility: 48dp; 44dp in dense docks). */
     val tapTarget = 44.dp
-    /** Standard compact Material 3 inline control height (search, buttons, pickers). */
-    val controlHeight = 38.dp
+    /** Standard compact Material 3 inline control height (search, buttons, pickers) on the 4dp grid. */
+    val controlHeight = 36.dp
     /** Top app bar height (Material 3 compact-friendly 52dp). */
     val headerHeight = 52.dp
+    /** Top app bar height on compact-height landscape viewports (`<= 480dp`). */
+    val headerHeightCompact = 48.dp
     /** Gap between floating bottom controls. */
     val floatingGap = 8.dp
     /** Distance from the bottom safe area to floating controls. */
@@ -65,7 +68,7 @@ object PoracodeTheme {
 
 private val PoracodeShapes = Shapes(
     extraSmall = RoundedCornerShape(PoracodeRadius.small),
-    small = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(PoracodeRadius.chip),
     medium = RoundedCornerShape(PoracodeRadius.contentSurface),
     large = RoundedCornerShape(PoracodeRadius.contentSurface),
     extraLarge = RoundedCornerShape(PoracodeRadius.sheet),
@@ -110,7 +113,7 @@ private fun PoracodeColors.toColorScheme(): ColorScheme {
         surfaceContainerLowest = if (isDark) background else listRow,
         surfaceContainerLow = surface,
         surfaceContainer = overlay,
-        surfaceContainerHigh = overlay,
+        surfaceContainerHigh = if (isDark) listRow else overlay,
         surfaceContainerHighest = listRow,
     )
 }

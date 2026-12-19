@@ -59,7 +59,7 @@ fun PoracodeListRow(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val shape = RoundedCornerShape(PoracodeRadius.contentSurface)
-    val baseFill = containerColor ?: colors.listRow
+    val baseFill = containerColor ?: colors.paneCard
     val clickable = if (onClick != null || onLongClick != null) {
         Modifier.combinedClickable(
             interactionSource = interaction,
@@ -92,6 +92,13 @@ fun PoracodeListRow(
                         colors.rowActive.compositeOver(baseFill)
                     }
                     else -> baseFill
+                },
+            )
+            .then(
+                if (baseFill != Color.Transparent) {
+                    Modifier.border(1.dp, colors.hairlineSoft, shape)
+                } else {
+                    Modifier
                 },
             )
             .then(clickable)
@@ -141,7 +148,7 @@ fun PoracodeIconTile(
     Box(
         modifier
             .size(28.dp)
-            .border(1.dp, PoracodeTheme.colors.hairline, RoundedCornerShape(8.dp)),
+            .border(1.dp, PoracodeTheme.colors.hairline, RoundedCornerShape(PoracodeRadius.chip)),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = tint)

@@ -6,6 +6,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -30,6 +31,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -40,7 +43,6 @@ import androidx.compose.ui.unit.sp
 import com.poracode.app.R
 import com.poracode.app.model.HOME_PROJECT_ID
 import com.poracode.app.storage.HomeWorkspace
-import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeSectionLabel
 import com.poracode.app.ui.components.PoracodeSheet
 import com.poracode.app.ui.components.PoracodeSheetAction
@@ -57,7 +59,7 @@ import com.poracode.app.ui.theme.PoracodeTheme
  * 1. Active / Done status (compact only)
  * 2. Workspace section ONLY when `workspaces.size >= 2`, including "All workspaces" (`null`)
  * 3. Projects section: "All projects", multi-select rows (sheet stays open on toggle)
- *    with per-project `...` overflow sheet, and dimmed unavailable rows.
+ *    with long-press project actions sheet and dimmed unavailable rows.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -169,6 +171,16 @@ internal fun HomeProjectFilterMenu(
                     label = option.project.name,
                     selected = selected,
                     onClick = { onToggle(option.id) },
+                    onLongClick = if (hasActions) {
+                        { overflowProject = option }
+                    } else {
+                        null
+                    },
+                    onLongClickLabel = if (hasActions) {
+                        stringResource(R.string.projects_more_actions)
+                    } else {
+                        null
+                    },
                     leading = { HomeProjectBadgeIcon(projectName = option.project.name) },
                     meta = {
                         Text(
@@ -185,19 +197,6 @@ internal fun HomeProjectFilterMenu(
                             color = colors.muted,
                             maxLines = 1,
                         )
-                    },
-                    trailingAction = if (hasActions) {
-                        {
-                            PoracodeIconButton(
-                                icon = PoracodeIcons.MoreHoriz,
-                                contentDescription = stringResource(R.string.projects_more_actions),
-                                onClick = { overflowProject = option },
-                                tint = colors.muted,
-                                iconSize = 16.dp,
-                            )
-                        }
-                    } else {
-                        null
                     },
                 )
             }
@@ -322,45 +321,54 @@ private fun HomeProjectFilterRow(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
     leading: (@Composable () -> Unit)? = null,
     meta: (@Composable RowScope.() -> Unit)? = null,
-    trailingAction: (@Composable () -> Unit)? = null,
 ) {
     val colors = PoracodeTheme.colors
+    val haptics = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = PoracodeMetrics.tapTarget)
-                .clip(RoundedCornerShape(PoracodeRadius.small))
-                .background(if (pressed) colors.rowActive else Color.Transparent)
-                .combinedClickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    enabled = true,
-                    role = Role.Button,
-                    onClick = onClick,
-                )
-                .semantics { this.selected = selected }
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            leading?.invoke()
-            Text(
-                label,
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = PoracodeMetrics.tapTarget)
+            .clip(RoundedCornerShape(PoracodeRadius.small))
+            .background(if (pressed) colors.rowActive else Color.Transparent)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = true,
+                role = Role.Button,
+                onClick = onClick,
+                onLongClick = onLongClick?.let { action ->
+                    {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        action()
+                    }
+                },
+                onLongClickLabel = onLongClickLabel,
             )
-            meta?.invoke(this)
+            .semantics { this.selected = selected }
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        leading?.invoke()
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        meta?.invoke(this)
+        Box(
+            modifier = Modifier.size(16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             if (selected) {
                 Icon(
                     PoracodeIcons.Check,
@@ -370,6 +378,5 @@ private fun HomeProjectFilterRow(
                 )
             }
         }
-        trailingAction?.invoke()
     }
 }

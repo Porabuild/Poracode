@@ -1,6 +1,7 @@
 package com.poracode.app.ui.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +31,7 @@ import com.poracode.app.storage.DeviceSettingsPreferences
 import com.poracode.app.storage.DeviceSettingsState
 import com.poracode.app.storage.TerminalFontChoice
 import com.poracode.app.ui.theme.PoracodeRadius
+import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 
 @Composable
@@ -38,6 +41,7 @@ internal fun DeviceGeneralPane(
 ) {
     val locale = LocalConfiguration.current.locales[0]
     val language = locale.getDisplayName(locale)
+    val colors = PoracodeTheme.colors
     val extrasStore = rememberSettingsLocalExtrasStore()
     val extras by extrasStore.state.collectAsStateWithLifecycle()
     val contentLanguageOptions = ContentLanguage.entries.map { entry ->
@@ -63,8 +67,8 @@ internal fun DeviceGeneralPane(
                 )
                 Text(
                     stringResource(R.string.settings_language_system_description),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = PoracodeTextStyles.rowDescription,
+                    color = colors.muted,
                 )
             }
         }
@@ -72,11 +76,11 @@ internal fun DeviceGeneralPane(
             SettingsSection(stringResource(R.string.settings_general_commit_pr_language)) {
                 Text(
                     stringResource(R.string.settings_content_language_description),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = PoracodeTextStyles.rowDescription,
+                    color = colors.muted,
                 )
                 SettingsDropdownRow(
-                    label = stringResource(R.string.settings_general_commit_pr_language),
+                    label = null,
                     value = state.contentLanguage.name,
                     options = contentLanguageOptions,
                     enabled = true,
@@ -95,12 +99,14 @@ internal fun DeviceGeneralPane(
                     onChange = extrasStore::setHomeScopeEnabled,
                     description = stringResource(R.string.settings_general_home_scope_description),
                 )
+                HorizontalDivider(color = colors.hairlineSoft)
                 SettingsSwitchRow(
                     label = stringResource(R.string.settings_general_news_line),
                     checked = extras.newsLineEnabled,
                     onChange = extrasStore::setNewsLineEnabled,
                     description = stringResource(R.string.settings_general_news_line_description),
                 )
+                HorizontalDivider(color = colors.hairlineSoft)
                 SettingsSwitchRow(
                     label = stringResource(R.string.settings_general_activity_highlights),
                     checked = extras.activityHighlightsEnabled,
@@ -124,6 +130,7 @@ internal fun DeviceTerminalPane(
     val extrasStore = rememberSettingsLocalExtrasStore()
     val extras by extrasStore.state.collectAsStateWithLifecycle()
     val colors = PoracodeTheme.colors
+    val previewShape = RoundedCornerShape(PoracodeRadius.chip)
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -147,6 +154,7 @@ internal fun DeviceTerminalPane(
                     state.agentTerminalTextSizeSp,
                     preferences::setAgentTerminalTextSizeSp,
                 )
+                HorizontalDivider(color = colors.hairlineSoft)
                 SettingsStepperRow(
                     stringResource(R.string.settings_project_terminal_size),
                     state.projectTerminalTextSizeSp,
@@ -161,6 +169,7 @@ internal fun DeviceTerminalPane(
                     selected = state.terminalFont == TerminalFontChoice.SystemMonospace,
                     onClick = { preferences.setTerminalFont(TerminalFontChoice.SystemMonospace) },
                 )
+                HorizontalDivider(color = colors.hairlineSoft)
                 SettingsChoiceRow(
                     label = stringResource(R.string.settings_terminal_font_geist_mono),
                     selected = state.terminalFont == TerminalFontChoice.GeistMono,
@@ -175,8 +184,9 @@ internal fun DeviceTerminalPane(
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(PoracodeRadius.contentSurface))
+                            .clip(previewShape)
                             .background(colors.background)
+                            .border(1.dp, colors.hairlineSoft, previewShape)
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
                         Text(

@@ -115,11 +115,10 @@ internal fun ActiveForwardRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        PoracodeIconButton(
-            icon = PoracodeIcons.NorthEast,
-            contentDescription = stringResource(R.string.ports_open),
-            onClick = onOpen,
-            enabled = !busy,
+        Icon(
+            PoracodeIcons.KeyboardArrowRight,
+            contentDescription = null,
+            modifier = Modifier.size(14.dp),
             tint = colors.muted,
         )
         if (busy) {

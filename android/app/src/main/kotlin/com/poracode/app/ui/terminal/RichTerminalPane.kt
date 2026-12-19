@@ -15,7 +15,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -110,6 +113,7 @@ fun RichTerminalPane(
     val outputDescription = stringResource(R.string.terminal_output_description)
     var measuredSize by remember { mutableStateOf(0 to 0) }
     var autoStartRequested by remember(projectLocation, autoStartKey) { mutableStateOf(false) }
+    var showsCloseConfirmation by rememberSaveable(state.lease?.terminalId) { mutableStateOf(false) }
     val busy = state.activeOperations.isNotEmpty()
     val writable = canOperate && state.connection.phase == TerminalConnectionPhase.Live &&
         state.processState != TerminalProcessState.Exited
@@ -203,6 +207,15 @@ fun RichTerminalPane(
                 if (state.lease == null && projectLocation != null) startProjectShell()
                 else runtime.reconnectTerminal()
             },
+            canStartTerminal = canStartProjectTerminal(
+                canOperate = canOperate,
+                busy = busy,
+                hasTerminalLease = state.lease != null,
+                hasProjectLocation = projectLocation != null,
+            ),
+            onStartTerminal = ::startProjectShell,
+            canCloseTerminal = canOperate && state.lease != null,
+            onRequestCloseTerminal = { showsCloseConfirmation = true },
         )
         val horizontalScroll = rememberScrollState()
         SelectionContainer(Modifier.weight(1f)) {
@@ -267,6 +280,24 @@ fun RichTerminalPane(
                 onStartTerminal = ::startProjectShell,
             )
         }
+    }
+    if (showsCloseConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showsCloseConfirmation = false },
+            title = { Text(stringResource(R.string.terminal_close_confirm_title)) },
+            text = { Text(stringResource(R.string.terminal_close_confirm_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showsCloseConfirmation = false
+                    scope.launch { runtime.terminal.close() }
+                }) { Text(stringResource(R.string.terminal_close), color = colors.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showsCloseConfirmation = false }) {
+                    Text(stringResource(R.string.terminal_cancel))
+                }
+            },
+        )
     }
 }
 

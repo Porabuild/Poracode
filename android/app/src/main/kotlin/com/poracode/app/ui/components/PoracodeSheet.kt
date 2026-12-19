@@ -164,7 +164,7 @@ fun PoracodeSheetAction(
         modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(PoracodeRadius.small))
+            .clip(RoundedCornerShape(PoracodeRadius.chip))
             .background(if (pressed) colors.rowActive else Color.Transparent)
             .combinedClickable(
                 interactionSource = interaction,

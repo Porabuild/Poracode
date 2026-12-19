@@ -1,6 +1,7 @@
 package com.poracode.app.ui.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,12 +13,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,6 +51,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.storage.UsageDisplayMode
+import com.poracode.app.ui.components.PoracodeCard
 import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeSegmentedControl
 import com.poracode.app.ui.components.ProviderInitialTile
@@ -81,6 +85,7 @@ internal fun SettingsUsageDisplayCard(
             onSelect = { onSetDisplayMode(modes[it]) },
             modifier = Modifier.fillMaxWidth(),
         )
+        HorizontalDivider(color = colors.hairlineSoft)
         SettingsSwitchRow(
             label = stringResource(R.string.settings_usage_show_cost),
             checked = extras.showEstimatedUsageCost,
@@ -109,17 +114,11 @@ internal fun SettingsUsageCard(
     var expanded by rememberSaveable(usage.providerId) { mutableStateOf(true) }
     val showStaleWarning = usage.hasError || (usage.status != "ok" && usage.meters.isNotEmpty())
 
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(PoracodeRadius.contentSurface))
-            .background(colors.listRow)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    PoracodeCard(verticalSpacing = 10.dp) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 44.dp)
                 .clickable { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -143,26 +142,31 @@ internal fun SettingsUsageCard(
                     )
                 }
             }
-            if (showStaleWarning) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (showStaleWarning) {
+                    Icon(
+                        PoracodeIcons.WarningAmber,
+                        contentDescription = stringResource(R.string.settings_usage_stale_warning),
+                        tint = colors.warning,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                PoracodeIconButton(
+                    icon = PoracodeIcons.Refresh,
+                    contentDescription = stringResource(R.string.settings_refresh),
+                    onClick = onRefresh,
+                    iconSize = 18.dp,
+                )
                 Icon(
-                    PoracodeIcons.WarningAmber,
-                    contentDescription = stringResource(R.string.settings_usage_stale_warning),
-                    tint = colors.warning,
-                    modifier = Modifier.size(16.dp),
+                    if (expanded) PoracodeIcons.ExpandLess else PoracodeIcons.ExpandMore,
+                    contentDescription = null,
+                    tint = colors.muted,
+                    modifier = Modifier.size(18.dp),
                 )
             }
-            PoracodeIconButton(
-                icon = PoracodeIcons.Refresh,
-                contentDescription = stringResource(R.string.settings_refresh),
-                onClick = onRefresh,
-                iconSize = 18.dp,
-            )
-            Icon(
-                if (expanded) PoracodeIcons.ExpandLess else PoracodeIcons.ExpandMore,
-                contentDescription = null,
-                tint = colors.muted,
-                modifier = Modifier.size(18.dp),
-            )
         }
         if (showStaleWarning && expanded) {
             Text(
@@ -181,10 +185,12 @@ internal fun SettingsUsageCard(
                     usage.meters.forEach { meter ->
                         val dotColor = usageToneColor(SettingsUsagePresentation.tone(meter.usedPercent))
                         val pct = SettingsUsagePresentation.windowValue(meter, displayMode)
+                        val chipShape = RoundedCornerShape(999.dp)
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(chipShape)
                                 .background(colors.background)
+                                .border(1.dp, colors.hairlineSoft, chipShape)
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -197,7 +203,7 @@ internal fun SettingsUsageCard(
                             )
                             Text(
                                 "${meter.label} $pct",
-                                style = PoracodeTextStyles.monoSummary,
+                                style = PoracodeTextStyles.monoMeta,
                                 color = colors.foreground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -266,7 +272,7 @@ internal fun SettingsUsageMeterRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Text(trailing, style = PoracodeTextStyles.monoSummary, maxLines = 1)
+            Text(trailing, style = PoracodeTextStyles.monoMeta, maxLines = 1)
         }
         UsageMeterBar(window.usedPercent, projection, displayMode = displayMode)
         pace?.let { SettingsUsagePaceNote(it) }

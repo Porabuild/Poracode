@@ -1,6 +1,6 @@
 package com.poracode.app.ui.richchat
 
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
@@ -44,9 +44,9 @@ internal fun RichTimelineScrollContainer(
             if (lastIndex >= 0) listState.scrollToItem(lastIndex)
         }
     }
-    Box(modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
         content()
-        if (initialScrollComplete && listState.canScrollForward) {
+        if (initialScrollComplete && listState.canScrollForward && maxHeight >= 180.dp) {
             PoracodeCircleButton(
                 icon = PoracodeIcons.ArrowDown,
                 contentDescription = stringResource(R.string.rich_chat_scroll_to_bottom),

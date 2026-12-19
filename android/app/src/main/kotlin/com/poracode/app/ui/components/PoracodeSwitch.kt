@@ -11,7 +11,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import com.poracode.app.ui.theme.PoracodeTheme
 
 /**
- * Theme-accent switch matching the PWA: accent track/thumb when checked.
+ * Neutral-accent Poracode switch: monochrome foreground/background track & thumb
+ * when checked so settings and forms stay calm without indigo/purple M3 tinting.
  * Raw Material `Switch(` is confined here (enforced by `NeutralAccentGateTest`).
  */
 @Composable
@@ -36,12 +37,18 @@ fun PoracodeSwitch(
         modifier = modifier.scale(0.84f),
         enabled = enabled,
         colors = SwitchDefaults.colors(
-            checkedThumbColor = colors.accentForeground,
-            checkedTrackColor = colors.accent,
+            checkedThumbColor = colors.background,
+            checkedTrackColor = colors.foreground,
             checkedBorderColor = Color.Transparent,
             uncheckedThumbColor = colors.muted,
             uncheckedTrackColor = colors.default,
-            uncheckedBorderColor = colors.border,
+            uncheckedBorderColor = colors.hairline,
+            disabledCheckedThumbColor = colors.background.copy(alpha = 0.7f),
+            disabledCheckedTrackColor = colors.foreground.copy(alpha = 0.35f),
+            disabledCheckedBorderColor = Color.Transparent,
+            disabledUncheckedThumbColor = colors.muted.copy(alpha = 0.5f),
+            disabledUncheckedTrackColor = colors.default.copy(alpha = 0.5f),
+            disabledUncheckedBorderColor = colors.hairline.copy(alpha = 0.5f),
         ),
     )
 }

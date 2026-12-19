@@ -32,6 +32,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -47,8 +49,8 @@ import com.poracode.app.ui.theme.PoracodeRadius
 import com.poracode.app.ui.theme.PoracodeTheme
 
 /**
- * Flat Android Material 3 inline search field (`38dp`, `12dp` radius, `fieldBackground`)
- * for docked/modal sidebars and panes — replacing iOS floating glass capsule search bars.
+ * Flat Android Material 3 inline search field (`36dp`, `12dp` radius, borderless `fieldBackground`
+ * with quiet focus border) for docked/modal sidebars and panes — replacing iOS floating glass capsules.
  */
 @Composable
 fun PoracodeInlineSearchField(
@@ -59,12 +61,25 @@ fun PoracodeInlineSearchField(
 ) {
     val colors = PoracodeTheme.colors
     val shape = RoundedCornerShape(PoracodeRadius.control)
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val keyboardNavigation = LocalInputModeManager.current.inputMode == InputMode.Keyboard
     Row(
         modifier = modifier
             .height(PoracodeMetrics.controlHeight)
             .clip(shape)
             .background(colors.fieldBackground)
-            .border(1.dp, colors.hairline, shape)
+            .then(
+                if (focused) {
+                    Modifier.border(
+                        1.dp,
+                        colors.foreground.copy(alpha = if (keyboardNavigation) 0.67f else 0.14f),
+                        shape,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .padding(start = 12.dp, end = 4.dp)
             .semantics { contentDescription = placeholder },
         verticalAlignment = Alignment.CenterVertically,
@@ -90,6 +105,7 @@ fun PoracodeInlineSearchField(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
+                interactionSource = interaction,
                 textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.foreground),
                 cursorBrush = SolidColor(colors.foreground),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -101,7 +117,7 @@ fun PoracodeInlineSearchField(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .size(36.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(PoracodeRadius.chip))
                     .clickable(role = Role.Button, onClick = { onValueChange("") }),
                 contentAlignment = Alignment.Center,
             ) {

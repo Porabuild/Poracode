@@ -1,14 +1,9 @@
 package com.poracode.app.ui.richchat
 
-import android.icu.text.MeasureFormat
-import android.icu.text.NumberFormat
-import android.icu.util.Measure
-import android.icu.util.MeasureUnit
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -40,7 +35,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -50,7 +46,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
-import com.poracode.app.chat.RichCompletedTurn
 import com.poracode.app.chat.RichItemState
 import com.poracode.app.chat.RichThreadState
 import com.poracode.app.chat.RichTimeline
@@ -66,7 +61,6 @@ import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.text.DateFormat
-import java.util.Date
 
 /**
  * Conversation transcript in the PWA's chat language: user prompts in a bordered
@@ -332,7 +326,7 @@ private fun RichTimelineGroup(
     val toggleLabel = stringResource(
         if (expanded) R.string.rich_chat_collapse_activity else R.string.rich_chat_expand_activity,
     )
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().padding(start = 10.dp)) {
         RichActivitySummaryHeader(
             summary = summary,
             hasRunningMembers = hasRunningMembers,
@@ -342,8 +336,22 @@ private fun RichTimelineGroup(
             onClick = { userOverride = !expanded },
         )
         AnimatedVisibility(expanded) {
-            Row(Modifier.padding(start = 8.dp, top = 2.dp).height(IntrinsicSize.Min)) {
-                Box(Modifier.padding(start = 6.dp, end = 10.dp).width(1.dp).fillMaxHeight().background(colors.separator))
+            Row(Modifier.padding(start = 6.dp, top = 2.dp).height(IntrinsicSize.Min)) {
+                val railColor = colors.separator
+                Canvas(
+                    Modifier
+                        .padding(start = 6.dp, end = 10.dp, top = 2.dp, bottom = 2.dp)
+                        .width(1.dp)
+                        .fillMaxHeight(),
+                ) {
+                    drawLine(
+                        color = railColor,
+                        start = Offset(size.width / 2f, 0f),
+                        end = Offset(size.width / 2f, size.height),
+                        strokeWidth = 1.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f),
+                    )
+                }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     visibleRows.forEach { row ->
                         when (row) {
@@ -421,64 +429,4 @@ private fun RichTimelineNode(
             }
         }
     }
-}
-
-internal fun timelineEntryItemIds(entry: RichTimelineEntry): List<String> = when (entry) {
-    is RichTimelineEntry.Item -> listOf(entry.node.item.id)
-    is RichTimelineEntry.Group -> entry.members.map { it.item.id }
-}
-
-private fun timelineEntryAllItemIds(entry: RichTimelineEntry): Set<String> = buildSet {
-    fun collectNode(node: RichVisibleTimelineNode) {
-        add(node.item.id)
-        node.children.forEach { child ->
-            when (child) {
-                is RichTimelineEntry.Item -> collectNode(child.node)
-                is RichTimelineEntry.Group -> child.members.forEach(::collectNode)
-            }
-        }
-    }
-    when (entry) {
-        is RichTimelineEntry.Item -> collectNode(entry.node)
-        is RichTimelineEntry.Group -> entry.members.forEach(::collectNode)
-    }
-}
-
-private fun completedTurnTimestamp(
-    entry: RichTimelineEntry,
-    displayedTurns: List<RichCompletedTurn>,
-    formatter: DateFormat,
-): String? {
-    val itemIds = timelineEntryItemIds(entry)
-    val turn = displayedTurns.firstOrNull { it.anchorItemId in itemIds } ?: return null
-    val epochMs: Long = (turn.endedAtEpochMs.takeIf { it > 0L } ?: turn.startedAtEpochMs).takeIf { it > 0L } ?: return null
-    return formatter.format(Date(epochMs))
-}
-
-@Composable
-private fun workedForLabel(
-    entry: RichTimelineEntry,
-    displayedTurns: List<RichCompletedTurn>,
-): String? {
-    val itemIds = timelineEntryItemIds(entry)
-    val turn = displayedTurns.firstOrNull { it.isDisplayable && it.anchorItemId in itemIds } ?: return null
-    val parts = RichChatUiLogic.completedTurnDurationParts(turn.durationMs) ?: return null
-    val locale = LocalConfiguration.current.locales[0]
-    val formatted = MeasureFormat.getInstance(
-        locale,
-        MeasureFormat.FormatWidth.NARROW,
-        NumberFormat.getIntegerInstance(locale),
-    ).formatMeasures(
-        *parts.map { (value, unit) ->
-            Measure(
-                value,
-                when (unit) {
-                    RichChatUiLogic.RichDurationUnit.Hour -> MeasureUnit.HOUR
-                    RichChatUiLogic.RichDurationUnit.Minute -> MeasureUnit.MINUTE
-                    RichChatUiLogic.RichDurationUnit.Second -> MeasureUnit.SECOND
-                },
-            )
-        }.toTypedArray(),
-    )
-    return stringResource(R.string.rich_chat_worked_for, formatted)
 }

@@ -4,21 +4,23 @@ import androidx.core.graphics.toColorInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -40,12 +42,12 @@ import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.ui.components.PoracodeActionButton
 import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeCard
 import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeSegmentedControl
 import com.poracode.app.ui.components.PoracodeSheet
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
-import com.poracode.app.ui.theme.PoracodeRadius
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 import java.text.NumberFormat
@@ -104,52 +106,50 @@ internal fun ProfileAvatarHeader(
     val avatarBg = remember(identity.avatarColor, colors.accent) {
         parseAvatarColor(identity.avatarColor, colors.accent)
     }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(PoracodeRadius.contentSurface))
-            .background(colors.listRow)
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .clip(CircleShape)
-                .background(avatarBg),
-            contentAlignment = Alignment.Center,
+    PoracodeCard(contentPadding = PaddingValues(16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(
-                text = profileInitials(identity.name),
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White,
-            )
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = identity.name.ifBlank { stringResource(R.string.settings_profile_title) },
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (identity.handle.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(avatarBg),
+                contentAlignment = Alignment.Center,
+            ) {
                 Text(
-                    text = "@${identity.handle.removePrefix("@")}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.muted,
+                    text = profileInitials(identity.name),
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = identity.name.ifBlank { stringResource(R.string.settings_profile_title) },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (identity.handle.isNotBlank()) {
+                    Text(
+                        text = "@${identity.handle.removePrefix("@")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-        }
-        if (canEdit) {
-            PoracodeIconButton(
-                icon = PoracodeIcons.Edit,
-                contentDescription = stringResource(R.string.settings_profile_edit_title),
-                onClick = onEdit,
-            )
+            if (canEdit) {
+                PoracodeIconButton(
+                    icon = PoracodeIcons.Edit,
+                    contentDescription = stringResource(R.string.settings_profile_edit_title),
+                    onClick = onEdit,
+                )
+            }
         }
     }
 }
@@ -173,7 +173,10 @@ internal fun ProfileEditSheet(
         title = stringResource(R.string.settings_profile_edit_title),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             PoracodeTextField(
@@ -199,31 +202,38 @@ internal fun ProfileEditSheet(
             )
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 PROFILE_AVATAR_SWATCHES.forEach { swatchHex ->
                     val swatchColor = parseAvatarColor(swatchHex, colors.accent)
                     val selected = color.equals(swatchHex, ignoreCase = true)
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
-                            .background(swatchColor)
-                            .then(
-                                if (selected) Modifier.border(2.5.dp, colors.foreground, CircleShape)
-                                else Modifier,
-                            )
                             .clickable { color = swatchHex },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (selected) {
-                            Icon(
-                                PoracodeIcons.Check,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp),
-                            )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(swatchColor)
+                                .then(
+                                    if (selected) Modifier.border(2.5.dp, colors.foreground, CircleShape)
+                                    else Modifier,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (selected) {
+                                Icon(
+                                    PoracodeIcons.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -277,12 +287,10 @@ internal fun ProfileStatStrip(profile: SettingsProfileProjection) {
 @Composable
 private fun StatTile(label: String, value: String, modifier: Modifier = Modifier) {
     val colors = PoracodeTheme.colors
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(PoracodeRadius.contentSurface))
-            .background(colors.listRow)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+    PoracodeCard(
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        verticalSpacing = 2.dp,
     ) {
         Text(
             text = label,
@@ -331,13 +339,14 @@ internal fun ProfileHeatmapCard(
             else values.chunked(7)
         }
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             columns.forEach { week ->
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     for (dayIdx in 0 until 7) {
                         val v = week.getOrNull(dayIdx) ?: 0L
                         val intensity = if (v <= 0L) 0f else (0.22f + 0.78f * (v.toFloat() / maxVal.toFloat())).coerceIn(0.22f, 1f)
@@ -348,7 +357,8 @@ internal fun ProfileHeatmapCard(
                         }
                         Box(
                             Modifier
-                                .size(12.dp)
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
                                 .clip(RoundedCornerShape(3.dp))
                                 .background(cellColor),
                         )

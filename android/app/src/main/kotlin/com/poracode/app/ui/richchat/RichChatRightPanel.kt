@@ -212,6 +212,7 @@ internal fun RichChatRightPanel(
                             busy = mutating || refreshing,
                             onOpenAgentSettings = onOpenAgentSettings,
                             showSteerAndCheckpoints = false,
+                            showOpenRequests = false,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         // 2. Crew, Media Gallery (Images + Videos), Files, Artifacts

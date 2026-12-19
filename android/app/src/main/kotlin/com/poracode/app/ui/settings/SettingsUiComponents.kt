@@ -160,7 +160,7 @@ internal fun SettingsMutationMessage(outcome: SettingsMutationOutcome?) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsDropdownRow(
-    label: String,
+    label: String?,
     value: String,
     options: List<Pair<String, String>>,
     enabled: Boolean = true,
@@ -178,7 +178,7 @@ internal fun SettingsDropdownRow(
             onValueChange = {},
             readOnly = true,
             enabled = enabled,
-            label = { Text(label) },
+            label = label?.let { text -> { Text(text) } },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded && enabled) },
             modifier = Modifier
                 .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)

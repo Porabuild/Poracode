@@ -191,6 +191,7 @@ internal fun RichChatPhoneThreadInfoSheet(
                 busy = mutating || refreshing,
                 onOpenAgentSettings = onOpenAgentSettings,
                 showSteerAndCheckpoints = false,
+                showOpenRequests = false,
                 modifier = Modifier.fillMaxWidth(),
             )
             RichChatCrewInspectorCard(crew = readOnlyCrew, threadId = threadId)

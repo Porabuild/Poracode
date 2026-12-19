@@ -3,17 +3,22 @@ package com.poracode.app.ui.richchat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.ui.draw.clip
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.theme.PoracodeRadius
+import com.poracode.app.ui.theme.PoracodeTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -141,13 +146,14 @@ internal fun RichChatFileCard(ref: RichChatFileRef, modifier: Modifier = Modifie
         }
     }
 
+    val colors = PoracodeTheme.colors
+    val cardShape = RoundedCornerShape(PoracodeRadius.contentSurface)
     Row(
         modifier = modifier
-            .background(
-                MaterialTheme.colorScheme.surfaceContainerHigh,
-                RoundedCornerShape(6.dp),
-            )
-            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .clip(cardShape)
+            .background(colors.paneCard)
+            .border(1.dp, colors.hairlineSoft, cardShape)
+            .padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
             .semantics { contentDescription = ref.path },
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -155,65 +161,19 @@ internal fun RichChatFileCard(ref: RichChatFileRef, modifier: Modifier = Modifie
         Icon(
             imageVector = fileIconFor(ref.path),
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = colors.muted,
             modifier = Modifier.size(16.dp),
         )
         Text(
             text = ref.fileName,
             style = MaterialTheme.typography.bodySmall,
+            color = colors.foreground,
             maxLines = 1,
             overflow = TextOverflow.MiddleEllipsis,
             modifier = Modifier.weight(1f),
         )
-        IconButton(
-            onClick = {
-                val ctx = actions ?: return@IconButton
-                if (pending || staged != null) return@IconButton
-                val access = try {
-                    RichChatFilePolicy.resolve(ref.path, ctx.location)
-                } catch (_: Exception) {
-                    failure = true
-                    return@IconButton
-                }
-                pending = true
-                failure = false
-                scope.launch {
-                    val result = ctx.controller.downloadFile(
-                        request = access,
-                        projectLocation = ctx.location,
-                        suggestedName = ref.fileName,
-                        destinationDirectory = ctx.cacheDirectory,
-                    )
-                    when (result) {
-                        is RichChatOperationResult.Success -> {
-                            // Keep pending until DocumentsUI hands back a URI —
-                            // the private file must exist before the picker.
-                            staged = result.value
-                            try {
-                                saver.launch(result.value.fileName)
-                            } catch (_: Exception) {
-                                staged = null
-                                pending = false
-                                failure = true
-                                CoroutineScope(Dispatchers.IO).launch {
-                                    result.value.directory.deleteRecursively()
-                                }
-                                ctx.snackbarHost?.showSnackbar(downloadFailedMessage)
-                            }
-                        }
-                        is RichChatOperationResult.Stale -> pending = false
-                        is RichChatOperationResult.Failed -> {
-                            pending = false
-                            failure = true
-                            ctx.snackbarHost?.showSnackbar(downloadFailedMessage)
-                        }
-                    }
-                }
-            },
-            enabled = !pending && actions != null,
-            modifier = Modifier.size(48.dp),
-        ) {
-            if (pending) {
+        if (pending) {
+            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(
                     modifier = Modifier
                         .size(16.dp)
@@ -221,20 +181,61 @@ internal fun RichChatFileCard(ref: RichChatFileRef, modifier: Modifier = Modifie
                             contentDescription = "Downloading ${ref.fileName}"
                         },
                     strokeWidth = 2.dp,
-                )
-            } else {
-                Icon(
-                    imageVector = PoracodeIcons.Download,
-                    contentDescription = stringResource(
-                        R.string.rich_chat_download_file, ref.fileName,
-                    ),
-                    tint = if (failure) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    color = colors.muted,
                 )
             }
+        } else {
+            PoracodeIconButton(
+                icon = PoracodeIcons.Download,
+                contentDescription = stringResource(R.string.rich_chat_download_file, ref.fileName),
+                enabled = actions != null,
+                tint = if (failure) colors.danger else colors.muted,
+                iconSize = 16.dp,
+                onClick = {
+                    val ctx = actions ?: return@PoracodeIconButton
+                    if (pending || staged != null) return@PoracodeIconButton
+                    val access = try {
+                        RichChatFilePolicy.resolve(ref.path, ctx.location)
+                    } catch (_: Exception) {
+                        failure = true
+                        return@PoracodeIconButton
+                    }
+                    pending = true
+                    failure = false
+                    scope.launch {
+                        val result = ctx.controller.downloadFile(
+                            request = access,
+                            projectLocation = ctx.location,
+                            suggestedName = ref.fileName,
+                            destinationDirectory = ctx.cacheDirectory,
+                        )
+                        when (result) {
+                            is RichChatOperationResult.Success -> {
+                                // Keep pending until DocumentsUI hands back a URI —
+                                // the private file must exist before the picker.
+                                staged = result.value
+                                try {
+                                    saver.launch(result.value.fileName)
+                                } catch (_: Exception) {
+                                    staged = null
+                                    pending = false
+                                    failure = true
+                                    CoroutineScope(Dispatchers.IO).launch {
+                                        result.value.directory.deleteRecursively()
+                                    }
+                                    ctx.snackbarHost?.showSnackbar(downloadFailedMessage)
+                                }
+                            }
+                            is RichChatOperationResult.Stale -> pending = false
+                            is RichChatOperationResult.Failed -> {
+                                pending = false
+                                failure = true
+                                ctx.snackbarHost?.showSnackbar(downloadFailedMessage)
+                            }
+                        }
+                    }
+                },
+            )
         }
     }
 }

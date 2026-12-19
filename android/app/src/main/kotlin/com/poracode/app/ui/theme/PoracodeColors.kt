@@ -66,7 +66,7 @@ data class PoracodeColors(
     /** Optional authored active row fill in the sidebar (used by custom themes). */
     val sidebarRowActive: Color? = null,
 ) {
-    val hairlineSoft: Color get() = foreground.copy(alpha = if (isDark) 0.04f else 0.08f)
+    val hairlineSoft: Color get() = foreground.copy(alpha = if (isDark) 0.04f else 0.045f)
 
     /**
      * Outermost multi-pane window & navigation rail shell, matching Poracode Desktop:
@@ -91,22 +91,19 @@ data class PoracodeColors(
     val paneSurface: Color get() = surface
 
     /**
-     * Framed card surface (`PoracodeCard`) sitting on [paneSurface]: uses Poracode Desktop
-     * `--content-surface-fill` (`listRow`, `#1B1B20`) in dark mode and `surfaceSecondary`
-     * (`#F0F0F2`) in light mode.
+     * Framed card surface (`PoracodeCard`) sitting on [paneSurface] or [background]: uses
+     * Poracode Desktop `--content-surface-fill` (`listRow`, `#1B1B20` dark / `#E7E7E9` light)
+     * so Light-mode cards separate cleanly on both phone (`#F1F1F4`) and tablet panes (`#FAFAFB`),
+     * falling back to `surfaceSecondary` only on presets where `listRow == surface` (e.g. Catppuccin Light).
      */
-    val paneCard: Color get() = if (isDark) listRow else surfaceSecondary
+    val paneCard: Color get() = if (isDark) listRow else if (listRow == surface) surfaceSecondary else listRow
 
     /**
      * Quiet neutral control fill inside cards/panes (`PoracodeActionButton`, tonal icon buttons):
-     * uses Poracode Desktop `--default` (`#242429`) in dark mode and softened `default` in light.
+     * uses Poracode Desktop `--default` (`#242429` dark / `#D0D1D3` light) so secondary controls
+     * read cleanly over `paneCard` in both dark and light modes.
      */
-    val paneControl: Color
-        get() = if (isDark) {
-            default
-        } else {
-            default.copy(alpha = 0.72f).compositeOver(surfaceSecondary)
-        }
+    val paneControl: Color get() = default
 }
 
 // The default palette is generated from the PWA theme source of truth by

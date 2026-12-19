@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -32,11 +32,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeMetrics
+import com.poracode.app.ui.theme.PoracodeRadius
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 
@@ -49,15 +51,17 @@ fun PoracodeHomeHeader(
     title: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     containerColor: Color = PoracodeTheme.colors.background,
+    isCompactHeight: Boolean = false,
     leading: @Composable RowScope.() -> Unit = {},
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
+    val headerHeight = if (isCompactHeight) PoracodeMetrics.headerHeightCompact else PoracodeMetrics.headerHeight
     Box(
         modifier
             .fillMaxWidth()
             .background(containerColor)
             .statusBarsPadding()
-            .height(PoracodeMetrics.headerHeight)
+            .height(headerHeight)
             .padding(horizontal = PoracodeMetrics.pageInline),
     ) {
         Row(
@@ -91,16 +95,23 @@ fun PoracodePageHeader(
     onTitleClick: (() -> Unit)? = null,
     background: Color = PoracodeTheme.colors.background,
     applyStatusBarsPadding: Boolean = true,
+    isCompactHeight: Boolean = false,
     leadingAccessory: (@Composable RowScope.() -> Unit)? = null,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
+    val headerHeight = if (isCompactHeight) PoracodeMetrics.headerHeightCompact else PoracodeMetrics.headerHeight
+    val startPad = when {
+        onBack != null || leadingAccessory != null -> 4.dp
+        applyStatusBarsPadding -> PoracodeMetrics.pageInline
+        else -> PoracodeMetrics.paneInline
+    }
     Row(
         modifier
             .fillMaxWidth()
             .background(background)
             .then(if (applyStatusBarsPadding) Modifier.statusBarsPadding() else Modifier)
-            .height(PoracodeMetrics.headerHeight)
-            .padding(start = PoracodeMetrics.pageInline - 8.dp, end = PoracodeMetrics.pageInline - 4.dp),
+            .height(headerHeight)
+            .padding(start = startPad, end = PoracodeMetrics.pageInline - 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val stacked = subtitle != null || onTitleClick != null
@@ -118,8 +129,8 @@ fun PoracodePageHeader(
                 onClick = onBack,
                 modifier = if (stacked) Modifier else Modifier.weight(1f, fill = false),
             )
-        } else {
-            Spacer(Modifier.size(8.dp))
+        } else if (leadingAccessory != null) {
+            Spacer(Modifier.size(4.dp))
         }
         if (stacked || onBack == null) {
             HeaderTitleStack(
@@ -141,7 +152,7 @@ fun PoracodePageHeader(
 
 /**
  * Slot-compatible replacement for the Material `TopAppBar` on inner pages: the
- * PWA's 48 dp header with a compact back control, a 14 sp semibold title, and
+ * PWA's compact header with a back control, a 14 sp semibold title, and
  * trailing actions, over the page background.
  */
 @Composable
@@ -150,27 +161,29 @@ fun PoracodeTopAppBar(
     modifier: Modifier = Modifier,
     containerColor: Color = PoracodeTheme.colors.background,
     applyStatusBarsPadding: Boolean = true,
+    isCompactHeight: Boolean = false,
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = PoracodeTheme.colors
+    val headerHeight = if (isCompactHeight) PoracodeMetrics.headerHeightCompact else PoracodeMetrics.headerHeight
     Row(
         modifier
             .fillMaxWidth()
             .background(containerColor)
             .then(if (applyStatusBarsPadding) Modifier.statusBarsPadding() else Modifier)
-            .height(PoracodeMetrics.headerHeight)
-            .padding(start = 2.dp, end = PoracodeMetrics.pageInline - 4.dp),
+            .height(headerHeight)
+            .padding(start = 4.dp, end = PoracodeMetrics.pageInline - 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         androidx.compose.runtime.CompositionLocalProvider(
             androidx.compose.material3.LocalContentColor provides colors.foreground,
         ) {
             navigationIcon()
-            Box(Modifier.weight(1f).padding(start = 4.dp)) {
+            Box(Modifier.weight(1f).padding(start = 8.dp)) {
                 androidx.compose.runtime.CompositionLocalProvider(
                     androidx.compose.material3.LocalTextStyle provides PoracodeTextStyles.headerTitle.copy(
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        fontWeight = FontWeight.SemiBold,
                     ),
                 ) { title() }
             }
@@ -196,9 +209,10 @@ private fun HeaderBackButton(
     val pressed by interaction.collectIsPressedAsState()
     Row(
         modifier
+            .minimumInteractiveComponentSize()
             .height(PoracodeMetrics.tapTarget)
             .widthIn(min = PoracodeMetrics.tapTarget)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(PoracodeRadius.chip))
             .background(if (pressed) colors.rowActive else Color.Transparent)
             .combinedClickable(
                 interactionSource = interaction,
@@ -221,7 +235,7 @@ private fun HeaderBackButton(
             Text(
                 title,
                 modifier = Modifier.semantics { heading() },
-                style = PoracodeTextStyles.headerTitle.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                style = PoracodeTextStyles.headerTitle.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.foreground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -251,14 +265,13 @@ private fun HeaderTitleStack(
                 } else {
                     Modifier
                 },
-            )
-            .offset(x = (-4).dp),
+            ),
         verticalArrangement = Arrangement.Center,
     ) {
         Text(
             title,
             modifier = Modifier.semantics { heading() },
-            style = PoracodeTextStyles.headerTitle,
+            style = PoracodeTextStyles.headerTitle.copy(fontWeight = FontWeight.SemiBold),
             color = PoracodeTheme.colors.foreground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

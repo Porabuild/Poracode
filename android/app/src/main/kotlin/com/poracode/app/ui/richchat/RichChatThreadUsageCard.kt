@@ -1,17 +1,11 @@
 package com.poracode.app.ui.richchat
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -31,7 +25,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,7 +34,6 @@ import com.poracode.app.R
 import com.poracode.app.model.ProjectLocation
 import com.poracode.app.model.RemoteThread
 import com.poracode.app.storage.UsageDisplayMode
-import com.poracode.app.ui.components.PoracodeCard
 import com.poracode.app.ui.components.ProviderInitialTile
 import com.poracode.app.ui.settings.SettingsUiAccess
 import com.poracode.app.ui.settings.SettingsUiComposition
@@ -50,7 +42,6 @@ import com.poracode.app.ui.settings.SettingsUsagePresentation
 import com.poracode.app.ui.settings.drawUsageRing
 import com.poracode.app.ui.settings.projectAgents
 import com.poracode.app.ui.settings.usageToneColor
-import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 import kotlin.math.roundToInt
@@ -126,97 +117,74 @@ internal fun RichChatThreadUsageCard(
     val providerName = row.displayName.ifBlank { agentLabel ?: thread.agentKind.substringBefore(':') }
     var expanded by rememberSaveable(thread.id) { mutableStateOf(false) }
 
-    PoracodeCard(modifier = modifier) {
+    RichChatInspectorDockCard(
+        title = stringResource(R.string.settings_usage_title),
+        leadingContent = { ProviderInitialTile(providerName, tileSize = 18.dp) },
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+        modifier = modifier,
+        bodySpacing = 10.dp,
+        collapsedSummary = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                val outerColor = usageToneColor(SettingsUsagePresentation.tone(rings.outerPercent))
+                val innerColor = usageToneColor(SettingsUsagePresentation.tone(rings.innerPercent))
+                val track = colors.foreground.copy(alpha = 0.16f)
+                val dangerTrack = colors.danger.copy(alpha = 0.38f)
+                Canvas(Modifier.size(16.dp)) {
+                    val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                    drawUsageRing(rings.outerPercent, displayMode, stroke.width / 2, stroke, outerColor, track, dangerTrack)
+                    if (rings.innerPercent != null) {
+                        drawUsageRing(rings.innerPercent, displayMode, size.width * 0.24f, stroke, innerColor, track, dangerTrack)
+                    }
+                }
+                summaryText?.let { summary ->
+                    Text(
+                        summary,
+                        style = PoracodeTextStyles.monoMeta,
+                        color = usageToneColor(SettingsUsagePresentation.tone(highestPercent)),
+                        maxLines = 1,
+                    )
+                }
+            }
+        },
+    ) {
+        val nowMillis = remember(row) { System.currentTimeMillis() }
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button, onClick = { expanded = !expanded }),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ProviderInitialTile(providerName, tileSize = 18.dp)
             Text(
-                stringResource(R.string.settings_usage_title),
-                style = PoracodeTextStyles.sheetTitle,
+                providerName,
+                style = PoracodeTextStyles.rowDescription.copy(fontWeight = FontWeight.Medium),
                 color = colors.foreground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.weight(1f))
-            if (!expanded) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    val outerColor = usageToneColor(SettingsUsagePresentation.tone(rings.outerPercent))
-                    val innerColor = usageToneColor(SettingsUsagePresentation.tone(rings.innerPercent))
-                    val track = colors.foreground.copy(alpha = 0.16f)
-                    val dangerTrack = colors.danger.copy(alpha = 0.38f)
-                    Canvas(Modifier.size(16.dp)) {
-                        val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
-                        drawUsageRing(rings.outerPercent, displayMode, stroke.width / 2, stroke, outerColor, track, dangerTrack)
-                        if (rings.innerPercent != null) {
-                            drawUsageRing(rings.innerPercent, displayMode, size.width * 0.24f, stroke, innerColor, track, dangerTrack)
-                        }
-                    }
-                    summaryText?.let { summary ->
-                        Text(
-                            summary,
-                            style = PoracodeTextStyles.monoMeta,
-                            color = usageToneColor(SettingsUsagePresentation.tone(highestPercent)),
-                            maxLines = 1,
-                        )
-                    }
-                }
+            row.plan?.takeIf(String::isNotBlank)?.let { plan ->
+                Text(
+                    plan,
+                    style = PoracodeTextStyles.rowMeta,
+                    color = colors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Icon(
-                if (expanded) PoracodeIcons.ExpandMore else PoracodeIcons.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = colors.muted,
-            )
         }
-        AnimatedVisibility(visible = expanded) {
-            val nowMillis = remember(row) { System.currentTimeMillis() }
-            Column(
-                modifier = Modifier.padding(top = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        providerName,
-                        style = PoracodeTextStyles.rowDescription.copy(fontWeight = FontWeight.Medium),
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    row.plan?.takeIf(String::isNotBlank)?.let { plan ->
-                        Text(
-                            plan,
-                            style = PoracodeTextStyles.rowMeta,
-                            color = colors.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                row.meters.forEach { meter ->
-                    SettingsUsageMeterRow(meter, nowMillis, displayMode)
-                }
-                if (extras.creditsLabel != null || extras.costLabel != null) {
-                    HorizontalDivider(color = colors.hairlineSoft)
-                    extras.creditsLabel?.let { credits ->
-                        Text(credits, style = PoracodeTextStyles.monoMeta, color = colors.foreground)
-                    }
-                    extras.costLabel?.let { cost ->
-                        Text(cost, style = PoracodeTextStyles.monoMeta, color = colors.muted)
-                    }
-                }
+        row.meters.forEach { meter ->
+            SettingsUsageMeterRow(meter, nowMillis, displayMode)
+        }
+        if (extras.creditsLabel != null || extras.costLabel != null) {
+            HorizontalDivider(color = colors.hairlineSoft)
+            extras.creditsLabel?.let { credits ->
+                Text(credits, style = PoracodeTextStyles.monoMeta, color = colors.foreground)
+            }
+            extras.costLabel?.let { cost ->
+                Text(cost, style = PoracodeTextStyles.monoMeta, color = colors.muted)
             }
         }
     }

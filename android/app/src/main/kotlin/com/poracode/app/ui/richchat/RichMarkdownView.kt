@@ -1,6 +1,7 @@
 package com.poracode.app.ui.richchat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +45,7 @@ import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.theme.GeistMono
 import com.poracode.app.ui.theme.LocalChatTextSizeSp
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeRadius
 import com.poracode.app.ui.theme.PoracodeTheme
 
 @Composable
@@ -175,11 +177,13 @@ private fun MarkdownList(items: List<String>, ordered: Boolean) {
 internal fun MarkdownCodeBlock(block: RichMarkdownBlock.Code, showsCopyAction: Boolean = true) {
     val colors = PoracodeTheme.colors
     var linesWrapped by rememberSaveable(showsCopyAction) { mutableStateOf(showsCopyAction) }
+    val codeShape = RoundedCornerShape(PoracodeRadius.chip)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(colors.surfaceSecondary),
+            .clip(codeShape)
+            .background(colors.surfaceSecondary)
+            .border(1.dp, colors.hairlineSoft, codeShape),
     ) {
         val canCopy = showsCopyAction && block.source.isNotEmpty()
         if (block.language != null || canCopy) {
@@ -246,11 +250,13 @@ internal fun MarkdownCodeBlock(block: RichMarkdownBlock.Code, showsCopyAction: B
 private fun MarkdownTable(table: RichMarkdownBlock.Table) {
     val colors = PoracodeTheme.colors
     val columns = maxOf(table.headers.size, table.rows.maxOfOrNull(List<String>::size) ?: 0)
+    val tableShape = RoundedCornerShape(PoracodeRadius.chip)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(tableShape)
             .background(colors.surface)
+            .border(1.dp, colors.hairlineSoft, tableShape)
             .horizontalScroll(rememberScrollState()),
     ) {
         MarkdownTableRow(table.headers, columns, header = true)

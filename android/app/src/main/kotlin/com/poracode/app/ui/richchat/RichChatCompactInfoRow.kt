@@ -3,23 +3,18 @@ package com.poracode.app.ui.richchat
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +42,7 @@ import com.poracode.app.ui.theme.PoracodeTheme
 /**
  * Single sleek floating horizontal chip strip above the thread composer:
  * scrollable leading chips (worktree git diff + active runtime status pills)
- * paired with a compact context percentage and provider usage ring on the trailing edge.
+ * paired with a compact context progress ring + `%` pill and provider usage ring trailing.
  */
 @Composable
 internal fun RichChatCompactInfoRow(
@@ -69,7 +64,7 @@ internal fun RichChatCompactInfoRow(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -117,13 +112,12 @@ internal fun CompactFloatingStatusChip(
     val contentTint = tint ?: colors.foreground
     Row(
         modifier = modifier
-            .minimumInteractiveComponentSize()
-            .height(28.dp)
+            .heightIn(min = 32.dp)
             .poracodeFloatingSurface(shape = RoundedCornerShape(16.dp))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (icon != null) {
             Icon(
@@ -154,11 +148,10 @@ private fun GitChangesChip(summary: RemoteGitSummary, onClick: () -> Unit) {
     }.trim()
     Row(
         Modifier
-            .minimumInteractiveComponentSize()
-            .height(28.dp)
+            .heightIn(min = 32.dp)
             .poracodeFloatingSurface(shape = RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp)
             .semantics { contentDescription = label },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -200,20 +193,24 @@ private fun ContextUsageChip(
         else R.string.runtime_context_show_details,
     )
     val tint = contextUsageToneColor(tone)
-    Box(
+    Row(
         Modifier
-            .minimumInteractiveComponentSize()
-            .height(28.dp)
-            .widthIn(min = 28.dp)
+            .heightIn(min = 32.dp)
             .poracodeFloatingSurface(shape = CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = toggle
                 stateDescription = description
             }
-            .padding(horizontal = 6.dp),
-        contentAlignment = Alignment.Center,
+            .padding(horizontal = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
+        ContextUsageMiniRing(
+            percent = percent?.coerceIn(0, 100),
+            activeColor = tint,
+            modifier = Modifier.size(14.dp),
+        )
         Text(description, style = PoracodeTextStyles.monoSummary, color = tint)
     }
 }
