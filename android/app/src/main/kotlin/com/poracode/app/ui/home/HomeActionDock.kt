@@ -110,51 +110,38 @@ internal fun HomeActionDock(
                             enabled = newThreadEnabled,
                             role = Role.Button,
                             onClick = onNewThread,
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(PoracodeRadius.control))
-                            .background(colors.fieldBackground)
-                            .padding(
-                                start = 12.dp,
-                                end = if (hasDraft && onQuickSendDraft != null) 4.dp else 12.dp,
-                            ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            if (hasDraft) draftPreview else stringResource(R.string.home_quick_compose_prompt),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = when {
-                                !newThreadEnabled -> colors.muted.copy(alpha = 0.5f)
-                                hasDraft -> colors.foreground
-                                else -> colors.muted
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
                         )
-                        if (hasDraft && newThreadEnabled && onQuickSendDraft != null) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.accentSoft)
-                                    .combinedClickable(role = Role.Button, onClick = onQuickSendDraft),
-                            ) {
-                                Icon(
-                                    PoracodeIcons.ArrowUpward,
-                                    contentDescription = stringResource(R.string.home_start),
-                                    tint = colors.foreground,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            }
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        if (hasDraft) draftPreview else stringResource(R.string.home_quick_compose_prompt),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = when {
+                            !newThreadEnabled -> colors.muted.copy(alpha = 0.5f)
+                            hasDraft -> colors.foreground
+                            else -> colors.muted
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (hasDraft && newThreadEnabled && onQuickSendDraft != null) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(colors.foreground)
+                                .combinedClickable(role = Role.Button, onClick = onQuickSendDraft),
+                        ) {
+                            Icon(
+                                PoracodeIcons.ArrowUpward,
+                                contentDescription = stringResource(R.string.home_start),
+                                tint = colors.background,
+                                modifier = Modifier.size(15.dp),
+                            )
                         }
                     }
                 }
@@ -181,10 +168,8 @@ private fun HomeSearchField(
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
     Row(
         modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(PoracodeRadius.control))
-            .background(colors.fieldBackground)
-            .padding(horizontal = 12.dp)
+            .height(48.dp)
+            .padding(horizontal = 8.dp)
             .semantics { contentDescription = label },
         verticalAlignment = Alignment.CenterVertically,
     ) {
