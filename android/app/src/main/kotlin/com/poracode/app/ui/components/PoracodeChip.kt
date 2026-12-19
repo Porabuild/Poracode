@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.poracode.app.ui.home.providerInitial
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeRadius
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 
@@ -58,8 +60,9 @@ fun PoracodeChip(
     val contentAlpha = if (enabled) 0.85f else 0.5f
     Box(
         modifier
+            .minimumInteractiveComponentSize()
             .heightIn(min = 40.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(PoracodeRadius.chip))
             .background(if (pressed && enabled) colors.rowActive else Color.Transparent)
             .clickable(
                 interactionSource = interaction,

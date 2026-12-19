@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -23,11 +21,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -37,8 +33,8 @@ import com.poracode.app.model.ProjectFileEntryType
 import com.poracode.app.session.projects.ProjectEntryMutation
 import com.poracode.app.session.projects.ProjectWorkspaceEntry
 import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.components.PoracodeInlineSearchField
 import com.poracode.app.ui.components.PoracodeListRow
-import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.delay
@@ -65,13 +61,8 @@ internal fun ProjectFileBrowserPane(
     bottomClearance: Dp = WorkspaceBottomBarClearance,
     modifier: Modifier = Modifier,
 ) {
-    val focusManager = LocalFocusManager.current
     val colors = PoracodeTheme.colors
     var actionTarget by remember { mutableStateOf<ProjectFileEntry?>(null) }
-    val submitSearch = {
-        focusManager.clearFocus()
-        onSearch()
-    }
     LaunchedEffect(searchText) {
         if (searchText.isBlank()) {
             if (showingSearch) onClearSearch()
@@ -81,27 +72,19 @@ internal fun ProjectFileBrowserPane(
         }
     }
     Column(modifier.fillMaxSize()) {
-        PoracodeTextField(
+        PoracodeInlineSearchField(
             value = searchText,
-            onValueChange = onSearchTextChange,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            enabled = canSearch,
-            singleLine = true,
-            placeholder = { Text(stringResource(R.string.workspace_search_files)) },
-            leadingIcon = { Icon(PoracodeIcons.Search, contentDescription = null) },
-            trailingIcon = if (showingSearch || searchText.isNotEmpty()) {
-                {
-                    PoracodeIconButton(
-                        icon = PoracodeIcons.Clear,
-                        contentDescription = stringResource(R.string.workspace_clear_search),
-                        onClick = onClearSearch,
-                    )
+            onValueChange = { next ->
+                if (next.isEmpty() && showingSearch) {
+                    onClearSearch()
+                } else if (canSearch || next.isEmpty()) {
+                    onSearchTextChange(next)
                 }
-            } else {
-                null
             },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
+            placeholder = stringResource(R.string.workspace_search_files),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
         )
         if (!showingSearch) {
             DirectoryBreadcrumb(

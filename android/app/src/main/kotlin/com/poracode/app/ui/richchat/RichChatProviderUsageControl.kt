@@ -32,7 +32,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
 import com.poracode.app.model.RemoteThread
@@ -95,16 +97,26 @@ internal fun RichChatProviderUsageControl(
         refresh()
     }
     val colors = PoracodeTheme.colors
+    val initial = label.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
     Box(
         Modifier
-            .minimumInteractiveComponentSize()
-            .size(28.dp)
+            .size(32.dp)
             .poracodeFloatingSurface(shape = CircleShape)
             .clickable(role = Role.Button, onClick = { expanded = true })
             .semantics { contentDescription = "$label $usageTitle" },
         contentAlignment = Alignment.Center,
     ) {
         ProviderUsageRings(rings, usageDisplayMode)
+        Text(
+            text = initial,
+            style = androidx.compose.material3.MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                lineHeight = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = colors.foreground.copy(alpha = 0.82f),
+            maxLines = 1,
+        )
     }
     if (expanded) {
         PoracodeSheet(onDismissRequest = { expanded = false }, title = label) {
@@ -146,11 +158,11 @@ private fun ProviderUsageRings(
     val innerColor = usageToneColor(SettingsUsagePresentation.tone(rings.innerPercent))
     val track = colors.foreground.copy(alpha = 0.18f)
     val dangerTrack = colors.danger.copy(alpha = 0.38f)
-    Canvas(Modifier.fillMaxSize().padding(5.dp)) {
-        val stroke = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
+    Canvas(Modifier.fillMaxSize().padding(4.dp)) {
+        val stroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
         drawUsageRing(rings.outerPercent, displayMode, stroke.width / 2, stroke, outerColor, track, dangerTrack)
         if (rings.innerPercent != null) {
-            drawUsageRing(rings.innerPercent, displayMode, size.width * 0.2f, stroke, innerColor, track, dangerTrack)
+            drawUsageRing(rings.innerPercent, displayMode, size.width * 0.22f, stroke, innerColor, track, dangerTrack)
         }
     }
 }

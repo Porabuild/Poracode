@@ -10,12 +10,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Brush
+import com.poracode.app.ui.theme.PoracodeIcons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -134,7 +138,7 @@ internal fun RichTimelineItem(
             actions()
         }
         RichItemTypes.MODEL_SWITCH -> Box(modifier) { RichModelSwitchRow(item) }
-        else -> Column(modifier) {
+        else -> Column(modifier.padding(start = 10.dp)) {
             RichActivityRow(item, text, runtime)
             if (canMutate && (item.id in revertableItemIds || trailingActions != null)) actions()
         }
@@ -161,7 +165,7 @@ private fun RichUserBubble(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(colors.listRow)
+            .background(colors.paneCard)
             .border(1.dp, colors.hairlineSoft, shape)
             .combinedClickable(
                 onClickLabel = null,
@@ -189,27 +193,53 @@ private fun RichUserBubble(
                 RichQuestionAnswerContent(RichQuestionAnswerPresentation.entries(item))
             }
             text.isNotBlank() -> {
-                ChatText(
-                    text = text,
-                    color = colors.foreground,
-                    maxLines = if (expanded) Int.MAX_VALUE else USER_BUBBLE_COLLAPSED_LINES,
-                    overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-                    onTextLayout = { layout ->
-                        if (!expanded && layout.hasVisualOverflow) {
-                            hasOverflow = true
-                        }
-                    },
-                )
+                Box(Modifier.fillMaxWidth()) {
+                    ChatText(
+                        text = text,
+                        color = colors.foreground,
+                        maxLines = if (expanded) Int.MAX_VALUE else USER_BUBBLE_COLLAPSED_LINES,
+                        overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                        onTextLayout = { layout ->
+                            if (!expanded && layout.hasVisualOverflow) {
+                                hasOverflow = true
+                            }
+                        },
+                    )
+                    if (hasOverflow && !expanded) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(22.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Transparent, colors.paneCard),
+                                    ),
+                                ),
+                        )
+                    }
+                }
                 if (hasOverflow) {
-                    Text(
-                        text = stringResource(if (expanded) R.string.rich_chat_show_less else R.string.rich_chat_show_more),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                        color = colors.muted,
+                    Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .clickable(role = Role.Button) { expanded = !expanded }
                             .padding(vertical = 2.dp, horizontal = 2.dp),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (expanded) PoracodeIcons.ExpandLess else PoracodeIcons.ExpandMore,
+                            contentDescription = null,
+                            tint = colors.muted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = stringResource(if (expanded) R.string.rich_chat_show_less else R.string.rich_chat_show_more),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.muted,
+                        )
+                    }
                 }
             }
         }

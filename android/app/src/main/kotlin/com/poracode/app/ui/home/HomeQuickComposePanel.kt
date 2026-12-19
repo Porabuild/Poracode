@@ -39,6 +39,7 @@ import com.poracode.app.chat.RichPromptSegment
 import com.poracode.app.ui.components.PoracodeChip
 import com.poracode.app.ui.components.PoracodeSheet
 import com.poracode.app.ui.components.PoracodeSheetAction
+import com.poracode.app.ui.components.PoracodeTagChip
 import com.poracode.app.ui.richchat.ComposerModelControl
 import com.poracode.app.ui.richchat.RichChatMentionOption
 import com.poracode.app.ui.richchat.RichChatSlashCommandOption
@@ -66,6 +67,7 @@ internal fun HomeQuickComposeInputCard(
     attachments: List<UploadedAttachment>,
     onRemoveAttachment: (UploadedAttachment) -> Unit,
     selectedSkill: RichPromptSegment.Skill?,
+    onClearSelectedSkill: (() -> Unit)? = null,
     modelSummary: String,
     providerLabel: String,
     controlsEnabled: Boolean,
@@ -132,11 +134,19 @@ internal fun HomeQuickComposeInputCard(
             HomeQuickComposeAttachmentChips(attachments, onRemoveAttachment)
         }
         selectedSkill?.let { skill ->
-            Text(
-                skill.invocation,
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.foreground,
-            )
+            Box(Modifier.padding(horizontal = 4.dp)) {
+                PoracodeTagChip(
+                    text = skill.invocation,
+                    trailingIcon = if (onClearSelectedSkill != null) PoracodeIcons.Close else null,
+                    selected = true,
+                    contentDescription = if (onClearSelectedSkill != null) {
+                        stringResource(R.string.rich_chat_remove_attachment, skill.invocation)
+                    } else {
+                        skill.invocation
+                    },
+                    onClick = onClearSelectedSkill,
+                )
+            }
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -200,7 +210,7 @@ internal fun HomeQuickComposeInputCard(
                     .minimumInteractiveComponentSize()
                     .size(36.dp)
                     .clip(CircleShape)
-                    .background(if (canSend) colors.accentSoft else colors.default.copy(alpha = 0.6f))
+                    .background(if (canSend) colors.foreground else colors.default.copy(alpha = 0.6f))
                     .clickable(enabled = canSend, role = Role.Button, onClick = onStart)
                     .testTag("home_new_thread_start"),
             ) {
@@ -214,7 +224,7 @@ internal fun HomeQuickComposeInputCard(
                     Icon(
                         PoracodeIcons.ArrowUpward,
                         contentDescription = stringResource(R.string.home_start),
-                        tint = if (canSend) colors.foreground else colors.muted.copy(alpha = 0.6f),
+                        tint = if (canSend) colors.background else colors.muted.copy(alpha = 0.6f),
                         modifier = Modifier.size(18.dp),
                     )
                 }

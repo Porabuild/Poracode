@@ -98,7 +98,7 @@ internal fun FilesWorkspaceEditor(
                 onSelect = onSelectTab,
                 onClose = onCloseTab,
             )
-            HorizontalDivider(color = PoracodeTheme.colors.hairline)
+            HorizontalDivider(color = PoracodeTheme.colors.hairlineSoft)
         }
         ProjectFileEditorPane(
             file = entry.openFile,

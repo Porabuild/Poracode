@@ -40,6 +40,7 @@ import com.poracode.app.ui.components.PoracodeSectionLabel
 import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.components.PoracodeTagChip
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 
 /**
@@ -209,24 +210,33 @@ internal fun GitChangeListPane(
 @Composable
 private fun GitStatusSummaryCard(status: GitStatusResult) {
     val colors = PoracodeTheme.colors
-    PoracodeCard(verticalSpacing = 6.dp) {
+    PoracodeCard(verticalSpacing = 4.dp) {
         Text(
             stringResource(R.string.workspace_branch, status.branch),
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleSmall,
             color = colors.foreground,
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        GitAheadBehindLine(status)
-        Text(
-            stringResource(
-                R.string.workspace_change_totals,
-                status.totalInsertions,
-                status.totalDeletions,
-            ),
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.muted,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                GitAheadBehindLine(status)
+            }
+            Text(
+                stringResource(
+                    R.string.workspace_change_totals,
+                    status.totalInsertions,
+                    status.totalDeletions,
+                ),
+                style = PoracodeTextStyles.monoMeta,
+                color = colors.muted,
+                maxLines = 1,
+            )
+        }
         if (status.mergeInProgress == true) {
             PoracodeStatusBanner(
                 title = stringResource(R.string.workspace_merge_in_progress),

@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -51,9 +52,9 @@ import com.poracode.app.storage.HomeWorkspaceState
 import com.poracode.app.ui.GitSummaryResolver
 import com.poracode.app.ui.components.PoracodeActionButton
 import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeSectionLabel
 import com.poracode.app.ui.components.PoracodeTagChip
-import com.poracode.app.ui.components.PoracodeTonalIconButton
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeMetrics
 import com.poracode.app.ui.theme.PoracodeRadius
@@ -146,7 +147,7 @@ internal fun HomeSplitDetailEmptyView(
                                 },
                                 onOpenProject = onOpenProject,
                                 onStartTaskInProject = onStartTaskInProject,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(0.42f),
                             )
                             SplitRecentThreadsSection(
                                 recentThreads = visibleThreads,
@@ -162,7 +163,7 @@ internal fun HomeSplitDetailEmptyView(
                                 canOperateThreads = canOperateThreads,
                                 onOpenThread = onOpenThread,
                                 threadActionExtras = threadActionExtras,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(0.58f),
                             )
                         }
                     } else {
@@ -328,15 +329,21 @@ private fun SplitOverviewProjectCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (isSelectedFilter) colors.rowActive else colors.paneCard)
+            .background(
+                if (isSelectedFilter) {
+                    colors.rowActive.compositeOver(colors.paneCard)
+                } else {
+                    colors.paneCard
+                },
+            )
             .border(
                 width = 1.dp,
-                color = if (isSelectedFilter) colors.foreground.copy(alpha = 0.25f) else colors.hairlineSoft,
+                color = if (isSelectedFilter) colors.hairlineStrong else colors.hairlineSoft,
                 shape = shape,
             )
-            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             modifier = Modifier
@@ -379,11 +386,13 @@ private fun SplitOverviewProjectCard(
                 )
             }
         }
-        PoracodeTonalIconButton(
+        PoracodeIconButton(
             icon = PoracodeIcons.Add,
             contentDescription = "$startLabel · ${option.project.name}",
             enabled = canStartInProject,
             onClick = onStartTaskInProject,
+            tint = colors.muted,
+            iconSize = 16.dp,
         )
     }
 }

@@ -338,9 +338,12 @@ private fun SavedCrewCard(
                 enabled = canDuplicate,
                 onClick = onDuplicate,
             )
-            TextButton(onClick = onDelete, enabled = canWrite) {
-                Text(stringResource(R.string.thread_lifecycle_delete), color = colors.danger)
-            }
+            PoracodeActionButton(
+                label = stringResource(R.string.thread_lifecycle_delete),
+                variant = PoracodeButtonVariant.DangerOutlined,
+                enabled = canWrite,
+                onClick = onDelete,
+            )
         }
     }
 }

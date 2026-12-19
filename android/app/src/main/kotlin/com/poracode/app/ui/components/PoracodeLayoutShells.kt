@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -122,15 +123,17 @@ fun PoracodePaneHeader(
     trailing: (@Composable RowScope.() -> Unit)? = null,
     background: Color = Color.Transparent,
     applyStatusBarsPadding: Boolean = false,
+    isCompactHeight: Boolean = false,
     horizontalPadding: Dp = 12.dp,
 ) {
     val colors = PoracodeTheme.colors
+    val headerHeight = if (isCompactHeight) PoracodeMetrics.headerHeightCompact else PoracodeMetrics.headerHeight
     Row(
         modifier = modifier
             .fillMaxWidth()
             .then(if (background != Color.Transparent) Modifier.background(background) else Modifier)
             .then(if (applyStatusBarsPadding) Modifier.statusBarsPadding() else Modifier)
-            .height(PoracodeMetrics.headerHeight)
+            .height(headerHeight)
             .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -204,6 +207,7 @@ fun PoracodeModalSideOverlay(
                 shape = shape,
                 shadowElevation = 16.dp,
                 color = colors.paneSurface,
+                border = BorderStroke(1.dp, colors.hairline),
             ) {
                 content()
             }
@@ -280,15 +284,22 @@ fun PoracodeAdaptiveSplitShell(
 }
 
 /**
- * Centered reading-measure wrapper inside a detail pane (`maxWidth = 720dp` default).
+ * Centered reading-measure wrapper inside a detail pane (`maxWidth = 720dp` default)
+ * with optional [horizontalPadding] (e.g. `PoracodeMetrics.pageInlineExpanded` on wide panes).
  */
 @Composable
 fun PoracodeCenteredDetail(
     modifier: Modifier = Modifier,
     maxWidth: Dp = 720.dp,
+    horizontalPadding: Dp = 0.dp,
     content: @Composable () -> Unit,
 ) {
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Box(
+        modifier
+            .fillMaxSize()
+            .then(if (horizontalPadding > 0.dp) Modifier.padding(horizontal = horizontalPadding) else Modifier),
+        contentAlignment = Alignment.TopCenter,
+    ) {
         Box(Modifier.widthIn(max = maxWidth).fillMaxSize()) {
             content()
         }

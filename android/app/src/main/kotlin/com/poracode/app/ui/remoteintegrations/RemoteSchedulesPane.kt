@@ -22,8 +22,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -80,13 +78,15 @@ internal fun RemoteSchedulesPane(
         item {
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    stringResource(R.string.remote_integrations_schedules),
-                    style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.semantics { heading() },
+                PoracodeActionButton(
+                    label = "${stringResource(R.string.automations_results)} (${automations.unreadCount})",
+                    icon = PoracodeIcons.Inbox,
+                    variant = PoracodeButtonVariant.Outlined,
+                    enabled = access.canRead,
+                    onClick = { showResults = true },
                 )
                 if (access.canOperate) {
                     PoracodeActionButton(
@@ -97,15 +97,6 @@ internal fun RemoteSchedulesPane(
                     )
                 }
             }
-        }
-        item {
-            PoracodeActionButton(
-                label = "${stringResource(R.string.automations_results)} (${automations.unreadCount})",
-                icon = PoracodeIcons.Inbox,
-                variant = PoracodeButtonVariant.Outlined,
-                enabled = access.canRead,
-                onClick = { showResults = true },
-            )
         }
         if (loading && state.schedules.isEmpty()) item { IntegrationLoading() }
         if (!loading && state.schedules.isEmpty() && state.failures[IntegrationSlot.Schedules] == null) {

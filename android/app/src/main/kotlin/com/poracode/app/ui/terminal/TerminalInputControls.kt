@@ -1,7 +1,5 @@
 package com.poracode.app.ui.terminal
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,10 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -25,7 +21,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -53,7 +48,7 @@ import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.launch
 
 /**
- * Reusable terminal composer + full virtual key accessory + lifecycle actions, shared by
+ * Reusable terminal composer + full virtual key accessory, shared by
  * the inline [RichTerminalPane] dock and Tabletop posture's bottom control surface.
  */
 @Composable
@@ -76,12 +71,10 @@ internal fun RichTerminalControlsDock(
     var ctrlModifierActive by rememberSaveable(leaseKey) { mutableStateOf(false) }
     var shiftModifierActive by rememberSaveable(leaseKey) { mutableStateOf(false) }
     var altModifierActive by rememberSaveable(leaseKey) { mutableStateOf(false) }
-    var showsCloseConfirmation by rememberSaveable(leaseKey) { mutableStateOf(false) }
     var keyboardShown by rememberSaveable(leaseKey) { mutableStateOf(false) }
     LaunchedEffect(cursor?.generation) { input = "" }
     LaunchedEffect(state.streamBoundaryRevision) { input = "" }
 
-    val busy = state.activeOperations.isNotEmpty()
     val writable = canOperate && state.connection.phase == TerminalConnectionPhase.Live &&
         state.processState != TerminalProcessState.Exited
 
@@ -91,15 +84,14 @@ internal fun RichTerminalControlsDock(
             .then(if (applyNavigationBarsPadding) Modifier.navigationBarsPadding() else Modifier)
             .then(if (applyImePadding) Modifier.imePadding() else Modifier),
     ) {
-        HorizontalDivider(color = colors.separator)
+        HorizontalDivider(color = colors.hairlineSoft)
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val inputShape = RoundedCornerShape(PoracodeRadius.field)
             val inputLabel = stringResource(R.string.terminal_input_label)
             PoracodeTextField(
                 value = input,
@@ -107,7 +99,7 @@ internal fun RichTerminalControlsDock(
                 enabled = writable,
                 placeholder = { Text(stringResource(R.string.terminal_input_placeholder)) },
                 singleLine = true,
-                shape = inputShape,
+                shape = RoundedCornerShape(PoracodeRadius.field),
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
                     autoCorrectEnabled = false,
@@ -118,9 +110,6 @@ internal fun RichTerminalControlsDock(
                 }),
                 modifier = Modifier
                     .weight(1f)
-                    .clip(inputShape)
-                    .background(colors.fieldBackground, inputShape)
-                    .border(1.dp, colors.fieldBorder, inputShape)
                     .semantics { contentDescription = inputLabel }
                     .testTag("terminal_input")
                     .onPreviewKeyEvent { event ->
@@ -144,7 +133,7 @@ internal fun RichTerminalControlsDock(
             )
             PoracodeActionButton(
                 label = stringResource(R.string.terminal_send),
-                variant = PoracodeButtonVariant.Tonal,
+                variant = PoracodeButtonVariant.PrimaryNeutral,
                 enabled = writable && input.isNotEmpty(),
                 onClick = { sendInput(runtime, input, scope) { input = "" } },
                 modifier = Modifier.testTag("terminal_send"),
@@ -174,47 +163,7 @@ internal fun RichTerminalControlsDock(
                 altModifierActive = false
                 scope.launch { runtime.terminal.write(sequence) }
             },
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            trailingContent = {
-                if (onStartTerminal != null) {
-                    PoracodeActionButton(
-                        label = stringResource(R.string.terminal_start),
-                        variant = PoracodeButtonVariant.Outlined,
-                        enabled = canStartProjectTerminal(
-                            canOperate = canOperate,
-                            busy = busy,
-                            hasTerminalLease = state.lease != null,
-                            hasProjectLocation = projectLocation != null,
-                        ),
-                        onClick = onStartTerminal,
-                    )
-                }
-                PoracodeActionButton(
-                    label = stringResource(R.string.terminal_close),
-                    variant = PoracodeButtonVariant.DangerOutlined,
-                    enabled = canOperate && !busy && state.lease != null,
-                    onClick = { showsCloseConfirmation = true },
-                )
-            },
-        )
-    }
-
-    if (showsCloseConfirmation) {
-        AlertDialog(
-            onDismissRequest = { showsCloseConfirmation = false },
-            title = { Text(stringResource(R.string.terminal_close_confirm_title)) },
-            text = { Text(stringResource(R.string.terminal_close_confirm_message)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    showsCloseConfirmation = false
-                    scope.launch { runtime.terminal.close() }
-                }) { Text(stringResource(R.string.terminal_close), color = colors.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showsCloseConfirmation = false }) {
-                    Text(stringResource(R.string.terminal_cancel))
-                }
-            },
+            modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 6.dp),
         )
     }
 }

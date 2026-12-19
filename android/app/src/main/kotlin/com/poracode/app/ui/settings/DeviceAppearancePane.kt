@@ -211,7 +211,7 @@ internal fun DeviceAppearancePane(
                     checked = state.colorfulProjectBadges,
                     onChange = preferences::setColorfulProjectBadges,
                 )
-                HorizontalDivider(color = PoracodeTheme.colors.separator)
+                HorizontalDivider(color = PoracodeTheme.colors.hairlineSoft)
                 SettingsSwitchRow(
                     label = stringResource(R.string.settings_appearance_translucent_sidebar),
                     description = stringResource(R.string.settings_appearance_translucent_sidebar_description),

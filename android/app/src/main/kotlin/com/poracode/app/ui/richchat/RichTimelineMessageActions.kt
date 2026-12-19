@@ -155,9 +155,9 @@ internal fun MessageActionButton(icon: ImageVector, label: String, onClick: () -
         icon = icon,
         contentDescription = label,
         onClick = onClick,
-        iconSize = 15.dp,
+        iconSize = 14.dp,
         tint = PoracodeTheme.colors.muted,
-        modifier = Modifier.minimumInteractiveComponentSize().size(36.dp),
+        modifier = Modifier.minimumInteractiveComponentSize().size(32.dp),
     )
 }
 

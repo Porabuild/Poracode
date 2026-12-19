@@ -2,7 +2,10 @@ package com.poracode.app.ui.richchat
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.material3.HorizontalDivider
+import com.poracode.app.ui.theme.PoracodeRadius
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -162,24 +165,37 @@ internal fun RichActivityRow(item: RichRuntimeItem, text: String, runtime: RichC
         AnimatedVisibility(expanded && hasDetails) {
             Column(
                 Modifier
-                    .padding(start = 8.dp, top = 4.dp, bottom = 4.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(colors.listRow)
-                    .padding(10.dp),
+                    .padding(start = 10.dp, top = 2.dp, bottom = 4.dp)
+                    .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                HorizontalDivider(color = colors.hairlineSoft)
                 when {
                     mcpApp != null -> RichMcpAppView(mcpApp, runtime, resolvedText)
                     planBody != null -> RichPlanToolBodyView(planBody)
                     diffPreview != null -> RichToolDiffPreviewCard(path = diffPreview.first, diff = diffPreview.second)
                     resolvedItem.type == RichItemTypes.PLAN || resolvedItem.type == RichItemTypes.GOAL ->
                         RichMarkdownView(resolvedText)
-                    resolvedText.isNotBlank() -> SelectionContainer {
+                    resolvedText.isNotBlank() && (isReasoning || isError) -> SelectionContainer {
                         Text(
                             resolvedText,
                             style = textStyleForActivity(resolvedItem),
-                            color = if (isError) colors.danger else colors.foreground.copy(alpha = if (isReasoning) 0.78f else 0.85f),
+                            color = if (isError) colors.danger else colors.foreground.copy(alpha = 0.78f),
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    resolvedText.isNotBlank() -> SelectionContainer {
+                        val wellShape = RoundedCornerShape(PoracodeRadius.chip)
+                        Text(
+                            resolvedText,
+                            style = textStyleForActivity(resolvedItem),
+                            color = colors.foreground.copy(alpha = 0.85f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(wellShape)
+                                .background(colors.surfaceSecondary.copy(alpha = 0.55f))
+                                .border(1.dp, colors.hairlineSoft, wellShape)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
                         )
                     }
                 }

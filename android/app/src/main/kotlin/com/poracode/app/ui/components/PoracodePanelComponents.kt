@@ -22,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -70,12 +72,13 @@ fun PoracodePanelResizeHandle(
 
     Box(
         modifier = modifier
-            .width(if (enabled) 12.dp else 8.dp)
+            .width(if (enabled) 16.dp else 8.dp)
             .fillMaxHeight()
             .semantics { contentDescription = label }
             .then(
                 if (enabled) {
                     Modifier
+                        .pointerHoverIcon(PointerIcon(android.view.PointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW))
                         .pointerInput(side) {
                             detectTapGestures(
                                 onDoubleTap = {

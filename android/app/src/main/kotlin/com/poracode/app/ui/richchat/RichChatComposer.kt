@@ -5,8 +5,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -178,7 +180,7 @@ fun RichChatComposer(
     val inputFocused by inputInteraction.collectIsFocusedAsState()
     val compact = !inputFocused && !hasSendableContent
 
-    val modelControl: @Composable (Modifier) -> Unit = { controlModifier ->
+    val modelControl: @Composable (Modifier, Boolean) -> Unit = { controlModifier, isCompactControl ->
         catalog?.let { controlCatalog ->
             val summary = buildList {
                 controlCatalog.modelLabel(configuration.model).takeIf { it.isNotBlank() }?.let(::add)
@@ -191,6 +193,7 @@ fun RichChatComposer(
                 providerLabel = agentStatus?.label ?: currentThread?.agentKind.orEmpty(),
                 enabled = controlsEnabled,
                 onClick = { controlsFocus = null; showControls = true },
+                compact = isCompactControl,
                 modifier = controlModifier.testTag("rich_chat_composer_controls"),
             )
         }
@@ -299,7 +302,7 @@ fun RichChatComposer(
                                 },
                             )
                         }
-                        modelControl(Modifier)
+                        modelControl(Modifier, true)
                         if (voicePrefs.showDictationButton) {
                             PoracodeIconButton(
                                 icon = PoracodeIcons.Mic,
@@ -338,33 +341,40 @@ fun RichChatComposer(
                                 onOpenControls = { focus -> controlsFocus = focus; showControls = true },
                             )
                         }
-                        modelControl(Modifier.weight(1f, fill = false))
-                        if (wideComposer && catalog != null) {
-                            RichChatWideComposerPills(
-                                catalog = catalog,
-                                configuration = configuration,
-                                enabled = controlsEnabled,
-                                onOpenControls = { focus -> controlsFocus = focus; showControls = true },
-                                onConfigurationChange = onConfigurationChange,
-                            )
-                        } else if (configuration.mode == "plan" && catalog != null) {
-                            PlanModeRemovablePill(
-                                enabled = controlsEnabled,
-                                onRemove = {
-                                    val fallbackMode = catalog.modes.firstOrNull { it.id != "plan" }?.id
-                                    onConfigurationChange(configuration.copy(mode = fallbackMode))
-                                },
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            modelControl(Modifier, false)
+                            if (wideComposer && catalog != null) {
+                                RichChatWideComposerPills(
+                                    catalog = catalog,
+                                    configuration = configuration,
+                                    enabled = controlsEnabled,
+                                    onOpenControls = { focus -> controlsFocus = focus; showControls = true },
+                                    onConfigurationChange = onConfigurationChange,
+                                )
+                            } else if (configuration.mode == "plan" && catalog != null) {
+                                PlanModeRemovablePill(
+                                    enabled = controlsEnabled,
+                                    onRemove = {
+                                        val fallbackMode = catalog.modes.firstOrNull { it.id != "plan" }?.id
+                                        onConfigurationChange(configuration.copy(mode = fallbackMode))
+                                    },
+                                )
+                            }
+                            RichChatComposerCrewControl(
+                                crewPresentation = crewPresentation,
+                                hasStartedSession = currentThread?.sessionRef != null,
+                                savedCrews = savedCrews,
+                                controlsEnabled = controlsEnabled,
+                                onOpenPicker = { showCrewPicker = true },
+                                onOpenRoster = { showCrewRoster = true },
                             )
                         }
-                        RichChatComposerCrewControl(
-                            crewPresentation = crewPresentation,
-                            hasStartedSession = currentThread?.sessionRef != null,
-                            savedCrews = savedCrews,
-                            controlsEnabled = controlsEnabled,
-                            onOpenPicker = { showCrewPicker = true },
-                            onOpenRoster = { showCrewRoster = true },
-                        )
-                        Spacer(Modifier.weight(1f))
                         if (voicePrefs.showDictationButton) {
                             PoracodeIconButton(
                                 icon = PoracodeIcons.Mic,

@@ -179,9 +179,12 @@ internal fun HomeSplitSidebar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = PoracodeMetrics.paneInline, vertical = 4.dp),
+                .padding(
+                    start = PoracodeMetrics.paneInline,
+                    end = (PoracodeMetrics.paneInline - 6.dp).coerceAtLeast(0.dp),
+                ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             SidebarSearchField(
                 value = searchText,
@@ -319,7 +322,7 @@ internal fun HomeSplitSidebar(
                 workspaces = workspaces,
                 activeWorkspaceId = activeWorkspaceId,
                 onSelectWorkspace = onSelectWorkspace,
-                modifier = Modifier.padding(horizontal = PoracodeMetrics.paneInline, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = PoracodeMetrics.paneInline, vertical = 4.dp),
             )
             SidebarFooterStrip(
                 isProjectsAvailable = isProjectsAvailable,

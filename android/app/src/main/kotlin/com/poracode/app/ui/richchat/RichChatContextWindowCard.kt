@@ -1,21 +1,17 @@
 package com.poracode.app.ui.richchat
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,7 +25,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -97,68 +92,39 @@ internal fun RichChatContextWindowCard(
     val percent = summary?.percent?.coerceIn(0, 100)
     val headerToneColor = contextUsageToneColor(summary?.indicatorTone ?: RuntimeContextTone.Unknown)
 
-    PoracodeCard(modifier = modifier) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button, onClick = { expanded = !expanded }),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                PoracodeIcons.DataUsage,
-                contentDescription = null,
-                modifier = Modifier.size(15.dp),
-                tint = colors.muted,
-            )
-            Text(
-                stringResource(R.string.rich_chat_context_window_title),
-                style = PoracodeTextStyles.sheetTitle,
-                color = colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.weight(1f))
-            if (!expanded) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    ContextUsageMiniRing(percent = percent, activeColor = headerToneColor)
-                    Text(
-                        text = percent?.let { stringResource(R.string.runtime_context_percent, it) } ?: "—",
-                        style = PoracodeTextStyles.monoMeta.copy(
-                            fontWeight = if (summary?.indicatorTone == RuntimeContextTone.Warning ||
-                                summary?.indicatorTone == RuntimeContextTone.Danger
-                            ) FontWeight.Medium else FontWeight.Normal,
-                        ),
-                        color = if (percent != null) headerToneColor else colors.muted,
-                        maxLines = 1,
-                    )
-                }
-            }
-            Icon(
-                if (expanded) PoracodeIcons.ExpandMore else PoracodeIcons.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = colors.muted,
-            )
-        }
-        AnimatedVisibility(visible = expanded) {
-            Column(
-                modifier = Modifier.padding(top = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+    RichChatInspectorDockCard(
+        title = stringResource(R.string.rich_chat_context_window_title),
+        icon = PoracodeIcons.DataUsage,
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+        modifier = modifier,
+        collapsedSummary = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                if (summary != null) {
-                    ContextWindowExpandedBody(summary = summary, showUsedLimitFooter = showUsedLimitFooter)
-                } else {
-                    Text(
-                        stringResource(R.string.runtime_context_provider_unreported),
-                        style = PoracodeTextStyles.rowDescription,
-                        color = colors.muted,
-                    )
-                }
+                ContextUsageMiniRing(percent = percent, activeColor = headerToneColor)
+                Text(
+                    text = percent?.let { stringResource(R.string.runtime_context_percent, it) } ?: "—",
+                    style = PoracodeTextStyles.monoMeta.copy(
+                        fontWeight = if (summary?.indicatorTone == RuntimeContextTone.Warning ||
+                            summary?.indicatorTone == RuntimeContextTone.Danger
+                        ) FontWeight.Medium else FontWeight.Normal,
+                    ),
+                    color = if (percent != null) headerToneColor else colors.muted,
+                    maxLines = 1,
+                )
             }
+        },
+    ) {
+        if (summary != null) {
+            ContextWindowExpandedBody(summary = summary, showUsedLimitFooter = showUsedLimitFooter)
+        } else {
+            Text(
+                stringResource(R.string.runtime_context_provider_unreported),
+                style = PoracodeTextStyles.rowDescription,
+                color = colors.muted,
+            )
         }
     }
 }
@@ -305,7 +271,7 @@ private fun ContextWindowExpandedBody(
 }
 
 @Composable
-private fun ContextUsageMiniRing(
+internal fun ContextUsageMiniRing(
     percent: Int?,
     activeColor: Color,
     modifier: Modifier = Modifier,

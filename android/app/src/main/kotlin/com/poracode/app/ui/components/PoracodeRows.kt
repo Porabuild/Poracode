@@ -2,6 +2,7 @@ package com.poracode.app.ui.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -59,14 +60,15 @@ fun PoracodeSectionLabel(text: String, modifier: Modifier = Modifier) {
         modifier = modifier
             .padding(start = 4.dp)
             .semantics { heading() },
-        style = PoracodeTextStyles.sectionLabel.copy(letterSpacing = 0.4.sp),
+        style = PoracodeTextStyles.sectionLabel,
         color = PoracodeTheme.colors.muted,
     )
 }
 
 /**
- * Settings/index navigation row (`m-settings-row`): one card per destination with
- * an icon tile, title, optional muted subtitle, and a trailing chevron.
+ * Settings/index navigation row (`m-settings-row`): either a standalone Soft Hairline
+ * card row (`inGroupedCard = false`) or a flush divider-separated row inside a grouped
+ * `PoracodeCard` (`inGroupedCard = true`, `showIconTile = false` for clean bare icons).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -77,18 +79,39 @@ fun PoracodeNavRow(
     icon: ImageVector? = null,
     subtitle: String? = null,
     enabled: Boolean = true,
+    showIconTile: Boolean = true,
+    inGroupedCard: Boolean = false,
+    containerColor: Color? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val colors = PoracodeTheme.colors
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val shape = RoundedCornerShape(if (inGroupedCard) 0.dp else PoracodeRadius.contentSurface)
+    val baseFill = containerColor ?: if (inGroupedCard) Color.Transparent else colors.paneCard
+    val horizontalPad = if (inGroupedCard) 14.dp else 10.dp
+    val verticalPad = if (inGroupedCard) 10.dp else 8.dp
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = if (subtitle == null) PoracodeMetrics.tapTarget else 52.dp)
-            .clip(RoundedCornerShape(PoracodeRadius.contentSurface))
+            .clip(shape)
             .background(
-                if (pressed) colors.rowActive.compositeOver(colors.listRow) else colors.listRow,
+                when {
+                    pressed -> if (baseFill == Color.Transparent) {
+                        colors.rowActive
+                    } else {
+                        colors.rowActive.compositeOver(baseFill)
+                    }
+                    else -> baseFill
+                },
+            )
+            .then(
+                if (!inGroupedCard && baseFill != Color.Transparent) {
+                    Modifier.border(1.dp, colors.hairlineSoft, shape)
+                } else {
+                    Modifier
+                },
             )
             .semantics(mergeDescendants = true) {}
             .combinedClickable(
@@ -98,15 +121,24 @@ fun PoracodeNavRow(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = horizontalPad, vertical = verticalPad),
+        horizontalArrangement = Arrangement.spacedBy(if (showIconTile) 10.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            PoracodeIconTile(
-                icon = icon,
-                tint = colors.foreground.copy(alpha = 0.8f),
-            )
+            if (showIconTile) {
+                PoracodeIconTile(
+                    icon = icon,
+                    tint = colors.foreground.copy(alpha = 0.8f),
+                )
+            } else {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = colors.muted,
+                )
+            }
         }
         Column(Modifier.weight(1f)) {
             Text(
@@ -201,10 +233,13 @@ fun PoracodeSegmentedControl(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     containerColor: Color? = null,
+    pillShape: Boolean = false,
     segmentTestTags: List<String>? = null,
 ) {
     val colors = PoracodeTheme.colors
     val haptics = LocalHapticFeedback.current
+    val trackShape = if (pillShape) CircleShape else RoundedCornerShape(PoracodeRadius.control)
+    val thumbShape = if (pillShape) CircleShape else RoundedCornerShape(PoracodeRadius.chip)
     Box(
         modifier = modifier.heightIn(min = PoracodeMetrics.tapTarget),
         contentAlignment = Alignment.Center,
@@ -212,8 +247,8 @@ fun PoracodeSegmentedControl(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .height(PoracodeMetrics.controlHeight)
+                .clip(trackShape)
                 .background(containerColor ?: colors.default),
         )
         Row(
@@ -255,7 +290,7 @@ fun PoracodeSegmentedControl(
                             .padding(horizontal = 2.dp)
                             .height(32.dp)
                             .scale(rememberPressScale(interaction))
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(thumbShape)
                             .background(
                                 when {
                                     selected -> colors.segment

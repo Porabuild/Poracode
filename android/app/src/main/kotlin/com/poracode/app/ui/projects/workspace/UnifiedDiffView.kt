@@ -6,11 +6,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -88,7 +91,7 @@ internal fun UnifiedDiffView(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        HorizontalDivider(color = colors.hairline)
+        HorizontalDivider(color = colors.hairlineSoft)
         if (document.truncated) {
             PoracodeStatusBanner(
                 message = stringResource(R.string.workspace_diff_truncated),
@@ -121,14 +124,24 @@ internal fun UnifiedDiffView(
                                 base
                             }
                         }
+                    val isHeader = line.kind == GitDiffLineKind.Header
+                    val rowVerticalPadding = if (isHeader) 4.dp else 1.dp
+                    val gutterBg = if (line.kind == GitDiffLineKind.Context) {
+                        colors.surface
+                    } else {
+                        Color.Transparent
+                    }
                     Row(
-                        modifier = rowModifier,
+                        modifier = rowModifier.height(IntrinsicSize.Min),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Row(
                             modifier = Modifier
                                 .width(GUTTER_TOTAL_WIDTH)
-                                .padding(vertical = 1.dp),
+                                .fillMaxHeight()
+                                .background(gutterBg)
+                                .padding(vertical = rowVerticalPadding),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 numbers.old?.toString().orEmpty(),
@@ -150,9 +163,15 @@ internal fun UnifiedDiffView(
                         }
                         Box(
                             modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .background(colors.hairlineSoft),
+                        )
+                        Box(
+                            modifier = Modifier
                                 .weight(1f)
                                 .horizontalScroll(horizontal)
-                                .padding(vertical = 1.dp),
+                                .padding(start = 8.dp, top = rowVerticalPadding, bottom = rowVerticalPadding),
                         ) {
                             Box(Modifier.width(uniformCodeWidth)) {
                                 DiffLineText(line, language, codeStyle)

@@ -153,8 +153,10 @@ private fun TextFileEditor(
     val conflictHunks = remember(draft) { MergeConflictResolver.findHunks(draft) }
     Column(modifier.fillMaxSize().imePadding()) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -181,12 +183,14 @@ private fun TextFileEditor(
             }
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PoracodeIconButton(
                     icon = PoracodeIcons.Search,
                     contentDescription = stringResource(R.string.workspace_find_and_replace),
+                    tint = if (finding) colors.foreground else colors.muted,
+                    iconSize = 16.dp,
                     onClick = { finding = !finding },
                 )
                 if (canPreviewMarkdown) {
@@ -196,6 +200,8 @@ private fun TextFileEditor(
                             if (previewing) R.string.workspace_markdown_edit
                             else R.string.workspace_markdown_preview,
                         ),
+                        tint = if (previewing) colors.foreground else colors.muted,
+                        iconSize = 16.dp,
                         onClick = { previewing = !previewing },
                     )
                 }
@@ -204,6 +210,8 @@ private fun TextFileEditor(
                         icon = PoracodeIcons.Undo,
                         contentDescription = stringResource(R.string.workspace_discard),
                         enabled = canWrite && !saving,
+                        tint = colors.muted,
+                        iconSize = 16.dp,
                         onClick = onDiscard,
                     )
                 }
@@ -211,6 +219,8 @@ private fun TextFileEditor(
                     icon = PoracodeIcons.Refresh,
                     contentDescription = stringResource(R.string.workspace_reload),
                     enabled = canReload && !saving,
+                    tint = colors.muted,
+                    iconSize = 16.dp,
                     onClick = onReload,
                 )
                 PoracodeActionButton(
@@ -219,10 +229,11 @@ private fun TextFileEditor(
                     variant = PoracodeButtonVariant.PrimaryNeutral,
                     enabled = canSave,
                     onClick = onSave,
+                    modifier = Modifier.padding(start = 4.dp),
                 )
             }
         }
-        HorizontalDivider(color = colors.hairline)
+        HorizontalDivider(color = colors.hairlineSoft)
         if (finding) {
             val matchCount = remember(draft, findQuery) {
                 if (findQuery.isEmpty()) 0

@@ -129,42 +129,42 @@ internal fun SettingsProfilePane(
                         onSelect = { activeTab = it },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    PoracodeSegmentedControl(
-                        options = windows.map { it.second },
-                        selectedIndex = windows.indexOfFirst { it.first == selectedWindow }.coerceAtLeast(0),
-                        onSelect = { idx ->
-                            val next = windows[idx].first
-                            selectedWindowName = next.name
-                            dispatchQuery(window = next)
-                        },
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (projection.devices.size > 1 || projection.availableAccounts.size > 1) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (projection.devices.size > 1) {
-                                val deviceLabel = selectedDeviceId?.let { id ->
-                                    projection.devices.firstOrNull { it.id == id }?.label
-                                } ?: stringResource(R.string.settings_profile_all_devices)
-                                PoracodeTagChip(
-                                    text = deviceLabel,
-                                    selected = selectedDeviceId != null,
-                                    onClick = { pickingDevice = true },
-                                )
-                            }
-                            if (projection.availableAccounts.size > 1) {
-                                val accountLabel = selectedAccountKey?.let { key ->
-                                    projection.availableAccounts.firstOrNull { it.key == key }?.label
-                                } ?: stringResource(R.string.settings_profile_all_accounts)
-                                PoracodeTagChip(
-                                    text = accountLabel,
-                                    selected = selectedAccountKey != null,
-                                    onClick = { pickingAccount = true },
-                                )
-                            }
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        windows.forEach { (window, label) ->
+                            PoracodeTagChip(
+                                text = label,
+                                selected = selectedWindow == window,
+                                onClick = {
+                                    if (selectedWindow != window) {
+                                        selectedWindowName = window.name
+                                        dispatchQuery(window = window)
+                                    }
+                                },
+                            )
+                        }
+                        if (projection.devices.size > 1) {
+                            val deviceLabel = selectedDeviceId?.let { id ->
+                                projection.devices.firstOrNull { it.id == id }?.label
+                            } ?: stringResource(R.string.settings_profile_all_devices)
+                            PoracodeTagChip(
+                                text = deviceLabel,
+                                selected = selectedDeviceId != null,
+                                onClick = { pickingDevice = true },
+                            )
+                        }
+                        if (projection.availableAccounts.size > 1) {
+                            val accountLabel = selectedAccountKey?.let { key ->
+                                projection.availableAccounts.firstOrNull { it.key == key }?.label
+                            } ?: stringResource(R.string.settings_profile_all_accounts)
+                            PoracodeTagChip(
+                                text = accountLabel,
+                                selected = selectedAccountKey != null,
+                                onClick = { pickingAccount = true },
+                            )
                         }
                     }
                     SettingsMutationMessage(mutation.profileOutcome)

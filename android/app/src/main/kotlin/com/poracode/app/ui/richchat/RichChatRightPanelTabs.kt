@@ -6,10 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,6 +24,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeSheetAction
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeRadius
 import com.poracode.app.ui.theme.PoracodeTheme
@@ -70,7 +69,7 @@ internal fun InspectorOverflowButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = PoracodeTheme.colors
-    var expanded by remember { mutableStateOf(false) }
+    var sheetOpen by remember { mutableStateOf(false) }
     val overflowSelected = activeTab in tabs
     val moreLabel = stringResource(R.string.home_more)
     Box(
@@ -79,7 +78,7 @@ internal fun InspectorOverflowButton(
             .height(44.dp)
             .clip(RoundedCornerShape(PoracodeRadius.control))
             .background(if (overflowSelected) colors.rowActive else Color.Transparent)
-            .clickable(role = Role.Button, onClick = { expanded = true })
+            .clickable(role = Role.Button, onClick = { sheetOpen = true })
             .semantics {
                 contentDescription = moreLabel
                 selected = overflowSelected
@@ -92,19 +91,19 @@ internal fun InspectorOverflowButton(
             modifier = Modifier.size(17.dp),
             tint = if (overflowSelected) colors.foreground else colors.muted,
         )
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+    }
+    if (sheetOpen) {
+        PoracodeSheet(
+            onDismissRequest = { sheetOpen = false },
+            title = moreLabel,
+        ) {
             tabs.forEach { tab ->
-                DropdownMenuItem(
-                    text = { Text(stringResource(tab.labelRes)) },
-                    leadingIcon = {
-                        Icon(
-                            if (activeTab == tab) PoracodeIcons.Check else tab.icon(),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
+                PoracodeSheetAction(
+                    label = stringResource(tab.labelRes),
+                    icon = tab.icon(),
+                    selected = activeTab == tab,
                     onClick = {
-                        expanded = false
+                        sheetOpen = false
                         onSelect(tab)
                     },
                 )

@@ -1,9 +1,9 @@
 package com.poracode.app.ui.richchat
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,7 +32,6 @@ import com.poracode.app.R
 import com.poracode.app.chat.RichChatFileRef
 import com.poracode.app.chat.RichItemTypes
 import com.poracode.app.chat.RichRuntimeItem
-import com.poracode.app.ui.components.PoracodeCard
 import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTextStyles
@@ -97,66 +95,42 @@ internal fun RichChatCrewInspectorCard(
     if (crew == null || crew.roles.isEmpty()) return
     val colors = PoracodeTheme.colors
     var expanded by rememberSaveable(threadId) { mutableStateOf(false) }
-    PoracodeCard(modifier = modifier) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button) { expanded = !expanded },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(PoracodeIcons.Groups, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.muted)
-            Text(
-                crew.name.ifBlank { stringResource(R.string.rich_chat_crew) },
-                style = PoracodeTextStyles.sheetTitle,
-                color = colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                crew.helperCount.toString(),
-                style = PoracodeTextStyles.monoMeta,
-                color = colors.muted,
-            )
-            Icon(
-                if (expanded) PoracodeIcons.ExpandMore else PoracodeIcons.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = colors.muted,
-            )
-        }
-        AnimatedVisibility(visible = expanded) {
-            Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                crew.roles.forEachIndexed { index, role ->
-                    if (index > 0) HorizontalDivider(color = colors.hairlineSoft)
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                if (role.parallel > 1) "${role.label} ×${role.parallel}" else role.label,
-                                style = PoracodeTextStyles.rowDescription.copy(fontWeight = FontWeight.Medium),
-                                color = colors.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                listOfNotNull(
-                                    role.agentKind.substringBefore(':'),
-                                    role.model,
-                                    role.effort,
-                                ).joinToString(" · "),
-                                style = PoracodeTextStyles.monoMeta,
-                                color = colors.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
+    RichChatInspectorDockCard(
+        title = crew.name.ifBlank { stringResource(R.string.rich_chat_crew) },
+        icon = PoracodeIcons.Groups,
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+        modifier = modifier,
+        bodySpacing = 4.dp,
+        bodyPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        collapsedSummary = {
+            Text(crew.helperCount.toString(), style = PoracodeTextStyles.monoMeta, color = colors.muted)
+        },
+    ) {
+        crew.roles.forEachIndexed { index, role ->
+            if (index > 0) HorizontalDivider(color = colors.hairlineSoft)
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    if (role.parallel > 1) "${role.label} ×${role.parallel}" else role.label,
+                    style = PoracodeTextStyles.rowDescription.copy(fontWeight = FontWeight.Medium),
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    listOfNotNull(
+                        role.agentKind.substringBefore(':'),
+                        role.model,
+                        role.effort,
+                    ).joinToString(" · "),
+                    style = PoracodeTextStyles.monoMeta,
+                    color = colors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -179,44 +153,28 @@ internal fun RichChatFilesDockCard(
     var showAll by rememberSaveable(threadId) { mutableStateOf(false) }
     val visible = if (showAll || files.size <= DOCK_LIST_PREVIEW_LIMIT) files else files.take(DOCK_LIST_PREVIEW_LIMIT)
 
-    PoracodeCard(modifier = modifier) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button) { expanded = !expanded },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(PoracodeIcons.AttachFile, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.muted)
-            Text(
-                stringResource(R.string.rich_chat_files_dock_title),
-                style = PoracodeTextStyles.sheetTitle,
-                color = colors.foreground,
-                modifier = Modifier.weight(1f),
-            )
+    RichChatInspectorDockCard(
+        title = stringResource(R.string.rich_chat_files_dock_title),
+        icon = PoracodeIcons.AttachFile,
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+        modifier = modifier,
+        bodySpacing = 6.dp,
+        collapsedSummary = {
             Text(files.size.toString(), style = PoracodeTextStyles.monoMeta, color = colors.muted)
-            Icon(
-                if (expanded) PoracodeIcons.ExpandMore else PoracodeIcons.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = colors.muted,
+        },
+    ) {
+        visible.forEach { ref -> RichChatFileCard(ref) }
+        if (!showAll && files.size > DOCK_LIST_PREVIEW_LIMIT) {
+            Text(
+                stringResource(R.string.rich_chat_show_n_more, files.size - DOCK_LIST_PREVIEW_LIMIT),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                color = colors.muted,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(role = Role.Button) { showAll = true }
+                    .padding(vertical = 4.dp, horizontal = 4.dp),
             )
-        }
-        AnimatedVisibility(visible = expanded) {
-            Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                visible.forEach { ref -> RichChatFileCard(ref) }
-                if (!showAll && files.size > DOCK_LIST_PREVIEW_LIMIT) {
-                    Text(
-                        stringResource(R.string.rich_chat_show_n_more, files.size - DOCK_LIST_PREVIEW_LIMIT),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                        color = colors.muted,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(role = Role.Button) { showAll = true }
-                            .padding(vertical = 4.dp, horizontal = 4.dp),
-                    )
-                }
-            }
         }
     }
 }
@@ -240,68 +198,53 @@ internal fun RichChatArtifactsDockCard(
     var showAll by rememberSaveable(threadId) { mutableStateOf(false) }
     val visible = if (showAll || paths.size <= DOCK_LIST_PREVIEW_LIMIT) paths else paths.take(DOCK_LIST_PREVIEW_LIMIT)
 
-    PoracodeCard(modifier = modifier) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button) { expanded = !expanded },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(PoracodeIcons.InsertDriveFile, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.muted)
-            Text(
-                stringResource(R.string.rich_chat_artifacts_dock_title),
-                style = PoracodeTextStyles.sheetTitle,
-                color = colors.foreground,
-                modifier = Modifier.weight(1f),
-            )
+    RichChatInspectorDockCard(
+        title = stringResource(R.string.rich_chat_artifacts_dock_title),
+        icon = PoracodeIcons.InsertDriveFile,
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+        modifier = modifier,
+        bodySpacing = 0.dp,
+        bodyPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+        collapsedSummary = {
             Text(paths.size.toString(), style = PoracodeTextStyles.monoMeta, color = colors.muted)
-            Icon(
-                if (expanded) PoracodeIcons.ExpandMore else PoracodeIcons.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = colors.muted,
-            )
-        }
-        AnimatedVisibility(visible = expanded) {
-            Column(Modifier.padding(top = 4.dp)) {
-                visible.forEachIndexed { index, path ->
-                    if (index > 0) HorizontalDivider(color = colors.hairlineSoft)
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            path,
-                            style = PoracodeTextStyles.monoMeta,
-                            color = colors.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        PoracodeIconButton(
-                            icon = PoracodeIcons.ContentCopy,
-                            contentDescription = "$copyLabel $path",
-                            iconSize = 13.dp,
-                            tint = colors.muted,
-                            onClick = { copyToClipboard(context, path, path) },
-                        )
-                    }
-                }
-                if (!showAll && paths.size > DOCK_LIST_PREVIEW_LIMIT) {
-                    Spacer(Modifier.size(4.dp))
-                    Text(
-                        stringResource(R.string.rich_chat_show_n_more, paths.size - DOCK_LIST_PREVIEW_LIMIT),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                        color = colors.muted,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(role = Role.Button) { showAll = true }
-                            .padding(vertical = 4.dp, horizontal = 4.dp),
-                    )
-                }
+        },
+    ) {
+        visible.forEachIndexed { index, path ->
+            if (index > 0) HorizontalDivider(color = colors.hairlineSoft)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    path,
+                    style = PoracodeTextStyles.monoMeta,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                PoracodeIconButton(
+                    icon = PoracodeIcons.ContentCopy,
+                    contentDescription = "$copyLabel $path",
+                    iconSize = 13.dp,
+                    tint = colors.muted,
+                    onClick = { copyToClipboard(context, path, path) },
+                )
             }
+        }
+        if (!showAll && paths.size > DOCK_LIST_PREVIEW_LIMIT) {
+            Spacer(Modifier.size(4.dp))
+            Text(
+                stringResource(R.string.rich_chat_show_n_more, paths.size - DOCK_LIST_PREVIEW_LIMIT),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                color = colors.muted,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(role = Role.Button) { showAll = true }
+                    .padding(vertical = 4.dp, horizontal = 4.dp),
+            )
         }
     }
 }

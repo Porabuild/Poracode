@@ -25,12 +25,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.selected as selectedSemantics
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.poracode.app.ui.theme.PoracodeTheme
 
 /**
- * Compact neutral or accent-soft pill (`m-chip`) for metadata tags, filters, and
+ * Compact neutral-accent pill (`m-chip`) for metadata tags, filters, terminal tabs, and
  * removable attachments — replaces raw Material `FilterChip`, `InputChip`,
  * `AssistChip`, and `SuggestionChip`. Automatically adds `minimumInteractiveComponentSize()`
  * when [onClick] is set so clickable pills keep a >= 48dp touch target.
@@ -48,9 +49,14 @@ fun PoracodeTagChip(
 ) {
     val colors = PoracodeTheme.colors
     val interaction = remember { MutableInteractionSource() }
-    val tint = if (selected) colors.accentSoftForeground else colors.foreground
-    val background = if (selected) colors.accentSoft else colors.paneControl.copy(alpha = 0.85f)
-    val borderColor = if (selected) colors.accent.copy(alpha = 0.28f) else colors.hairline
+    val isSelectableUnselected = !selected && onClick != null && trailingIcon == null
+    val tint = if (isSelectableUnselected) colors.muted else colors.foreground
+    val background = when {
+        selected -> colors.foreground.copy(alpha = 0.08f)
+        isSelectableUnselected -> Color.Transparent
+        else -> colors.paneCard
+    }
+    val borderColor = if (selected) colors.hairlineStrong else colors.hairline
     val visualPill: @Composable (Modifier) -> Unit = { pillModifier ->
         Row(
             modifier = pillModifier
@@ -68,7 +74,9 @@ fun PoracodeTagChip(
             }
             Text(
                 text,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                ),
                 color = tint,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

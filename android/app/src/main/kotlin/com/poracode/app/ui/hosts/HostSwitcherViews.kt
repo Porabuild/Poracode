@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,6 +40,7 @@ import com.poracode.app.ui.components.PoracodeActionButton
 import com.poracode.app.ui.components.PoracodeButtonVariant
 import com.poracode.app.ui.components.PoracodeCard
 import com.poracode.app.ui.components.PoracodeListRow
+import com.poracode.app.ui.components.PoracodeNavRow
 import com.poracode.app.ui.components.PoracodeSectionLabel
 import com.poracode.app.ui.components.PoracodeTagChip
 import com.poracode.app.ui.theme.PoracodeIcons
@@ -236,6 +238,39 @@ internal fun HostDetailPanel(
             )
         }
         PoracodeSectionLabel(stringResource(R.string.hosts_detail_actions))
+        PoracodeCard(
+            contentPadding = PaddingValues(0.dp),
+            verticalSpacing = 0.dp,
+        ) {
+            PoracodeNavRow(
+                title = stringResource(R.string.projects_manage_title),
+                icon = PoracodeIcons.Folder,
+                showIconTile = false,
+                inGroupedCard = true,
+                enabled = actionsEnabled,
+                onClick = { onOpenProjects(host.connectionId) },
+            )
+            HorizontalDivider(color = colors.hairlineSoft)
+            PoracodeNavRow(
+                title = stringResource(R.string.hosts_desktop_settings),
+                icon = PoracodeIcons.Settings,
+                showIconTile = false,
+                inGroupedCard = true,
+                enabled = actionsEnabled,
+                onClick = { onOpenDesktopSettings(host.connectionId) },
+            )
+            if (onOpenEnvironments != null && host.environment == null) {
+                HorizontalDivider(color = colors.hairlineSoft)
+                PoracodeNavRow(
+                    title = stringResource(R.string.hosts_environments),
+                    icon = PoracodeIcons.Dns,
+                    showIconTile = false,
+                    inGroupedCard = true,
+                    enabled = actionsEnabled,
+                    onClick = { onOpenEnvironments(host.connectionId) },
+                )
+            }
+        }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -247,29 +282,6 @@ internal fun HostDetailPanel(
                     variant = PoracodeButtonVariant.PrimaryNeutral,
                     enabled = actionsEnabled,
                     onClick = { onSelect(host.connectionId) },
-                )
-            }
-            PoracodeActionButton(
-                label = stringResource(R.string.projects_manage_title),
-                icon = PoracodeIcons.Folder,
-                variant = PoracodeButtonVariant.Tonal,
-                enabled = actionsEnabled,
-                onClick = { onOpenProjects(host.connectionId) },
-            )
-            PoracodeActionButton(
-                label = stringResource(R.string.hosts_desktop_settings),
-                icon = PoracodeIcons.Settings,
-                variant = PoracodeButtonVariant.Tonal,
-                enabled = actionsEnabled,
-                onClick = { onOpenDesktopSettings(host.connectionId) },
-            )
-            if (onOpenEnvironments != null && host.environment == null) {
-                PoracodeActionButton(
-                    label = stringResource(R.string.hosts_environments),
-                    icon = PoracodeIcons.Dns,
-                    variant = PoracodeButtonVariant.Tonal,
-                    enabled = actionsEnabled,
-                    onClick = { onOpenEnvironments(host.connectionId) },
                 )
             }
             PoracodeActionButton(

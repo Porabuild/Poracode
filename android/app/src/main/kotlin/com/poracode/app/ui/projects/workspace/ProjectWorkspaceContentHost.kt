@@ -333,9 +333,6 @@ internal fun ProjectWorkspaceContentHost(
                         }
                         ProjectWorkspaceBottomBar(
                             section = section,
-                            refreshEnabled = refreshEnabled,
-                            onBack = compactBack,
-                            onRefresh = callbacks.onRefresh,
                             onSelectSection = callbacks.onSelectSection,
                             modifier = Modifier.align(Alignment.BottomCenter),
                         )

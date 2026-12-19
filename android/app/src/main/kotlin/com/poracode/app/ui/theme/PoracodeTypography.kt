@@ -67,27 +67,27 @@ internal val PoracodeTypography = Typography(
     bodySmall = style(12, 16),
     labelLarge = style(13, 18, FontWeight.Medium),
     labelMedium = style(12, 16, FontWeight.Medium),
-    labelSmall = style(10, 14, FontWeight.Medium),
+    labelSmall = style(11, 14, FontWeight.Medium),
 )
 
 /** Poracode-specific text roles that have no Material equivalent. */
 object PoracodeTextStyles {
-    /** Thread and list row titles (`text-xs`). */
-    val rowTitle = style(12, 16)
-    /** Row metadata such as project and host (`text-[10px]`). */
-    val rowMeta = style(10, 14)
-    /** Secondary line of settings, connection, and project rows (`text-[11px]`). */
+    /** Thread and list row titles (`13sp Medium`, unified with `labelLarge`). */
+    val rowTitle = style(13, 18, FontWeight.Medium)
+    /** Row metadata such as project and host (`11sp`, Material 3 minimum floor). */
+    val rowMeta = style(11, 14)
+    /** Secondary line of settings, connection, and project rows (`11sp`). */
     val rowDescription = style(11, 15)
-    /** Compact relative times and counters in Geist Mono. */
-    val monoMeta = TextStyle(fontFamily = GeistMono, fontSize = 10.sp, lineHeight = 12.sp)
+    /** Compact relative times and counters in Geist Mono (`11sp`). */
+    val monoMeta = TextStyle(fontFamily = GeistMono, fontSize = 11.sp, lineHeight = 14.sp)
     /** Tool activity summaries in the transcript. */
     val monoSummary = TextStyle(fontFamily = GeistMono, fontSize = 13.sp, lineHeight = 18.sp)
     /** Sheet and section headings (`text-[13px] font-semibold`). */
     val sheetTitle = style(13, 18, FontWeight.SemiBold)
     /** Page header title (`text-sm font-medium`). */
     val headerTitle = style(14, 20, FontWeight.Medium)
-    /** Page header subtitle line. */
-    val headerSubtitle = style(10, 14)
+    /** Page header subtitle line (`11sp`). */
+    val headerSubtitle = style(11, 14)
     /** Uppercase section labels (`text-[11px] uppercase tracking`). */
-    val sectionLabel = style(11, 14, FontWeight.SemiBold, 0.6.sp)
+    val sectionLabel = style(11, 14, FontWeight.SemiBold, 0.5.sp)
 }

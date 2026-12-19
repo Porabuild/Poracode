@@ -31,6 +31,8 @@ import com.poracode.app.session.richchat.RichChatSessionRuntime
 import com.poracode.app.transport.richchat.TerminalStartInput
 import com.poracode.app.ui.components.PoracodeActionButton
 import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.launch
 
@@ -87,6 +89,10 @@ internal fun TerminalStatusRow(
     showRetry: Boolean,
     startsNewTerminal: Boolean,
     onReconnect: () -> Unit,
+    canStartTerminal: Boolean = false,
+    onStartTerminal: (() -> Unit)? = null,
+    canCloseTerminal: Boolean = false,
+    onRequestCloseTerminal: (() -> Unit)? = null,
 ) {
     val colors = PoracodeTheme.colors
     Row(
@@ -108,6 +114,23 @@ internal fun TerminalStatusRow(
                 variant = PoracodeButtonVariant.Outlined,
                 enabled = !busy,
                 onClick = onReconnect,
+            )
+        } else if (canStartTerminal && onStartTerminal != null) {
+            PoracodeActionButton(
+                label = stringResource(R.string.terminal_start),
+                variant = PoracodeButtonVariant.Outlined,
+                enabled = !busy,
+                onClick = onStartTerminal,
+            )
+        }
+        if (canCloseTerminal && onRequestCloseTerminal != null) {
+            PoracodeIconButton(
+                icon = PoracodeIcons.PowerSettingsNew,
+                contentDescription = stringResource(R.string.terminal_close),
+                enabled = !busy,
+                tint = colors.danger,
+                iconSize = 16.dp,
+                onClick = onRequestCloseTerminal,
             )
         }
     }

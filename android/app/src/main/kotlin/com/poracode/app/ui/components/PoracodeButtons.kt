@@ -175,7 +175,7 @@ fun PoracodeIconButton(
             modifier = Modifier
                 .size(PoracodeMetrics.tapTarget)
                 .scale(rememberPressScale(interaction))
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(PoracodeRadius.chip))
                 .background(if (pressed) PoracodeTheme.colors.rowActive else Color.Transparent),
             contentAlignment = Alignment.Center,
         ) {
@@ -208,7 +208,7 @@ fun PoracodeTonalIconButton(
     val hovered by interaction.collectIsHoveredAsState()
     val focused by interaction.collectIsFocusedAsState()
     val shape = RoundedCornerShape(PoracodeRadius.control)
-    val base = if (selected) colors.rowActive else colors.paneControl.copy(alpha = 0.72f)
+    val base = if (selected) colors.rowActive else colors.paneControl
     val fill = when {
         pressed && enabled -> colors.rowActive.compositeOver(base)
         hovered && enabled -> colors.rowActive.copy(alpha = 0.5f).compositeOver(base)
@@ -234,10 +234,12 @@ fun PoracodeTonalIconButton(
                 .alpha(if (enabled) 1f else 0.38f)
                 .clip(shape)
                 .background(fill)
-                .border(
-                    if (focused) 1.5.dp else 1.dp,
-                    if (focused) colors.foreground.copy(alpha = 0.65f) else colors.hairline,
-                    shape,
+                .then(
+                    if (focused && enabled) {
+                        Modifier.border(1.5.dp, colors.foreground.copy(alpha = 0.65f), shape)
+                    } else {
+                        Modifier
+                    },
                 ),
             contentAlignment = Alignment.Center,
         ) {

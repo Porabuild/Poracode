@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -32,6 +33,7 @@ import com.poracode.app.R
 import com.poracode.app.model.ThreadConfig
 import com.poracode.app.ui.components.ProviderInitialTile
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeRadius
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 
@@ -46,19 +48,20 @@ internal fun ComposerModelControl(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val colors = PoracodeTheme.colors
     val description = stringResource(R.string.rich_chat_composer_controls_summary, summary)
     Row(
         modifier
-            .minimumInteractiveComponentSize()
-            .heightIn(min = 36.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .then(if (compact) Modifier.widthIn(max = 132.dp) else Modifier)
+            .heightIn(min = 32.dp)
+            .clip(RoundedCornerShape(PoracodeRadius.chip))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description }
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = if (compact) 6.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         ProviderInitialTile(providerLabel)
         Text(
@@ -147,11 +150,11 @@ internal fun PlanModeRemovablePill(
     modifier: Modifier = Modifier,
 ) {
     val colors = PoracodeTheme.colors
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(PoracodeRadius.chip)
     val removeLabel = stringResource(R.string.rich_chat_remove_plan_mode)
     Row(
         modifier = modifier
-            .heightIn(min = 30.dp)
+            .heightIn(min = 32.dp)
             .clip(shape)
             .background(colors.accentSoft)
             .border(1.dp, colors.accent.copy(alpha = 0.4f), shape)
@@ -185,7 +188,7 @@ private fun ComposerInlinePill(
     selected: Boolean = false,
 ) {
     val colors = PoracodeTheme.colors
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(PoracodeRadius.chip)
     val bg = if (selected) colors.foreground else colors.paneControl.copy(alpha = 0.65f)
     val borderColor = if (selected) colors.foreground else colors.hairlineSoft
     val fg = when {
@@ -195,7 +198,7 @@ private fun ComposerInlinePill(
     }
     Row(
         modifier = Modifier
-            .heightIn(min = 30.dp)
+            .heightIn(min = 32.dp)
             .clip(shape)
             .background(bg)
             .border(1.dp, borderColor, shape)
