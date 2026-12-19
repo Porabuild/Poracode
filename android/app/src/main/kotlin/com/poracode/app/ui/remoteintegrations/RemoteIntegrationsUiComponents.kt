@@ -1,31 +1,28 @@
 package com.poracode.app.ui.remoteintegrations
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.session.remoteintegrations.IntegrationFailure
 import com.poracode.app.session.remoteintegrations.IntegrationMutationOutcome
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.theme.PoracodeIcons
-import androidx.compose.material3.FilledTonalButton
 
 @Composable
 internal fun RemoteIntegrationsAccessBanner(
@@ -36,36 +33,32 @@ internal fun RemoteIntegrationsAccessBanner(
         RemoteIntegrationsSection.Update -> !access.canManageProjects
         RemoteIntegrationsSection.Schedules, RemoteIntegrationsSection.PrWatches -> !access.canRead
     }
-    val message = when {
-        !access.hasHost -> stringResource(R.string.remote_integrations_no_host)
-        !access.compatible -> stringResource(R.string.remote_integrations_protocol_mismatch)
-        !access.ready -> stringResource(R.string.remote_integrations_not_ready)
-        !access.online -> stringResource(R.string.remote_integrations_offline)
-        missingScope -> stringResource(R.string.remote_integrations_missing_scope)
-        else -> null
-    } ?: return
-    com.poracode.app.ui.components.PoracodeCard(
+    val (messageRes, tone) = when {
+        !access.hasHost -> R.string.remote_integrations_no_host to PoracodeBannerTone.Info
+        !access.compatible ->
+            R.string.remote_integrations_protocol_mismatch to PoracodeBannerTone.Warning
+        !access.ready -> R.string.remote_integrations_not_ready to PoracodeBannerTone.Info
+        !access.online -> R.string.remote_integrations_offline to PoracodeBannerTone.Warning
+        missingScope -> R.string.remote_integrations_missing_scope to PoracodeBannerTone.Danger
+        else -> return
+    }
+    PoracodeStatusBanner(
+        message = stringResource(messageRes),
+        tone = tone,
+        icon = if (!access.online) PoracodeIcons.CloudOff else PoracodeIcons.Lock,
         modifier = Modifier
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(if (!access.online) PoracodeIcons.CloudOff else PoracodeIcons.Lock, null)
-            Text(message, style = MaterialTheme.typography.bodySmall)
-        }
-    }
+    )
 }
 
 @Composable
 internal fun IntegrationSectionCard(
     title: String,
     modifier: Modifier = Modifier,
-    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    com.poracode.app.ui.components.PoracodeCard(
+    PoracodeCard(
         modifier = modifier,
         title = title,
         content = content,
@@ -81,7 +74,7 @@ internal fun IntegrationLoading() {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircularProgressIndicator()
+        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
         Text(stringResource(R.string.remote_integrations_loading))
     }
 }
@@ -92,23 +85,15 @@ internal fun IntegrationFailureView(
     onRetry: (() -> Unit)? = null,
 ) {
     if (failure == null) return
-    Column(
-        Modifier.fillMaxWidth().padding(16.dp).semantics(mergeDescendants = true) {
-            liveRegion = LiveRegionMode.Assertive
-        },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(PoracodeIcons.ErrorOutline, null, tint = MaterialTheme.colorScheme.error)
-        Text(
-            integrationFailureMessage(failure),
-            color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        if (onRetry != null) {
-            FilledTonalButton(onClick = onRetry) { Text(stringResource(R.string.remote_integrations_retry)) }
-        }
-    }
+    PoracodeStatusBanner(
+        message = integrationFailureMessage(failure),
+        tone = PoracodeBannerTone.Danger,
+        actionLabel = if (onRetry != null) stringResource(R.string.remote_integrations_retry) else null,
+        onAction = onRetry,
+        modifier = Modifier
+            .padding(vertical = 4.dp)
+            .semantics { liveRegion = LiveRegionMode.Assertive },
+    )
 }
 
 @Composable
@@ -122,24 +107,15 @@ internal fun IntegrationMutationMessage(outcome: IntegrationMutationOutcome?) {
         outcome.uncertain -> stringResource(R.string.remote_integrations_change_uncertain)
         else -> stringResource(R.string.remote_integrations_request_failed)
     }
-    Row(
-        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
-            liveRegion = if (error) LiveRegionMode.Assertive else LiveRegionMode.Polite
-        },
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            if (error) PoracodeIcons.ErrorOutline else PoracodeIcons.Sync,
-            null,
-            tint = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-        )
-        Text(
-            message,
-            color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
+    PoracodeStatusBanner(
+        message = message,
+        tone = if (error) PoracodeBannerTone.Danger else PoracodeBannerTone.Success,
+        modifier = Modifier
+            .padding(vertical = 4.dp)
+            .semantics {
+                liveRegion = if (error) LiveRegionMode.Assertive else LiveRegionMode.Polite
+            },
+    )
 }
 
 @Composable

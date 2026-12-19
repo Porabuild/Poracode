@@ -2,24 +2,23 @@ package com.poracode.app.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,10 +41,15 @@ import com.poracode.app.model.McpStdioTransport
 import com.poracode.app.ui.components.EmptyStateView
 import com.poracode.app.ui.components.ErrorStateView
 import com.poracode.app.ui.components.LoadingStateView
-import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.components.PoracodeSwitch
-import androidx.compose.material3.FilledTonalButton
+import com.poracode.app.ui.theme.PoracodeIcons
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GlobalMcpSettingsPane(
     state: GlobalMcpSettingsUiState,
@@ -71,20 +75,23 @@ internal fun GlobalMcpSettingsPane(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(
+            FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(onClick = onDiscover) {
-                    Text(stringResource(R.string.settings_integrations_mcp_discovery))
-                }
-                FilledTonalButton(
-                    enabled = canManage && !state.mutating,
+                PoracodeActionButton(
+                    label = stringResource(R.string.settings_integrations_mcp_discovery),
+                    onClick = onDiscover,
+                    variant = PoracodeButtonVariant.Outlined,
+                )
+                PoracodeActionButton(
+                    label = stringResource(R.string.settings_global_mcp_add),
                     onClick = { adding = true },
-                ) {
-                    Icon(PoracodeIcons.Add, contentDescription = null)
-                    Text(stringResource(R.string.settings_global_mcp_add))
-                }
+                    icon = PoracodeIcons.Add,
+                    variant = PoracodeButtonVariant.Tonal,
+                    enabled = canManage && !state.mutating,
+                )
             }
         }
         // Mutually exclusive: a failed load never also claims the list is empty, and a
@@ -111,9 +118,9 @@ internal fun GlobalMcpSettingsPane(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (state.mutationUncertain) item {
-                    Text(
-                        stringResource(R.string.settings_global_mcp_uncertain),
-                        color = MaterialTheme.colorScheme.error,
+                    PoracodeStatusBanner(
+                        message = stringResource(R.string.settings_global_mcp_uncertain),
+                        tone = PoracodeBannerTone.Danger,
                     )
                 }
                 items(state.servers, key = McpServer::id) { server ->
@@ -138,23 +145,27 @@ internal fun GlobalMcpSettingsPane(
                     )
                 }
                 if (state.oauthLifecycle != GlobalMcpOauthLifecycle.Idle) item {
-                    Text(
-                        stringResource(state.oauthLifecycle.messageResource()),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    PoracodeStatusBanner(
+                        message = stringResource(state.oauthLifecycle.messageResource()),
+                        tone = if (state.oauthLifecycle == GlobalMcpOauthLifecycle.Failed) {
+                            PoracodeBannerTone.Danger
+                        } else {
+                            PoracodeBannerTone.Info
+                        },
                     )
                 }
                 state.authorizationUrl?.let { url ->
                     item {
-                        FilledTonalButton(
+                        PoracodeActionButton(
+                            label = stringResource(R.string.settings_global_mcp_open_browser),
                             onClick = {
                                 if (runCatching { uriHandler.openUri(url) }.isSuccess) {
                                     controller.continueOauthAfterBrowserOpened()
                                 }
                             },
-                        ) {
-                            Text(stringResource(R.string.settings_global_mcp_open_browser))
-                        }
+                            icon = PoracodeIcons.OpenInBrowser,
+                            variant = PoracodeButtonVariant.Tonal,
+                        )
                     }
                 }
             }
@@ -176,9 +187,11 @@ internal fun GlobalMcpSettingsPane(
             title = { Text(stringResource(R.string.settings_global_mcp_delete_title)) },
             text = { Text(stringResource(R.string.settings_global_mcp_delete_message, server.name)) },
             confirmButton = {
-                FilledTonalButton(onClick = { controller.remove(server.id); deleting = null }) {
-                    Text(stringResource(R.string.settings_global_mcp_delete))
-                }
+                PoracodeActionButton(
+                    label = stringResource(R.string.settings_global_mcp_delete),
+                    onClick = { controller.remove(server.id); deleting = null },
+                    variant = PoracodeButtonVariant.DangerOutlined,
+                )
             },
             dismissButton = {
                 TextButton(onClick = { deleting = null }) {
@@ -240,91 +253,95 @@ private fun GlobalMcpServerCard(
 ) {
     val probe = state.probes[server.id]
     val enabled = canManage && !state.mutating
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .toggleable(
-                        value = server.enabled,
-                        enabled = enabled,
-                        role = Role.Switch,
-                        onValueChange = onToggle,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
+    PoracodeCard(verticalSpacing = 10.dp) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(
+                    value = server.enabled,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onValueChange = onToggle,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(server.name, style = MaterialTheme.typography.titleMedium)
+                if (server.description.isNotBlank()) Text(
+                    server.description,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(server.transport.safeLabel(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            PoracodeSwitch(
+                checked = server.enabled,
+                enabled = enabled,
+                onCheckedChange = null,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
+        probe?.let {
+            Text(
+                stringResource(
+                    R.string.settings_global_mcp_probe_summary,
+                    it.status,
+                    it.toolCount,
+                    it.latencyMs,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (it.tools.isNotEmpty()) Text(
+                it.tools.joinToString(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        HorizontalDivider()
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            IconButton(enabled = enabled, onClick = onEdit) {
+                Icon(PoracodeIcons.Edit, stringResource(R.string.settings_global_mcp_edit))
+            }
+            IconButton(enabled = enabled, onClick = onDelete) {
+                Icon(PoracodeIcons.Delete, stringResource(R.string.settings_global_mcp_delete))
+            }
+            if (state.probes[server.id]?.tools?.isNotEmpty() == true) IconButton(
+                enabled = enabled,
+                onClick = onTools,
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(server.name, style = MaterialTheme.typography.titleMedium)
-                    if (server.description.isNotBlank()) Text(
-                        server.description,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(server.transport.safeLabel(), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                PoracodeSwitch(
-                    checked = server.enabled,
-                    enabled = enabled,
-                    onCheckedChange = null,
-                    modifier = Modifier.clearAndSetSemantics {},
-                )
+                Icon(PoracodeIcons.Build, stringResource(R.string.settings_global_mcp_tools))
             }
-            probe?.let {
-                Text(
+            if (canMove) IconButton(
+                enabled = enabled,
+                onClick = onMove,
+            ) {
+                Icon(PoracodeIcons.FolderOpen, stringResource(R.string.settings_global_mcp_move))
+            }
+            IconButton(
+                enabled = enabled && state.probingServerId == null,
+                onClick = onProbe,
+            ) {
+                if (state.probingServerId == server.id) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(PoracodeIcons.PlayArrow, stringResource(R.string.settings_global_mcp_probe))
+                }
+            }
+            if (server.transport !is McpStdioTransport) IconButton(
+                enabled = enabled,
+                onClick = onOauth,
+            ) {
+                val authorized = server.id in state.authenticatedServerIds
+                Icon(
+                    if (authorized) PoracodeIcons.Logout
+                    else PoracodeIcons.Login,
                     stringResource(
-                        R.string.settings_global_mcp_probe_summary,
-                        it.status,
-                        it.toolCount,
-                        it.latencyMs,
+                        if (authorized) R.string.settings_global_mcp_clear_oauth
+                        else R.string.settings_global_mcp_authorize,
                     ),
-                    style = MaterialTheme.typography.bodySmall,
                 )
-                if (it.tools.isNotEmpty()) Text(
-                    it.tools.joinToString(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            HorizontalDivider()
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                IconButton(enabled = enabled, onClick = onEdit) {
-                    Icon(PoracodeIcons.Edit, stringResource(R.string.settings_global_mcp_edit))
-                }
-                IconButton(enabled = enabled, onClick = onDelete) {
-                    Icon(PoracodeIcons.Delete, stringResource(R.string.settings_global_mcp_delete))
-                }
-                if (state.probes[server.id]?.tools?.isNotEmpty() == true) IconButton(
-                    enabled = enabled,
-                    onClick = onTools,
-                ) {
-                    Icon(PoracodeIcons.Build, stringResource(R.string.settings_global_mcp_tools))
-                }
-                if (canMove) IconButton(
-                    enabled = enabled,
-                    onClick = onMove,
-                ) {
-                    Icon(PoracodeIcons.FolderOpen, stringResource(R.string.settings_global_mcp_move))
-                }
-                IconButton(
-                    enabled = enabled && state.probingServerId == null,
-                    onClick = onProbe,
-                ) {
-                    if (state.probingServerId == server.id) CircularProgressIndicator()
-                    else Icon(PoracodeIcons.PlayArrow, stringResource(R.string.settings_global_mcp_probe))
-                }
-                if (server.transport !is McpStdioTransport) IconButton(
-                    enabled = enabled,
-                    onClick = onOauth,
-                ) {
-                    val authorized = server.id in state.authenticatedServerIds
-                    Icon(
-                        if (authorized) PoracodeIcons.Logout
-                        else PoracodeIcons.Login,
-                        stringResource(
-                            if (authorized) R.string.settings_global_mcp_clear_oauth
-                            else R.string.settings_global_mcp_authorize,
-                        ),
-                    )
-                }
             }
         }
     }
@@ -357,5 +374,3 @@ internal fun updatedDisabledTools(
     if (enabled) disabled.remove(tool) else disabled.add(tool)
     return disabled.sorted().takeIf(List<String>::isNotEmpty)
 }
-
-private val NAME = Regex("^[A-Za-z0-9][A-Za-z0-9_.-]*$")

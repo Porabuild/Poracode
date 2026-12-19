@@ -4,31 +4,36 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
 import com.poracode.app.model.AgentStatusEntry
 import com.poracode.app.session.richchat.RichChatDelegatedWatchController
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 
 @Composable
 internal fun RichDelegatedAgentsCard(
@@ -39,52 +44,52 @@ internal fun RichDelegatedAgentsCard(
     modifier: Modifier = Modifier,
 ) {
     if (agents.isEmpty()) return
+    val colors = PoracodeTheme.colors
     val watchState by watchController.state.collectAsStateWithLifecycle()
-    Card(modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            agents.forEach { agent ->
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Column(Modifier.weight(1f)) {
-                        Text(agent.title, style = MaterialTheme.typography.titleSmall)
+    PoracodeCard(modifier = modifier.fillMaxWidth(), verticalSpacing = 10.dp) {
+        agents.forEach { agent ->
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CircularProgressIndicator(
+                    Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.accent,
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(agent.title, style = MaterialTheme.typography.titleSmall, color = colors.foreground)
+                    Text(
+                        delegatedAgentLabel(agent.kind),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.accent,
+                    )
+                    if (agent.activityCount > 0) {
                         Text(
-                            delegatedAgentLabel(agent.kind),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            stringResource(R.string.rich_chat_activity_count, agent.activityCount),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.muted,
                         )
-                        if (agent.activityCount > 0) {
-                            Text(
-                                stringResource(R.string.rich_chat_activity_count, agent.activityCount),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
                     }
-                    if (agent.kind != RichDelegatedAgentKind.Workflow) {
-                        val watching = watchState.parentItemId == agent.id && watchState.watching
-                        val busy = watchState.parentItemId == agent.id &&
-                            (watchState.phase == RichChatDelegatedWatchController.Phase.Starting ||
-                                watchState.phase == RichChatDelegatedWatchController.Phase.Retrying)
-                        TextButton(
-                            onClick = {
-                                watchController.toggle(agent.id)
-                                if (!watching) onWatchStarted()
-                            },
-                            // Stop stays available while a subscribe/renew is pending.
-                            enabled = watching || (!busy && canStartWatch),
-                        ) {
-                            Text(
-                                stringResource(
-                                    if (watching) R.string.rich_chat_stop_watching
-                                    else R.string.rich_chat_watch_live,
-                                ),
-                            )
-                        }
-                    }
+                }
+                if (agent.kind != RichDelegatedAgentKind.Workflow) {
+                    val watching = watchState.parentItemId == agent.id && watchState.watching
+                    val busy = watchState.parentItemId == agent.id &&
+                        (watchState.phase == RichChatDelegatedWatchController.Phase.Starting ||
+                            watchState.phase == RichChatDelegatedWatchController.Phase.Retrying)
+                    PoracodeActionButton(
+                        label = stringResource(
+                            if (watching) R.string.rich_chat_stop_watching
+                            else R.string.rich_chat_watch_live,
+                        ),
+                        variant = if (watching) PoracodeButtonVariant.Outlined else PoracodeButtonVariant.Tonal,
+                        enabled = watching || (!busy && canStartWatch),
+                        onClick = {
+                            watchController.toggle(agent.id)
+                            if (!watching) onWatchStarted()
+                        },
+                    )
                 }
             }
         }
@@ -97,34 +102,14 @@ internal fun RichAuthenticationRequiredCard(
     onOpenAgentSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Card(
-        modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-        ),
-    ) {
-        Row(
-            Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(PoracodeIcons.WarningAmber, contentDescription = null)
-            Column(Modifier.weight(1f)) {
-                Text(
-                    stringResource(R.string.rich_chat_sign_in_required),
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Text(
-                    agentStatus.label.ifBlank { agentStatus.kind },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            OutlinedButton(onClick = onOpenAgentSettings) {
-                Text(stringResource(R.string.rich_chat_agent_settings))
-            }
-        }
-    }
+    PoracodeStatusBanner(
+        title = stringResource(R.string.rich_chat_sign_in_required),
+        message = agentStatus.label.ifBlank { agentStatus.kind },
+        tone = PoracodeBannerTone.Warning,
+        actionLabel = stringResource(R.string.rich_chat_agent_settings),
+        onAction = onOpenAgentSettings,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -132,57 +117,81 @@ internal fun RichPlanCard(
     plan: RichPlanPresentation,
     modifier: Modifier = Modifier,
 ) {
-    Card(modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.rich_chat_plan), style = MaterialTheme.typography.titleSmall)
-            plan.steps.forEach { step ->
-                val status = planStepStatusLabel(step.status)
-                val stepDescription = stringResource(
-                    R.string.rich_chat_plan_step_description,
-                    step.text,
-                    status,
-                )
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clearAndSetSemantics {
-                            contentDescription = stepDescription
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    when (step.status) {
-                        RichPlanStepStatus.Completed -> Icon(
-                            PoracodeIcons.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        RichPlanStepStatus.InProgress -> CircularProgressIndicator(
-                            Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        RichPlanStepStatus.Pending -> Icon(
-                            PoracodeIcons.RadioButtonUnchecked,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        step.text,
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (step.status == RichPlanStepStatus.Completed) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        textDecoration = if (step.status == RichPlanStepStatus.Completed) {
-                            TextDecoration.LineThrough
-                        } else {
-                            TextDecoration.None
-                        },
+    val colors = PoracodeTheme.colors
+    var showPlanModal by rememberSaveable { mutableStateOf(false) }
+    val planMarkdown = remember(plan.steps) {
+        plan.steps.joinToString("\n") { step ->
+            val mark = when (step.status) {
+                RichPlanStepStatus.Completed -> "x"
+                RichPlanStepStatus.InProgress, RichPlanStepStatus.Pending -> " "
+            }
+            "- [$mark] ${step.text}"
+        }
+    }
+    if (showPlanModal) {
+        RichPlanReviewSheet(
+            title = stringResource(R.string.rich_chat_plan),
+            planMarkdown = planMarkdown,
+            onDismiss = { showPlanModal = false },
+        )
+    }
+    PoracodeCard(
+        modifier = modifier.fillMaxWidth(),
+        title = stringResource(R.string.rich_chat_plan),
+        trailing = {
+            PoracodeActionButton(
+                label = stringResource(R.string.rich_chat_open_plan),
+                variant = PoracodeButtonVariant.Outlined,
+                onClick = { showPlanModal = true },
+            )
+        },
+    ) {
+        plan.steps.forEach { step ->
+            val status = planStepStatusLabel(step.status)
+            val stepDescription = stringResource(
+                R.string.rich_chat_plan_step_description,
+                step.text,
+                status,
+            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clearAndSetSemantics {
+                        contentDescription = stepDescription
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (step.status) {
+                    RichPlanStepStatus.Completed -> Icon(
+                        PoracodeIcons.CheckCircle,
+                        contentDescription = null,
+                        tint = colors.muted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    RichPlanStepStatus.InProgress -> CircularProgressIndicator(
+                        Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.accent,
+                    )
+                    RichPlanStepStatus.Pending -> Icon(
+                        PoracodeIcons.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = colors.muted,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
+                Text(
+                    step.text,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (step.status == RichPlanStepStatus.Completed) colors.muted else colors.foreground,
+                    textDecoration = if (step.status == RichPlanStepStatus.Completed) {
+                        TextDecoration.LineThrough
+                    } else {
+                        TextDecoration.None
+                    },
+                )
             }
         }
     }
@@ -194,27 +203,22 @@ internal fun RichErrorsCard(
     modifier: Modifier = Modifier,
 ) {
     if (errors.isEmpty()) return
-    Card(
-        modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer,
-            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-        ),
+    val colors = PoracodeTheme.colors
+    PoracodeCard(
+        modifier = modifier.fillMaxWidth(),
+        title = stringResource(R.string.rich_chat_errors),
+        icon = PoracodeIcons.ErrorOutline,
+        containerColor = colors.danger.copy(alpha = 0.10f),
+        borderColor = colors.danger.copy(alpha = 0.28f),
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(PoracodeIcons.ErrorOutline, contentDescription = null)
-                Text(
-                    stringResource(R.string.rich_chat_errors),
-                    modifier = Modifier.padding(start = 8.dp),
-                    style = MaterialTheme.typography.titleSmall,
-                )
-            }
-            SelectionContainer {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    errors.forEach { error ->
-                        Text(error.message, style = MaterialTheme.typography.bodySmall)
-                    }
+        SelectionContainer {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                errors.forEach { error ->
+                    Text(
+                        error.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foreground,
+                    )
                 }
             }
         }

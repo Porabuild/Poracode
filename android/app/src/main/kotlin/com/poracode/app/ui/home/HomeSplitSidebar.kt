@@ -32,16 +32,17 @@ import com.poracode.app.model.RemoteGitSummary
 import com.poracode.app.session.AppSession
 import com.poracode.app.session.threads.ThreadLifecycleController
 import com.poracode.app.storage.HomeWorkspace
+import com.poracode.app.storage.UsageDisplayMode
 import com.poracode.app.transport.RemoteWebSocketClient
 import com.poracode.app.ui.GitSummaryResolver
 import com.poracode.app.ui.components.BrandWordmark
 import com.poracode.app.ui.components.EmptyStateView
 import com.poracode.app.ui.components.ErrorStateView
 import com.poracode.app.ui.components.LoadingStateView
-import com.poracode.app.storage.UsageDisplayMode
 import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeTonalIconButton
 import com.poracode.app.ui.settings.SettingsUiComposition
+import com.poracode.app.ui.theme.LocalPoracodeTranslucentSidebar
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeMetrics
 import com.poracode.app.ui.theme.PoracodeTextStyles
@@ -57,11 +58,17 @@ internal fun HomeSplitSidebar(
     activeEntries: List<HomeThreadListEntry>,
     doneEntries: List<HomeThreadListEntry>,
     doneCount: Int,
+    matchingProjects: List<HomeProjectFilterOption>,
     selectedThreadId: String?,
     searchText: String,
     onSearchTextChange: (String) -> Unit,
+    searchTab: HomeSearchTab = HomeSearchTab.All,
+    onSelectSearchTab: (HomeSearchTab) -> Unit = {},
     isFiltered: Boolean,
     onOpenFilter: () -> Unit,
+    onManageHosts: () -> Unit = {},
+    onOpenProject: (HomeProjectFilterOption) -> Unit,
+    onOpenFullTextSearch: () -> Unit,
     canStartThread: Boolean,
     onStartNewThread: () -> Unit,
     isProjectsAvailable: Boolean,
@@ -73,7 +80,6 @@ internal fun HomeSplitSidebar(
     workspaces: List<HomeWorkspace>,
     activeWorkspaceId: String?,
     onSelectWorkspace: (String) -> Unit,
-    onManageWorkspaces: () -> Unit,
     settingsComposition: SettingsUiComposition,
     agentLabels: Map<String, String>,
     usageDisplayMode: UsageDisplayMode = UsageDisplayMode.Used,
@@ -83,16 +89,28 @@ internal fun HomeSplitSidebar(
     onOpenThread: (String) -> Unit,
     onRefresh: () -> Unit,
     lifecycleController: ThreadLifecycleController,
+    actionCallbacks: HomeThreadActionCallbacks = HomeThreadActionCallbacks(),
     isCompactHeight: Boolean,
     showCloseButton: Boolean,
     onCloseSidebar: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = PoracodeTheme.colors
-    val sidebarFill = colors.paneShell
+    val translucentSidebar = LocalPoracodeTranslucentSidebar.current
+    val sidebarFill = if (translucentSidebar) colors.paneShell.copy(alpha = 0.94f) else colors.paneShell
     var doneExpanded by rememberSaveable { mutableStateOf(false) }
     val selectedConnectionId = state.hostCatalog.selectedConnectionId?.value
     val hostOnline = state.socketState == RemoteWebSocketClient.ConnectionState.Online
+    val isOffline = state.hostCatalog.hosts.isNotEmpty() && !hostOnline
+    val isSearching = searchText.isNotBlank()
+    val apiClientProvider: suspend () -> com.poracode.app.transport.RemoteApiClient? = {
+        settingsComposition.createBoundApiClient()
+    }
+    val messageSearchState = rememberInlineMessageSearch(
+        query = searchText,
+        enabled = isSearching && state.canSessionRead,
+        apiClientProvider = apiClientProvider,
+    )
 
     Column(
         modifier = modifier
@@ -115,6 +133,14 @@ internal fun HomeSplitSidebar(
                 isHeading = true,
             )
             Spacer(Modifier.weight(1f))
+            if (isOffline) {
+                PoracodeIconButton(
+                    icon = PoracodeIcons.CloudOff,
+                    contentDescription = stringResource(R.string.home_offline_status),
+                    onClick = onManageHosts,
+                    tint = colors.warning,
+                )
+            }
             Box {
                 PoracodeIconButton(
                     icon = PoracodeIcons.FilterList,
@@ -175,19 +201,16 @@ internal fun HomeSplitSidebar(
                 workspaces = workspaces,
                 activeWorkspaceId = activeWorkspaceId,
                 onSelectWorkspace = onSelectWorkspace,
-                onManageWorkspaces = onManageWorkspaces,
                 modifier = Modifier.padding(horizontal = PoracodeMetrics.paneInline, vertical = 4.dp),
             )
         }
 
-        HomeSocketBanner(
-            loadState = state.projectsLoadState,
-            socketState = state.socketState,
-        )
-
+        val showThreadRows = !isSearching ||
+            searchTab == HomeSearchTab.All ||
+            searchTab == HomeSearchTab.Threads
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
-                activeEntries.isNotEmpty() || doneCount > 0 -> LazyColumn(
+                activeEntries.isNotEmpty() || doneCount > 0 || isSearching -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = PoracodeMetrics.paneInline,
@@ -197,53 +220,71 @@ internal fun HomeSplitSidebar(
                     ),
                     verticalArrangement = Arrangement.spacedBy(PoracodeMetrics.rowGap),
                 ) {
-                    items(activeEntries, key = { it.id }) { entry ->
-                        SplitSidebarEntryRow(
-                            entry = entry,
-                            selectedThreadId = selectedThreadId,
-                            selectedConnectionId = selectedConnectionId,
-                            hostOnline = hostOnline,
-                            gitSummaries = state.hostReplay.gitSummariesByThread,
-                            gitSummaryByTarget = state.hostReplay.gitSummaryByTarget,
-                            agentLabels = agentLabels,
-                            draftKeys = draftKeys,
-                            expandedWorktrees = expandedWorktrees,
-                            onToggleWorktree = onToggleWorktree,
-                            onOpenThread = onOpenThread,
-                            lifecycleController = lifecycleController,
-                            canOperateThreads = state.canSessionOperate,
+                    if (isSearching) {
+                        homeSearchSupplementaryItems(
+                            searchTab = searchTab,
+                            onSelectSearchTab = onSelectSearchTab,
+                            matchingProjects = matchingProjects,
+                            canSearchMessages = state.canSessionRead,
+                            messageSearchState = messageSearchState,
+                            selectedConnectionId = state.hostCatalog.selectedConnectionId,
+                            hasMatchingThreads = activeEntries.isNotEmpty() || doneCount > 0,
+                            onOpenProject = onOpenProject,
+                            onOpenMessageThread = onOpenThread,
+                            onOpenFullTextSearch = onOpenFullTextSearch,
                         )
                     }
-                    if (doneCount > 0) {
-                        item(key = "done-header") {
-                            DoneSectionDisclosureHeader(
-                                count = doneCount,
-                                expanded = doneExpanded,
-                                onToggle = { doneExpanded = !doneExpanded },
+                    if (showThreadRows) {
+                        items(activeEntries, key = { it.id }) { entry ->
+                            SplitSidebarEntryRow(
+                                entry = entry,
+                                selectedThreadId = selectedThreadId,
+                                selectedConnectionId = selectedConnectionId,
+                                hostOnline = hostOnline,
+                                gitSummaries = state.hostReplay.gitSummariesByThread,
+                                gitSummaryByTarget = state.hostReplay.gitSummaryByTarget,
+                                agentLabels = agentLabels,
+                                draftKeys = draftKeys,
+                                expandedWorktrees = expandedWorktrees,
+                                onToggleWorktree = onToggleWorktree,
+                                onOpenThread = onOpenThread,
+                                lifecycleController = lifecycleController,
+                                canOperateThreads = state.canSessionOperate,
+                                actionCallbacks = actionCallbacks,
                             )
                         }
-                        if (doneExpanded) {
-                            items(doneEntries, key = { "done:${it.id}" }) { entry ->
-                                SplitSidebarEntryRow(
-                                    entry = entry,
-                                    selectedThreadId = selectedThreadId,
-                                    selectedConnectionId = selectedConnectionId,
-                                    hostOnline = hostOnline,
-                                    gitSummaries = state.hostReplay.gitSummariesByThread,
-                                    gitSummaryByTarget = state.hostReplay.gitSummaryByTarget,
-                                    agentLabels = agentLabels,
-                                    draftKeys = draftKeys,
-                                    expandedWorktrees = expandedWorktrees,
-                                    onToggleWorktree = onToggleWorktree,
-                                    onOpenThread = onOpenThread,
-                                    lifecycleController = lifecycleController,
-                                    canOperateThreads = state.canSessionOperate,
+                        if (doneCount > 0) {
+                            item(key = "done-header") {
+                                DoneSectionDisclosureHeader(
+                                    count = doneCount,
+                                    expanded = doneExpanded,
+                                    onToggle = { doneExpanded = !doneExpanded },
                                 )
+                            }
+                            if (doneExpanded) {
+                                items(doneEntries, key = { "done:${it.id}" }) { entry ->
+                                    SplitSidebarEntryRow(
+                                        entry = entry,
+                                        selectedThreadId = selectedThreadId,
+                                        selectedConnectionId = selectedConnectionId,
+                                        hostOnline = hostOnline,
+                                        gitSummaries = state.hostReplay.gitSummariesByThread,
+                                        gitSummaryByTarget = state.hostReplay.gitSummaryByTarget,
+                                        agentLabels = agentLabels,
+                                        draftKeys = draftKeys,
+                                        expandedWorktrees = expandedWorktrees,
+                                        onToggleWorktree = onToggleWorktree,
+                                        onOpenThread = onOpenThread,
+                                        lifecycleController = lifecycleController,
+                                        canOperateThreads = state.canSessionOperate,
+                                        actionCallbacks = actionCallbacks,
+                                    )
+                                }
                             }
                         }
                     }
                 }
-                searchText.isNotBlank() || isFiltered -> EmptyStateView(
+                isSearching || isFiltered -> EmptyStateView(
                     title = stringResource(R.string.home_no_matching_threads),
                     message = stringResource(R.string.home_no_matching_threads_message),
                     modifier = Modifier.fillMaxSize(),
@@ -278,7 +319,6 @@ internal fun HomeSplitSidebar(
                 workspaces = workspaces,
                 activeWorkspaceId = activeWorkspaceId,
                 onSelectWorkspace = onSelectWorkspace,
-                onManageWorkspaces = onManageWorkspaces,
                 modifier = Modifier.padding(horizontal = PoracodeMetrics.paneInline, vertical = 8.dp),
             )
             SidebarFooterStrip(
@@ -308,6 +348,7 @@ private fun SplitSidebarEntryRow(
     onOpenThread: (String) -> Unit,
     lifecycleController: ThreadLifecycleController,
     canOperateThreads: Boolean,
+    actionCallbacks: HomeThreadActionCallbacks,
 ) {
     when (entry) {
         is HomeThreadListEntry.Thread -> {
@@ -323,9 +364,11 @@ private fun SplitSidebarEntryRow(
                 },
                 agentLabel = if (sameHost) agentLabels[entry.item.thread.agentKind] else null,
                 online = sameHost && hostOnline,
-                hasDraft = entry.item.id in draftKeys || entry.item.thread.id in draftKeys,
+                hasDraft = entry.item.id in draftKeys,
                 lifecycleController = lifecycleController,
                 canOperateThreads = canOperateThreads,
+                sameHost = sameHost,
+                actionCallbacks = actionCallbacks,
                 onClick = { onOpenThread(entry.item.id) },
             )
         }
@@ -336,7 +379,14 @@ private fun SplitSidebarEntryRow(
             onOpenThread = onOpenThread,
             lifecycleController = lifecycleController,
             canOperateThreads = canOperateThreads,
-            online = entry.connectionId == selectedConnectionId && hostOnline,
+            selectedThreadId = selectedThreadId,
+            selectedConnectionId = selectedConnectionId,
+            hostOnline = hostOnline,
+            gitSummaries = gitSummaries,
+            gitSummaryByTarget = gitSummaryByTarget,
+            agentLabels = agentLabels,
+            draftKeys = draftKeys,
+            actionCallbacks = actionCallbacks,
         )
     }
 }

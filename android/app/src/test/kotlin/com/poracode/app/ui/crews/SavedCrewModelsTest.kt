@@ -160,6 +160,25 @@ class SavedCrewModelsTest {
     }
 
     @Test
+    fun roundTripsRoleBriefAndCreatesMultiRoleTemplateCrews() {
+        val claude = agent("claude", "claude-sonnet-4-6" to "Sonnet 4.6")
+        val templated = SavedCrew.createFromTemplate(
+            template = CrewTemplateKind.CodeReview,
+            agents = listOf(claude),
+            templateName = "Code review",
+            defaultRoleLabel = "Helper",
+            nowMillis = 42L,
+        )
+        assertNotNull(templated)
+        assertEquals(2, templated!!.roles.size)
+        assertTrue(templated.roles.all { it.brief.isNotBlank() && it.noEdits })
+
+        val patch = SavedCrew.encodePatch(listOf(templated))
+        val decoded = SavedCrew.decodeAllFromJson(patch.wireObject).single()
+        assertEquals(templated.roles.map { it.brief }, decoded.roles.map { it.brief })
+    }
+
+    @Test
     fun createDefaultUsesTheLeadProviderWhenEveryHelperModelIsHidden() {
         val primary = agent("codex", "gpt-visible" to "Visible")
         val hiddenOnly = agent("claude", "claude-hidden" to "Hidden")

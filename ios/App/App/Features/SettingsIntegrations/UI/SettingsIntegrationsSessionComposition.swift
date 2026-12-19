@@ -171,7 +171,8 @@ struct SettingsIntegrationsSessionView: View {
         }
       },
       onImportMCPServer: onImportMCPServer,
-      onUpdateMCPServer: onUpdateMCPServer
+      onUpdateMCPServer: onUpdateMCPServer,
+      loadClient: { await session.currentBoundAPIClient() }
     )
     .task(id: lifecycleIdentity(selection: selection)) {
       guard scenePhase == .active else {

@@ -6,17 +6,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -29,27 +29,38 @@ import com.poracode.app.model.terminal.TerminalProcessState
 import com.poracode.app.session.richchat.RichChatOperationResult
 import com.poracode.app.session.richchat.RichChatSessionRuntime
 import com.poracode.app.transport.richchat.TerminalStartInput
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.launch
 
 /**
- * Presentation helpers extracted from [RichTerminalPane] so the pane stays under
- * the repo's 500-line production-file gate: line styling for the ANSI-styled
- * transcript, the status row, and the composer input/start dimension helpers.
+ * Presentation helpers extracted from [RichTerminalPane]: theme-aware ANSI line styling,
+ * status strip, and PTY input/dimension helpers.
  */
 
 /** Builds one line's [AnnotatedString], falling back to the plain string when there is no style. */
 internal fun terminalLineAnnotatedString(
     runs: List<TerminalStyledRun>,
     plainLine: String,
+    defaultForeground: Color = Color(0xFFE5E7EB),
+    defaultBackground: Color = Color(0xFF101214),
+    isDark: Boolean = true,
 ): AnnotatedString {
-    if (runs.isEmpty()) return AnnotatedString(plainLine.ifEmpty { " " })
+    if (runs.isEmpty()) {
+        return buildAnnotatedString {
+            withStyle(SpanStyle(color = defaultForeground)) {
+                append(plainLine.ifEmpty { " " })
+            }
+        }
+    }
     return buildAnnotatedString {
         for (run in runs) {
-            var foreground = terminalAnsiColor(run.style.foreground) ?: Color(0xFFE5E7EB)
-            var background = terminalAnsiColor(run.style.background) ?: Color.Transparent
+            var foreground = terminalAnsiColor(run.style.foreground, isDark = isDark) ?: defaultForeground
+            var background = terminalAnsiColor(run.style.background, isDark = isDark) ?: Color.Transparent
             if (run.style.inverse) {
                 val swap = foreground
-                foreground = if (background == Color.Transparent) Color(0xFF101214) else background
+                foreground = if (background == Color.Transparent) defaultBackground else background
                 background = swap
             }
             withStyle(
@@ -77,29 +88,27 @@ internal fun TerminalStatusRow(
     startsNewTerminal: Boolean,
     onReconnect: () -> Unit,
 ) {
+    val colors = PoracodeTheme.colors
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = terminalStatusText(phase, failure, processState),
             style = MaterialTheme.typography.labelMedium,
-            color = if (failure == null) {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            } else {
-                MaterialTheme.colorScheme.error
-            },
+            color = if (failure == null) colors.muted else colors.danger,
             modifier = Modifier.weight(1f),
         )
         if (phase == TerminalConnectionPhase.Failed || showRetry) {
-            OutlinedButton(onClick = onReconnect, enabled = !busy) {
-                // The label names the action the tap performs.
-                Text(
-                    stringResource(
-                        if (startsNewTerminal) R.string.terminal_start else R.string.terminal_reconnect,
-                    ),
-                )
-            }
+            PoracodeActionButton(
+                label = stringResource(
+                    if (startsNewTerminal) R.string.terminal_start else R.string.terminal_reconnect,
+                ),
+                variant = PoracodeButtonVariant.Outlined,
+                enabled = !busy,
+                onClick = onReconnect,
+            )
         }
     }
 }
@@ -148,8 +157,9 @@ internal fun terminalStartInput(
     measuredSize: Pair<Int, Int>,
     density: androidx.compose.ui.unit.Density,
     cellSize: Pair<Int, Int>,
+    shellId: String? = null,
 ): TerminalStartInput {
-    val shellId = java.util.UUID.randomUUID().toString()
+    val resolvedShellId = shellId?.takeIf(String::isNotBlank) ?: java.util.UUID.randomUUID().toString()
     val projectLocation = RemoteJson.encodeToJsonElement(
         ProjectLocation.serializer(),
         location,
@@ -158,7 +168,7 @@ internal fun terminalStartInput(
     val columns = dimensions?.first?.coerceAtLeast(20)
     val rows = dimensions?.second?.coerceAtLeast(5)
     return TerminalStartInput(
-        shellId = shellId,
+        shellId = resolvedShellId,
         projectLocation = projectLocation,
         initialColumns = columns,
         initialRows = rows,

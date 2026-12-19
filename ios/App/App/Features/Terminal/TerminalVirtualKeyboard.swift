@@ -157,6 +157,8 @@ enum TerminalVirtualKeyEncoder {
 struct TerminalKeyAccessory: View {
   let isEnabled: Bool
   let send: (String) -> Void
+  var isKeyboardVisible: Bool = false
+  var onToggleKeyboard: (() -> Void)? = nil
 
   @Environment(\.poracodeAccent) private var accent
   @State private var modifiers = Set<TerminalVirtualModifier>()
@@ -164,6 +166,27 @@ struct TerminalKeyAccessory: View {
   var body: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 4) {
+        if let onToggleKeyboard {
+          Button(action: onToggleKeyboard) {
+            Image(systemName: isKeyboardVisible ? "keyboard.chevron.compact.down" : "keyboard")
+              .font(.footnote.weight(.medium))
+              .foregroundStyle(isKeyboardVisible ? Color.primary : Color.poracodeSecondaryLabel)
+              .padding(.horizontal, 10)
+              .frame(minWidth: 34, minHeight: 32)
+              .background(
+                isKeyboardVisible ? accent.opacity(0.24) : Color.primary.opacity(0.08),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+              )
+              .frame(minWidth: 44, minHeight: 44)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(isKeyboardVisible ? TerminalStrings.hideKeyboard : TerminalStrings.showKeyboard)
+          .accessibilityIdentifier("native-e2e.terminal.toggle-keyboard")
+
+          Divider().frame(height: 22).padding(.horizontal, 2)
+        }
+
         ForEach(TerminalVirtualModifier.allCases) { modifier in
           let active = modifiers.contains(modifier)
           Button {

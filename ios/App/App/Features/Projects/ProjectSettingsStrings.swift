@@ -67,6 +67,24 @@ enum ProjectSettingsStrings {
   static var worktreeLocation: String {
     text("projectSettings.worktrees.location", "Worktree location")
   }
+  static var worktreeBaseBranch: String {
+    text("projectSettings.worktrees.baseBranch", "Default worktree base")
+  }
+  static var worktreeBaseBranchDescription: String {
+    text(
+      "projectSettings.worktrees.baseBranch.description",
+      "Branch new worktrees fork from, or use the repository's default branch."
+    )
+  }
+  static var repositoryDefaultBranch: String {
+    text("projectSettings.worktrees.repositoryDefaultBranch", "Repository default branch")
+  }
+  static var customBranchName: String {
+    text("projectSettings.worktrees.customBranch", "Custom branch")
+  }
+  static var cloneNameOptional: String {
+    text("projectSettings.clone.nameOptional", "Folder name (optional)")
+  }
   static var worktreeLocationDescription: String {
     text(
       "projectSettings.worktrees.location.description",

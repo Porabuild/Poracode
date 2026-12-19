@@ -230,6 +230,13 @@ class RichChatRuntimeInfoTest {
                 listOf(running, child, completed, crossagent, workflow),
             ),
         )
+        // liveDelegatedAgents filters out stale Workflow items from the active roster.
+        assertEquals(
+            listOf("agent", "crossagent"),
+            RichChatRuntimeInfo.liveDelegatedAgents(
+                listOf(running, child, completed, crossagent, workflow),
+            ).map { it.id },
+        )
     }
 
     private fun planItem(id: String, steps: List<Pair<String, String>>) = RichRuntimeItem(

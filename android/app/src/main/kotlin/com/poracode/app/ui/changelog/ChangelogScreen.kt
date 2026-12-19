@@ -1,7 +1,6 @@
 package com.poracode.app.ui.changelog
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,14 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,13 +26,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
 import com.poracode.app.ui.components.EmptyStateView
 import com.poracode.app.ui.components.ErrorStateView
 import com.poracode.app.ui.components.LoadingStateView
-import com.poracode.app.ui.theme.PoracodeRadius
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeCenteredDetail
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 import java.io.File
@@ -53,39 +54,27 @@ internal fun ReleaseNotesPane(
     }
     val state by store.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    val colors = PoracodeTheme.colors
 
     LaunchedEffect(store) {
         store.refresh()
     }
 
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 760.dp)
-                .fillMaxSize(),
-        ) {
+    PoracodeCenteredDetail(
+        modifier = modifier.fillMaxSize(),
+        maxWidth = 760.dp,
+    ) {
+        Column(Modifier.fillMaxSize()) {
             if (state.loading && state.document != null) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             if (state.error != null && state.document != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.changelog_cached_offline_notice),
-                        style = PoracodeTextStyles.rowDescription,
-                        color = colors.muted,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { scope.launch { store.refresh() } }) {
-                        Text(stringResource(R.string.rich_chat_retry))
-                    }
-                }
+                PoracodeStatusBanner(
+                    message = stringResource(R.string.changelog_cached_offline_notice),
+                    tone = PoracodeBannerTone.Info,
+                    actionLabel = stringResource(R.string.rich_chat_retry),
+                    onAction = { scope.launch { store.refresh() } },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
             }
 
             val releases = state.document?.newestFirst.orEmpty()
@@ -121,14 +110,13 @@ internal fun ReleaseNotesPane(
 @Composable
 private fun ReleaseNoteCard(release: ChangelogRelease) {
     val colors = PoracodeTheme.colors
-    val shape = RoundedCornerShape(PoracodeRadius.contentSurface)
     val formattedDate = remember(release.date) {
         release.parsedLocalDate()
             ?.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
             ?: release.date
     }
 
-    com.poracode.app.ui.components.PoracodeCard {
+    PoracodeCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -145,7 +133,7 @@ private fun ReleaseNoteCard(release: ChangelogRelease) {
                     style = PoracodeTextStyles.rowDescription,
                     color = colors.muted,
                     maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
             } ?: Box(Modifier.weight(1f))

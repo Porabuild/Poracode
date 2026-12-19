@@ -1,20 +1,5 @@
 package com.poracode.app.ui.projects
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -24,31 +9,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.poracode.app.R
-import com.poracode.app.model.ProjectWorkspaceTarget
+import com.poracode.app.model.ClientConnectionId
 import com.poracode.app.model.PatchValue
+import com.poracode.app.model.ProjectIdentity
 import com.poracode.app.model.ProjectPatch
+import com.poracode.app.model.ProjectWorkspaceTarget
+import com.poracode.app.model.RemoteProject
 import com.poracode.app.model.RemoveProject
 import com.poracode.app.model.UpdateProject
 import com.poracode.app.session.projects.CatalogProject
-import com.poracode.app.session.projects.ProjectSessionRuntime
+import com.poracode.app.session.projects.ProjectCommandOutcome
 import com.poracode.app.session.projects.ProjectSessionKey
-import com.poracode.app.ui.components.CompactAppBarTitle
-import com.poracode.app.ui.components.PoracodeBottomBar
-import com.poracode.app.ui.components.PoracodeCircleButton
-import com.poracode.app.ui.components.PoracodeTopAppBar
-import com.poracode.app.ui.components.rememberPredictiveBackModifier
+import com.poracode.app.session.projects.ProjectSessionRuntime
+import com.poracode.app.ui.projects.workspace.ProjectGithubSection
 import com.poracode.app.ui.projects.workspace.ProjectWorkspaceScreen
+import com.poracode.app.ui.projects.workspace.ProjectWorkspaceSection
 import com.poracode.app.ui.settings.GlobalMcpSettingsController
 import com.poracode.app.ui.settingsintegrations.SettingsIntegrationsPage
-import com.poracode.app.ui.theme.PoracodeIcons
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ProjectManagementScreen(
     runtime: ProjectSessionRuntime,
@@ -57,14 +37,11 @@ internal fun ProjectManagementScreen(
     inheritedSettings: ProjectInheritedSettings,
     onLoadInheritedSettings: () -> Unit,
     canOpenTerminal: Boolean,
-    onOpenIntegrations: (
-        com.poracode.app.model.ProjectIdentity,
-        SettingsIntegrationsPage,
-    ) -> Unit,
+    onOpenIntegrations: (ProjectIdentity, SettingsIntegrationsPage) -> Unit,
     mcpController: GlobalMcpSettingsController,
-    onOpenTerminal: (com.poracode.app.model.ProjectIdentity, String?) -> Unit,
-    onOpenAdvanced: (com.poracode.app.model.ProjectIdentity) -> Unit,
-    onOpenImportSession: ((com.poracode.app.model.RemoteProject) -> Unit)? = null,
+    onOpenTerminal: (ProjectIdentity, String?) -> Unit,
+    onOpenAdvanced: (ProjectIdentity) -> Unit,
+    onOpenImportSession: ((RemoteProject) -> Unit)? = null,
     initialProjectId: String? = null,
     initialPullRequestNumber: Long? = null,
     initialDestination: ProjectManagementDestination = ProjectManagementDestination.Detail,
@@ -76,8 +53,7 @@ internal fun ProjectManagementScreen(
     val excludedProjectIds by runtime.syncPreferences.excludedProjectIds
         .collectAsStateWithLifecycle()
     val currentCatalog = catalogs.currentCatalog(lease)
-    // Retain the latest host-owned rows while offline so device-local sync can
-    // still be changed. Every remote action remains gated by the current lease.
+    // Retain latest host-owned rows while offline so device-local sync can still be changed.
     val catalog = catalogs.displayCatalog(lease)
     val access = ProjectUiAccess.from(lease)
     val exactInheritedSettings = inheritedSettings.takeIf {
@@ -106,9 +82,7 @@ internal fun ProjectManagementScreen(
                 item.identity,
                 UpdateProject(
                     item.identity.projectId,
-                    ProjectPatch(
-                        disabled = PatchValue.Set(item.project.disabled != true),
-                    ),
+                    ProjectPatch(disabled = PatchValue.Set(item.project.disabled != true)),
                 ),
             )
         }
@@ -120,7 +94,7 @@ internal fun ProjectManagementScreen(
                 item.identity,
                 RemoveProject(item.identity.projectId),
             )
-            if (outcome is com.poracode.app.session.projects.ProjectCommandOutcome.Applied &&
+            if (outcome is ProjectCommandOutcome.Applied &&
                 selectedProjectId == item.identity.projectId
             ) {
                 selectedProjectId = null
@@ -152,25 +126,25 @@ internal fun ProjectManagementScreen(
         }
     }
 
+    val currentLease = lease
     val workspaceProject = catalog.project(workspaceProjectId)
     val workspaceTarget = workspaceProject?.let { wp ->
-        lease?.identity(wp.id)?.let { ProjectWorkspaceTarget(it, wp.location) }
+        currentLease?.identity(wp.id)?.let { ProjectWorkspaceTarget(it, wp.location) }
     }
-    LaunchedEffect(workspaceTarget, lease?.key) {
+    LaunchedEffect(workspaceTarget, currentLease?.key) {
         runtime.setActiveWorkspaceTarget(workspaceTarget)
     }
     DisposableEffect(Unit) {
         onDispose { runtime.setActiveWorkspaceTarget(null) }
     }
-    if (workspaceProject != null && lease != null) {
-        val identity = lease.identity(workspaceProject.id)!!
+    if (workspaceProject != null && currentLease != null && workspaceTarget != null) {
         ProjectWorkspaceScreen(
             controller = runtime.workspace,
             gateway = runtime.workspaceGateway,
             gitController = runtime.gitOperations,
             githubController = runtime.githubOperations,
-            lease = lease,
-            target = workspaceTarget!!,
+            lease = currentLease,
+            target = workspaceTarget,
             projectName = workspaceProject.name,
             guideWriters = guideWriters,
             onBack = {
@@ -180,284 +154,81 @@ internal fun ProjectManagementScreen(
                     workspaceProjectId = null
                 }
             },
-            initialSection = initialWorkspace?.workspaceSection
-                ?: com.poracode.app.ui.projects.workspace.ProjectWorkspaceSection.Files,
+            initialSection = initialWorkspace?.workspaceSection ?: ProjectWorkspaceSection.Files,
             initialGithubSection = initialWorkspace?.githubSection
-                ?: com.poracode.app.ui.projects.workspace.ProjectGithubSection.PullRequests,
+                ?: ProjectGithubSection.PullRequests,
             initialPullRequestNumber = initialPullRequestNumber,
         )
         return
     }
 
     val notesProject = catalog.project(selectedProjectId)
-    val notesLease = lease
+    val notesIdentity = notesProject?.let { currentLease?.identity(it.id) }
     if (
         initialDestination == ProjectManagementDestination.Notes &&
         notesProject != null &&
-        notesLease != null &&
+        currentLease != null &&
+        notesIdentity != null &&
         notesProject.id == initialProjectId
     ) {
         ProjectNotesScreen(
             runtime = runtime,
-            lease = notesLease,
+            lease = currentLease,
             project = notesProject,
-            identity = notesLease.identity(notesProject.id)!!,
+            identity = notesIdentity,
             access = access,
             onBack = onBack,
         )
         return
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val containerWidth = maxWidth
-        val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-        val listWidth = if (containerWidth >= 900.dp) 360.dp else 300.dp
-        val bookHinge = com.poracode.app.ui.components.rememberBookHingeSplit(
-            containerWidthDp = containerWidth,
-            defaultSidebarWidthDp = listWidth,
-        )
-        val expanded = (containerWidth >= 720.dp || bookHinge.isBookPosture) && fontScale < 1.5f
-        val selected = catalog.project(selectedProjectId)
-        val navigateBack = {
-            when {
-                selectedProjectId != null && detailPage != ProjectSettingsPage.Index -> {
-                    detailPage = ProjectSettingsPage.Index
-                }
-                !expanded && selectedProjectId != null -> selectedProjectId = null
-                else -> onBack()
-            }
-        }
-        val backModifier = rememberPredictiveBackModifier(onBack = navigateBack)
-        Scaffold(
-            modifier = backModifier,
-            topBar = {
-                PoracodeTopAppBar(
-                    title = {
-                        CompactAppBarTitle(
-                            if (selected != null && detailPage != ProjectSettingsPage.Index) {
-                                stringResource(detailPage.title)
-                            } else if (!expanded && selected != null) {
-                                selected.name
-                            } else {
-                                stringResource(R.string.projects_manage_title)
-                            },
-                        )
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = navigateBack) {
-                            Icon(
-                                PoracodeIcons.ArrowBack,
-                                stringResource(R.string.back),
-                            )
-                        }
-                    },
-                )
-            },
-        ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding)) {
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                ProjectAccessBanner(lease, access)
-                if (expanded) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .background(com.poracode.app.ui.theme.PoracodeTheme.colors.paneShell)
-                            .padding(end = 8.dp, bottom = 8.dp),
-                    ) {
-                        ProjectListPane(
-                            projects = projects,
-                            selectedProjectId = selectedProjectId,
-                            onSelect = { selectedProjectId = it },
-                            onOpenSettings = {
-                                selectedProjectId = it
-                                detailPage = ProjectSettingsPage.Index
-                            },
-                            isSynced = { item ->
-                                item.identity.projectId !in excludedProjectIds[
-                                    item.identity.connectionId.value
-                                ].orEmpty()
-                            },
-                            onSetSynced = { item, synced ->
-                                runtime.syncPreferences.setSynced(
-                                    item.identity.connectionId,
-                                    item.identity.projectId,
-                                    synced,
-                                )
-                            },
-                            onOpenWorkspace = { item ->
-                                selectedProjectId = item.identity.projectId
-                                workspaceProjectId = item.identity.projectId
-                            },
-                            onOpenTerminal = { item, command ->
-                                onOpenTerminal(item.identity, command)
-                            },
-                            onToggleEnabled = ::setProjectEnabled,
-                            onRemove = ::removeProject,
-                            manageEnabled = access.canManage && !busy,
-                            workspaceEnabled = access.canRead,
-                            terminalEnabled = access.canOperate && canOpenTerminal,
-                            modifier = Modifier.width(bookHinge.sidebarWidthDp).fillMaxHeight(),
-                            hostName = hostName,
-                        )
-                        androidx.compose.foundation.layout.Spacer(
-                            Modifier.width(if (bookHinge.hingeGapDp > 0.dp) bookHinge.hingeGapDp else 8.dp),
-                        )
-                        com.poracode.app.ui.components.PoracodePaneContainer(Modifier.weight(1f)) {
-                            if (selected != null) {
-                                ProjectDetailPane(
-                                    runtime = runtime,
-                                    lease = lease!!,
-                                    project = selected,
-                                    identity = lease.identity(selected.id)!!,
-                                    access = access,
-                                    commandBusy = busy,
-                                    inheritedSettings = exactInheritedSettings,
-                                    canOpenTerminal = canOpenTerminal,
-                                    page = detailPage,
-                                    synced = selected.id !in excludedProjectIds[
-                                        lease!!.connectionId.value
-                                    ].orEmpty(),
-                                    onSetSynced = { synced ->
-                                        runtime.syncPreferences.setSynced(
-                                            lease!!.connectionId,
-                                            selected.id,
-                                            synced,
-                                        )
-                                    },
-                                    onOpenPage = { detailPage = it },
-                                    onOpenIntegrations = { page ->
-                                        onOpenIntegrations(lease.identity(selected.id)!!, page)
-                                    },
-                                    mcpController = mcpController,
-                                    onOpenWorkspace = { workspaceProjectId = selected.id },
-                                    onOpenTerminal = {
-                                        onOpenTerminal(lease.identity(selected.id)!!, null)
-                                    },
-                                    onOpenAdvanced = {
-                                        onOpenAdvanced(lease.identity(selected.id)!!)
-                                    },
-                                    onOpenImportSession = onOpenImportSession?.let { open ->
-                                        { open(selected) }
-                                    },
-                                    onRemoved = {
-                                        detailPage = ProjectSettingsPage.Index
-                                        selectedProjectId = null
-                                    },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            } else {
-                                ProjectEmptyDetail(Modifier.fillMaxSize())
-                            }
-                        }
-                    }
-                } else if (selected != null) {
-                    ProjectDetailPane(
-                        runtime = runtime,
-                        lease = lease!!,
-                        project = selected,
-                        identity = lease.identity(selected.id)!!,
-                        access = access,
-                        commandBusy = busy,
-                        inheritedSettings = exactInheritedSettings,
-                        canOpenTerminal = canOpenTerminal,
-                        page = detailPage,
-                        synced = selected.id !in excludedProjectIds[
-                            lease!!.connectionId.value
-                        ].orEmpty(),
-                        onSetSynced = { synced ->
-                            runtime.syncPreferences.setSynced(
-                                lease!!.connectionId,
-                                selected.id,
-                                synced,
-                            )
-                        },
-                        onOpenPage = { detailPage = it },
-                        onOpenIntegrations = { page ->
-                            onOpenIntegrations(lease.identity(selected.id)!!, page)
-                        },
-                        mcpController = mcpController,
-                        onOpenWorkspace = { workspaceProjectId = selected.id },
-                        onOpenTerminal = {
-                            onOpenTerminal(lease.identity(selected.id)!!, null)
-                        },
-                        onOpenAdvanced = {
-                            onOpenAdvanced(lease.identity(selected.id)!!)
-                        },
-                        onOpenImportSession = onOpenImportSession?.let { open ->
-                            { open(selected) }
-                        },
-                        onRemoved = {
-                            detailPage = ProjectSettingsPage.Index
-                            selectedProjectId = null
-                        },
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                    )
-                } else {
-                    ProjectListPane(
-                        projects = projects,
-                        selectedProjectId = null,
-                        onSelect = { selectedProjectId = it },
-                        onOpenSettings = {
-                            selectedProjectId = it
-                            detailPage = ProjectSettingsPage.Index
-                        },
-                        isSynced = { item ->
-                            item.identity.projectId !in excludedProjectIds[
-                                item.identity.connectionId.value
-                            ].orEmpty()
-                        },
-                        onSetSynced = { item, synced ->
-                            runtime.syncPreferences.setSynced(
-                                item.identity.connectionId,
-                                item.identity.projectId,
-                                synced,
-                            )
-                        },
-                        onOpenWorkspace = { item ->
-                            selectedProjectId = item.identity.projectId
-                            workspaceProjectId = item.identity.projectId
-                        },
-                        onOpenTerminal = { item, command ->
-                            onOpenTerminal(item.identity, command)
-                        },
-                        onToggleEnabled = ::setProjectEnabled,
-                        onRemove = ::removeProject,
-                        manageEnabled = access.canManage && !busy,
-                        workspaceEnabled = access.canRead,
-                        terminalEnabled = access.canOperate && canOpenTerminal,
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        hostName = hostName,
-                    )
-                }
-                if (expanded || selected == null) {
-                    PoracodeBottomBar(
-                        leading = {
-                            PoracodeCircleButton(
-                                icon = PoracodeIcons.Refresh,
-                                contentDescription = stringResource(R.string.refresh_projects),
-                                onClick = onRefresh,
-                                enabled = access.online && access.ready,
-                            )
-                        },
-                        trailing = {
-                            PoracodeCircleButton(
-                                icon = PoracodeIcons.Add,
-                                contentDescription = stringResource(R.string.projects_add_title),
-                                onClick = { showAdd = true },
-                                enabled = access.canManage && !busy,
-                            )
-                        },
-                    )
-                }
-            }
-        }
-    }
+    val selected = catalog.project(selectedProjectId)
+    ProjectManagementLayout(
+        runtime = runtime,
+        lease = currentLease,
+        access = access,
+        projects = projects,
+        selected = selected,
+        selectedProjectId = selectedProjectId,
+        detailPage = detailPage,
+        busy = busy,
+        excludedProjectIds = excludedProjectIds,
+        inheritedSettings = exactInheritedSettings,
+        canOpenTerminal = canOpenTerminal,
+        mcpController = mcpController,
+        hostName = hostName,
+        onBack = onBack,
+        onRefresh = onRefresh,
+        onShowAdd = { showAdd = true },
+        onSelectProject = { selectedProjectId = it },
+        onOpenSettings = {
+            selectedProjectId = it
+            detailPage = ProjectSettingsPage.Index
+        },
+        onSetDetailPage = { detailPage = it },
+        onSetSynced = { connectionId: ClientConnectionId, projectId: String, synced: Boolean ->
+            runtime.syncPreferences.setSynced(connectionId, projectId, synced)
+        },
+        onOpenWorkspace = { projectId ->
+            selectedProjectId = projectId
+            workspaceProjectId = projectId
+        },
+        onOpenIntegrations = onOpenIntegrations,
+        onOpenTerminal = onOpenTerminal,
+        onOpenAdvanced = onOpenAdvanced,
+        onOpenImportSession = onOpenImportSession,
+        onToggleEnabled = ::setProjectEnabled,
+        onRemoveProject = ::removeProject,
+        onRemovedSelected = {
+            detailPage = ProjectSettingsPage.Index
+            selectedProjectId = null
+        },
+    )
 
-    if (showAdd && lease != null) {
+    if (showAdd && currentLease != null) {
         AddProjectDialog(
             runtime = runtime,
-            lease = lease!!,
+            lease = currentLease,
             enabled = access.canManage && !busy,
             onDismiss = { showAdd = false },
         )

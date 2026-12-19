@@ -1,20 +1,17 @@
 package com.poracode.app.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,21 +23,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.session.settings.SettingsOperationFailure
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeMutationFeedback
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
-import com.poracode.app.ui.theme.PoracodeRadius
-import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
-import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.material3.FilledTonalButton
 
 @Composable
 internal fun SettingsAccessBanner(
@@ -58,31 +52,21 @@ internal fun SettingsAccessBanner(
             stringResource(R.string.settings_manage_projects_denied)
         else -> null
     } ?: return
-    com.poracode.app.ui.components.PoracodeCard(
-        modifier = Modifier
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .semantics { liveRegion = LiveRegionMode.Polite },
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                if (!access.online) PoracodeIcons.CloudOff else PoracodeIcons.Lock,
-                contentDescription = null,
-            )
-            Text(message, style = MaterialTheme.typography.bodySmall)
-        }
-    }
+    PoracodeStatusBanner(
+        message = message,
+        tone = if (!access.online || !access.compatible) PoracodeBannerTone.Warning else PoracodeBannerTone.Info,
+        icon = if (!access.online) PoracodeIcons.CloudOff else PoracodeIcons.Lock,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
 }
 
 @Composable
 internal fun SettingsSection(
     title: String,
     modifier: Modifier = Modifier,
-    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    com.poracode.app.ui.components.PoracodeCard(
+    PoracodeCard(
         modifier = modifier,
         title = title,
         verticalSpacing = 10.dp,
@@ -93,9 +77,9 @@ internal fun SettingsSection(
 @Composable
 internal fun SettingsCard(
     modifier: Modifier = Modifier,
-    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    com.poracode.app.ui.components.PoracodeCard(
+    PoracodeCard(
         modifier = modifier,
         verticalSpacing = 10.dp,
         content = content,
@@ -117,7 +101,7 @@ internal fun SettingsValueRow(label: String, value: String) {
         Text(
             value,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = PoracodeTheme.colors.muted,
         )
     }
 }
@@ -130,8 +114,8 @@ internal fun SettingsLoading(message: String) {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircularProgressIndicator()
-        Text(message)
+        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+        Text(message, style = MaterialTheme.typography.bodyMedium, color = PoracodeTheme.colors.muted)
     }
 }
 
@@ -141,67 +125,38 @@ internal fun SettingsFailure(
     onRetry: (() -> Unit)? = null,
 ) {
     if (failure == null) return
-    val message = settingsFailureMessage(failure)
-    Column(
-        Modifier.fillMaxWidth().padding(16.dp)
-            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Assertive },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(
-            PoracodeIcons.ErrorOutline,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.error,
-        )
-        Text(
-            message,
-            color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        if (onRetry != null) {
-            FilledTonalButton(onClick = onRetry) { Text(stringResource(R.string.settings_retry)) }
-        }
-    }
+    PoracodeStatusBanner(
+        message = settingsFailureMessage(failure),
+        tone = PoracodeBannerTone.Danger,
+        actionLabel = if (onRetry != null) stringResource(R.string.settings_retry) else null,
+        onAction = onRetry,
+    )
 }
 
 @Composable
 internal fun SettingsMutationMessage(outcome: SettingsMutationOutcome?) {
-    val (message, error) = when (outcome) {
-        SettingsMutationOutcome.Applied -> stringResource(R.string.settings_saved) to false
-        SettingsMutationOutcome.Stale -> stringResource(R.string.settings_host_changed) to true
+    val errorMessage = when (outcome) {
+        SettingsMutationOutcome.Stale -> stringResource(R.string.settings_host_changed)
         is SettingsMutationOutcome.Failed -> if (outcome.refreshedAfterAmbiguousResult) {
-            stringResource(R.string.settings_change_uncertain) to true
+            stringResource(R.string.settings_change_uncertain)
         } else {
-            settingsFailureMessage(outcome.failure) to true
+            settingsFailureMessage(outcome.failure)
         }
-        null -> return
+        else -> null
     }
-    Row(
-        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
-            liveRegion = if (error) LiveRegionMode.Assertive else LiveRegionMode.Polite
-        },
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            if (error) PoracodeIcons.ErrorOutline else PoracodeIcons.Sync,
-            contentDescription = null,
-            tint = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-        )
-        Text(
-            message,
-            color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-            style = MaterialTheme.typography.bodySmall,
-        )
+    val successMessage = if (outcome == SettingsMutationOutcome.Applied) {
+        stringResource(R.string.settings_saved)
+    } else {
+        null
     }
+    if (errorMessage == null && successMessage == null) return
+    PoracodeMutationFeedback(
+        inFlight = false,
+        errorMessage = errorMessage,
+        successMessage = successMessage,
+    )
 }
 
-/**
- * Read-only single-choice dropdown for settings pickers (generation provider/model/effort,
- * workspace storage mode, PR automation, and merge method). [options] pairs a stable value
- * with its display label; [value] must match one option's first component or the field
- * renders blank rather than guessing a selection.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsDropdownRow(

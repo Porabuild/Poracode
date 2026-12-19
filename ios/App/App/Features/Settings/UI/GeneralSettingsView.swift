@@ -5,8 +5,7 @@ struct GeneralSettingsView: View {
   @Environment(\.openURL) private var openURL
   @AppStorage(AIContentLanguagePreference.storageKey) private var contentLanguageID =
     AIContentLanguagePreference.matchApp.rawValue
-  @AppStorage(GitHubPullRequestLinkPreference.storageKey) private var openGitHubPullRequests =
-    GitHubPullRequestLinkPreference.defaultValue
+  @AppStorage("poracode.general.homeScope.v1") private var homeScopeEnabled = true
 
   var body: some View {
     List {
@@ -33,17 +32,17 @@ struct GeneralSettingsView: View {
         .accessibilityIdentifier("native-e2e.settings.shortcuts")
         .settingsSearchAnchor(.homeShortcuts)
 
-        Toggle(isOn: $openGitHubPullRequests) {
+        Toggle(isOn: $homeScopeEnabled) {
           VStack(alignment: .leading, spacing: 2) {
-            Text(SettingsUIStrings.openGitHubPullRequests)
-            Text(SettingsUIStrings.openGitHubPullRequestsDescription)
+            Text(SettingsUIStrings.homeScope)
+            Text(SettingsUIStrings.homeScopeDescription)
               .font(.caption)
               .foregroundStyle(.secondary)
           }
         }
         .poracodeSwitchStyle()
-        .settingsSearchAnchor(.openGitHubPullRequests)
-        .accessibilityIdentifier("native-e2e.settings.open-github-pull-requests")
+        .settingsSearchAnchor(.homeScope)
+        .accessibilityIdentifier("native-e2e.settings.home-scope")
       }
 
       HomeNewsSettingsSection()

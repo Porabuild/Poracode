@@ -5,9 +5,11 @@ enum SettingsHostSplitDestination: Hashable, Sendable {
   case schedules
   case prWatches
   case hostUpdate
+  case skills
   case crews
   case sessionImport
   case git
+  case threads
   case archived
   case environments
   case plugins
@@ -18,7 +20,7 @@ enum SettingsHostSplitDestination: Hashable, Sendable {
   var refreshRoute: SettingsScreenRoute {
     switch self {
     case .core(let route): route
-    case .git, .search: .workspace
+    case .git, .threads, .search: .workspace
     default: .agents
     }
   }
@@ -151,22 +153,31 @@ struct SettingsHostView: View {
         systemImage: "calendar.badge.clock",
         stackNavigation: stackNavigation
       )
-      hostLink(
-        .prWatches,
-        title: RemoteIntegrationsStrings.prWatches,
-        systemImage: "arrow.triangle.branch",
-        identifier: "native-e2e.settings.pr-watches",
-        stackNavigation: stackNavigation
-      )
-      hostLink(
-        .hostUpdate,
-        title: RemoteIntegrationsStrings.update,
-        systemImage: "arrow.down.circle",
-        identifier: "native-e2e.settings.host-update",
-        stackNavigation: stackNavigation
-      )
       coreLink(.generation, stackNavigation: stackNavigation)
+      hostLink(
+        .skills,
+        title: SettingsIntegrationsStrings.skills,
+        description: SettingsUIStrings.skillsDescription,
+        systemImage: "wand.and.stars",
+        identifier: "native-e2e.settings.skills",
+        stackNavigation: stackNavigation
+      )
       coreLink(.memory, stackNavigation: stackNavigation)
+      hostLink(
+        .globalMCP,
+        title: ProjectSettingsStrings.mcpServers,
+        systemImage: "server.rack",
+        identifier: "native-e2e.settings.global-mcp",
+        stackNavigation: stackNavigation
+      )
+      hostLink(
+        .plugins,
+        title: SettingsUIStrings.pluginsTitle,
+        description: SettingsUIStrings.pluginsDescription,
+        systemImage: "puzzlepiece",
+        identifier: "native-e2e.settings.plugins",
+        stackNavigation: stackNavigation
+      )
       coreLink(.agents, stackNavigation: stackNavigation)
       hostLink(
         .crews,
@@ -194,6 +205,14 @@ struct SettingsHostView: View {
       )
       coreLink(.workspace, stackNavigation: stackNavigation)
       hostLink(
+        .threads,
+        title: SettingsUIStrings.threadsTitle,
+        description: SettingsUIStrings.threadsDescription,
+        systemImage: "bubble.left.and.bubble.right",
+        identifier: "native-e2e.settings.threads",
+        stackNavigation: stackNavigation
+      )
+      hostLink(
         .search,
         title: SettingsUIStrings.searchTitle,
         description: SettingsUIStrings.searchDescription,
@@ -209,7 +228,6 @@ struct SettingsHostView: View {
         identifier: "native-e2e.settings.archived",
         stackNavigation: stackNavigation
       )
-      coreLink(.devices, stackNavigation: stackNavigation)
       if offersEnvironments {
         hostLink(
           .environments,
@@ -220,31 +238,6 @@ struct SettingsHostView: View {
         )
         .accessibilityLabel(EnvironmentStrings.title)
       }
-      coreLink(.activity, stackNavigation: stackNavigation)
-      coreLink(.tokens, stackNavigation: stackNavigation)
-      hostLink(
-        .plugins,
-        title: SettingsUIStrings.pluginsTitle,
-        description: SettingsUIStrings.pluginsDescription,
-        systemImage: "puzzlepiece",
-        identifier: "native-e2e.settings.plugins",
-        stackNavigation: stackNavigation
-      )
-      hostLink(
-        .globalMCP,
-        title: ProjectSettingsStrings.mcpServers,
-        systemImage: "server.rack",
-        identifier: "native-e2e.settings.global-mcp",
-        stackNavigation: stackNavigation
-      )
-      hostLink(
-        .integrations,
-        title: SettingsIntegrationsStrings.title,
-        systemImage: "puzzlepiece.extension",
-        identifier: "native-e2e.settings.integrations",
-        stackNavigation: stackNavigation
-      )
-      .accessibilityLabel(SettingsIntegrationsStrings.title)
     }
   }
 
@@ -353,12 +346,21 @@ struct SettingsHostView: View {
         initialRoute: .update,
         embeddedInNavigationStack: true
       )
+    case .skills:
+      SettingsIntegrationsSessionView(
+        session: session,
+        initialRoute: .skills,
+        embeddedInNavigationStack: true,
+        allowsRouteSelection: false
+      )
     case .crews:
       CrewsSettingsView(session: session)
     case .sessionImport:
       SessionImportView(session: session)
     case .git:
       GitSettingsView(session: session)
+    case .threads:
+      ThreadsSettingsHostView(session: session)
     case .archived:
       ArchivedThreadsView(session: session)
     case .environments:
@@ -386,6 +388,8 @@ struct SettingsHostView: View {
     switch hit.id.destination {
     case .host(let route): selectedDestination = .core(route)
     case .device(.git): selectedDestination = .git
+    case .threads: selectedDestination = .threads
+    case .skills: selectedDestination = .skills
     case .device(.crews): selectedDestination = .crews
     case .device(.archived): selectedDestination = .archived
     case .device(.sessionImport): selectedDestination = .sessionImport

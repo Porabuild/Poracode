@@ -57,6 +57,15 @@ struct ProjectCreationView: View {
               .textInputAutocapitalization(.never)
               .autocorrectionDisabled()
               .keyboardType(.URL)
+            let derivedName = ProjectCloneNaming.folderName(from: draft.cloneURL)
+            TextField(
+              ProjectSettingsStrings.cloneNameOptional,
+              text: $target.draft.name,
+              prompt: Text(derivedName.isEmpty ? ProjectSettingsStrings.cloneNameOptional : derivedName)
+            )
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .accessibilityIdentifier("native-e2e.projects.creation.clone-name")
           }
         }
 

@@ -1,24 +1,31 @@
 package com.poracode.app.ui.browsermirror
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -27,6 +34,8 @@ import com.poracode.app.model.browsermirror.BrowserMirrorAvailability
 import com.poracode.app.session.browsermirror.BrowserMirrorController
 import com.poracode.app.session.browsermirror.BrowserMirrorFailure
 import com.poracode.app.session.browsermirror.BrowserMirrorUiState
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
 
@@ -37,13 +46,16 @@ internal fun BrowserContent(
     setAddress: (String) -> Unit,
     controller: BrowserMirrorController,
     modifier: Modifier,
+    viewportMode: BrowserViewportMode = BrowserViewportMode.Fit,
+    onToggleViewportMode: () -> Unit = {},
 ) {
-    Column(modifier.padding(horizontal = 8.dp)) {
-        BrowserToolbar(state, address, setAddress, controller)
+    Column(modifier.imePadding().padding(horizontal = 8.dp)) {
+        BrowserToolbar(state, address, setAddress, controller, viewportMode, onToggleViewportMode)
         BrowserStatus(state, controller)
         BrowserFrameSurface(
             frame = state.frame,
             controller = controller,
+            viewportMode = viewportMode,
             modifier = Modifier.fillMaxWidth().weight(1f).heightIn(min = 180.dp),
         )
         BrowserInputProxy(controller)
@@ -62,26 +74,28 @@ private fun BrowserToolbar(
     address: String,
     setAddress: (String) -> Unit,
     controller: BrowserMirrorController,
+    viewportMode: BrowserViewportMode,
+    onToggleViewportMode: () -> Unit,
 ) {
     val tab = state.browser.activeTab
-    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-    var navMenuOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val fontScale = LocalDensity.current.fontScale
+    var navMenuOpen by remember { mutableStateOf(false) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
         val compactNav = maxWidth < 420.dp || fontScale >= 1.3f
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (compactNav) {
-                androidx.compose.foundation.layout.Box {
+                Box {
                     IconButton(onClick = { navMenuOpen = true }, enabled = tab != null) {
                         Icon(PoracodeIcons.MoreVert, contentDescription = stringResource(R.string.browser_mirror_back))
                     }
-                    androidx.compose.material3.DropdownMenu(
+                    DropdownMenu(
                         expanded = navMenuOpen,
                         onDismissRequest = { navMenuOpen = false },
                     ) {
-                        androidx.compose.material3.DropdownMenuItem(
+                        DropdownMenuItem(
                             text = { Text(stringResource(R.string.browser_mirror_back)) },
                             enabled = tab?.canGoBack == true,
                             onClick = {
@@ -89,7 +103,7 @@ private fun BrowserToolbar(
                                 tab?.let { controller.launchCommand(BrowserMirrorUiAction.Back(it.tabId).toCommand()) }
                             },
                         )
-                        androidx.compose.material3.DropdownMenuItem(
+                        DropdownMenuItem(
                             text = { Text(stringResource(R.string.browser_mirror_forward)) },
                             enabled = tab?.canGoForward == true,
                             onClick = {
@@ -134,6 +148,18 @@ private fun BrowserToolbar(
                 ),
                 modifier = Modifier.weight(1f),
             )
+            IconButton(onClick = onToggleViewportMode, enabled = tab != null) {
+                Icon(
+                    if (viewportMode == BrowserViewportMode.Fit) PoracodeIcons.Maximize2 else PoracodeIcons.WrapText,
+                    contentDescription = stringResource(
+                        if (viewportMode == BrowserViewportMode.Fit) {
+                            R.string.browser_mirror_viewport_actual
+                        } else {
+                            R.string.browser_mirror_viewport_fit
+                        },
+                    ),
+                )
+            }
         }
     }
 }
@@ -164,26 +190,44 @@ private fun BrowserStatus(state: BrowserMirrorUiState, controller: BrowserMirror
             stringResource(R.string.browser_mirror_unavailable)
         state.frame == null -> stringResource(R.string.browser_mirror_waiting_frame)
         else -> null
-    }
-    if (text != null) {
+    } ?: return
+
+    if (state.loading) {
         Row(
             Modifier.fillMaxWidth().padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (state.loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            Text(text, modifier = Modifier.padding(start = if (state.loading) 8.dp else 0.dp).weight(1f))
-            val recoverable = state.failure != null ||
-                state.mirrorStatus?.availability == BrowserMirrorAvailability.Unavailable ||
-                tabsEmpty ||
-                !state.watching
-            if (recoverable) {
-                TextButton(onClick = {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(start = 8.dp).weight(1f),
+            )
+        }
+    } else {
+        val recoverable = state.failure != null ||
+            state.mirrorStatus?.availability == BrowserMirrorAvailability.Unavailable ||
+            tabsEmpty ||
+            !state.watching
+        val tone = when {
+            state.failure != null -> PoracodeBannerTone.Danger
+            state.mirrorStatus?.availability == BrowserMirrorAvailability.Unavailable ->
+                PoracodeBannerTone.Warning
+            else -> PoracodeBannerTone.Info
+        }
+        PoracodeStatusBanner(
+            message = text,
+            tone = tone,
+            actionLabel = if (recoverable) stringResource(R.string.browser_mirror_retry) else null,
+            onAction = if (recoverable) {
+                {
                     if (!state.watching) controller.requestWatch()
                     controller.launchRefresh()
-                }) {
-                    Text(stringResource(R.string.browser_mirror_retry))
                 }
-            }
-        }
+            } else {
+                null
+            },
+            modifier = Modifier.padding(vertical = 4.dp),
+        )
     }
 }

@@ -1,44 +1,48 @@
 package com.poracode.app.ui.projects.workspace
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.poracode.app.R
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
 import com.poracode.app.ui.components.PoracodeCard
 import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeSheet
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeRadius
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.launch
@@ -110,6 +114,7 @@ internal fun EditorMultiTabStrip(
     modifier: Modifier = Modifier,
 ) {
     val colors = PoracodeTheme.colors
+    val shape = RoundedCornerShape(PoracodeRadius.control)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -122,25 +127,29 @@ internal fun EditorMultiTabStrip(
             val name = path.substringAfterLast('/')
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (active) colors.accent.copy(alpha = 0.16f) else colors.surface)
+                    .minimumInteractiveComponentSize()
+                    .clip(shape)
+                    .background(if (active) colors.paneControl else colors.surface)
+                    .border(1.dp, if (active) colors.hairlineStrong else colors.hairlineSoft, shape)
                     .clickable { onSelect(path) }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(start = 10.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
                     if (path in dirtyPaths) "• $name" else name,
                     style = PoracodeTextStyles.rowMeta,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    color = colors.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Icon(
-                    PoracodeIcons.Close,
-                    contentDescription = "Close tab",
+                PoracodeIconButton(
+                    icon = PoracodeIcons.Close,
+                    contentDescription = stringResource(R.string.workspace_close_tab),
                     tint = colors.muted,
-                    modifier = Modifier.size(14.dp).clickable { onClose(path) },
+                    iconSize = 14.dp,
+                    onClick = { onClose(path) },
                 )
             }
         }
@@ -158,10 +167,11 @@ internal fun EditorFindReplaceBar(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = PoracodeTheme.colors
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(PoracodeTheme.colors.surface)
+            .background(colors.surface)
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -169,24 +179,31 @@ internal fun EditorFindReplaceBar(
             PoracodeTextField(
                 value = query,
                 onValueChange = onQueryChange,
-                placeholder = { Text("Find…") },
+                placeholder = { Text(stringResource(R.string.workspace_find_placeholder)) },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
-            Text("$matchCount", style = PoracodeTextStyles.rowMeta, color = PoracodeTheme.colors.muted)
-            PoracodeIconButton(icon = PoracodeIcons.Close, contentDescription = "Close find", onClick = onClose)
+            Text("$matchCount", style = PoracodeTextStyles.rowMeta, color = colors.muted)
+            PoracodeIconButton(
+                icon = PoracodeIcons.Close,
+                contentDescription = stringResource(R.string.workspace_close_find),
+                onClick = onClose,
+            )
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             PoracodeTextField(
                 value = replacement,
                 onValueChange = onReplacementChange,
-                placeholder = { Text("Replace…") },
+                placeholder = { Text(stringResource(R.string.workspace_replace_placeholder)) },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
-            OutlinedButton(onClick = onReplaceAll, enabled = query.isNotEmpty() && matchCount > 0) {
-                Text("Replace all")
-            }
+            PoracodeActionButton(
+                label = stringResource(R.string.workspace_replace_all),
+                variant = PoracodeButtonVariant.Outlined,
+                enabled = query.isNotEmpty() && matchCount > 0,
+                onClick = onReplaceAll,
+            )
         }
     }
 }
@@ -201,12 +218,22 @@ internal fun PullRequestAskAiSheet(
 ) {
     val scope = rememberCoroutineScope()
     val colors = PoracodeTheme.colors
-    var prompt by remember { mutableStateOf("") }
+    var prompt by rememberSaveable(prNumber) { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
-    var messages by remember { mutableStateOf<List<Pair<Boolean, String>>>(emptyList()) }
+    var messages by remember(prNumber) { mutableStateOf<List<Pair<Boolean, String>>>(emptyList()) }
+    val unavailableText = stringResource(R.string.workspace_ask_ai_unavailable)
 
-    PoracodeSheet(onDismissRequest = onDismiss, title = "Ask AI · #$prNumber") {
-        Column(Modifier.fillMaxWidth().heightIn(max = 500.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    PoracodeSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.workspace_ask_ai_title, prNumber),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 500.dp)
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             LazyColumn(
                 modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -214,44 +241,62 @@ internal fun PullRequestAskAiSheet(
                 itemsIndexed(messages) { _, (isUser, text) ->
                     PoracodeCard {
                         Text(
-                            if (isUser) "You" else "Assistant",
+                            stringResource(
+                                if (isUser) R.string.workspace_ask_ai_you
+                                else R.string.workspace_ask_ai_assistant,
+                            ),
                             style = PoracodeTextStyles.rowMeta,
-                            color = if (isUser) colors.accent else colors.muted,
+                            fontWeight = if (isUser) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isUser) colors.foreground else colors.muted,
                         )
-                        Text(text, style = MaterialTheme.typography.bodySmall)
+                        Text(text, style = MaterialTheme.typography.bodySmall, color = colors.foreground)
+                    }
+                }
+                if (sending) {
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        }
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 PoracodeTextField(
                     value = prompt,
                     onValueChange = { prompt = it },
-                    placeholder = { Text("Ask about PR #$prNumber…") },
+                    placeholder = { Text(stringResource(R.string.workspace_ask_ai_placeholder, prNumber)) },
                     modifier = Modifier.weight(1f),
                 )
-                FilledTonalButton(
+                PoracodeActionButton(
+                    label = stringResource(R.string.workspace_ask_ai_send),
+                    variant = PoracodeButtonVariant.PrimaryNeutral,
+                    enabled = prompt.isNotBlank() && !sending,
                     onClick = {
                         val q = prompt.trim()
-                        if (q.isEmpty() || sending) return@FilledTonalButton
+                        if (q.isEmpty() || sending) return@PoracodeActionButton
                         prompt = ""
                         messages = messages + (true to q)
                         sending = true
                         scope.launch {
-                            val reply = runCatching { onAsk(q) }.getOrNull() ?: "Unable to answer right now."
+                            val reply = runCatching { onAsk(q) }.getOrNull() ?: unavailableText
                             messages = messages + (false to reply)
                             sending = false
                         }
                     },
-                    enabled = prompt.isNotBlank() && !sending,
-                ) {
-                    Text("Ask")
-                }
+                )
             }
         }
     }
 }
 
-// MARK: - Git AI Action Bar & Multi-Tab Terminal Strip
+// MARK: - Git AI Action Bar
 
 @Composable
 internal fun GitReviewAiActionBar(
@@ -265,92 +310,36 @@ internal fun GitReviewAiActionBar(
 ) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = onGenerateCommitMessage, enabled = !busy, modifier = Modifier.weight(1f)) {
-                Text("AI Msg", maxLines = 1)
-            }
-            OutlinedButton(onClick = onCommitAndPush, enabled = !busy, modifier = Modifier.weight(1f)) {
-                Text("Commit & Push", maxLines = 1)
-            }
-            FilledTonalButton(onClick = onCommitPushAndPr, enabled = !busy, modifier = Modifier.weight(1f)) {
-                Text("Commit + PR", maxLines = 1)
-            }
+            PoracodeActionButton(
+                label = stringResource(R.string.workspace_git_ai_message),
+                variant = PoracodeButtonVariant.Outlined,
+                enabled = !busy,
+                onClick = onGenerateCommitMessage,
+                modifier = Modifier.weight(1f),
+            )
+            PoracodeActionButton(
+                label = stringResource(R.string.workspace_git_commit_and_push),
+                variant = PoracodeButtonVariant.Outlined,
+                enabled = !busy,
+                onClick = onCommitAndPush,
+                modifier = Modifier.weight(1f),
+            )
+            PoracodeActionButton(
+                label = stringResource(R.string.workspace_git_commit_push_pr),
+                variant = PoracodeButtonVariant.Tonal,
+                enabled = !busy,
+                onClick = onCommitPushAndPr,
+                modifier = Modifier.weight(1f),
+            )
         }
         if (hasConflicts) {
-            FilledTonalButton(
-                onClick = onFixConflictsInAgent,
+            PoracodeActionButton(
+                label = stringResource(R.string.workspace_git_fix_conflicts_agent),
+                variant = PoracodeButtonVariant.PrimaryNeutral,
                 enabled = !busy,
+                onClick = onFixConflictsInAgent,
                 modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Fix conflicts in Agent")
-            }
-        }
-    }
-}
-
-internal data class TerminalTabDescriptor(
-    val id: String,
-    val title: String,
-    val isRunning: Boolean,
-    val isRunAction: Boolean = false,
-)
-
-@Composable
-internal fun TerminalMultiTabBar(
-    tabs: List<TerminalTabDescriptor>,
-    activeTabId: String,
-    directKeyMode: Boolean,
-    onToggleDirectKeyMode: (Boolean) -> Unit,
-    onSelect: (String) -> Unit,
-    onClose: (String) -> Unit,
-    onAdd: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = PoracodeTheme.colors
-    Row(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            tabs.forEach { tab ->
-                val active = tab.id == activeTabId
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (active) colors.accent.copy(alpha = 0.16f) else colors.surface)
-                        .clickable { onSelect(tab.id) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (tab.isRunning) Color(0xFF22C55E) else colors.muted.copy(alpha = 0.4f)),
-                    )
-                    Text(
-                        tab.title,
-                        style = PoracodeTextStyles.rowMeta,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    )
-                    if (tabs.size > 1) {
-                        Icon(
-                            PoracodeIcons.Close,
-                            contentDescription = "Close terminal tab",
-                            tint = colors.muted,
-                            modifier = Modifier.size(13.dp).clickable { onClose(tab.id) },
-                        )
-                    }
-                }
-            }
-        }
-        PoracodeIconButton(icon = PoracodeIcons.Add, contentDescription = "New terminal tab", onClick = onAdd)
-        OutlinedButton(onClick = { onToggleDirectKeyMode(!directKeyMode) }) {
-            Text(if (directKeyMode) "Raw" else "Line", style = PoracodeTextStyles.rowMeta)
+            )
         }
     }
 }

@@ -31,6 +31,7 @@ internal fun SplitSettingsSidebar(
     environmentsAvailable: Boolean,
     onSelect: (SettingsRoute) -> Unit,
     onOpenWorkspaces: () -> Unit,
+    onOpenConnections: (() -> Unit)? = null,
     onOpenSchedules: () -> Unit,
     onOpenIntegrations: () -> Unit,
     onOpenAdvanced: () -> Unit,
@@ -50,6 +51,7 @@ internal fun SplitSettingsSidebar(
         when (target) {
             is SettingsSearchTarget.Route -> onSelect(target.route)
             SettingsSearchTarget.Workspaces -> onOpenWorkspaces()
+            SettingsSearchTarget.Connections -> onOpenConnections?.invoke() ?: onSelect(SettingsRoute.Host)
             SettingsSearchTarget.Schedules -> onOpenSchedules()
             SettingsSearchTarget.Integrations -> onOpenIntegrations()
             SettingsSearchTarget.Advanced -> onOpenAdvanced()
@@ -96,38 +98,42 @@ internal fun SplitSettingsSidebar(
                 }
             } else {
                 item { PoracodeSectionLabel(stringResource(R.string.settings_device_section), Modifier.padding(vertical = 6.dp)) }
-                item { PoracodeDrawerNavItem(stringResource(R.string.settings_device_general), PoracodeIcons.Info, selected == SettingsRoute.General) { onSelect(SettingsRoute.General) } }
+                item { PoracodeDrawerNavItem(stringResource(R.string.settings_device_general), PoracodeIcons.Settings, selected == SettingsRoute.General) { onSelect(SettingsRoute.General) } }
                 item { PoracodeDrawerNavItem(stringResource(R.string.home_workspaces_title), PoracodeIcons.Layers, false, onClick = onOpenWorkspaces) }
                 item { PoracodeDrawerNavItem(stringResource(R.string.settings_device_appearance), PoracodeIcons.ColorLens, selected == SettingsRoute.Appearance) { onSelect(SettingsRoute.Appearance) } }
-                item { PoracodeDrawerNavItem(stringResource(R.string.settings_device_notifications), PoracodeIcons.Notifications, selected == SettingsRoute.Notifications) { onSelect(SettingsRoute.Notifications) } }
                 item { PoracodeDrawerNavItem(stringResource(R.string.settings_device_audio), PoracodeIcons.Mic, selected == SettingsRoute.Audio) { onSelect(SettingsRoute.Audio) } }
+                item { PoracodeDrawerNavItem(stringResource(R.string.settings_device_notifications), PoracodeIcons.Notifications, selected == SettingsRoute.Notifications) { onSelect(SettingsRoute.Notifications) } }
                 item { PoracodeDrawerNavItem(stringResource(R.string.settings_device_terminal), PoracodeIcons.Terminal, selected == SettingsRoute.Terminal) { onSelect(SettingsRoute.Terminal) } }
-                item { PoracodeDrawerNavItem(stringResource(R.string.settings_device_git), PoracodeIcons.Commit, selected == SettingsRoute.Git) { onSelect(SettingsRoute.Git) } }
                 item { PoracodeDrawerNavItem(stringResource(R.string.settings_keyboard_shortcuts), PoracodeIcons.Keyboard, selected == SettingsRoute.KeyboardShortcuts) { onSelect(SettingsRoute.KeyboardShortcuts) } }
+                if (onOpenConnections != null) {
+                    item { PoracodeDrawerNavItem(stringResource(R.string.settings_connections_title), PoracodeIcons.Lan, false, onClick = onOpenConnections) }
+                }
 
                 item { PoracodeSectionLabel(stringResource(R.string.settings_desktop_section), Modifier.padding(top = 12.dp, bottom = 6.dp)) }
-                item { PoracodeDrawerNavItem(stringResource(R.string.settings_host_title), PoracodeIcons.Computer, selected == SettingsRoute.Host) { onSelect(SettingsRoute.Host) } }
                 item { PoracodeDrawerNavItem(stringResource(R.string.settings_profile_title), PoracodeIcons.Person, selected == SettingsRoute.Profile) { onSelect(SettingsRoute.Profile) } }
                 item { PoracodeDrawerNavItem(stringResource(R.string.settings_usage_title), PoracodeIcons.BarChart, selected == SettingsRoute.Usage) { onSelect(SettingsRoute.Usage) } }
                 item { PoracodeDrawerNavItem(stringResource(R.string.remote_integrations_schedules), PoracodeIcons.Schedule, false, onClick = onOpenSchedules) }
                 item { PoracodeDrawerNavItem(stringResource(R.string.settings_generation_title), PoracodeIcons.AutoAwesome, selected == SettingsRoute.Preferences) { onSelect(SettingsRoute.Preferences) } }
+                item { PoracodeDrawerNavItem(stringResource(R.string.settings_skills_title), PoracodeIcons.Extension, false, onClick = onOpenIntegrations) }
                 item { PoracodeDrawerNavItem(stringResource(R.string.settings_memory_title), PoracodeIcons.Brain, selected == SettingsRoute.Memory) { onSelect(SettingsRoute.Memory) } }
+                item { PoracodeDrawerNavItem(stringResource(R.string.settings_global_mcp_title), PoracodeIcons.SettingsEthernet, selected == SettingsRoute.GlobalMcp) { onSelect(SettingsRoute.GlobalMcp) } }
+                item { PoracodeDrawerNavItem(stringResource(R.string.settings_plugins_title), PoracodeIcons.Inventory2, selected == SettingsRoute.Plugins) { onSelect(SettingsRoute.Plugins) } }
                 item { PoracodeDrawerNavItem(stringResource(R.string.settings_agents_title), PoracodeIcons.SmartToy, selected == SettingsRoute.Agents) { onSelect(SettingsRoute.Agents) } }
                 item { PoracodeDrawerNavItem(stringResource(R.string.crews_title), PoracodeIcons.Groups, selected == SettingsRoute.Crews) { onSelect(SettingsRoute.Crews) } }
                 item { PoracodeDrawerNavItem(stringResource(R.string.session_import_title), PoracodeIcons.Download, selected == SettingsRoute.SessionImport) { onSelect(SettingsRoute.SessionImport) } }
-                item { PoracodeDrawerNavItem(stringResource(R.string.settings_integrations_title), PoracodeIcons.Extension, false, onClick = onOpenIntegrations) }
-                item { PoracodeDrawerNavItem(stringResource(R.string.settings_global_mcp_title), PoracodeIcons.Extension, selected == SettingsRoute.GlobalMcp) { onSelect(SettingsRoute.GlobalMcp) } }
                 if (environmentsAvailable) {
                     item { PoracodeDrawerNavItem(stringResource(R.string.environments_settings_title), PoracodeIcons.Dns, selected == SettingsRoute.Environments) { onSelect(SettingsRoute.Environments) } }
                 }
+                item { PoracodeDrawerNavItem(stringResource(R.string.settings_device_git), PoracodeIcons.Commit, selected == SettingsRoute.Git) { onSelect(SettingsRoute.Git) } }
+                item { PoracodeDrawerNavItem(stringResource(R.string.settings_worktrees_title), PoracodeIcons.CreateNewFolder, selected == SettingsRoute.Workspace) { onSelect(SettingsRoute.Workspace) } }
+                item { PoracodeDrawerNavItem(stringResource(R.string.settings_threads_title), PoracodeIcons.MarkChatUnread, selected == SettingsRoute.Threads) { onSelect(SettingsRoute.Threads) } }
+                item { PoracodeDrawerNavItem(stringResource(R.string.settings_search_exclusions_title), PoracodeIcons.Search, selected == SettingsRoute.Search) { onSelect(SettingsRoute.Search) } }
                 item { PoracodeDrawerNavItem(stringResource(R.string.archived_threads_title), PoracodeIcons.Archive, selected == SettingsRoute.ArchivedThreads) { onSelect(SettingsRoute.ArchivedThreads) } }
-                item { PoracodeDrawerNavItem(stringResource(R.string.settings_workspace_defaults), PoracodeIcons.CreateNewFolder, selected == SettingsRoute.Workspace) { onSelect(SettingsRoute.Workspace) } }
-                item { PoracodeDrawerNavItem(stringResource(R.string.browser_mirror_title), PoracodeIcons.Public, false, onClick = onOpenBrowser) }
-                item { PoracodeDrawerNavItem(stringResource(R.string.advanced_ops_title), PoracodeIcons.Build, false, onClick = onOpenAdvanced) }
 
                 item { PoracodeSectionLabel(stringResource(R.string.settings_help_section), Modifier.padding(top = 12.dp, bottom = 6.dp)) }
                 item { PoracodeDrawerNavItem(stringResource(R.string.changelog_title), PoracodeIcons.Newspaper, selected == SettingsRoute.ReleaseNotes) { onSelect(SettingsRoute.ReleaseNotes) } }
                 item { PoracodeDrawerNavItem(stringResource(R.string.diagnostics_title), PoracodeIcons.ErrorOutline, selected == SettingsRoute.Diagnostics) { onSelect(SettingsRoute.Diagnostics) } }
+                item { PoracodeDrawerNavItem(stringResource(R.string.advanced_ops_title), PoracodeIcons.Build, false, onClick = onOpenAdvanced) }
                 item { PoracodeDrawerNavItem(stringResource(R.string.settings_privacy), PoracodeIcons.PrivacyTip, false, onClick = onOpenPrivacy) }
                 item { PoracodeDrawerNavItem(stringResource(R.string.settings_support), PoracodeIcons.SupportAgent, false, onClick = onOpenSupport) }
             }

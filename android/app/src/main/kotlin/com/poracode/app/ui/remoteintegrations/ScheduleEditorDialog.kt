@@ -1,21 +1,17 @@
 package com.poracode.app.ui.remoteintegrations
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -32,6 +28,11 @@ import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeStepperRow
+import com.poracode.app.ui.components.PoracodeSwitch
+import com.poracode.app.ui.components.PoracodeTagChip
 import com.poracode.app.ui.components.PoracodeTextField
 import java.text.DateFormatSymbols
 import java.time.Instant
@@ -41,7 +42,6 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import com.poracode.app.ui.components.PoracodeSwitch
 
 @Composable
 internal fun ScheduleEditorDialog(
@@ -56,10 +56,14 @@ internal fun ScheduleEditorDialog(
     val canSave = draft.domain() != null && draft.automation.completionIsAvailable(supportsCompletionCheck)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(
-            if (draft.id == null) R.string.remote_integrations_create_schedule
-            else R.string.remote_integrations_edit_schedule,
-        )) },
+        title = {
+            Text(
+                stringResource(
+                    if (draft.id == null) R.string.remote_integrations_create_schedule
+                    else R.string.remote_integrations_edit_schedule,
+                ),
+            )
+        },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
@@ -89,7 +93,10 @@ internal fun ScheduleEditorDialog(
                     R.string.remote_integrations_project_optional,
                 )
                 Text(stringResource(R.string.remote_integrations_recurrence))
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     RecurrenceChip("hourly", draft.recurrenceKind) {
                         draft = draft.copy(recurrenceKind = it)
                     }
@@ -105,18 +112,36 @@ internal fun ScheduleEditorDialog(
                     "weekly" -> {
                         WeekdaySelector(draft.days) { draft = draft.copy(days = it) }
                         TimeField(draft.time) { draft = draft.copy(time = it) }
-                        ScheduleField(draft.timeZone, { draft = draft.copy(timeZone = it) }, R.string.automations_time_zone)
+                        ScheduleField(
+                            draft.timeZone,
+                            { draft = draft.copy(timeZone = it) },
+                            R.string.automations_time_zone,
+                        )
                     }
                     "once" -> RunAtField(draft.runAt) { draft = draft.copy(runAt = it) }
                     "interval" -> {
                         ScheduleField(draft.every, { draft = draft.copy(every = it) }, R.string.automations_every)
-                        AutomationChoice(R.string.automations_interval, draft.intervalUnit, listOf(
-                            "minutes" to stringResource(R.string.automations_minutes), "hours" to stringResource(R.string.automations_hours), "days" to stringResource(R.string.automations_days),
-                        )) { draft = draft.copy(intervalUnit = it) }
+                        AutomationChoice(
+                            R.string.automations_interval,
+                            draft.intervalUnit,
+                            listOf(
+                                "minutes" to stringResource(R.string.automations_minutes),
+                                "hours" to stringResource(R.string.automations_hours),
+                                "days" to stringResource(R.string.automations_days),
+                            ),
+                        ) { draft = draft.copy(intervalUnit = it) }
                     }
                     "cron" -> {
-                        ScheduleField(draft.cronExpression, { draft = draft.copy(cronExpression = it) }, R.string.automations_cron_expression)
-                        ScheduleField(draft.timeZone, { draft = draft.copy(timeZone = it) }, R.string.automations_time_zone)
+                        ScheduleField(
+                            draft.cronExpression,
+                            { draft = draft.copy(cronExpression = it) },
+                            R.string.automations_cron_expression,
+                        )
+                        ScheduleField(
+                            draft.timeZone,
+                            { draft = draft.copy(timeZone = it) },
+                            R.string.automations_time_zone,
+                        )
                     }
                 }
                 ToggleRow(R.string.remote_integrations_enabled, draft.enabled) {
@@ -125,21 +150,35 @@ internal fun ScheduleEditorDialog(
                 ToggleRow(R.string.remote_integrations_fast_mode, draft.fast) {
                     draft = draft.copy(fast = it)
                 }
-                ScheduleAutomationControls(draft.automation, supportsCompletionCheck, threads.filter {
-                    it.agentKind == draft.agentKind && it.projectId == draft.projectId.ifBlank { "__lightcode_home__" } && !it.archived && it.gui
-                }) { draft = draft.copy(automation = it) }
+                ScheduleAutomationControls(
+                    draft.automation,
+                    supportsCompletionCheck,
+                    threads.filter {
+                        it.agentKind == draft.agentKind &&
+                            it.projectId == draft.projectId.ifBlank { "__lightcode_home__" } &&
+                            !it.archived &&
+                            it.gui
+                    },
+                ) { draft = draft.copy(automation = it) }
                 if (draft.domain() == null) {
-                    Text(stringResource(R.string.remote_integrations_invalid_schedule))
+                    Text(
+                        stringResource(R.string.remote_integrations_invalid_schedule),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(draft) }, enabled = canSave) {
-                Text(stringResource(
+            PoracodeActionButton(
+                label = stringResource(
                     if (draft.id == null) R.string.remote_integrations_create
                     else R.string.remote_integrations_save,
-                ))
-            }
+                ),
+                variant = PoracodeButtonVariant.Tonal,
+                enabled = canSave,
+                onClick = { onConfirm(draft) },
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.remote_integrations_cancel)) }
@@ -173,15 +212,20 @@ private fun RecurrenceChip(kind: String, selected: String, onSelect: (String) ->
         "cron" -> R.string.automations_cron
         else -> R.string.remote_integrations_once
     }
-    FilterChip(
+    PoracodeTagChip(
+        text = stringResource(label),
         selected = selected == kind,
         onClick = { onSelect(kind) },
-        label = { Text(stringResource(label)) },
     )
 }
 
 @Composable
-internal fun ToggleRow(label: Int, checked: Boolean, enabled: Boolean = true, onCheckedChange: (Boolean) -> Unit) {
+internal fun ToggleRow(
+    label: Int,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -195,26 +239,17 @@ internal fun ToggleRow(label: Int, checked: Boolean, enabled: Boolean = true, on
 @Composable
 private fun MinuteStepper(value: String, onValueChange: (String) -> Unit) {
     val minute = value.toIntOrNull()?.coerceIn(0, 59) ?: 0
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(stringResource(R.string.remote_integrations_minute))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = { onValueChange(((minute + 59) % 60).toString()) }) {
-                Text("−")
-            }
-            Text(
-                "%02d".format(minute),
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.wrapContentWidth(),
-            )
-            OutlinedButton(onClick = { onValueChange(((minute + 1) % 60).toString()) }) {
-                Text("+")
-            }
-        }
-    }
+    val label = stringResource(R.string.remote_integrations_minute)
+    PoracodeStepperRow(
+        label = label,
+        valueText = "%02d".format(minute),
+        canDecrement = true,
+        canIncrement = true,
+        onDecrement = { onValueChange(((minute + 59) % 60).toString()) },
+        onIncrement = { onValueChange(((minute + 1) % 60).toString()) },
+        decrementContentDescription = stringResource(R.string.settings_stepper_decrease, label),
+        incrementContentDescription = stringResource(R.string.settings_stepper_increase, label),
+    )
 }
 
 @Composable
@@ -230,13 +265,13 @@ private fun WeekdaySelector(value: String, onValueChange: (String) -> Unit) {
         ) {
             for (day in 0..6) {
                 val label = shortWeekdays.getOrNull(day + 1).orEmpty()
-                FilterChip(
+                PoracodeTagChip(
+                    text = label,
                     selected = day in selected,
                     onClick = {
                         val updated = if (day in selected) selected - day else selected + day
                         onValueChange(updated.sorted().joinToString(","))
                     },
-                    label = { Text(label) },
                 )
             }
         }
@@ -254,9 +289,11 @@ private fun TimeField(value: String, onValueChange: (String) -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(stringResource(R.string.remote_integrations_local_time))
-        OutlinedButton(onClick = { showPicker = true }) {
-            Text(value)
-        }
+        PoracodeActionButton(
+            label = value,
+            variant = PoracodeButtonVariant.Outlined,
+            onClick = { showPicker = true },
+        )
     }
     if (showPicker) {
         val state = rememberTimePickerState(initialHour = initHour, initialMinute = initMinute, is24Hour = true)
@@ -296,9 +333,12 @@ private fun RunAtField(value: String, onValueChange: (String) -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(stringResource(R.string.remote_integrations_run_at))
-        OutlinedButton(onClick = { showDatePicker = true }) {
-            Text(instant?.let(displayFormatter::format) ?: stringResource(R.string.remote_integrations_choose_date_time))
-        }
+        PoracodeActionButton(
+            label = instant?.let(displayFormatter::format)
+                ?: stringResource(R.string.remote_integrations_choose_date_time),
+            variant = PoracodeButtonVariant.Outlined,
+            onClick = { showDatePicker = true },
+        )
     }
     if (showDatePicker) {
         val initialMillis = (instant ?: Instant.now()).toEpochMilli()
@@ -309,7 +349,10 @@ private fun RunAtField(value: String, onValueChange: (String) -> Unit) {
                 TextButton(onClick = {
                     val millis = state.selectedDateMillis
                     if (millis != null) {
-                        pendingEpochDay = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay()
+                        pendingEpochDay = Instant.ofEpochMilli(millis)
+                            .atZone(ZoneOffset.UTC)
+                            .toLocalDate()
+                            .toEpochDay()
                         showDatePicker = false
                         showTimePicker = true
                     } else {

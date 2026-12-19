@@ -26,6 +26,7 @@ struct RichChatTimelineView: View {
   var recordRevertedPrompt: (@MainActor @Sendable (RichChatRevertedPrompt, RichChatThreadTarget) -> Void)? = nil
   let find: RichChatFindState
   var promptJumpTarget: RichChatPromptJumpTarget? = nil
+  var onStickyPromptChange: ((RichChatStickyPrompt?) -> Void)? = nil
   let allowsThreadToolbar: Bool
 
   @Environment(\.richChatCompactOverlayClearance) private var compactOverlayClearance
@@ -43,6 +44,8 @@ struct RichChatTimelineView: View {
   @State private var viewportBottom: CGFloat = 0
   @State var pendingFindReveal: RichChatFindTarget?
   @State var keepsFindSelectionVisible = false
+  @State private var visibleEntryIDs: Set<String> = []
+  @State private var lastStickyPrompt: RichChatStickyPrompt?
   @ScaledMetric(relativeTo: .body) private var newUserMessageSpacing = 16
 
   var body: some View {
@@ -74,6 +77,8 @@ struct RichChatTimelineView: View {
                 && entry.runtimeItems.first?.type == RichItemType.userMessage ? newUserMessageSpacing : 0)
               .modifier(RichChatFindReveal(rowID: entry.stableID, pending: $pendingFindReveal))
               .id(entry.stableID)
+              .onAppear { visibleEntryIDs.insert(entry.stableID) }
+              .onDisappear { visibleEntryIDs.remove(entry.stableID) }
               // The inline assistant action row already offers fork for a
               // completed reply; keep this per-entry button only for entries
               // that have no forkable assistant message (e.g. tool-only turns).
@@ -174,6 +179,12 @@ struct RichChatTimelineView: View {
           proxy.scrollTo(target.rowID, anchor: .top)
         }
       }
+      .onChange(of: visibleEntryIDs) { _, ids in
+        publishStickyPrompt(entries: projection?.visibleEntries ?? [], visibleIDs: ids)
+      }
+      .onChange(of: controller.timelineProjectionRebuildCount) { _, _ in
+        publishStickyPrompt(entries: projection?.visibleEntries ?? [], visibleIDs: visibleEntryIDs)
+      }
       .onChange(of: activityTailID, initial: true) { _, groupID in
         if projection != nil { disclosures?.updateActivityTail(groupID) }
       }
@@ -242,5 +253,14 @@ struct RichChatTimelineView: View {
     // While Find owns the keyboard, the composer is behind it. Reserve only
     // the occluded part of the viewport that still needs to scroll into view.
     return max(0, ceil(viewportBottom - keyboardTop))
+  }
+
+  private func publishStickyPrompt(entries: [RichTimelineEntry], visibleIDs: Set<String>) {
+    guard let onStickyPromptChange else { return }
+    let next = RichChatStickyPrompt.resolve(entries: entries, visibleEntryIDs: visibleIDs)
+    if next != lastStickyPrompt {
+      lastStickyPrompt = next
+      onStickyPromptChange(next)
+    }
   }
 }

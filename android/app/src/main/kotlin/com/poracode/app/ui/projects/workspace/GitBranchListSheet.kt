@@ -2,22 +2,15 @@ package com.poracode.app.ui.projects.workspace
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SuggestionChip
-import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,14 +18,20 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.components.PoracodeListRow
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeTagChip
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 
 /**
  * Browsable Git branch list reached from the workspace Git tab, with per-row switch/delete
- * actions. The host already returns this data via `gitListBranches`; this sheet is the first
- * Android surface that renders it instead of requiring the free-text branch field.
+ * actions. The host already returns this data via `gitListBranches`; this sheet renders it
+ * directly instead of requiring the free-text branch field.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GitBranchListSheet(
     branchList: GitBranchListResult?,
@@ -41,30 +40,38 @@ internal fun GitBranchListSheet(
     onDelete: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(stringResource(R.string.git_branch_section), style = MaterialTheme.typography.headlineSmall)
-            val branches = branchList?.branches.orEmpty()
-            if (branches.isEmpty()) {
-                Text(
-                    stringResource(R.string.git_branch_list_empty),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
-                    items(branches, key = { "${it.name}:${it.isRemote}" }) { branch ->
-                        GitBranchRow(branch, enabled, onSwitch, onDelete)
-                        HorizontalDivider()
-                    }
+    PoracodeSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.git_branch_section),
+        skipPartiallyExpanded = true,
+    ) {
+        val branches = branchList?.branches.orEmpty()
+        if (branches.isEmpty()) {
+            Text(
+                stringResource(R.string.git_branch_list_empty),
+                style = MaterialTheme.typography.bodyMedium,
+                color = PoracodeTheme.colors.muted,
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(vertical = 4.dp),
+            ) {
+                items(branches, key = { "${it.name}:${it.isRemote}" }) { branch ->
+                    GitBranchRow(branch, enabled, onSwitch, onDelete)
                 }
             }
-            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.git_close_sheet))
-            }
         }
+        PoracodeActionButton(
+            label = stringResource(R.string.git_close_sheet),
+            onClick = onDismiss,
+            variant = PoracodeButtonVariant.Outlined,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        )
     }
 }
 
@@ -75,51 +82,66 @@ private fun GitBranchRow(
     onSwitch: (String) -> Unit,
     onDelete: (String) -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val colors = PoracodeTheme.colors
+    PoracodeListRow(
+        selected = branch.current,
+        enabled = enabled && !branch.current,
+        onClick = if (!branch.current) {
+            { onSwitch(branch.name) }
+        } else {
+            null
+        },
+        onClickLabel = if (!branch.current) {
+            stringResource(R.string.git_branch_switch_action, branch.name)
+        } else {
+            null
+        },
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        Column(Modifier.weight(1f)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(branch.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    branch.name,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 if (branch.current) {
-                    SuggestionChip(
-                        onClick = {},
-                        enabled = false,
-                        colors = SuggestionChipDefaults.suggestionChipColors(),
-                        label = { Text(stringResource(R.string.git_branch_current_badge)) },
+                    PoracodeTagChip(
+                        text = stringResource(R.string.git_branch_current_badge),
+                        selected = true,
                     )
                 } else if (branch.isRemote) {
-                    SuggestionChip(
-                        onClick = {},
-                        enabled = false,
-                        colors = SuggestionChipDefaults.suggestionChipColors(),
-                        label = { Text(stringResource(R.string.git_branch_remote_badge)) },
-                    )
+                    PoracodeTagChip(text = stringResource(R.string.git_branch_remote_badge))
                 }
             }
             Text(
                 branch.commit.take(7),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.muted,
             )
         }
         if (!branch.current) {
-            IconButton(onClick = { onSwitch(branch.name) }, enabled = enabled) {
-                Icon(
-                    PoracodeIcons.SwapHoriz,
-                    contentDescription = stringResource(R.string.git_branch_switch_action, branch.name),
-                )
-            }
+            PoracodeIconButton(
+                icon = PoracodeIcons.SwapHoriz,
+                contentDescription = stringResource(R.string.git_branch_switch_action, branch.name),
+                onClick = { onSwitch(branch.name) },
+                enabled = enabled,
+            )
         }
         if (!branch.current && !branch.isRemote) {
-            IconButton(onClick = { onDelete(branch.name) }, enabled = enabled) {
-                Icon(
-                    PoracodeIcons.DeleteOutline,
-                    contentDescription = stringResource(R.string.git_branch_delete_action, branch.name),
-                )
-            }
+            PoracodeIconButton(
+                icon = PoracodeIcons.DeleteOutline,
+                contentDescription = stringResource(R.string.git_branch_delete_action, branch.name),
+                onClick = { onDelete(branch.name) },
+                enabled = enabled,
+                tint = colors.danger,
+            )
         }
     }
 }

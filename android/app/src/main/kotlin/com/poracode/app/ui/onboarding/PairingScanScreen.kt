@@ -11,7 +11,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -21,14 +20,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,7 +38,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,7 +45,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -61,12 +59,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.poracode.app.R
 import com.poracode.app.protocol.PairingUrl
+import com.poracode.app.ui.components.PoracodeAccentButton
+import com.poracode.app.ui.components.rememberPredictiveBackModifier
 import com.poracode.app.ui.components.rememberReducedMotion
 import com.poracode.app.ui.theme.PoracodeIcons
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
-import com.poracode.app.ui.components.PoracodeAccentButton
 import com.poracode.app.ui.theme.PoracodeTheme
+import kotlinx.coroutines.delay
 
 private enum class CameraPermissionStatus {
     /** First ask in flight (or awaiting the system dialog). */
@@ -115,7 +113,6 @@ fun PairingScanScreen(
     var bindAttempt by remember { mutableIntStateOf(0) }
     var invalidCode by remember { mutableStateOf<String?>(null) }
     var accepted by remember { mutableStateOf(false) }
-    var backProgress by remember { mutableFloatStateOf(0f) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -170,16 +167,7 @@ fun PairingScanScreen(
         }
     }
 
-    PredictiveBackHandler { progress ->
-        try {
-            progress.collect { event ->
-                backProgress = if (reducedMotion) 0f else event.progress
-            }
-            onDismiss()
-        } catch (cancelled: CancellationException) {
-            backProgress = 0f
-        }
-    }
+    val backModifier = rememberPredictiveBackModifier(onBack = onDismiss)
 
     val onDarkSurface = hasCameraHardware && permission == CameraPermissionStatus.Granted &&
         (cameraStatus == ScanCameraStatus.Streaming || cameraStatus == ScanCameraStatus.Starting)
@@ -187,12 +175,7 @@ fun PairingScanScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer {
-                val shrink = 1f - 0.08f * backProgress
-                scaleX = shrink
-                scaleY = shrink
-                alpha = 1f - 0.2f * backProgress
-            }
+            .then(backModifier)
             .background(if (onDarkSurface) Color.Black else MaterialTheme.colorScheme.surface),
     ) {
         when {
@@ -280,7 +263,8 @@ private fun ScanTopBar(onClose: () -> Unit, onDarkSurface: Boolean) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .statusBarsPadding()
+            .displayCutoutPadding()
             .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),

@@ -4,23 +4,28 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.poracode.app.R
 import com.poracode.app.model.ProjectFileEntry
+import com.poracode.app.model.ProjectFileEntryType
 import com.poracode.app.session.projects.ProjectEntryMutation
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeSheetAction
+import com.poracode.app.ui.components.PoracodeSheetDivider
 import com.poracode.app.ui.components.PoracodeTextField
+import com.poracode.app.ui.components.PoracodeTone
 import com.poracode.app.ui.theme.PoracodeIcons
 
 private sealed interface MutationEditor {
@@ -38,26 +43,36 @@ internal fun ProjectDirectoryActions(
 ) {
     var expanded by remember { mutableStateOf(false) }
     var editor by remember { mutableStateOf<MutationEditor?>(null) }
-    IconButton(onClick = { expanded = true }, enabled = enabled) {
-        Icon(PoracodeIcons.NoteAdd, stringResource(R.string.workspace_create_entry))
-    }
-    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.workspace_create_file)) },
-            leadingIcon = { Icon(PoracodeIcons.NoteAdd, contentDescription = null) },
-            onClick = {
-                expanded = false
-                editor = MutationEditor.Create(directoryPath, ProjectEntryMutation.Type.File)
-            },
-        )
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.workspace_create_folder)) },
-            leadingIcon = { Icon(PoracodeIcons.CreateNewFolder, contentDescription = null) },
-            onClick = {
-                expanded = false
-                editor = MutationEditor.Create(directoryPath, ProjectEntryMutation.Type.Directory)
-            },
-        )
+    PoracodeIconButton(
+        icon = PoracodeIcons.NoteAdd,
+        contentDescription = stringResource(R.string.workspace_create_entry),
+        enabled = enabled,
+        onClick = { expanded = true },
+    )
+    if (expanded) {
+        PoracodeSheet(
+            onDismissRequest = { expanded = false },
+            title = stringResource(R.string.workspace_create_entry),
+        ) {
+            PoracodeSheetAction(
+                label = stringResource(R.string.workspace_create_file),
+                icon = PoracodeIcons.NoteAdd,
+                enabled = enabled,
+                onClick = {
+                    expanded = false
+                    editor = MutationEditor.Create(directoryPath, ProjectEntryMutation.Type.File)
+                },
+            )
+            PoracodeSheetAction(
+                label = stringResource(R.string.workspace_create_folder),
+                icon = PoracodeIcons.CreateNewFolder,
+                enabled = enabled,
+                onClick = {
+                    expanded = false
+                    editor = MutationEditor.Create(directoryPath, ProjectEntryMutation.Type.Directory)
+                },
+            )
+        }
     }
     editor?.let { current ->
         ProjectEntryMutationDialog(current, { editor = null }) {
@@ -78,40 +93,59 @@ internal fun ProjectFileRowActions(
 ) {
     var editor by remember { mutableStateOf<MutationEditor?>(null) }
     val context = LocalContext.current
-    androidx.compose.foundation.layout.Box {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.workspace_rename)) },
-            leadingIcon = { Icon(PoracodeIcons.Edit, contentDescription = null) },
-            onClick = { onDismiss(); editor = MutationEditor.Rename(entry) },
-        )
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.workspace_move)) },
-            leadingIcon = { Icon(PoracodeIcons.DriveFileMove, contentDescription = null) },
-            onClick = { onDismiss(); editor = MutationEditor.Move(entry) },
-        )
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.workspace_delete)) },
-            leadingIcon = { Icon(PoracodeIcons.Delete, contentDescription = null) },
-            onClick = { onDismiss(); editor = MutationEditor.Delete(entry) },
-        )
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.workspace_copy_relative_path)) },
-            leadingIcon = { Icon(PoracodeIcons.ContentCopy, contentDescription = null) },
-            onClick = {
-                onDismiss()
-                copyToClipboard(context, entry.name, entry.path)
-            },
-        )
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.workspace_copy_absolute_path)) },
-            leadingIcon = { Icon(PoracodeIcons.ContentCopy, contentDescription = null) },
-            onClick = {
-                onDismiss()
-                copyToClipboard(context, entry.name, absoluteFilePath(rootPath, entry.path))
-            },
-        )
-    }
+    if (expanded) {
+        PoracodeSheet(
+            onDismissRequest = onDismiss,
+            title = entry.name,
+        ) {
+            // P0 fix: honor `enabled` on every mutating action so read-only / busy users
+            // cannot trigger Rename, Move, or Delete.
+            PoracodeSheetAction(
+                label = stringResource(R.string.workspace_rename),
+                icon = PoracodeIcons.Edit,
+                enabled = enabled,
+                onClick = {
+                    onDismiss()
+                    editor = MutationEditor.Rename(entry)
+                },
+            )
+            PoracodeSheetAction(
+                label = stringResource(R.string.workspace_move),
+                icon = PoracodeIcons.DriveFileMove,
+                enabled = enabled,
+                onClick = {
+                    onDismiss()
+                    editor = MutationEditor.Move(entry)
+                },
+            )
+            PoracodeSheetAction(
+                label = stringResource(R.string.workspace_delete),
+                icon = PoracodeIcons.Delete,
+                enabled = enabled,
+                tone = PoracodeTone.Danger,
+                onClick = {
+                    onDismiss()
+                    editor = MutationEditor.Delete(entry)
+                },
+            )
+            PoracodeSheetDivider()
+            PoracodeSheetAction(
+                label = stringResource(R.string.workspace_copy_relative_path),
+                icon = PoracodeIcons.ContentCopy,
+                onClick = {
+                    onDismiss()
+                    copyToClipboard(context, entry.name, entry.path)
+                },
+            )
+            PoracodeSheetAction(
+                label = stringResource(R.string.workspace_copy_absolute_path),
+                icon = PoracodeIcons.ContentCopy,
+                onClick = {
+                    onDismiss()
+                    copyToClipboard(context, entry.name, absoluteFilePath(rootPath, entry.path))
+                },
+            )
+        }
     }
     editor?.let { current ->
         ProjectEntryMutationDialog(current, { editor = null }) {
@@ -121,7 +155,6 @@ internal fun ProjectFileRowActions(
     }
 }
 
-/** Platform clipboard, matching the read-side convention in OnboardingPairingCards.kt. */
 private fun copyToClipboard(context: Context, label: String, text: String) {
     val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     manager?.setPrimaryClip(ClipData.newPlainText(label, text))
@@ -133,7 +166,7 @@ private fun ProjectEntryMutationDialog(
     onDismiss: () -> Unit,
     onConfirm: (ProjectEntryMutation) -> Unit,
 ) {
-    var value by remember(editor) {
+    var value by rememberSaveable(editor.toString()) {
         mutableStateOf(
             when (editor) {
                 is MutationEditor.Rename -> editor.entry.name
@@ -165,7 +198,7 @@ private fun ProjectEntryMutationDialog(
             if (editor is MutationEditor.Delete) {
                 Text(
                     stringResource(
-                        if (editor.entry.type == com.poracode.app.model.ProjectFileEntryType.Directory) {
+                        if (editor.entry.type == ProjectFileEntryType.Directory) {
                             R.string.workspace_delete_folder_message
                         } else {
                             R.string.workspace_delete_message
@@ -193,25 +226,33 @@ private fun ProjectEntryMutationDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            PoracodeActionButton(
+                label = stringResource(R.string.workspace_confirm),
+                variant = if (editor is MutationEditor.Delete) {
+                    PoracodeButtonVariant.DangerOutlined
+                } else {
+                    PoracodeButtonVariant.PrimaryNeutral
+                },
                 enabled = valid,
                 onClick = {
                     onConfirm(
                         when (editor) {
                             is MutationEditor.Create -> ProjectEntryMutation.Create(
-                                projectChildPath(editor.parent, value.trim()), editor.type,
+                                projectChildPath(editor.parent, value.trim()),
+                                editor.type,
                             )
                             is MutationEditor.Rename ->
                                 ProjectEntryMutation.Rename(editor.entry.path, value.trim())
                             is MutationEditor.Move -> ProjectEntryMutation.Move(
-                                editor.entry.path, value.trim().ifEmpty { null },
+                                editor.entry.path,
+                                value.trim().ifEmpty { null },
                             )
                             is MutationEditor.Delete ->
                                 ProjectEntryMutation.Delete(editor.entry.path)
                         },
                     )
                 },
-            ) { Text(stringResource(R.string.workspace_confirm)) }
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.projects_cancel)) }

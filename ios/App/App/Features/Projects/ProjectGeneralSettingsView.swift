@@ -44,8 +44,8 @@ struct ProjectGeneralSettingsView: View {
         Text(ProjectSettingsStrings.projectFolderDescription)
       }
 
-      Section {
-        if let identity {
+      if let identity {
+        Section {
           Toggle(
             ProjectManagementStrings.syncOnThisDevice,
             isOn: Binding(
@@ -66,8 +66,6 @@ struct ProjectGeneralSettingsView: View {
           )
           .poracodeSwitchStyle()
         }
-        Toggle(ProjectManagementStrings.disabled, isOn: $draft.disabled)
-        .poracodeSwitchStyle()
       }
 
       if let draftError {

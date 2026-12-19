@@ -7,8 +7,6 @@ import SwiftUI
 /// Disconnect action because the app keeps multiple desktops connected.
 struct HomeMoreSheet: View {
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.homeWorkspace) private var workspace
-  @Environment(\.homeWorkspaceSelection) private var workspaceSelection
   @AppStorage(HomeShortcutPreferences.storageKey) private var shortcutStorageValue =
     HomeShortcutPreferences.defaultStorageValue
   @Bindable var session: AppSession
@@ -20,16 +18,6 @@ struct HomeMoreSheet: View {
     NavigationStack {
       List {
         Section {
-          if let workspaceSelection {
-            Picker(HomeStrings.workspace, selection: Binding(
-              get: { workspace.preferences.activeID(stored: workspaceSelection.wrappedValue) ?? "" },
-              set: { workspaceSelection.wrappedValue = $0 }
-            )) {
-              ForEach(workspace.preferences.workspaces) { item in Text(item.name).tag(item.id) }
-            }
-            .pickerStyle(.menu)
-            .accessibilityIdentifier("native-e2e.more.workspace")
-          }
           if !visibleShortcuts.contains(.settings(.profile)) {
             NavigationLink {
               DeviceSettingsDestinationView(session: session, destination: .profile)
@@ -98,22 +86,6 @@ struct HomeMoreSheet: View {
             PoracodeActionLabel(SettingsUIStrings.title, systemImage: "slider.horizontal.3")
           }
           .accessibilityIdentifier("native-e2e.more.settings")
-        }
-
-        Section {
-          Button {
-            guard !isRefreshing else { return }
-            isRefreshing = true
-            dismiss()
-            Task {
-              defer { isRefreshing = false }
-              await session.refreshUnifiedThreadList()
-            }
-          } label: {
-            PoracodeActionLabel(HomeStrings.refresh, systemImage: "arrow.clockwise")
-          }
-          .disabled(isRefreshing)
-          .buttonStyle(.plain)
         }
       }
       .accessibilityIdentifier("native-e2e.more.list")

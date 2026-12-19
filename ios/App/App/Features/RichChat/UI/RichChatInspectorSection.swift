@@ -1,9 +1,10 @@
 import SwiftUI
 
 enum RichChatInspectorSectionID: String, CaseIterable, Codable, Identifiable {
-  case goal, steer, plan, crew, agents, backgroundTasks
+  case goal, plan, crew, agents, backgroundTasks
   case media = "images"
-  case info, context, usage, checkpoints
+  case files, artifacts
+  case info, context, usage
 
   var id: String { rawValue }
 }
@@ -14,15 +15,32 @@ struct RichChatInspectorPreferences: Codable, Equatable {
   var order: [RichChatInspectorSectionID] = RichChatInspectorSectionID.allCases
   var collapsed: Set<RichChatInspectorSectionID> = [.info, .context, .usage]
 
+  private enum CodingKeys: String, CodingKey {
+    case order
+    case collapsed
+  }
+
   init() {}
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let rawOrder = try container.decodeIfPresent([String].self, forKey: .order) ?? []
+    var seen = Set<RichChatInspectorSectionID>()
+    let validOrder = rawOrder.compactMap(RichChatInspectorSectionID.init(rawValue:))
+    order = (validOrder + RichChatInspectorSectionID.allCases).filter { seen.insert($0).inserted }
+
+    if let rawCollapsed = try container.decodeIfPresent([String].self, forKey: .collapsed) {
+      collapsed = Set(rawCollapsed.compactMap(RichChatInspectorSectionID.init(rawValue:)))
+    } else {
+      collapsed = [.info, .context, .usage]
+    }
+  }
 
   init(stored: String) {
     guard let data = stored.data(using: .utf8),
       let decoded = try? JSONDecoder().decode(Self.self, from: data)
     else { self.init(); return }
     self = decoded
-    var seen = Set<RichChatInspectorSectionID>()
-    order = (order + RichChatInspectorSectionID.allCases).filter { seen.insert($0).inserted }
   }
 
   var encoded: String {
@@ -37,13 +55,14 @@ struct RichChatInspectorPreferences: Codable, Equatable {
   }
 }
 
-struct RichChatInspectorSection<Icon: View, Content: View>: View {
+struct RichChatInspectorSection<Icon: View, Summary: View, Content: View>: View {
   let id: RichChatInspectorSectionID
   let title: String
-  var summary: String? = nil
+  var accessibilitySummary: String? = nil
   @Binding var preferences: RichChatInspectorPreferences
   let visibleOrder: [RichChatInspectorSectionID]
   @ViewBuilder let icon: () -> Icon
+  @ViewBuilder let headerSummary: (Bool) -> Summary
   @ViewBuilder let content: () -> Content
 
   @State private var targeted = false
@@ -72,12 +91,7 @@ struct RichChatInspectorSection<Icon: View, Content: View>: View {
               .lineLimit(1)
               .layoutPriority(1)
             Spacer(minLength: 4)
-            if let summary {
-              Text(summary)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            }
+            headerSummary(collapsed)
             Image(systemName: collapsed ? "chevron.right" : "chevron.down")
               .font(.caption2.weight(.semibold))
               .foregroundStyle(.tertiary)
@@ -87,11 +101,15 @@ struct RichChatInspectorSection<Icon: View, Content: View>: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
-        .accessibilityValue([summary, collapsed ? RichChatStrings.sectionCollapsed : RichChatStrings.sectionExpanded].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue([accessibilitySummary, collapsed ? RichChatStrings.sectionCollapsed : RichChatStrings.sectionExpanded].compactMap { $0 }.joined(separator: ", "))
         .accessibilityIdentifier("native-e2e.inspector.section.\(id.rawValue)")
       }
-      .padding(.horizontal, 8)
-      if !collapsed { content() }
+      .padding(.leading, 4)
+      .padding(.trailing, 12)
+      if !collapsed {
+        Divider().opacity(0.45)
+        content()
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .poracodeContentCardBackground()

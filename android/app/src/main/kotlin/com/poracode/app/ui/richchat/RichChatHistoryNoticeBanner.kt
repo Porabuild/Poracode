@@ -1,29 +1,20 @@
 package com.poracode.app.ui.richchat
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.session.richchat.RichChatHistoryNoticeState
-import androidx.compose.material3.FilledTonalButton
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeStatusBanner
+import java.util.Locale
 
 /**
  * B1 durable history-incomplete banner. Renders server-truth notice state —
  * never a fabricated timeline item or provider error — with the explicit
  * acknowledgement action only when an actual descriptor was read.
- *
- * The explainer states the contract plainly: acknowledging permits continuing
- * with incomplete history; it neither restores the missing content nor
- * certifies that the producer stopped. Cumulative counters are presented as
- * lower bounds ("at least"), never as exact loss totals.
  */
 @Composable
 internal fun RichChatHistoryNoticeBanner(
@@ -34,22 +25,16 @@ internal fun RichChatHistoryNoticeBanner(
 ) {
     val notice = noticeState.notice
     val descriptor = noticeState.descriptor
+    val bannerModifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
     if (notice == null && descriptor == null) {
         if (noticeState.gapReadFailed) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    stringResource(R.string.rich_chat_history_notice_check_failed),
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.weight(1f),
-                )
-                FilledTonalButton(onClick = onRetryCheck) {
-                    Text(stringResource(R.string.rich_chat_retry))
-                }
-            }
+            PoracodeStatusBanner(
+                message = stringResource(R.string.rich_chat_history_notice_check_failed),
+                tone = PoracodeBannerTone.Warning,
+                actionLabel = stringResource(R.string.rich_chat_retry),
+                onAction = onRetryCheck,
+                modifier = bannerModifier,
+            )
         }
         return
     }
@@ -57,49 +42,31 @@ internal fun RichChatHistoryNoticeBanner(
     val reason = notice?.reason ?: descriptor?.reason
     val refusedEvents = notice?.refusedEvents ?: descriptor?.refusedEvents ?: 0L
     val refusedBytes = notice?.refusedBytes ?: descriptor?.refusedBytes ?: 0L
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-    ) {
-        Text(
-            stringResource(R.string.rich_chat_history_notice_title),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.error,
+    val body = stringResource(R.string.rich_chat_history_notice_body)
+    val detail = stringResource(
+        R.string.rich_chat_history_notice_detail,
+        refusedEvents,
+        formatLowerBoundBytes(refusedBytes),
+        historyNoticeSourceText(source),
+        historyNoticeReasonText(reason),
+    )
+    val ackLabel = descriptor?.let {
+        stringResource(
+            if (noticeState.acknowledging) {
+                R.string.rich_chat_history_notice_ack_in_flight
+            } else {
+                R.string.rich_chat_history_notice_ack
+            },
         )
-        Text(
-            stringResource(R.string.rich_chat_history_notice_body),
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Text(
-            stringResource(
-                R.string.rich_chat_history_notice_detail,
-                refusedEvents,
-                formatLowerBoundBytes(refusedBytes),
-                historyNoticeSourceText(source),
-                historyNoticeReasonText(reason),
-            ),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (descriptor != null) {
-            FilledTonalButton(
-                onClick = onAcknowledge,
-                enabled = canOperate && !noticeState.acknowledging,
-                modifier = Modifier.padding(top = 4.dp),
-            ) {
-                Text(
-                    stringResource(
-                        if (noticeState.acknowledging) {
-                            R.string.rich_chat_history_notice_ack_in_flight
-                        } else {
-                            R.string.rich_chat_history_notice_ack
-                        },
-                    ),
-                )
-            }
-        }
     }
+    PoracodeStatusBanner(
+        title = stringResource(R.string.rich_chat_history_notice_title),
+        message = "$body\n$detail",
+        tone = PoracodeBannerTone.Danger,
+        actionLabel = ackLabel,
+        onAction = if (descriptor != null && canOperate && !noticeState.acknowledging) onAcknowledge else null,
+        modifier = bannerModifier,
+    )
 }
 
 @Composable
@@ -142,7 +109,7 @@ internal fun formatLowerBoundBytes(bytes: Long): String {
     val text = if (scaled >= 100) {
         scaled.toLong().toString()
     } else {
-        String.format(java.util.Locale.US, "%.1f", scaled)
+        String.format(Locale.US, "%.1f", scaled)
     }
     return "$text $label"
 }

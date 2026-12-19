@@ -111,7 +111,9 @@ struct GitHubPullRequestSummary: Identifiable, Equatable, Sendable {
   let isDraft: Bool
   var url: String?
   var baseBranch: String?
+  var createdAt: String? = nil
   var updatedAt: String?
+  var commentCount: Int64? = nil
   var viewerDidAuthor: Bool?
   var headBranch: String?
   var authorLogin: String?
@@ -233,7 +235,12 @@ enum GitHubResultProjection {
       isDraft: isDraft,
       url: source["url"]?.stringValue,
       baseBranch: source["baseBranch"]?.stringValue,
+      createdAt: source["createdAt"]?.stringValue ?? object["createdAt"]?.stringValue,
       updatedAt: source["updatedAt"]?.stringValue,
+      commentCount: object["commentCount"]?.integerValue
+        ?? source["commentCount"]?.integerValue
+        ?? object["comments"]?.integerValue
+        ?? source["comments"]?.integerValue,
       viewerDidAuthor: source["viewerDidAuthor"]?.boolValue,
       headBranch: object["headBranch"]?.stringValue,
       authorLogin: object["author"]?.objectValue?["login"]?.stringValue,

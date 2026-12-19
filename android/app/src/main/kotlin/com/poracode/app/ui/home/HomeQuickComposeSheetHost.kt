@@ -17,6 +17,7 @@ internal fun HomeQuickComposeSheetHost(
     availableModes: List<ThreadPresentationMode> = emptyList(),
     selectedMode: ThreadPresentationMode = ThreadPresentationMode.Gui,
     onModeSelected: (String) -> Unit = {},
+    availableMcpServers: List<Pair<String, Boolean>> = emptyList(),
     worktrees: List<HomeQuickComposeWorktree>,
     currentBranch: String?,
     selectedWorktree: HomeQuickComposeWorktree?,
@@ -44,6 +45,7 @@ internal fun HomeQuickComposeSheetHost(
             availableModes = availableModes,
             selectedMode = selectedMode,
             onModeSelected = onModeSelected,
+            availableMcpServers = availableMcpServers,
         )
     }
     HomeQuickComposeWorktreePicker(

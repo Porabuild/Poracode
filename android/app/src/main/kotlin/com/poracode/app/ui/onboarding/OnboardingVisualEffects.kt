@@ -48,19 +48,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.poracode.app.R
+import com.poracode.app.ui.components.rememberReducedMotion
+import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal val OnboardingViolet = Color(0xFF8B7BFF)
-internal val OnboardingForeground = Color(0xFFF3F0F6)
-internal val OnboardingMuted = Color(0xFF98929F)
-
 /**
- * Compose's stock sweep brush has no animated start angle. Rotating the border
- * node instead also rotates its rounded-square geometry, which creates the
- * flower-like outline that differs from the web animation. Rotating only the
- * Android shader keeps the squircle fixed while its bright edge travels.
+ * Rotates only the Android shader so the rounded-square mark geometry stays fixed
+ * while its highlight travels around the perimeter.
  */
 private class RotatingSweepBrush(
     private val stops: List<Pair<Float, Color>>,
@@ -79,21 +75,29 @@ private class RotatingSweepBrush(
     }
 }
 
-/** White code illumination centered on the hero, fading to black at distance. */
-private class CodeRevealBrush : ShaderBrush() {
-    override fun createShader(size: Size): Shader = RadialGradient(
-        size.width / 2f,
-        size.height * 0.34f,
-        size.width * 0.82f,
-        intArrayOf(
-            Color.White.copy(alpha = 0.075f).toArgb(),
-            Color.White.copy(alpha = 0.055f).toArgb(),
-            Color.White.copy(alpha = 0.018f).toArgb(),
-            Color.Transparent.toArgb(),
-        ),
-        floatArrayOf(0f, 0.42f, 0.72f, 1f),
-        android.graphics.Shader.TileMode.CLAMP,
-    )
+/** Theme-adaptive code illumination centered on the hero, fading to the background at distance. */
+private class CodeRevealBrush(
+    private val ink: Color,
+    private val isDark: Boolean,
+) : ShaderBrush() {
+    override fun createShader(size: Size): Shader {
+        val peak = if (isDark) 0.085f else 0.075f
+        val mid = if (isDark) 0.055f else 0.048f
+        val edge = if (isDark) 0.018f else 0.014f
+        return RadialGradient(
+            size.width / 2f,
+            size.height * 0.34f,
+            size.width * 0.82f,
+            intArrayOf(
+                ink.copy(alpha = peak).toArgb(),
+                ink.copy(alpha = mid).toArgb(),
+                ink.copy(alpha = edge).toArgb(),
+                Color.Transparent.toArgb(),
+            ),
+            floatArrayOf(0f, 0.42f, 0.72f, 1f),
+            android.graphics.Shader.TileMode.CLAMP,
+        )
+    }
 }
 
 private val CodeWall = """
@@ -129,28 +133,36 @@ export class SupervisorRuntime {
 }
 """.trimIndent()
 
-/** Near-black code wall and softly breathing brand illumination. */
+/** Theme-adaptive code wall and softly breathing brand illumination (respects reduced motion). */
 @Composable
 internal fun OnboardingBackdrop(modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "onboarding backdrop")
-    val glow by transition.animateFloat(
-        initialValue = 0.82f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(3_200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "backdrop glow",
-    )
+    val colors = PoracodeTheme.colors
+    val reducedMotion = rememberReducedMotion()
+    val glow = if (reducedMotion) {
+        1f
+    } else {
+        val transition = rememberInfiniteTransition(label = "onboarding backdrop")
+        transition.animateFloat(
+            initialValue = 0.86f,
+            targetValue = 1.06f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(3_200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "backdrop glow",
+        ).value
+    }
     val wallpaper = remember { CodeWall.repeat(3) }
+    val codeMask = remember(colors.foreground, colors.isDark) {
+        CodeRevealBrush(colors.foreground, colors.isDark)
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF050507))
+            .background(colors.background)
             .clearAndSetSemantics { },
     ) {
-        val codeMask = remember { CodeRevealBrush() }
         Text(
             text = wallpaper,
             modifier = Modifier
@@ -176,8 +188,8 @@ internal fun OnboardingBackdrop(modifier: Modifier = Modifier) {
                 .background(
                     Brush.radialGradient(
                         listOf(
-                            Color.White.copy(alpha = 0.085f),
-                            OnboardingViolet.copy(alpha = 0.04f),
+                            colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.10f),
+                            colors.foreground.copy(alpha = if (colors.isDark) 0.05f else 0.03f),
                             Color.Transparent,
                         ),
                     ),
@@ -187,40 +199,60 @@ internal fun OnboardingBackdrop(modifier: Modifier = Modifier) {
     }
 }
 
-/** Native counterpart of the PWA comet landing and always-on lightning ring. */
+/** Theme-adaptive brand mark with comet landing and subtle accent ring (respects reduced motion). */
 @Composable
 internal fun AnimatedBrandMark(
     size: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val landing = remember { Animatable(0f) }
-    val splash = remember { Animatable(0f) }
-    val transition = rememberInfiniteTransition(label = "brand lightning")
-    val clockwise by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(6_000, easing = LinearEasing)),
-        label = "clockwise lightning",
-    )
-    val counterclockwise by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = -360f,
-        animationSpec = infiniteRepeatable(tween(4_000, easing = LinearEasing)),
-        label = "counterclockwise lightning",
-    )
-    val glow by transition.animateFloat(
-        initialValue = 0.82f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2_000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "lightning glow",
-    )
+    val colors = PoracodeTheme.colors
+    val accent = colors.accent
+    val highlight = if (colors.isDark) Color.White else colors.foreground
+    val reducedMotion = rememberReducedMotion()
+    val landing = remember(reducedMotion) { Animatable(if (reducedMotion) 1f else 0f) }
+    val splash = remember(reducedMotion) { Animatable(if (reducedMotion) 1f else 0f) }
+
+    val clockwise: Float
+    val counterclockwise: Float
+    val glow: Float
+    if (reducedMotion) {
+        clockwise = 35f
+        counterclockwise = -25f
+        glow = 1f
+    } else {
+        val transition = rememberInfiniteTransition(label = "brand lightning")
+        clockwise = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(6_000, easing = LinearEasing)),
+            label = "clockwise lightning",
+        ).value
+        counterclockwise = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = -360f,
+            animationSpec = infiniteRepeatable(tween(4_000, easing = LinearEasing)),
+            label = "counterclockwise lightning",
+        ).value
+        glow = transition.animateFloat(
+            initialValue = 0.85f,
+            targetValue = 1.08f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2_000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "lightning glow",
+        ).value
+    }
+
     val shape = RoundedCornerShape(size * 0.27f)
     val ringShape = RoundedCornerShape((size + 6.dp) * 0.27f)
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) {
+            landing.snapTo(1f)
+            splash.snapTo(1f)
+            return@LaunchedEffect
+        }
         coroutineScope {
             launch {
                 landing.animateTo(
@@ -255,8 +287,8 @@ internal fun AnimatedBrandMark(
                 .background(
                     Brush.radialGradient(
                         listOf(
-                            Color.White.copy(alpha = 0.18f),
-                            OnboardingViolet.copy(alpha = 0.075f),
+                            accent.copy(alpha = if (colors.isDark) 0.18f else 0.14f),
+                            highlight.copy(alpha = if (colors.isDark) 0.10f else 0.04f),
                             Color.Transparent,
                         ),
                     ),
@@ -264,17 +296,19 @@ internal fun AnimatedBrandMark(
                 ),
         )
 
-        Box(
-            Modifier
-                .size(size * 1.15f)
-                .graphicsLayer {
-                    alpha = 0.62f * (1f - splash.value)
-                    val expansion = 1f + splash.value * 3.5f
-                    scaleX = expansion
-                    scaleY = expansion
-                }
-                .border(1.dp, Color.White.copy(alpha = 0.34f), CircleShape),
-        )
+        if (!reducedMotion) {
+            Box(
+                Modifier
+                    .size(size * 1.15f)
+                    .graphicsLayer {
+                        alpha = 0.56f * (1f - splash.value)
+                        val expansion = 1f + splash.value * 3.5f
+                        scaleX = expansion
+                        scaleY = expansion
+                    }
+                    .border(1.dp, accent.copy(alpha = 0.42f), CircleShape),
+            )
+        }
 
         Box(
             Modifier
@@ -285,11 +319,11 @@ internal fun AnimatedBrandMark(
                         listOf(
                             0f to Color.Transparent,
                             0.50f to Color.Transparent,
-                            0.61f to OnboardingViolet.copy(alpha = 0.15f),
-                            0.75f to OnboardingViolet,
-                            0.82f to Color.White,
-                            0.89f to OnboardingViolet,
-                            0.97f to OnboardingViolet.copy(alpha = 0.15f),
+                            0.61f to accent.copy(alpha = 0.15f),
+                            0.75f to accent,
+                            0.82f to highlight,
+                            0.89f to accent,
+                            0.97f to accent.copy(alpha = 0.15f),
                             1f to Color.Transparent,
                         ),
                         clockwise,
@@ -307,11 +341,11 @@ internal fun AnimatedBrandMark(
                         listOf(
                             0f to Color.Transparent,
                             0.33f to Color.Transparent,
-                            0.44f to OnboardingViolet.copy(alpha = 0.15f),
-                            0.61f to OnboardingViolet,
-                            0.69f to Color.White.copy(alpha = 0.85f),
-                            0.78f to OnboardingViolet,
-                            0.89f to OnboardingViolet.copy(alpha = 0.15f),
+                            0.44f to accent.copy(alpha = 0.15f),
+                            0.61f to accent,
+                            0.69f to highlight.copy(alpha = 0.80f),
+                            0.78f to accent,
+                            0.89f to accent.copy(alpha = 0.15f),
                             1f to Color.Transparent,
                         ),
                         counterclockwise,
@@ -335,8 +369,8 @@ internal fun AnimatedBrandMark(
                     1.dp,
                     Brush.linearGradient(
                         listOf(
-                            OnboardingViolet.copy(alpha = 0.62f),
-                            OnboardingViolet.copy(alpha = 0.12f),
+                            accent.copy(alpha = 0.55f),
+                            colors.hairline,
                         ),
                     ),
                     shape,

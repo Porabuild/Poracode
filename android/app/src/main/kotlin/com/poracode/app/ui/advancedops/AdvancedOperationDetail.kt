@@ -1,7 +1,6 @@
 package com.poracode.app.ui.advancedops
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,11 +9,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,9 +30,13 @@ import com.poracode.app.model.RemoteProject
 import com.poracode.app.protocol.advancedops.AdvancedFileStatus
 import com.poracode.app.session.advancedops.AdvancedMutationOutcome
 import com.poracode.app.session.advancedops.AdvancedOpsProductionComposition
-import com.poracode.app.ui.components.PoracodeTextField
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.components.PoracodeSwitch
-import androidx.compose.material3.FilledTonalButton
+import com.poracode.app.ui.components.PoracodeTextField
 
 @Composable
 internal fun AdvancedOperationDetail(
@@ -91,13 +91,30 @@ internal fun AdvancedOperationDetail(
                 )
             }
         }
-        if (parseFailure != null) {
-            item { AdvancedParseFailure(parseFailure!!) }
+        parseFailure?.let { failure ->
+            item { AdvancedParseFailure(failure) }
         }
         state.failure?.let { failure -> item { AdvancedFailureCard(failure) } }
         state.output?.let { output -> item { AdvancedOutputCard(output) } }
+        if (state.busy) {
+            item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        }
         item {
-            FilledTonalButton(
+            PoracodeActionButton(
+                label = stringResource(
+                    if (action in DESTRUCTIVE_ACTIONS) {
+                        R.string.advanced_ops_review_action
+                    } else {
+                        R.string.advanced_ops_run_action
+                    },
+                ),
+                variant = if (action in DESTRUCTIVE_ACTIONS) {
+                    PoracodeButtonVariant.DangerOutlined
+                } else {
+                    PoracodeButtonVariant.Tonal
+                },
+                enabled = gate == null && !state.busy,
+                modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     when (val parsed = draft.parse(action)) {
                         is AdvancedParseResult.Valid -> {
@@ -107,25 +124,7 @@ internal fun AdvancedOperationDetail(
                         else -> parseFailure = parsed
                     }
                 },
-                enabled = gate == null && !state.busy,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (state.busy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.padding(end = 8.dp),
-                        strokeWidth = 2.dp,
-                    )
-                }
-                Text(
-                    stringResource(
-                        if (action in DESTRUCTIVE_ACTIONS) {
-                            R.string.advanced_ops_review_action
-                        } else {
-                            R.string.advanced_ops_run_action
-                        },
-                    ),
-                )
-            }
+            )
         }
         item { Spacer(Modifier.padding(bottom = 20.dp)) }
     }
@@ -144,9 +143,11 @@ internal fun AdvancedOperationDetail(
                 )
             },
             confirmButton = {
-                FilledTonalButton(onClick = composition.controller::confirm) {
-                    Text(stringResource(R.string.advanced_ops_confirm))
-                }
+                PoracodeActionButton(
+                    label = stringResource(R.string.advanced_ops_confirm),
+                    variant = PoracodeButtonVariant.DangerOutlined,
+                    onClick = composition.controller::confirm,
+                )
             },
             dismissButton = {
                 TextButton(onClick = composition.controller::dismissConfirmation) {
@@ -201,48 +202,45 @@ private fun AdvancedFieldInput(
 
 @Composable
 private fun AdvancedOutputCard(output: AdvancedOutput) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                stringResource(R.string.advanced_ops_result),
-                style = MaterialTheme.typography.titleMedium,
+    PoracodeCard(
+        title = stringResource(R.string.advanced_ops_result),
+        verticalSpacing = 6.dp,
+    ) {
+        when (output) {
+            is AdvancedOutput.Checkpoint -> {
+                Text(stringResource(R.string.advanced_ops_checkpoint_ref, output.value.ref))
+                Text(stringResource(R.string.advanced_ops_checkpoint_commit, output.value.commit))
+                Text(
+                    stringResource(
+                        R.string.advanced_ops_changed_files,
+                        output.value.changedFiles.size,
+                    ),
+                )
+            }
+            is AdvancedOutput.Events -> {
+                Text(stringResource(R.string.advanced_ops_event_count, output.values.size))
+                output.values.forEach { Text(it.toString()) }
+            }
+            is AdvancedOutput.WorkflowRun -> Text(
+                output.value.run?.toString()
+                    ?: stringResource(R.string.advanced_ops_no_workflow_run),
             )
-            when (output) {
-                is AdvancedOutput.Checkpoint -> {
-                    Text(stringResource(R.string.advanced_ops_checkpoint_ref, output.value.ref))
-                    Text(stringResource(R.string.advanced_ops_checkpoint_commit, output.value.commit))
-                    Text(
-                        stringResource(
-                            R.string.advanced_ops_changed_files,
-                            output.value.changedFiles.size,
-                        ),
-                    )
-                }
-                is AdvancedOutput.Events -> {
-                    Text(stringResource(R.string.advanced_ops_event_count, output.values.size))
-                    output.values.forEach { Text(it.toString()) }
-                }
-                is AdvancedOutput.WorkflowRun -> Text(
-                    output.value.run?.toString()
-                        ?: stringResource(R.string.advanced_ops_no_workflow_run),
-                )
-                is AdvancedOutput.WorkflowChat -> Text(
-                    stringResource(R.string.advanced_ops_event_count, output.value.events.size),
-                )
-                is AdvancedOutput.AbsoluteFile -> {
-                    Text(fileStatusLabel(output.value.status))
-                    output.value.content?.let { Text(it) }
-                }
-                is AdvancedOutput.ExternalFile -> {
-                    Text(output.value.path)
-                    Text(fileStatusLabel(output.value.status))
-                    output.value.content?.let { Text(it) }
-                }
-                is AdvancedOutput.Mutation -> Text(mutationLabel(output.outcome))
-                is AdvancedOutput.GeneratedText -> {
-                    output.title?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
-                    Text(output.body)
-                }
+            is AdvancedOutput.WorkflowChat -> Text(
+                stringResource(R.string.advanced_ops_event_count, output.value.events.size),
+            )
+            is AdvancedOutput.AbsoluteFile -> {
+                Text(fileStatusLabel(output.value.status))
+                output.value.content?.let { Text(it) }
+            }
+            is AdvancedOutput.ExternalFile -> {
+                Text(output.value.path)
+                Text(fileStatusLabel(output.value.status))
+                output.value.content?.let { Text(it) }
+            }
+            is AdvancedOutput.Mutation -> Text(mutationLabel(output.outcome))
+            is AdvancedOutput.GeneratedText -> {
+                output.title?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
+                Text(output.body)
             }
         }
     }
@@ -250,13 +248,10 @@ private fun AdvancedOutputCard(output: AdvancedOutput) {
 
 @Composable
 private fun AdvancedFailureCard(failure: AdvancedSafeFailure) {
-    Card(Modifier.fillMaxWidth()) {
-        Text(
-            failureLabel(failure),
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.padding(12.dp),
-        )
-    }
+    PoracodeStatusBanner(
+        message = failureLabel(failure),
+        tone = PoracodeBannerTone.Danger,
+    )
 }
 
 @Composable
@@ -267,7 +262,10 @@ private fun AdvancedParseFailure(result: AdvancedParseResult) {
         AdvancedParseResult.InvalidJsonArray -> R.string.advanced_ops_invalid_json_array
         is AdvancedParseResult.Valid -> return
     }
-    Text(stringResource(message), color = MaterialTheme.colorScheme.error)
+    PoracodeStatusBanner(
+        message = stringResource(message),
+        tone = PoracodeBannerTone.Danger,
+    )
 }
 
 @Composable

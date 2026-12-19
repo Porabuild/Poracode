@@ -295,6 +295,12 @@ struct HomeView: View {
   private func sheetContent(for destination: HomeSheetDestination) -> some View {
     switch destination {
     case .search(let commands):
+      let fallbackActions = (commandRegistry?.enabledActions ?? [:]).filter {
+        $0.key != "palette.open" && !$0.key.hasPrefix("composer.")
+      }
+      let resolvedCommands = commands ?? fallbackActions.keys.sorted {
+        NativeShortcutStrings.commandTitle($0).localizedStandardCompare(NativeShortcutStrings.commandTitle($1)) == .orderedAscending
+      }
       HomeThreadSearchView(
         items: unifiedThreads,
         open: { item in open(item, replacingThread: keyboardThread != nil) },
@@ -303,15 +309,37 @@ struct HomeView: View {
         selectedConnectionID: session.selectedConnectionId,
         projects: projectFilterOptions,
         openProject: { option in openProjectOption(option, isSplit: currentLayout.isSplit) },
+        gitSummary: gitSummary,
         hasBackgroundActivity: workflowIsLive,
-        commands: commands,
+        commands: resolvedCommands.isEmpty ? nil : resolvedCommands,
+        isCommandPalette: commands != nil,
         runCommand: { command in
-          commandSearch?.selection = command
+          if commandSearch != nil {
+            commandSearch?.selection = command
+          } else {
+            commandSearch = NativeHomeCommandSearch(
+              actions: fallbackActions,
+              connection: session.selectedConnectionId,
+              destination: keyboardThread?.id ?? selectedProject?.id,
+              selection: command
+            )
+          }
           sheetDestination = nil
         },
         searchRemoteMessages: { query in
           guard let api = await session.currentBoundAPIClient() else { return [] }
           return (try? await api.searchConversations(query: query))?.entries ?? []
+        },
+        openMessageHit: { hit in
+          guard let connectionID = session.selectedConnectionId else { return }
+          let title = hit.title.isEmpty ? hit.projectName : hit.title
+          presentThread(
+            ThreadRoute(
+              id: CompositeRemoteID(connectionId: connectionID, remoteId: hit.threadID),
+              title: title.isEmpty ? HomeStrings.newConversationTitle : title
+            ),
+            isSplit: currentLayout.isSplit
+          )
         }
       )
       .poracodeZoomTransition(sourceID: "home.search", in: glassNamespace)

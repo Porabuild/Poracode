@@ -22,6 +22,50 @@ class CustomThemeTest {
     }
 
     @Test
+    fun fieldPlaceholderContentSurfaceAndSidebarFillAlignWithPwaDerivation() {
+        val lightPalette = CustomThemePalette.DefaultLight.copy(
+            bg = "#ececef",
+            content = "#f6f6f9",
+            sidebar = "#e2e3e8",
+            sidebarFill = true,
+        )
+        val lightPlaceholder = CustomThemeColorMath.fieldPlaceholder(lightPalette, isDark = false)
+        val lightPanel = CustomThemeColorMath.contentSurface(lightPalette, isDark = false)
+        val lightFieldOnPanel = CustomThemeColorMath.mix(lightPalette.fg, lightPanel, 0.075)!!
+        assertTrue(
+            "Light placeholder must clear 5.0:1 on composited field fill",
+            (CustomThemeColorMath.contrast(lightPlaceholder, lightFieldOnPanel) ?: 0.0) >= 5.0,
+        )
+
+        val darkPalette = CustomThemePalette.DefaultDark.copy(
+            bg = "#070709",
+            content = "#0b0b11",
+            sidebar = "#151520",
+            sidebarFill = true,
+        )
+        val darkPlaceholder = CustomThemeColorMath.fieldPlaceholder(darkPalette, isDark = true)
+        val darkPanel = CustomThemeColorMath.contentSurface(darkPalette, isDark = true)
+        val darkFieldOnPanel = CustomThemeColorMath.mix(darkPalette.fg, darkPanel, 0.065)!!
+        assertTrue(
+            "Dark placeholder must clear 5.0:1 on composited field fill",
+            (CustomThemeColorMath.contrast(darkPlaceholder, darkFieldOnPanel) ?: 0.0) >= 5.0,
+        )
+
+        val resolvedWithFill = CustomThemeColorMath.toPoracodeColors(darkPalette, isDark = true)
+        assertEquals(CustomThemeColorMath.parseColor("#0b0b11"), resolvedWithFill.background)
+        assertEquals(CustomThemeColorMath.parseColor("#151520"), resolvedWithFill.sidebarBackground)
+        assertEquals(CustomThemeColorMath.parseColor(darkPanel), resolvedWithFill.listRow)
+        assertEquals(CustomThemeColorMath.parseColor(darkPlaceholder), resolvedWithFill.fieldPlaceholder)
+        assertNotNull(resolvedWithFill.sidebarRowActive)
+
+        val withoutFill = CustomThemeColorMath.toPoracodeColors(
+            darkPalette.copy(sidebarFill = false),
+            isDark = true,
+        )
+        assertEquals(CustomThemeColorMath.parseColor("#070709"), withoutFill.sidebarBackground)
+    }
+
+    @Test
     fun documentRoundTripsAndRejectsInvalidPayloads() {
         val doc = CustomThemeDocument(
             label = "  Midnight Slate  ",

@@ -141,6 +141,37 @@ final class PullRequestReviewTests: XCTestCase {
       XCTAssertTrue(PullRequestsPresentation.matches(entry, query: query), query)
     }
     XCTAssertFalse(PullRequestsPresentation.matches(entry, query: "unrelated"))
+
+    let older = PullRequestsEntry(
+      project: project,
+      summary: GitHubPullRequestSummary(
+        number: 10,
+        title: "Older",
+        state: "open",
+        isDraft: false,
+        createdAt: "2026-08-01T00:00:00Z",
+        updatedAt: "2026-08-25T00:00:00Z",
+        commentCount: 9
+      ),
+      viewerLogin: "octocat"
+    )
+    let newer = PullRequestsEntry(
+      project: project,
+      summary: GitHubPullRequestSummary(
+        number: 20,
+        title: "Newer",
+        state: "open",
+        isDraft: false,
+        createdAt: "2026-08-20T00:00:00Z",
+        updatedAt: "2026-08-21T00:00:00Z",
+        commentCount: 2
+      ),
+      viewerLogin: "octocat"
+    )
+    XCTAssertEqual(PullRequestsPresentation.sorted([older, newer], by: .newest).map(\.summary.number), [20, 10])
+    XCTAssertEqual(PullRequestsPresentation.sorted([older, newer], by: .oldest).map(\.summary.number), [10, 20])
+    XCTAssertEqual(PullRequestsPresentation.sorted([older, newer], by: .recentlyUpdated).map(\.summary.number), [10, 20])
+    XCTAssertEqual(PullRequestsPresentation.sorted([older, newer], by: .mostCommented).map(\.summary.number), [10, 20])
   }
 
   func testPullRequestRowsPushNativeReviewAndKeepSafariSecondary() throws {
@@ -335,7 +366,7 @@ final class PullRequestReviewTests: XCTestCase {
     for key in ["rich.link.copy", "rich.link.openInBrowser", "rich.links"] {
       try assertTranslated(actions, key: key)
     }
-    let settingsView = try source("App/Features/Settings/UI/GeneralSettingsView.swift")
+    let settingsView = try source("App/Features/Settings/UI/Pages/SettingsGitView.swift")
     XCTAssertTrue(settingsView.contains("GitHubPullRequestLinkPreference.storageKey"))
     XCTAssertTrue(settingsView.contains("SettingsUIStrings.openGitHubPullRequests"))
     let transcript = try source("App/Features/RichChat/UI/Views/RichChatTranscriptSurface.swift")

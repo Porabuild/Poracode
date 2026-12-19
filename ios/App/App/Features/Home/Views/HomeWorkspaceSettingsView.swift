@@ -8,6 +8,7 @@ struct HomeWorkspaceSettingsView: View {
   @AppStorage(HomeWorkspacePreferences.storageKey) private var storage = ""
   @State private var editor: HomeWorkspace?
   @State private var editorName = ""
+  @State private var editorIcon = "briefcase"
   @State private var showingEditor = false
   @State private var deletion: HomeWorkspace?
 
@@ -60,11 +61,13 @@ struct HomeWorkspaceSettingsView: View {
           .accessibilityIdentifier("native-e2e.workspaces.add")
       }
     }
-    .alert(editor == nil ? HomeStrings.addWorkspace : ThreadLifecycleStrings.rename, isPresented: $showingEditor) {
-      TextField(HomeStrings.workspaceName, text: $editorName)
-      Button(SettingsUIStrings.cancel, role: .cancel) {}
-      Button(SettingsUIStrings.save, action: saveWorkspace)
-      .disabled(editorName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    .sheet(isPresented: $showingEditor) {
+      HomeWorkspaceEditorSheet(
+        title: editor == nil ? HomeStrings.addWorkspace : ThreadLifecycleStrings.rename,
+        name: $editorName,
+        icon: $editorIcon,
+        save: saveWorkspace
+      )
     }
     .confirmationDialog(HomeStrings.deleteWorkspace,
       isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
@@ -125,15 +128,16 @@ struct HomeWorkspaceSettingsView: View {
   private func edit(_ workspace: HomeWorkspace?) {
     editor = workspace
     editorName = workspace?.name ?? ""
+    editorIcon = workspace?.icon ?? HomeWorkspace.iconIDs[preferences.workspaces.count % HomeWorkspace.iconIDs.count]
     showingEditor = true
   }
 
   private func saveWorkspace() {
     if let editor {
-      update { $0.rename(editor.id, to: editorName) }
+      update { $0.rename(editor.id, to: editorName, icon: editorIcon) }
     } else {
       var value = preferences
-      guard let id = value.add(name: editorName) else { return }
+      guard let id = value.add(name: editorName, icon: editorIcon) else { return }
       storage = value.encoded
       activeSelection?.wrappedValue = id
     }
@@ -151,5 +155,93 @@ struct HomeWorkspaceSettingsView: View {
     var value = preferences
     edit(&value)
     storage = value.encoded
+  }
+}
+
+private struct HomeWorkspaceEditorSheet: View {
+  let title: String
+  @Binding var name: String
+  @Binding var icon: String
+  let save: () -> Void
+
+  @Environment(\.dismiss) private var dismiss
+  @FocusState private var nameFocused: Bool
+
+  private var canSave: Bool {
+    !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section(HomeStrings.workspaceName) {
+          TextField(HomeStrings.workspaceName, text: $name)
+            .focused($nameFocused)
+            .submitLabel(.done)
+            .onSubmit {
+              guard canSave else { return }
+              save()
+              dismiss()
+            }
+            .accessibilityIdentifier("native-e2e.workspaces.editor.name")
+        }
+
+        Section {
+          LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4),
+            spacing: 10
+          ) {
+            ForEach(HomeWorkspace.iconIDs, id: \.self) { iconID in
+              let isSelected = icon == iconID
+              Button {
+                icon = iconID
+              } label: {
+                Image(systemName: HomeWorkspace.systemImage(for: iconID))
+                  .font(.title3)
+                  .foregroundStyle(isSelected ? Color.primary : .secondary)
+                  .frame(maxWidth: .infinity)
+                  .frame(height: 44)
+                  .background(
+                    isSelected ? Color.primary.opacity(0.14) : Color.primary.opacity(0.05),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                  )
+                  .overlay {
+                    if isSelected {
+                      RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.45), lineWidth: 1.5)
+                    }
+                  }
+              }
+              .buttonStyle(.plain)
+              .accessibilityLabel(iconID)
+              .accessibilityAddTraits(isSelected ? .isSelected : [])
+              .accessibilityIdentifier("native-e2e.workspaces.editor.icon.\(iconID)")
+            }
+          }
+          .padding(.vertical, 4)
+        }
+      }
+      .poracodeGroupedListTheme()
+      .navigationTitle(title)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button(SettingsUIStrings.cancel) { dismiss() }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button(SettingsUIStrings.save) {
+            save()
+            dismiss()
+          }
+          .disabled(!canSave)
+          .accessibilityIdentifier("native-e2e.workspaces.editor.save")
+        }
+      }
+      .onAppear { nameFocused = true }
+    }
+    .tint(Color.primary)
+    .poracodeFormSheetSizing()
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
   }
 }

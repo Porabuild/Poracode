@@ -2,67 +2,51 @@ package com.poracode.app.ui.settings
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
 import com.poracode.app.R
+import com.poracode.app.model.ClientConnectionId
 import com.poracode.app.push.PushUiState
 import com.poracode.app.storage.DeviceSettingsPreferences
-import com.poracode.app.ui.changelog.ReleaseNotesPane
-import com.poracode.app.ui.components.PoracodeDrawerNavItem
 import com.poracode.app.ui.components.PoracodeIconButton
-import com.poracode.app.ui.components.PoracodePaneContainer
-import com.poracode.app.ui.components.PoracodeSectionLabel
+import com.poracode.app.ui.components.PoracodePaneHeader
 import com.poracode.app.ui.components.PoracodeTopAppBar
+import com.poracode.app.ui.components.PoracodeTwoPanePage
 import com.poracode.app.ui.components.rememberPredictiveBackModifier
 import com.poracode.app.ui.components.rememberReducedMotion
 import com.poracode.app.ui.components.sharedAxisX
 import com.poracode.app.ui.theme.CustomThemeStore
+import com.poracode.app.ui.theme.DEFAULT_PORACODE_THEME_ID
 import com.poracode.app.ui.theme.PoracodeIcons
-import com.poracode.app.ui.theme.PoracodeMetrics
-import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
+import kotlinx.coroutines.launch
 
 /**
  * Adaptive settings hierarchy matching the Material 3 multi-pane architecture:
  * - Compact (`< 760dp`): single-pane Device -> Desktop -> Detail push navigation.
- * - Wide (`>= 760dp`): full-height tonal navigation sidebar on `colors.surface`
- *   with flat [PoracodeDrawerNavItem] rows + full-height `16dp` rounded detail
- *   [PoracodePaneContainer] on `colors.background` (zero top cut-offs, zero 1dp dividers).
+ * - Wide (`>= 760dp` or Book posture): persistent navigation sidebar + full-height
+ *   rounded detail container via [PoracodeTwoPanePage].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,8 +72,9 @@ fun SettingsScreen(
     archivedThreads: @Composable (Modifier) -> Unit,
     sessionImportPane: (@Composable (Modifier) -> Unit)? = null,
     onRefreshHostAgentStatuses: (suspend () -> Unit)? = null,
-    onUseEnvironmentHost: (com.poracode.app.model.ClientConnectionId) -> Unit = {},
+    onUseEnvironmentHost: (ClientConnectionId) -> Unit = {},
     modifier: Modifier = Modifier,
+    onOpenConnections: (() -> Unit)? = null,
 ) {
     val environmentState = composition.environments?.state?.collectAsStateWithLifecycle()?.value
     val lease by composition.hostLease.collectAsStateWithLifecycle()
@@ -114,6 +99,16 @@ fun SettingsScreen(
     val leaseKey = lease?.let { "${it.connectionId.value}:${it.generation}" }
     val environmentsAvailable = environmentState?.capabilityAvailable == true &&
         environmentState.access.canRead
+    var enteredDesktopSession by rememberSaveable { mutableStateOf(initialRoute.isDesktopRoute()) }
+    var creatingCustomTheme by rememberSaveable { mutableStateOf(false) }
+    var editingCustomThemeId by rememberSaveable { mutableStateOf<String?>(null) }
+    val customThemeList = customThemes?.state?.collectAsStateWithLifecycle()?.value?.themes.orEmpty()
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (enteredDesktopSession) onLeaveDesktopSettings()
+        }
+    }
 
     LaunchedEffect(pane, lease?.key, access.canRead, expectedConnectionId) {
         if (desktopOwned && (pane == SettingsPane.Host || (pane != null && access.canRead))) {
@@ -128,230 +123,123 @@ fun SettingsScreen(
     }
     LaunchedEffect(route, lease?.key, environmentsAvailable, expectedConnectionId) {
         if (desktopOwned && route == SettingsRoute.Environments && environmentsAvailable) {
-            composition.environments.refresh()
+            composition.environments?.refresh()
         }
     }
 
     val openRoute: (SettingsRoute) -> Unit = { target ->
-        if (target.isDesktopRoute() && !desktopOwned) onEnterDesktopSettings()
+        if (target.isDesktopRoute()) {
+            if (!desktopOwned) onEnterDesktopSettings()
+            enteredDesktopSession = true
+        } else if (enteredDesktopSession && target != SettingsRoute.DeviceIndex) {
+            onLeaveDesktopSettings()
+            enteredDesktopSession = false
+        }
         routeName = target.name
     }
 
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-        val bookHinge = com.poracode.app.ui.components.rememberBookHingeSplit(
-            containerWidthDp = maxWidth,
-            defaultSidebarWidthDp = 280.dp,
+    if (creatingCustomTheme || editingCustomThemeId != null) {
+        val editing = editingCustomThemeId?.let { id -> customThemeList.firstOrNull { it.id == id } }
+        CustomThemeEditorScreen(
+            existing = editing,
+            onSave = { theme ->
+                customThemes?.save(theme)?.onSuccess { saved ->
+                    deviceSettings.setThemeId(saved.id)
+                    creatingCustomTheme = false
+                    editingCustomThemeId = null
+                }
+            },
+            onDelete = editing?.let { target ->
+                {
+                    customThemes?.delete(target.id)
+                    if (localSettings.themeId == target.id) {
+                        deviceSettings.setThemeId(DEFAULT_PORACODE_THEME_ID)
+                    }
+                    editingCustomThemeId = null
+                }
+            },
+            onCancel = {
+                creatingCustomTheme = false
+                editingCustomThemeId = null
+            },
+            modifier = modifier
+                .fillMaxSize()
+                .background(PoracodeTheme.colors.background)
+                .statusBarsPadding()
+                .navigationBarsPadding(),
         )
-        val splitLayout = (maxWidth >= 760.dp || bookHinge.isBookPosture) && fontScale < 1.5f
-        val effectiveRoute = if (splitLayout && (route == SettingsRoute.DeviceIndex || route == SettingsRoute.DesktopIndex)) {
-            SettingsRoute.General
-        } else {
-            route
-        }
-        val effectivePane = effectiveRoute.pane()
-        val navigateBack = {
-            if (splitLayout) {
-                onBack()
-            } else {
+        return
+    }
+
+    val reducedMotion = rememberReducedMotion()
+    val settingsScope = rememberCoroutineScope()
+
+    val detailBody: @Composable (SettingsRoute) -> Unit = { current ->
+        SettingsDetailHost(
+            current = current,
+            desktopOwned = desktopOwned,
+            access = access,
+            host = host,
+            lease = lease,
+            entry = entry,
+            mutation = mutation,
+            leaseKey = leaseKey,
+            composition = composition,
+            replayCache = replayCache,
+            globalMcp = globalMcp,
+            globalMcpProjects = globalMcpProjects,
+            environmentState = environmentState,
+            environmentsAvailable = environmentsAvailable,
+            localSettings = localSettings,
+            deviceSettings = deviceSettings,
+            pushState = pushState,
+            customThemes = customThemes,
+            onCreateCustomTheme = { creatingCustomTheme = true },
+            onEditCustomTheme = { editingCustomThemeId = it },
+            onPushAction = onPushAction,
+            onOpenRoute = openRoute,
+            onOpenWorkspaces = onOpenWorkspaces,
+            onOpenConnections = onOpenConnections,
+            onOpenSchedules = onOpenSchedules,
+            onOpenSettingsIntegrations = onOpenSettingsIntegrations,
+            onOpenAdvancedOperations = onOpenAdvancedOperations,
+            onOpenBrowserMirror = onOpenBrowserMirror,
+            onOpenPrivacy = onOpenPrivacy,
+            onOpenSupport = onOpenSupport,
+            archivedThreads = archivedThreads,
+            sessionImportPane = sessionImportPane,
+            onUseEnvironmentHost = onUseEnvironmentHost,
+        )
+    }
+
+    val splitRoute = if (route == SettingsRoute.DeviceIndex || route == SettingsRoute.DesktopIndex) {
+        SettingsRoute.General
+    } else {
+        route
+    }
+
+    PoracodeTwoPanePage(
+        modifier = modifier,
+        splitBreakpointDp = 760.dp,
+        defaultSidebarWidthDp = 280.dp,
+        centerDetailMaxWidth = 720.dp,
+        compactContent = {
+            val navigateBack = {
                 when (route) {
                     SettingsRoute.DeviceIndex -> onBack()
-                    SettingsRoute.DesktopIndex -> onLeaveDesktopSettings()
+                    SettingsRoute.DesktopIndex -> {
+                        onLeaveDesktopSettings()
+                        enteredDesktopSession = false
+                    }
                     else -> Unit
                 }
                 routeName = (route.parent() ?: SettingsRoute.DeviceIndex).name
             }
-        }
-        val backModifier = rememberPredictiveBackModifier(onBack = navigateBack)
-        val reducedMotion = rememberReducedMotion()
-        val colors = PoracodeTheme.colors
-        val showRefresh = desktopOwned && (effectivePane != null && effectivePane != SettingsPane.Host ||
-            effectiveRoute == SettingsRoute.GlobalMcp)
-        val refreshEnabled = when {
-            effectiveRoute == SettingsRoute.GlobalMcp -> access.canManageProjects && !globalMcp.mutating
-            effectiveRoute == SettingsRoute.Environments -> access.canRead && environmentState?.busy == null
-            else -> access.canRead
-        }
-        val settingsScope = androidx.compose.runtime.rememberCoroutineScope()
-        val triggerRefresh: () -> Unit = {
-            when {
-                effectiveRoute == SettingsRoute.GlobalMcp -> composition.globalMcp.refresh()
-                effectiveRoute == SettingsRoute.Environments -> composition.environments?.refresh()
-                effectivePane == SettingsPane.Agents -> {
-                    settingsScope.launch {
-                        runCatching { onRefreshHostAgentStatuses?.invoke() }
-                        composition.controller.refresh(SettingsPane.Agents)
-                    }
-                }
-                else -> composition.controller.refresh(requireNotNull(effectivePane))
-            }
-        }
-
-        val detailBody: @Composable (SettingsRoute) -> Unit = { current ->
-            val currentPane = current.pane()
-            Column(Modifier.fillMaxSize()) {
-                if (desktopOwned &&
-                    (current == SettingsRoute.DesktopIndex || currentPane != null ||
-                        current == SettingsRoute.GlobalMcp)
-                ) {
-                    SettingsAccessBanner(
-                        access,
-                        needsRead = currentPane != null && currentPane != SettingsPane.Host,
-                        needsProjectsManage = current == SettingsRoute.GlobalMcp,
-                    )
-                }
-                if ((current == SettingsRoute.DesktopIndex || currentPane != null ||
-                        current == SettingsRoute.GlobalMcp) && !desktopOwned
-                ) {
-                    SettingsLoading(stringResource(R.string.settings_not_ready))
-                } else when (current) {
-                    SettingsRoute.DeviceIndex -> DeviceSettingsIndex(
-                        onOpen = openRoute,
-                        onOpenWorkspaces = onOpenWorkspaces,
-                        onOpenSchedules = onOpenSchedules,
-                        onOpenIntegrations = onOpenSettingsIntegrations,
-                        onOpenAdvanced = onOpenAdvancedOperations,
-                        onOpenBrowser = onOpenBrowserMirror,
-                        environmentsAvailable = environmentsAvailable,
-                        onOpenPrivacy = onOpenPrivacy,
-                        onOpenSupport = onOpenSupport,
-                    )
-                    SettingsRoute.General -> DeviceGeneralPane(localSettings, deviceSettings)
-                    SettingsRoute.Appearance -> DeviceAppearancePane(localSettings, deviceSettings, customThemes)
-                    SettingsRoute.Notifications -> DeviceNotificationsPane(
-                        pushState,
-                        localSettings,
-                        deviceSettings,
-                        onPushAction,
-                    )
-                    SettingsRoute.Audio -> DeviceAudioPane(
-                        showDictationButton = localSettings.showDictationButton,
-                        backend = com.poracode.app.ui.voice.VoiceDictationBackend.fromWire(localSettings.voiceBackend),
-                        onToggleDictationButton = deviceSettings::setShowDictationButton,
-                        onSelectBackend = { deviceSettings.setVoiceBackend(it.wireValue) },
-                    )
-                    SettingsRoute.Terminal -> DeviceTerminalPane(localSettings, deviceSettings)
-                    SettingsRoute.Git -> DeviceGitPane(localSettings, deviceSettings)
-                    SettingsRoute.KeyboardShortcuts -> DeviceKeyboardShortcutsPane(Modifier.fillMaxSize())
-                    SettingsRoute.ReleaseNotes -> ReleaseNotesPane(Modifier.fillMaxSize())
-                    SettingsRoute.Diagnostics -> DeviceDiagnosticsPane(Modifier.fillMaxSize())
-                    SettingsRoute.DesktopIndex -> DesktopSettingsIndex(
-                        host = host,
-                        onOpen = openRoute,
-                        onOpenSchedules = onOpenSchedules,
-                        onOpenIntegrations = onOpenSettingsIntegrations,
-                        onOpenAdvanced = onOpenAdvancedOperations,
-                        onOpenBrowser = onOpenBrowserMirror,
-                        environmentsAvailable = environmentsAvailable,
-                        onOpenEnvironments = { openRoute(SettingsRoute.Environments) },
-                    )
-                    SettingsRoute.ArchivedThreads -> archivedThreads(Modifier.fillMaxSize())
-                    SettingsRoute.SessionImport -> sessionImportPane?.invoke(Modifier.fillMaxSize())
-                        ?: SettingsLoading(stringResource(R.string.settings_not_ready))
-                    SettingsRoute.GlobalMcp -> GlobalMcpSettingsPane(
-                        state = globalMcp,
-                        projects = globalMcpProjects,
-                        canManage = access.canManageProjects,
-                        controller = composition.globalMcp,
-                        onDiscover = onOpenSettingsIntegrations,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    SettingsRoute.Environments -> {
-                        val environments = composition.environments
-                        val state = environmentState
-                        if (environments != null && state != null) {
-                            SettingsEnvironmentsPane(
-                                state = state,
-                                controller = environments,
-                                onUse = onUseEnvironmentHost,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            SettingsLoading(stringResource(R.string.environments_unavailable))
-                        }
-                    }
-                    else -> SettingsPaneContent(
-                        pane = requireNotNull(currentPane),
-                        host = host,
-                        lease = lease,
-                        entry = entry,
-                        access = access,
-                        mutation = mutation,
-                        leaseKey = leaseKey,
-                        composition = composition,
-                        replayCache = replayCache,
-                        usageDisplayMode = localSettings.usageDisplayMode,
-                        onSetUsageDisplayMode = deviceSettings::setUsageDisplayMode,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
-        }
-
-        if (splitLayout) {
-            com.poracode.app.ui.components.PoracodeAdaptiveSplitShell(
-                dockedSidebarVisible = true,
-                sidebarWidthDp = bookHinge.sidebarWidthDp,
-                hingeGapDp = bookHinge.hingeGapDp,
-                modifier = backModifier,
-                sidebar = { sidebarModifier ->
-                    Column(
-                        modifier = sidebarModifier
-                            .statusBarsPadding()
-                            .navigationBarsPadding(),
-                    ) {
-                        com.poracode.app.ui.components.PoracodePaneHeader(
-                            title = stringResource(R.string.settings_title),
-                            horizontalPadding = 6.dp,
-                            leading = {
-                                PoracodeIconButton(
-                                    icon = PoracodeIcons.ArrowBack,
-                                    contentDescription = stringResource(R.string.settings_back),
-                                    onClick = navigateBack,
-                                )
-                            },
-                        )
-                        SplitSettingsSidebar(
-                            selected = effectiveRoute,
-                            environmentsAvailable = environmentsAvailable,
-                            onSelect = openRoute,
-                            onOpenWorkspaces = onOpenWorkspaces,
-                            onOpenSchedules = onOpenSchedules,
-                            onOpenIntegrations = onOpenSettingsIntegrations,
-                            onOpenAdvanced = onOpenAdvancedOperations,
-                            onOpenBrowser = onOpenBrowserMirror,
-                            onOpenPrivacy = onOpenPrivacy,
-                            onOpenSupport = onOpenSupport,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                        )
-                    }
-                },
-            ) {
-                Column(Modifier.fillMaxSize()) {
-                    com.poracode.app.ui.components.PoracodePaneHeader(
-                        title = settingsRouteTitle(effectiveRoute),
-                        horizontalPadding = 20.dp,
-                        trailing = {
-                            if (showRefresh) {
-                                PoracodeIconButton(
-                                    icon = PoracodeIcons.Refresh,
-                                    contentDescription = stringResource(R.string.settings_refresh),
-                                    enabled = refreshEnabled,
-                                    onClick = triggerRefresh,
-                                )
-                            }
-                        },
-                    )
-                    com.poracode.app.ui.components.PoracodeCenteredDetail(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                    ) {
-                        detailBody(effectiveRoute)
-                    }
-                }
-            }
-        } else {
+            val compactBackModifier = rememberPredictiveBackModifier(onBack = navigateBack)
+            val showRefresh = canShowRefresh(route, desktopOwned)
+            val refreshEnabled = isRefreshEnabled(route, access, globalMcp, environmentState)
             Scaffold(
-                modifier = Modifier.fillMaxSize().then(backModifier),
+                modifier = Modifier.fillMaxSize().then(compactBackModifier),
                 topBar = {
                     PoracodeTopAppBar(
                         title = { Text(settingsRouteTitle(route)) },
@@ -362,7 +250,14 @@ fun SettingsScreen(
                         },
                         actions = {
                             if (showRefresh) {
-                                IconButton(onClick = triggerRefresh, enabled = refreshEnabled) {
+                                IconButton(
+                                    onClick = {
+                                        triggerSettingsRefresh(
+                                            route, composition, settingsScope, onRefreshHostAgentStatuses,
+                                        )
+                                    },
+                                    enabled = refreshEnabled,
+                                ) {
                                     Icon(PoracodeIcons.Refresh, stringResource(R.string.settings_refresh))
                                 }
                             }
@@ -385,96 +280,118 @@ fun SettingsScreen(
                     detailBody(current)
                 }
             }
-        }
-    }
+        },
+        sidebar = { sidebarModifier ->
+            val splitBackModifier = rememberPredictiveBackModifier(
+                onBack = {
+                    if (enteredDesktopSession) {
+                        onLeaveDesktopSettings()
+                        enteredDesktopSession = false
+                    }
+                    onBack()
+                },
+            )
+            Column(
+                modifier = sidebarModifier
+                    .then(splitBackModifier)
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                PoracodePaneHeader(
+                    title = stringResource(R.string.settings_title),
+                    horizontalPadding = 6.dp,
+                    leading = {
+                        PoracodeIconButton(
+                            icon = PoracodeIcons.ArrowBack,
+                            contentDescription = stringResource(R.string.settings_back),
+                            onClick = {
+                                if (enteredDesktopSession) {
+                                    onLeaveDesktopSettings()
+                                    enteredDesktopSession = false
+                                }
+                                onBack()
+                            },
+                        )
+                    },
+                )
+                SplitSettingsSidebar(
+                    selected = splitRoute,
+                    environmentsAvailable = environmentsAvailable,
+                    onSelect = openRoute,
+                    onOpenWorkspaces = onOpenWorkspaces,
+                    onOpenConnections = onOpenConnections,
+                    onOpenSchedules = onOpenSchedules,
+                    onOpenIntegrations = onOpenSettingsIntegrations,
+                    onOpenAdvanced = onOpenAdvancedOperations,
+                    onOpenBrowser = onOpenBrowserMirror,
+                    onOpenPrivacy = onOpenPrivacy,
+                    onOpenSupport = onOpenSupport,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
+        },
+        detail = {
+            val showRefresh = canShowRefresh(splitRoute, desktopOwned)
+            val refreshEnabled = isRefreshEnabled(splitRoute, access, globalMcp, environmentState)
+            Column(Modifier.fillMaxSize()) {
+                PoracodePaneHeader(
+                    title = settingsRouteTitle(splitRoute),
+                    horizontalPadding = 20.dp,
+                    trailing = {
+                        if (showRefresh) {
+                            PoracodeIconButton(
+                                icon = PoracodeIcons.Refresh,
+                                contentDescription = stringResource(R.string.settings_refresh),
+                                enabled = refreshEnabled,
+                                onClick = {
+                                    triggerSettingsRefresh(
+                                        splitRoute, composition, settingsScope, onRefreshHostAgentStatuses,
+                                    )
+                                },
+                            )
+                        }
+                    },
+                )
+                Column(Modifier.weight(1f).fillMaxWidth()) {
+                    detailBody(splitRoute)
+                }
+            }
+        },
+    )
 }
 
-@Composable
-private fun SettingsPaneContent(
-    pane: SettingsPane,
-    host: SettingsHostMetadata?,
-    lease: com.poracode.app.session.settings.SettingsHostLease?,
-    entry: com.poracode.app.session.settings.SettingsHostInformationEntry?,
+private fun canShowRefresh(route: SettingsRoute, desktopOwned: Boolean): Boolean {
+    val pane = route.pane()
+    return desktopOwned && ((pane != null && pane != SettingsPane.Host) || route == SettingsRoute.GlobalMcp)
+}
+
+private fun isRefreshEnabled(
+    route: SettingsRoute,
     access: SettingsUiAccess,
-    mutation: SettingsMutationState,
-    leaseKey: String?,
+    globalMcp: GlobalMcpSettingsUiState,
+    environmentState: com.poracode.app.session.environments.EnvironmentManagementController.EnvironmentUiState?,
+): Boolean = when (route) {
+    SettingsRoute.GlobalMcp -> access.canManageProjects && !globalMcp.mutating
+    SettingsRoute.Environments -> access.canRead && environmentState?.busy == null
+    else -> access.canRead
+}
+
+private fun triggerSettingsRefresh(
+    route: SettingsRoute,
     composition: SettingsUiComposition,
-    replayCache: com.poracode.app.session.replay.HostReplayCacheUi,
-    usageDisplayMode: com.poracode.app.storage.UsageDisplayMode,
-    onSetUsageDisplayMode: (com.poracode.app.storage.UsageDisplayMode) -> Unit,
-    modifier: Modifier,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onRefreshHostAgentStatuses: (suspend () -> Unit)?,
 ) {
-    when (pane) {
-        SettingsPane.Host -> SettingsHostPane(host, lease, access, modifier)
-        SettingsPane.Agents -> SettingsAgentsPane(
-            entry = entry,
-            access = access,
-            replayCache = replayCache,
-            mutation = mutation,
-            onSaveSettings = composition.controller::saveSettings,
-            onRetry = { composition.controller.refresh(SettingsPane.Agents) },
-            modifier = modifier,
-        )
-        SettingsPane.Crews -> com.poracode.app.ui.crews.CrewsSettingsPane(
-            entry = entry,
-            access = access,
-            mutation = mutation,
-            replayCache = replayCache,
-            onSave = composition.controller::saveSettings,
-            onRetry = { composition.controller.refresh(SettingsPane.Crews) },
-            modifier = modifier,
-        )
-        SettingsPane.Usage -> SettingsUsagePane(
-            entry = entry,
-            access = access,
-            replayCache = replayCache,
-            usageDisplayMode = usageDisplayMode,
-            onSetUsageDisplayMode = onSetUsageDisplayMode,
-            onRetry = { composition.controller.refresh(SettingsPane.Usage) },
-            modifier = modifier,
-        )
-        SettingsPane.Profile -> SettingsProfilePane(
-            entry = entry,
-            access = access,
-            mutation = mutation,
-            leaseKey = leaseKey,
-            onSave = { composition.controller.saveProfile(it.request()) },
-            onRetry = { composition.controller.refresh(SettingsPane.Profile) },
-            modifier = modifier,
-        )
-        SettingsPane.Preferences -> SettingsPreferencesPane(
-            entry = entry,
-            access = access,
-            mutation = mutation,
-            leaseKey = leaseKey,
-            onSave = { draft, baseline ->
-                draft.patchFrom(baseline)?.let(composition.controller::saveSettings)
-            },
-            onRetry = { composition.controller.refresh(SettingsPane.Preferences) },
-            modifier = modifier,
-        )
-        SettingsPane.Memory -> SettingsMemoryPane(
-            entry = entry,
-            access = access,
-            mutation = mutation,
-            leaseKey = leaseKey,
-            onSave = { draft, baseline ->
-                draft.patchFrom(baseline)?.let(composition.controller::saveSettings)
-            },
-            onRetry = { composition.controller.refresh(SettingsPane.Memory) },
-            modifier = modifier,
-        )
-        SettingsPane.Workspace -> SettingsWorkspacePane(
-            entry = entry,
-            access = access,
-            mutation = mutation,
-            leaseKey = leaseKey,
-            onSave = { draft, baseline ->
-                draft.patchFrom(baseline)?.let(composition.controller::saveSettings)
-            },
-            onRetry = { composition.controller.refresh(SettingsPane.Workspace) },
-            modifier = modifier,
-        )
-        SettingsPane.Environments -> Unit
+    val pane = route.pane()
+    when {
+        route == SettingsRoute.GlobalMcp -> composition.globalMcp.refresh()
+        route == SettingsRoute.Environments -> composition.environments?.refresh()
+        pane == SettingsPane.Agents -> {
+            scope.launch {
+                runCatching { onRefreshHostAgentStatuses?.invoke() }
+                composition.controller.refresh(SettingsPane.Agents)
+            }
+        }
+        pane != null -> composition.controller.refresh(pane)
     }
 }

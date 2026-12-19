@@ -7,11 +7,25 @@ struct TerminalSettingsView: View {
   @AppStorage(PoracodeTerminalTextSize.projectStorageKey) private var projectTerminalTextSize =
     PoracodeTerminalTextSizeRole.project.initialValue()
   @AppStorage(TerminalFontPreference.storageKey) private var fontName = TerminalFontPreference.storedName()
+  @AppStorage("poracode.terminal.collapseComposer.v1") private var collapseTerminalComposer = false
   @State private var showsFontPicker = false
   @ScaledMetric(relativeTo: .body) private var fontPreviewSize: CGFloat = 17
 
   var body: some View {
     List {
+      Section {
+        Toggle(isOn: $collapseTerminalComposer) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(SettingsUIStrings.collapseTerminalComposer)
+            Text(SettingsUIStrings.collapseTerminalComposerDescription)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        }
+        .poracodeSwitchStyle()
+        .settingsSearchAnchor(.collapseTerminalComposer)
+        .accessibilityIdentifier("native-e2e.terminal.collapse-composer")
+      }
       fontSection
       Section {
         PoracodeTextSizeSlider(

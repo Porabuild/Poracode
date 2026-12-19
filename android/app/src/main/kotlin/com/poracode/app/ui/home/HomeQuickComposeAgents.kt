@@ -7,6 +7,7 @@ import com.poracode.app.model.WindowsProjectLocation
 import com.poracode.app.model.WslProjectLocation
 import com.poracode.app.model.stringOrNull
 import com.poracode.app.model.threads.ThreadPresentationMode
+import com.poracode.app.session.HostPresentation
 import com.poracode.app.session.replay.HostReplayCacheUi
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -30,23 +31,48 @@ internal data class HomeQuickComposeRuntime(
     val variant: String? get() = id.takeIf { mode == ThreadPresentationMode.Gui }
 }
 
-internal fun canonicalHomeQuickComposeKind(kind: String): String =
-    if (kind.substringBefore(':') == "cursor") "grok" + kind.removePrefix("cursor") else kind
+/**
+ * Resolves a legacy provider alias through host-advertised `legacyKinds` capability metadata.
+ * Shared code stays strictly provider-agnostic and never branches on a specific provider name.
+ */
+internal fun canonicalHomeQuickComposeKind(
+    kind: String,
+    agents: List<AgentStatusEntry> = emptyList(),
+): String {
+    if (kind.isBlank() || agents.isEmpty()) return kind
+    val prefix = kind.substringBefore(':')
+    val suffix = kind.removePrefix(prefix)
+    val match = agents.firstOrNull { status ->
+        val rawLegacy = status.raw["legacyKinds"] as? JsonArray
+        val capLegacy = status.capabilities["legacyKinds"] as? JsonArray
+        rawLegacy?.any { it.stringOrNull() == prefix } == true ||
+            capLegacy?.any { it.stringOrNull() == prefix } == true
+    } ?: return kind
+    return match.kind.substringBefore(':') + suffix
+}
 
+/**
+ * Resolves selectable runtime variants purely from host-declared `runtimeVariants` metadata.
+ * A runtime picker is advertised when a provider declares multiple runtime variants.
+ */
 internal fun homeQuickComposeRuntimes(status: AgentStatusEntry): List<HomeQuickComposeRuntime> {
-    if (status.kind.substringBefore(':') != "grok") return emptyList()
     val variants = status.raw["runtimeVariants"] as? JsonObject ?: return emptyList()
+    if (variants.size < 2) return emptyList()
     return buildList {
         val presentationModes = status.capabilities["presentationModes"] as? JsonArray
         if (presentationModes?.any { it.stringOrNull() == "terminal" } == true) {
             add(HomeQuickComposeRuntime("cli", ThreadPresentationMode.Terminal))
         }
-        for (id in listOf("acp", "sdk")) {
-            val variant = variants[id] as? JsonObject ?: continue
+        variants.entries.forEach { (id, rawVariant) ->
+            val variant = rawVariant as? JsonObject ?: return@forEach
+            val requiresAuth = id == "sdk" || (variant["requiresAuth"] as? JsonPrimitive)?.booleanOrNull == true
+            val authOk = !requiresAuth || variant["authState"]?.stringOrNull() == "authenticated"
             if ((variant["installed"] as? JsonPrimitive)?.booleanOrNull == true &&
                 variant["presentationMode"]?.stringOrNull() == "gui" &&
-                (id != "sdk" || variant["authState"]?.stringOrNull() == "authenticated")
-            ) add(HomeQuickComposeRuntime(id, ThreadPresentationMode.Gui))
+                authOk
+            ) {
+                add(HomeQuickComposeRuntime(id, ThreadPresentationMode.Gui))
+            }
         }
     }
 }
@@ -100,7 +126,8 @@ internal fun supportsPresentation(
     status: AgentStatusEntry,
     mode: ThreadPresentationMode,
 ): Boolean {
-    if (status.kind.substringBefore(':') == "grok" && status.raw["runtimeVariants"] is JsonObject) {
+    val multiVariants = status.raw["runtimeVariants"] as? JsonObject
+    if (multiVariants != null && multiVariants.size >= 2) {
         return homeQuickComposeRuntimes(status).any { it.mode == mode }
     }
     val capabilities = status.capabilities
@@ -111,9 +138,8 @@ internal fun supportsPresentation(
     capabilities["presentationMode"]?.stringOrNull()?.let { return it == mode.wireValue }
     val scoped = capabilities["presentationCapabilities"] as? JsonObject
     if (scoped?.containsKey(mode.wireValue) == true) return true
-    val variants = status.raw["runtimeVariants"] as? JsonObject
-    if (variants != null) {
-        val hasMode = variants.values.any { variant ->
+    if (multiVariants != null) {
+        val hasMode = multiVariants.values.any { variant ->
             (variant as? JsonObject)?.get("presentationMode")?.stringOrNull() == mode.wireValue
         }
         if (hasMode) return true
@@ -130,7 +156,7 @@ internal fun homeQuickComposePresentationModes(
 
 internal fun homeQuickComposeWorktrees(
     projectId: String,
-    items: List<com.poracode.app.session.HostPresentation.UnifiedThreadItem>,
+    items: List<HostPresentation.UnifiedThreadItem>,
 ): List<HomeQuickComposeWorktree> = items.asSequence()
     .filter { it.project.id == projectId }
     .mapNotNull { item ->

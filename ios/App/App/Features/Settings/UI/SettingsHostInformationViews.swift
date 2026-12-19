@@ -83,8 +83,17 @@ struct SettingsUsageView: View {
         .settingsSearchAnchor(.usageDisplayMode)
       }
       Section {
-        Toggle(SettingsUIStrings.cost, isOn: estimatedCostBinding)
-          .poracodeSwitchStyle()
+        Toggle(isOn: estimatedCostBinding) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(SettingsUIStrings.showEstimatedCost)
+            Text(SettingsUIStrings.showEstimatedCostDescription)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        }
+        .poracodeSwitchStyle()
+        .settingsSearchAnchor(.usageShowEstimatedCost)
+        .accessibilityIdentifier("native-e2e.usage.show-estimated-cost")
       }
       if let usage {
         quotaRows(usage)
@@ -157,6 +166,7 @@ struct SettingsUsageView: View {
     ForEach(snapshots, id: \.providerId) { snapshot in
       SettingsUsageProviderSection(
         snapshot: snapshot,
+        displayMode: display.usageDisplayMode,
         showsEstimatedCost: display.showEstimatedCost,
         isExpanded: Binding(
           get: { expandedSidebarProvider == snapshot.providerId || !display.isCollapsed(snapshot.providerId) },
@@ -217,11 +227,15 @@ struct SettingsUsageView: View {
 }
 
 /// One provider card, mirroring the mobile web usage cards: provider header
-/// with plan and status, per-window bars, credits, and the cost meta line.
+/// with plan and status, collapsed WindowChips, per-window bars, credits, and
+/// the UsageCostLine footer.
 struct SettingsUsageProviderSection: View {
   let snapshot: SettingsUsageSnapshot
+  var displayMode: SettingsUsageDisplayMode = .used
   let showsEstimatedCost: Bool
   @Binding var isExpanded: Bool
+
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     DisclosureGroup(isExpanded: $isExpanded) {
@@ -243,42 +257,54 @@ struct SettingsUsageProviderSection: View {
           .font(.footnote)
         }
         if let meta = metaLine {
-          Text(meta)
-            .font(.caption)
-            .foregroundStyle(.secondary)
+          UsageCostLine(text: meta)
         }
       }
       .padding(.vertical, 2)
     } label: {
-      HStack(alignment: .firstTextBaseline) {
-        HStack(spacing: 8) {
-          HomeProviderIcon(kind: SettingsUsagePresentation.providerGroupID(snapshot.providerId))
-            .frame(width: 16, height: 16)
-            .foregroundStyle(.secondary)
-            .opacity(0.78)
-            .accessibilityHidden(true)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(SettingsUsagePresentation.providerLabel(SettingsUsagePresentation.providerGroupID(snapshot.providerId)))
-              .font(.body.weight(.medium))
-            if let account = snapshot.authenticatedAs {
-              Text(account)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(alignment: .firstTextBaseline) {
+          HStack(spacing: 8) {
+            HomeProviderIcon(kind: SettingsUsagePresentation.providerGroupID(snapshot.providerId))
+              .frame(width: 16, height: 16)
+              .foregroundStyle(.secondary)
+              .opacity(0.78)
+              .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(SettingsUsagePresentation.providerLabel(SettingsUsagePresentation.providerGroupID(snapshot.providerId)))
+                .font(.body.weight(.medium))
+              if let account = snapshot.authenticatedAs {
+                Text(account)
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+              }
             }
           }
-        }
-        Spacer()
-        VStack(alignment: .trailing, spacing: 2) {
-          Text(snapshot.plan ?? statusLabel(snapshot.status))
-          if snapshot.plan != nil, snapshot.status != .ok {
-            Text(statusLabel(snapshot.status))
+          Spacer()
+          VStack(alignment: .trailing, spacing: 2) {
+            Text(snapshot.plan ?? statusLabel(snapshot.status))
+            if snapshot.plan != nil, snapshot.status != .ok {
+              Text(statusLabel(snapshot.status))
+            }
           }
+          .font(.caption)
+          .foregroundStyle(.secondary)
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        if !isExpanded, hasCollapsedChips {
+          UsageWindowChips(
+            windows: snapshot.windows,
+            credits: snapshot.credits,
+            displayMode: displayMode,
+            colorScheme: colorScheme
+          )
+        }
       }
     }
     .disclosureGroupStyle(SettingsUsageDisclosureStyle())
+  }
+
+  private var hasCollapsedChips: Bool {
+    !snapshot.windows.isEmpty || snapshot.credits != nil
   }
 
   private var metaLine: String? {
@@ -290,6 +316,76 @@ struct SettingsUsageProviderSection: View {
 
   private func statusLabel(_ status: SettingsUsageStatus) -> String {
     SettingsUsagePresentation.statusLabel(status)
+  }
+}
+
+private struct UsageWindowChips: View {
+  let windows: [SettingsUsageWindow]
+  let credits: SettingsUsageCredits?
+  let displayMode: SettingsUsageDisplayMode
+  let colorScheme: ColorScheme
+
+  var body: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 6) {
+        ForEach(windows, id: \.id) { window in
+          let tone = SettingsUsagePresentation.tone(for: window.usedPercent)
+          HStack(spacing: 5) {
+            Circle()
+              .fill(tone.color(in: colorScheme))
+              .frame(width: 6, height: 6)
+            Text(window.label)
+              .foregroundStyle(.secondary)
+            Text(SettingsUsagePresentation.windowValue(window, displayMode: displayMode))
+              .foregroundStyle(.primary)
+              .monospacedDigit()
+          }
+          .font(.caption2)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 3)
+          .background(Color.primary.opacity(0.06), in: Capsule())
+        }
+        if let credits {
+          HStack(spacing: 5) {
+            Circle()
+              .fill(Color.secondary)
+              .frame(width: 6, height: 6)
+            Text(credits.label ?? SettingsUIStrings.credits)
+              .foregroundStyle(.secondary)
+            Text(
+              credits.unlimited == true
+                ? SettingsUIStrings.unlimited
+                : SettingsUsagePresentation.quantity(credits.balance, suffix: credits.currency)
+            )
+            .foregroundStyle(.primary)
+            .monospacedDigit()
+          }
+          .font(.caption2)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 3)
+          .background(Color.primary.opacity(0.06), in: Capsule())
+        }
+      }
+    }
+  }
+}
+
+private struct UsageCostLine: View {
+  let text: String
+
+  var body: some View {
+    HStack(spacing: 5) {
+      Image(systemName: "chart.line.uptrend.xyaxis")
+        .font(.caption2)
+        .foregroundStyle(.tertiary)
+        .accessibilityHidden(true)
+      Text(text)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+    }
+    .padding(.top, 2)
+    .accessibilityElement(children: .combine)
   }
 }
 

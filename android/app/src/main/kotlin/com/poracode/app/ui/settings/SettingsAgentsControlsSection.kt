@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,6 +26,8 @@ import com.poracode.app.model.settings.HostSettingsSnapshot
 import com.poracode.app.model.threads.ThreadPresentationMode
 import com.poracode.app.session.replay.HostReplayCacheUi
 import com.poracode.app.ui.components.ModelVisibility
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
 import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeSheet
 import com.poracode.app.ui.crews.agentModelOptions
@@ -196,28 +197,13 @@ internal fun SettingsAgentsControlsSection(
                         color = PoracodeTheme.colors.muted,
                         modifier = Modifier.weight(1f),
                     )
-                    OutlinedButton(
-                        onClick = { showModelVisibility = true },
+                    PoracodeActionButton(
+                        label = stringResource(R.string.settings_agents_manage_models),
+                        variant = PoracodeButtonVariant.Outlined,
                         enabled = settings != null,
-                    ) {
-                        Text(stringResource(R.string.settings_agents_manage_models))
-                    }
+                        onClick = { showModelVisibility = true },
+                    )
                 }
-            }
-        }
-
-        // Hidden on older hosts that omit the setting, as on desktop.
-        config.showAllPermissionModes?.let { showAll ->
-            SettingsSection(stringResource(R.string.rich_chat_permissions)) {
-                SettingsSwitchRow(
-                    label = stringResource(R.string.settings_agents_show_all_permission_modes),
-                    description = stringResource(R.string.settings_agents_show_all_permission_modes_description),
-                    checked = showAll,
-                    enabled = canWrite,
-                    onChange = { next ->
-                        onSaveSettings(HostSettingsPatch.from(buildJsonObject { put("showAllPermissionModes", next) }))
-                    },
-                )
             }
         }
 
@@ -273,13 +259,19 @@ internal fun SettingsAgentsControlsSection(
                 }
             }
         }
-        OutlinedButton(onClick = { showAcpRegistry = true }, modifier = Modifier.fillMaxWidth()) {
-            Text("ACP Registry")
-        }
+        com.poracode.app.ui.components.PoracodeActionButton(
+            label = stringResource(R.string.settings_acp_registry_title),
+            variant = com.poracode.app.ui.components.PoracodeButtonVariant.Outlined,
+            onClick = { showAcpRegistry = true },
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 
     if (showAcpRegistry) {
-        PoracodeSheet(onDismissRequest = { showAcpRegistry = false }, title = "ACP Registry") {
+        PoracodeSheet(
+            onDismissRequest = { showAcpRegistry = false },
+            title = stringResource(R.string.settings_acp_registry_title),
+        ) {
             AcpRegistryManagementPane(modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp))
         }
     }

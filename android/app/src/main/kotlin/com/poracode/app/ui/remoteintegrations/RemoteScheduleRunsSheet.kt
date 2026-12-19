@@ -1,42 +1,46 @@
 package com.poracode.app.ui.remoteintegrations
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.poracode.app.R
 import com.poracode.app.model.remoteintegrations.ScheduleHistoryStatus
 import com.poracode.app.model.remoteintegrations.ScheduleRun
 import com.poracode.app.model.remoteintegrations.ScheduledTask
 import com.poracode.app.session.remoteintegrations.ScheduleRunsController
+import com.poracode.app.ui.components.PoracodeListRow
+import com.poracode.app.ui.components.PoracodeSheet
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RemoteScheduleRunsSheet(
     task: ScheduledTask,
@@ -47,38 +51,52 @@ internal fun RemoteScheduleRunsSheet(
 ) {
     var selected by remember { mutableStateOf<ScheduleRun?>(null) }
     val state by controller.state.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    LaunchedEffect(task.id) {
-        do {
-            controller.load(task.id)
-            val running = controller.state.value.runs.any {
-                it.status == ScheduleHistoryStatus.Running || it.status == ScheduleHistoryStatus.Waiting
-            }
-            if (running) delay(2_000)
-        } while (running)
+    LaunchedEffect(lifecycleOwner, task.id) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            do {
+                controller.load(task.id)
+                val running = controller.state.value.runs.any {
+                    it.status == ScheduleHistoryStatus.Running || it.status == ScheduleHistoryStatus.Waiting
+                }
+                if (running) delay(2_000)
+            } while (running)
+        }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.padding(bottom = 24.dp)) {
+    PoracodeSheet(
+        onDismissRequest = onDismiss,
+        title = task.draft.name,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 520.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(task.draft.name, style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        stringResource(R.string.remote_integrations_run_history),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    stringResource(R.string.remote_integrations_run_history),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 TextButton(onClick = onDismiss) {
                     Text(stringResource(R.string.remote_integrations_close))
                 }
             }
             val selectedRun = selected
             if (selectedRun != null) {
-                TextButton(onClick = { selected = null }) { Text(stringResource(R.string.remote_integrations_run_history)) }
-                ScheduleResultDetails(selectedRun, threads.firstOrNull { it.threadId == selectedRun.threadId }, onOpenThread)
+                TextButton(onClick = { selected = null }) {
+                    Text(stringResource(R.string.remote_integrations_run_history))
+                }
+                ScheduleResultDetails(
+                    selectedRun,
+                    threads.firstOrNull { it.threadId == selectedRun.threadId },
+                    onOpenThread = onOpenThread,
+                    modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                )
             } else when {
                 state.loading && state.runs.isEmpty() -> IntegrationLoading()
                 state.failure != null -> IntegrationFailureView(state.failure) {
@@ -89,7 +107,10 @@ internal fun RemoteScheduleRunsSheet(
                 ) {
                     Text(stringResource(R.string.remote_integrations_no_runs_message))
                 }
-                else -> LazyColumn {
+                else -> LazyColumn(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     items(state.runs, key = ScheduleRun::id) { run ->
                         val thread = threads.firstOrNull { it.threadId == run.threadId }
                         ScheduleRunRow(run, thread) {
@@ -106,14 +127,9 @@ internal fun RemoteScheduleRunsSheet(
 private fun ScheduleRunRow(
     run: ScheduleRun,
     thread: ScheduleRunThreadTarget?,
-    onOpenThread: () -> Unit,
+    onSelect: () -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onOpenThread)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    PoracodeListRow(onClick = onSelect) {
         Icon(run.status.icon(), contentDescription = null, tint = run.status.color())
         Column(Modifier.weight(1f)) {
             if (thread != null) {
@@ -165,13 +181,15 @@ private fun ScheduleHistoryStatus.icon(): ImageVector = when (this) {
     ScheduleHistoryStatus.Running, ScheduleHistoryStatus.Waiting -> PoracodeIcons.HourglassTop
     ScheduleHistoryStatus.Succeeded -> PoracodeIcons.CheckCircle
     ScheduleHistoryStatus.Failed -> PoracodeIcons.Error
-    ScheduleHistoryStatus.Interrupted, ScheduleHistoryStatus.Cancelled, ScheduleHistoryStatus.Skipped -> PoracodeIcons.PauseCircle
+    ScheduleHistoryStatus.Interrupted, ScheduleHistoryStatus.Cancelled, ScheduleHistoryStatus.Skipped ->
+        PoracodeIcons.PauseCircle
 }
 
 @Composable
 private fun ScheduleHistoryStatus.color() = when (this) {
     ScheduleHistoryStatus.Running, ScheduleHistoryStatus.Waiting -> MaterialTheme.colorScheme.primary
-    ScheduleHistoryStatus.Succeeded -> MaterialTheme.colorScheme.tertiary
+    ScheduleHistoryStatus.Succeeded -> PoracodeTheme.colors.success
     ScheduleHistoryStatus.Failed -> MaterialTheme.colorScheme.error
-    ScheduleHistoryStatus.Interrupted, ScheduleHistoryStatus.Cancelled, ScheduleHistoryStatus.Skipped -> MaterialTheme.colorScheme.onSurfaceVariant
+    ScheduleHistoryStatus.Interrupted, ScheduleHistoryStatus.Cancelled, ScheduleHistoryStatus.Skipped ->
+        MaterialTheme.colorScheme.onSurfaceVariant
 }

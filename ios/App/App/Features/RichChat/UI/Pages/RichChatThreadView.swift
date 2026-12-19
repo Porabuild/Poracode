@@ -28,6 +28,7 @@ struct RichChatThreadView: View {
   @State private var showsPromptRail = false
   @State private var showsAgentVision = false
   @State private var promptJumpTarget: RichChatPromptJumpTarget?
+  @State private var stickyPrompt: RichChatStickyPrompt?
   @State var fork = RichChatForkState()
   @State var resumeState = RichChatThreadResumeState()
 
@@ -68,12 +69,13 @@ struct RichChatThreadView: View {
       if !pageState.isAuxiliary {
         if let thread, let project = pageState.project {
           PoracodeToolbarTitle {
-            ThreadDetailTitleView(
-              session: session, thread: thread, project: project,
-              hasBackgroundActivity: suite.transcript.state.transcript?.openTurn == true || session.workflowActivity.isLive(for: suite.transcript.state.target),
-              foregroundIsOpen: suite.transcript.state.transcript?.openTurn,
-              showsProviderBadge: false
-            )
+            if !pageState.find.isPresented, let stickyPrompt {
+              RichChatStickyPromptHeaderButton(prompt: stickyPrompt) { promptJumpTarget = .init(rowID: stickyPrompt.rowID, nonce: UUID()) }
+            } else {
+              ThreadDetailTitleView(session: session, thread: thread, project: project,
+                hasBackgroundActivity: suite.transcript.state.transcript?.openTurn == true || session.workflowActivity.isLive(for: suite.transcript.state.target),
+                foregroundIsOpen: suite.transcript.state.transcript?.openTurn, showsProviderBadge: false)
+            }
           }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
@@ -208,7 +210,8 @@ struct RichChatThreadView: View {
           galleryVideos: pageState.galleryVideos,
           galleryIdentity: pageState.activationID,
           openWideGit: { rightPanelTab = .git; isInspectorVisible = true },
-          editPendingSteer: editPendingSteerInComposer
+          editPendingSteer: editPendingSteerInComposer,
+          openProjectFile: pageState.projectFileOpener { sourceFileDestination = $0 }
         )
       } composer: {
         composerSurface
@@ -241,7 +244,8 @@ struct RichChatThreadView: View {
       session: session, pageState: pageState, threadID: threadID,
       activeTab: $rightPanelTab, actionDestination: $actionDestination,
       sideChatEntry: retainedSideChat, openSideChat: offersSideChat ? { openSideChat() } : nil,
-      hideSideChat: { hideSideChat() }, newSideChat: { openSideChat(fresh: true) }
+      hideSideChat: { hideSideChat() }, newSideChat: { openSideChat(fresh: true) },
+      openProjectFile: pageState.projectFileOpener { sourceFileDestination = $0 }
     )
   }
 
@@ -284,7 +288,7 @@ struct RichChatThreadView: View {
       openProjectFile: pageState.projectFileOpener { sourceFileDestination = $0 },
       resolveAttachmentBasename: pageState.attachmentBasenameResolver,
       isConnectingHost: session.phase == .connecting, openPullRequestLink: openPullRequestLink,
-      find: pageState.find, promptJumpTarget: promptJumpTarget,
+      find: pageState.find, promptJumpTarget: promptJumpTarget, onStickyPromptChange: { stickyPrompt = $0 },
       showsHistory: pageState.canDisplayHistory, allowsThreadToolbar: !pageState.isAuxiliary
     )
   }

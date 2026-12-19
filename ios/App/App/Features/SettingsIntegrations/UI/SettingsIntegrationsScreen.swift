@@ -16,6 +16,7 @@ struct SettingsIntegrationsScreen: View {
   private let onSurfaceChange: ((String, Bool) -> Void)?
   private let onImportMCPServer: ((SettingsMCPServer) -> Void)?
   private let onUpdateMCPServer: ((SettingsMCPServer) -> Void)?
+  private let loadClient: (@MainActor () async -> RemoteAPIClient?)?
   @State private var route: Route?
 
   init(
@@ -28,7 +29,8 @@ struct SettingsIntegrationsScreen: View {
     allowsRouteSelection: Bool = false,
     onSurfaceChange: ((String, Bool) -> Void)? = nil,
     onImportMCPServer: ((SettingsMCPServer) -> Void)? = nil,
-    onUpdateMCPServer: ((SettingsMCPServer) -> Void)? = nil
+    onUpdateMCPServer: ((SettingsMCPServer) -> Void)? = nil,
+    loadClient: (@MainActor () async -> RemoteAPIClient?)? = nil
   ) {
     self.controller = controller
     self.selection = selection
@@ -39,6 +41,7 @@ struct SettingsIntegrationsScreen: View {
     self.onSurfaceChange = onSurfaceChange
     self.onImportMCPServer = onImportMCPServer
     self.onUpdateMCPServer = onUpdateMCPServer
+    self.loadClient = loadClient
     _route = State(initialValue: initialRoute)
   }
 
@@ -120,7 +123,8 @@ struct SettingsIntegrationsScreen: View {
         case .skills:
           SettingsSkillsView(
             controller: controller.skills,
-            canOperate: controller.failure(for: .operate) == nil
+            canOperate: controller.failure(for: .operate) == nil,
+            loadClient: loadClient
           )
         case .mcp:
           SettingsMCPView(

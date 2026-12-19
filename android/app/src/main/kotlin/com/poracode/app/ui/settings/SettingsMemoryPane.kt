@@ -6,28 +6,38 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
+import com.poracode.app.model.RemoteJson
+import com.poracode.app.model.settings.HostSettingsSnapshot
 import com.poracode.app.session.settings.SettingsHostInformationEntry
 import com.poracode.app.session.settings.SettingsInformationSlot
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeNavRow
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeStepperRow
 import com.poracode.app.ui.theme.PoracodeIcons
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Host-scoped Memory settings, matching desktop and iOS over `/api/settings`.
@@ -53,6 +63,7 @@ internal fun SettingsMemoryPane(
     val hostAgents = projectGenerationAgents(entry?.agentStatuses, wsl = false, requireOneShot = true)
     val wslAgents = projectGenerationAgents(entry?.agentStatuses, wsl = true, requireOneShot = true)
     val agents = if (hostAgents.isNotEmpty()) hostAgents else wslAgents
+    var showCatalog by rememberSaveable(leaseKey) { mutableStateOf(false) }
     LazyColumn(
         modifier.fillMaxSize().padding(horizontal = 16.dp),
         contentPadding = PaddingValues(vertical = 16.dp),
@@ -60,6 +71,16 @@ internal fun SettingsMemoryPane(
     ) {
         if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (failure != null) item { SettingsFailure(failure, onRetry) }
+        item(key = "memory-catalog-link") {
+            SettingsCard {
+                PoracodeNavRow(
+                    title = stringResource(R.string.settings_memory_manage),
+                    subtitle = stringResource(R.string.settings_memory_manage_description),
+                    icon = PoracodeIcons.Brain,
+                    onClick = { showCatalog = true },
+                )
+            }
+        }
         if (snapshot != null && baseline == null) {
             item {
                 SettingsCard {
@@ -89,6 +110,17 @@ internal fun SettingsMemoryPane(
             }
         }
     }
+    if (showCatalog) {
+        PoracodeSheet(
+            onDismissRequest = { showCatalog = false },
+            title = stringResource(R.string.settings_memory_manage),
+        ) {
+            HostMemoryCatalogPane(
+                projectId = null,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 520.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -100,9 +132,17 @@ private fun SettingsMemoryEditor(
     leaseKey: String?,
     onSave: (SettingsMemoryDraft, SettingsMemoryDraft) -> Unit,
 ) {
-    var draft by remember(leaseKey) { mutableStateOf(baseline) }
-    LaunchedEffect(baseline, mutation.settingsSaving) {
-        if (!mutation.settingsSaving) draft = baseline
+    val baselineKey = baseline.toJsonObject().toString()
+    var draft by rememberSaveable(leaseKey, stateSaver = SettingsMemoryDraftSaver) {
+        mutableStateOf(baseline)
+    }
+    var lastSyncedBaseline by rememberSaveable(leaseKey) { mutableStateOf(baselineKey) }
+    // Sync only when authoritative baseline changes; preserve edits across rotation and save failure.
+    LaunchedEffect(baselineKey) {
+        if (baselineKey != lastSyncedBaseline) {
+            draft = baseline
+            lastSyncedBaseline = baselineKey
+        }
     }
     val canEdit = access.canWrite && !mutation.settingsSaving
     val childEnabled = canEdit && draft.enabled
@@ -183,37 +223,26 @@ private fun SettingsMemoryEditor(
             ) { draft = draft.copy(captureTiming = it) }
 
             if (draft.captureTiming == SettingsMemoryDraft.CAPTURE_CUSTOM) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        stringResource(R.string.settings_memory_custom_idle_minutes),
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            draft = draft.copy(
-                                captureCustomMinutes = (draft.captureCustomMinutes - 1).coerceAtLeast(1),
-                            )
-                        },
-                        enabled = childEnabled && draft.captureCustomMinutes > 1,
-                    ) { Text("-") }
-                    Text(
-                        draft.captureCustomMinutes.toString(),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            draft = draft.copy(
-                                captureCustomMinutes = (draft.captureCustomMinutes + 1).coerceAtMost(240),
-                            )
-                        },
-                        enabled = childEnabled && draft.captureCustomMinutes < 240,
-                    ) { Text("+") }
-                }
+                val minutesLabel = stringResource(R.string.settings_memory_custom_idle_minutes)
+                PoracodeStepperRow(
+                    label = minutesLabel,
+                    valueText = draft.captureCustomMinutes.toString(),
+                    canDecrement = draft.captureCustomMinutes > 1,
+                    canIncrement = draft.captureCustomMinutes < 240,
+                    onDecrement = {
+                        draft = draft.copy(
+                            captureCustomMinutes = (draft.captureCustomMinutes - 1).coerceAtLeast(1),
+                        )
+                    },
+                    onIncrement = {
+                        draft = draft.copy(
+                            captureCustomMinutes = (draft.captureCustomMinutes + 1).coerceAtMost(240),
+                        )
+                    },
+                    decrementContentDescription = stringResource(R.string.settings_stepper_decrease, minutesLabel),
+                    incrementContentDescription = stringResource(R.string.settings_stepper_increase, minutesLabel),
+                    enabled = childEnabled,
+                )
             }
 
             SettingsDropdownRow(
@@ -269,18 +298,16 @@ private fun SettingsMemoryEditor(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(
+            PoracodeActionButton(
+                label = stringResource(
+                    if (mutation.settingsSaving) R.string.settings_saving
+                    else R.string.settings_save_preferences,
+                ),
+                variant = PoracodeButtonVariant.PrimaryNeutral,
                 onClick = { onSave(draft, baseline) },
                 enabled = canEdit && draft != baseline,
                 modifier = Modifier.align(Alignment.End),
-            ) {
-                Text(
-                    stringResource(
-                        if (mutation.settingsSaving) R.string.settings_saving
-                        else R.string.settings_save_preferences,
-                    ),
-                )
-            }
+            )
             if (!access.canWrite) {
                 Text(
                     stringResource(R.string.settings_write_denied),
@@ -350,3 +377,18 @@ private fun MemoryModelPickerGroup(
         }
     }
 }
+
+
+private val SettingsMemoryDraftSaver: Saver<SettingsMemoryDraft, String> = Saver(
+    save = { it.toJsonObject().toString() },
+    restore = { raw ->
+        runCatching {
+            val memory = RemoteJson.parseToJsonElement(raw) as? JsonObject ?: return@runCatching null
+            projectMemory(
+                HostSettingsSnapshot(
+                    buildJsonObject { put("settings", buildJsonObject { put("memory", memory) }) },
+                ),
+            )
+        }.getOrNull()
+    },
+)

@@ -28,7 +28,7 @@ internal object ThreadLifecycleUiLogic {
         threadId = thread.id,
         projectLocation = projectLocation,
         agentKind = thread.agentKind,
-        config = if (thread.config.runtimeVariant == null && thread.agentKind.substringBefore(':') == "grok" &&
+        config = if (thread.config.runtimeVariant == null &&
             thread.sessionRef?.providerSessionId?.startsWith("sdk:") == true
         ) thread.config.copy(runtimeVariant = "sdk") else thread.config,
         initialSize = initialSize,

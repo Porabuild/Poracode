@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.dp
 
 val LocalChatTextSizeSp = staticCompositionLocalOf { 14 }
 val LocalTerminalFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
+val LocalPoracodeColorfulProjectBadges = staticCompositionLocalOf { false }
+val LocalPoracodeTranslucentSidebar = staticCompositionLocalOf { true }
 
 /** Corner radii aligned to Android Material 3 + Poracode Soft Hairline surfaces. */
 object PoracodeRadius {
@@ -120,6 +122,8 @@ fun PoracodeTheme(
     terminalFontFamily: FontFamily = FontFamily.Monospace,
     themeId: String = DEFAULT_PORACODE_THEME_ID,
     customThemes: List<NativeCustomTheme> = emptyList(),
+    colorfulProjectBadges: Boolean = false,
+    translucentSidebar: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val preset = customThemes.firstOrNull { it.id == themeId }?.toThemePreset()
@@ -128,6 +132,8 @@ fun PoracodeTheme(
     CompositionLocalProvider(
         LocalChatTextSizeSp provides chatTextSizeSp,
         LocalTerminalFontFamily provides terminalFontFamily,
+        LocalPoracodeColorfulProjectBadges provides colorfulProjectBadges,
+        LocalPoracodeTranslucentSidebar provides translucentSidebar,
         LocalPoracodeColors provides colors,
     ) {
         MaterialTheme(

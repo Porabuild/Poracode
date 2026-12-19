@@ -1,32 +1,28 @@
 package com.poracode.app.ui.advancedops
 
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -36,10 +32,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
 import com.poracode.app.model.RemoteProject
 import com.poracode.app.session.advancedops.AdvancedOpsProductionComposition
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeDrawerNavItem
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeSheetAction
 import com.poracode.app.ui.components.PoracodeTopAppBar
+import com.poracode.app.ui.components.PoracodeTwoPanePage
 import com.poracode.app.ui.components.rememberPredictiveBackModifier
 import com.poracode.app.ui.theme.PoracodeIcons
-import androidx.compose.material3.FilledTonalButton
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,6 +54,7 @@ fun AdvancedOperationsScreen(
     val projects = appState.snapshot?.projects.orEmpty().filter { it.disabled != true }
     var selectedName by rememberSaveable { mutableStateOf(AdvancedAction.CreateCheckpoint.name) }
     var showDetail by rememberSaveable { mutableStateOf(false) }
+    var isCompact by remember { mutableStateOf(true) }
     val selected = AdvancedAction.entries.firstOrNull { it.name == selectedName }
         ?: AdvancedAction.CreateCheckpoint
 
@@ -62,82 +64,76 @@ fun AdvancedOperationsScreen(
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-        val bookHinge = com.poracode.app.ui.components.rememberBookHingeSplit(
-            containerWidthDp = maxWidth,
+    val navigateBack = {
+        if (isCompact && showDetail) showDetail = false else onBack()
+    }
+    val backModifier = rememberPredictiveBackModifier(onBack = navigateBack)
+
+    Scaffold(
+        modifier = backModifier,
+        topBar = {
+            PoracodeTopAppBar(
+                title = { Text(stringResource(R.string.advanced_ops_title)) },
+                navigationIcon = {
+                    IconButton(onClick = navigateBack) {
+                        Icon(
+                            PoracodeIcons.ArrowBack,
+                            stringResource(R.string.advanced_ops_back),
+                        )
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        PoracodeTwoPanePage(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .consumeWindowInsets(padding),
+            splitBreakpointDp = 840.dp,
             defaultSidebarWidthDp = 300.dp,
-        )
-        val expanded = (maxWidth >= 840.dp || bookHinge.isBookPosture) && fontScale < 1.5f
-        val navigateBack = {
-            if (!expanded && showDetail) showDetail = false else onBack()
-        }
-        val backModifier = rememberPredictiveBackModifier(onBack = navigateBack)
-        Scaffold(
-            modifier = backModifier,
-            topBar = {
-                PoracodeTopAppBar(
-                    title = { Text(stringResource(R.string.advanced_ops_title)) },
-                    navigationIcon = {
-                        IconButton(onClick = navigateBack) {
-                            Icon(
-                                PoracodeIcons.ArrowBack,
-                                stringResource(R.string.advanced_ops_back),
-                            )
-                        }
-                    },
-                )
-            },
-        ) { padding ->
-            if (expanded) {
-                Row(
-                    Modifier
-                        .fillMaxSize()
-                        .background(com.poracode.app.ui.theme.PoracodeTheme.colors.paneShell)
-                        .padding(padding)
-                        .padding(end = 8.dp, bottom = 8.dp),
-                ) {
+            centerDetailMaxWidth = 760.dp,
+            compactContent = {
+                SideEffect { isCompact = true }
+                if (showDetail) {
+                    AdvancedOperationDetail(
+                        selected,
+                        composition,
+                        projects,
+                        owners.project?.projectId,
+                        defaultContentLanguage,
+                        Modifier.fillMaxSize().imePadding(),
+                    )
+                } else {
                     AdvancedActionList(
                         selected,
-                        onSelect = { selectedName = it.name },
-                        Modifier.width(bookHinge.sidebarWidthDp).fillMaxHeight(),
+                        onSelect = {
+                            selectedName = it.name
+                            showDetail = true
+                        },
+                        Modifier.fillMaxSize(),
                     )
-                    androidx.compose.foundation.layout.Spacer(
-                        Modifier.width(if (bookHinge.hingeGapDp > 0.dp) bookHinge.hingeGapDp else 8.dp),
-                    )
-                    com.poracode.app.ui.components.PoracodePaneContainer(Modifier.weight(1f)) {
-                        com.poracode.app.ui.components.PoracodeCenteredDetail(maxWidth = 760.dp) {
-                            AdvancedOperationDetail(
-                                selected,
-                                composition,
-                                projects,
-                                owners.project?.projectId,
-                                defaultContentLanguage,
-                                Modifier.fillMaxSize().imePadding(),
-                            )
-                        }
-                    }
                 }
-            } else if (showDetail) {
+            },
+            sidebar = { sidebarModifier ->
+                SideEffect { isCompact = false }
+                AdvancedActionList(
+                    selected,
+                    onSelect = { selectedName = it.name },
+                    sidebarModifier,
+                )
+            },
+            detail = {
                 AdvancedOperationDetail(
                     selected,
                     composition,
                     projects,
                     owners.project?.projectId,
                     defaultContentLanguage,
-                    Modifier.fillMaxSize().padding(padding).imePadding(),
+                    Modifier.fillMaxSize().imePadding(),
                 )
-            } else {
-                AdvancedActionList(
-                    selected,
-                    onSelect = {
-                        selectedName = it.name
-                        showDetail = true
-                    },
-                    Modifier.fillMaxSize().padding(padding),
-                )
-            }
-        }
+            },
+        )
     }
 }
 
@@ -149,8 +145,8 @@ private fun AdvancedActionList(
 ) {
     LazyColumn(
         modifier = modifier,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
-        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         item {
             Text(
@@ -160,7 +156,7 @@ private fun AdvancedActionList(
             )
         }
         items(AdvancedAction.entries, key = { it.operation.wireName }) { action ->
-            com.poracode.app.ui.components.PoracodeDrawerNavItem(
+            PoracodeDrawerNavItem(
                 label = actionLabel(action),
                 icon = PoracodeIcons.Build,
                 selected = selected == action,
@@ -178,24 +174,39 @@ internal fun AdvancedProjectPicker(
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val selected = projects.firstOrNull { it.id == selectedId }
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             stringResource(R.string.advanced_ops_project),
             style = MaterialTheme.typography.labelLarge,
         )
-        FilledTonalButton(onClick = { expanded = true }, enabled = projects.isNotEmpty()) {
-            Text(selected?.name ?: stringResource(R.string.advanced_ops_no_project))
-            Icon(PoracodeIcons.ArrowDropDown, contentDescription = null)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            projects.forEach { project ->
-                DropdownMenuItem(
-                    text = { Text(project.name) },
-                    onClick = {
-                        expanded = false
-                        onSelect(project.id)
-                    },
-                )
+        PoracodeActionButton(
+            label = selected?.name ?: stringResource(R.string.advanced_ops_no_project),
+            icon = PoracodeIcons.ArrowDropDown,
+            variant = PoracodeButtonVariant.Tonal,
+            enabled = projects.isNotEmpty(),
+            onClick = { expanded = true },
+        )
+        if (expanded) {
+            PoracodeSheet(
+                onDismissRequest = { expanded = false },
+                title = stringResource(R.string.advanced_ops_project),
+            ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(projects, key = RemoteProject::id) { project ->
+                        PoracodeSheetAction(
+                            label = project.name,
+                            icon = PoracodeIcons.Folder,
+                            selected = project.id == selectedId,
+                            onClick = {
+                                expanded = false
+                                onSelect(project.id)
+                            },
+                        )
+                    }
+                }
             }
         }
     }

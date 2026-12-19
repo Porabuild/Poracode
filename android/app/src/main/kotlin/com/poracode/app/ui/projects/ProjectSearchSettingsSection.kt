@@ -3,10 +3,7 @@ package com.poracode.app.ui.projects
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -14,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,10 +27,15 @@ import com.poracode.app.model.UpdateProject
 import com.poracode.app.session.projects.ProjectCommandOutcome
 import com.poracode.app.session.projects.ProjectOperationFailure
 import com.poracode.app.session.projects.ProjectSessionRuntime
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.components.PoracodeSegmentedControl
+import com.poracode.app.ui.components.PoracodeTagChip
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.launch
-import androidx.compose.material3.FilledTonalButton
 
 internal enum class ProjectIgnoreFilesChoice(val wireValue: Boolean?) {
     Inherit(null), Enabled(true), Disabled(false);
@@ -102,13 +105,18 @@ internal fun ProjectSearchSettingsSection(
     inheritedSettings: ProjectInheritedSettings,
 ) {
     val original = project.searchSettings.normalized()
-    var choice by remember(identity, original) {
-        mutableStateOf(ProjectIgnoreFilesChoice.from(original?.useIgnoreFiles))
+    val stateKey = "${identity.connectionId.value}:${identity.projectId}:${original.hashCode()}"
+    var choiceName by rememberSaveable(stateKey) {
+        mutableStateOf(ProjectIgnoreFilesChoice.from(original?.useIgnoreFiles).name)
     }
+    val choice = ProjectIgnoreFilesChoice.entries.firstOrNull { it.name == choiceName }
+        ?: ProjectIgnoreFilesChoice.Inherit
     var patterns by remember(identity, original) {
         mutableStateOf(original?.exclude.orEmpty())
     }
-    var newPattern by remember(identity) { mutableStateOf("") }
+    var newPattern by rememberSaveable(identity.connectionId.value, identity.projectId) {
+        mutableStateOf("")
+    }
     var localBusy by remember(identity) { mutableStateOf(false) }
     var failure by remember(identity) { mutableStateOf<ProjectOperationFailure?>(null) }
     val scope = rememberCoroutineScope()
@@ -125,19 +133,15 @@ internal fun ProjectSearchSettingsSection(
         Text(
             stringResource(R.string.projects_search_description),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = PoracodeTheme.colors.muted,
         )
         Text(stringResource(R.string.projects_use_ignore_files), style = MaterialTheme.typography.titleSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ProjectIgnoreFilesChoice.entries.forEach { option ->
-                FilterChip(
-                    selected = choice == option,
-                    onClick = { choice = option },
-                    enabled = enabled,
-                    label = { Text(stringResource(option.label())) },
-                )
-            }
-        }
+        PoracodeSegmentedControl(
+            options = ProjectIgnoreFilesChoice.entries.map { stringResource(it.label()) },
+            selectedIndex = choice.ordinal,
+            onSelect = { if (enabled) choiceName = ProjectIgnoreFilesChoice.entries[it].name },
+            modifier = Modifier.fillMaxWidth(),
+        )
         if (choice == ProjectIgnoreFilesChoice.Inherit) {
             Text(
                 stringResource(
@@ -151,7 +155,7 @@ internal fun ProjectSearchSettingsSection(
                     ),
                 ),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = PoracodeTheme.colors.muted,
             )
         }
         Text(
@@ -170,16 +174,20 @@ internal fun ProjectSearchSettingsSection(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (row.inherited) {
-                    Text(
-                        stringResource(R.string.projects_inherited),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    PoracodeTagChip(text = stringResource(R.string.projects_inherited))
                 }
                 if (row.locked) {
-                    Icon(PoracodeIcons.Lock, stringResource(R.string.projects_always_excluded))
+                    Icon(
+                        PoracodeIcons.Lock,
+                        contentDescription = stringResource(R.string.projects_always_excluded),
+                        tint = PoracodeTheme.colors.muted,
+                    )
                 } else {
-                    IconButton(
+                    PoracodeIconButton(
+                        icon = PoracodeIcons.Delete,
+                        contentDescription = stringResource(R.string.projects_remove_pattern),
+                        enabled = enabled,
+                        tint = PoracodeTheme.colors.muted,
                         onClick = {
                             val baseline = ProjectSearchSettingsPresentation.baseline(
                                 inheritedSettings.searchExclude,
@@ -192,10 +200,7 @@ internal fun ProjectSearchSettingsSection(
                                 patterns - row.pattern
                             }
                         },
-                        enabled = enabled,
-                    ) {
-                        Icon(PoracodeIcons.Delete, stringResource(R.string.projects_remove_pattern))
-                    }
+                    )
                 }
             }
         }
@@ -212,18 +217,21 @@ internal fun ProjectSearchSettingsSection(
                 enabled = enabled,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(
+            PoracodeIconButton(
+                icon = PoracodeIcons.Add,
+                contentDescription = stringResource(R.string.projects_add_pattern),
+                enabled = enabled && newPattern.isNotBlank(),
                 onClick = {
                     patterns = patterns + (newPattern.trim() to true)
                     newPattern = ""
                 },
-                enabled = enabled && newPattern.isNotBlank(),
-            ) {
-                Icon(PoracodeIcons.Add, stringResource(R.string.projects_add_pattern))
-            }
+            )
         }
         ProjectFailureText(failure)
-        FilledTonalButton(
+        PoracodeActionButton(
+            label = stringResource(R.string.rich_chat_save),
+            variant = PoracodeButtonVariant.PrimaryNeutral,
+            enabled = enabled && next != original,
             onClick = {
                 localBusy = true
                 failure = null
@@ -246,8 +254,7 @@ internal fun ProjectSearchSettingsSection(
                     localBusy = false
                 }
             },
-            enabled = enabled && next != original,
-        ) { Text(stringResource(R.string.rich_chat_save)) }
+        )
     }
 }
 

@@ -189,7 +189,7 @@ final class SettingsIntegrationsQualityGatesTests: XCTestCase {
     XCTAssertTrue(settingsSource.contains("SettingsIntegrationsSessionView("))
     XCTAssertTrue(settingsSource.contains("embeddedInNavigationStack: true"))
     XCTAssertTrue(settingsSource.contains("allowsRouteSelection: true"))
-    XCTAssertTrue(settingsSource.contains("SettingsIntegrationsStrings.title"))
+    XCTAssertTrue(settingsSource.contains("SettingsIntegrationsStrings.skills"))
 
     let integrationsSource = try String(
       contentsOf: root.appendingPathComponent(

@@ -2,6 +2,7 @@ package com.poracode.app.ui.richchat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -29,8 +30,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
@@ -41,13 +48,46 @@ import com.poracode.app.ui.theme.PoracodeRadius
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 
+internal data class RichChatFindOccurrence(
+    val itemId: String,
+    val occurrenceInItem: Int,
+)
+
 internal object RichChatFindMatcher {
-    fun matchingItemIds(items: List<RichRuntimeItem>, query: String): List<String> {
+    fun matchingItemIds(
+        items: List<RichRuntimeItem>,
+        query: String,
+        matchCase: Boolean = false,
+    ): List<String> {
         val needle = query.trim()
         if (needle.isEmpty()) return emptyList()
         return items.mapNotNull { item ->
             val text = RichChatUiLogic.itemText(item)
-            if (text.contains(needle, ignoreCase = true)) item.id else null
+            if (text.contains(needle, ignoreCase = !matchCase)) item.id else null
+        }
+    }
+
+    fun matchingOccurrences(
+        items: List<RichRuntimeItem>,
+        query: String,
+        matchCase: Boolean = false,
+    ): List<RichChatFindOccurrence> {
+        val needle = query.trim()
+        if (needle.isEmpty()) return emptyList()
+        return buildList {
+            items.forEach { item ->
+                val text = RichChatUiLogic.itemText(item)
+                if (text.isEmpty()) return@forEach
+                var start = 0
+                var count = 0
+                while (start <= text.length - needle.length) {
+                    val found = text.indexOf(needle, startIndex = start, ignoreCase = !matchCase)
+                    if (found < 0) break
+                    add(RichChatFindOccurrence(item.id, count))
+                    count += 1
+                    start = found + needle.length
+                }
+            }
         }
     }
 }
@@ -56,10 +96,13 @@ internal object RichChatFindMatcher {
 internal class RichChatFindState(
     val open: Boolean,
     val query: String,
+    val matchCase: Boolean,
     val matchCount: Int,
     val currentMatchIndex: Int,
+    val activeMatchItemId: String?,
     val toggle: () -> Unit,
     val onQueryChange: (String) -> Unit,
+    val onToggleMatchCase: () -> Unit,
     val onPrevious: () -> Unit,
     val onNext: () -> Unit,
     val onClose: () -> Unit,
@@ -72,29 +115,34 @@ internal fun rememberRichChatFindState(
 ): RichChatFindState {
     var open by rememberSaveable(threadId) { mutableStateOf(false) }
     var query by rememberSaveable(threadId) { mutableStateOf("") }
+    var matchCase by rememberSaveable(threadId) { mutableStateOf(false) }
     var matchIndex by rememberSaveable(threadId) { mutableIntStateOf(0) }
-    val matches = remember(items, query, open) {
-        if (open) RichChatFindMatcher.matchingItemIds(items, query) else emptyList()
+    val occurrences = remember(items, query, matchCase, open) {
+        if (open) RichChatFindMatcher.matchingOccurrences(items, query, matchCase) else emptyList()
     }
-    LaunchedEffect(matches.size) {
-        if (matchIndex >= matches.size) matchIndex = 0
+    LaunchedEffect(occurrences.size) {
+        if (matchIndex >= occurrences.size) matchIndex = 0
     }
+    val safeIndex = if (occurrences.isEmpty()) 0 else matchIndex.coerceIn(0, occurrences.lastIndex)
     return RichChatFindState(
         open = open,
         query = query,
-        matchCount = matches.size,
-        currentMatchIndex = matchIndex,
+        matchCase = matchCase,
+        matchCount = occurrences.size,
+        currentMatchIndex = safeIndex,
+        activeMatchItemId = if (open) occurrences.getOrNull(safeIndex)?.itemId else null,
         toggle = { open = !open; if (!open) query = "" },
         onQueryChange = { query = it; matchIndex = 0 },
-        onPrevious = { if (matches.isNotEmpty()) matchIndex = (matchIndex - 1 + matches.size) % matches.size },
-        onNext = { if (matches.isNotEmpty()) matchIndex = (matchIndex + 1) % matches.size },
+        onToggleMatchCase = { matchCase = !matchCase; matchIndex = 0 },
+        onPrevious = { if (occurrences.isNotEmpty()) matchIndex = (safeIndex - 1 + occurrences.size) % occurrences.size },
+        onNext = { if (occurrences.isNotEmpty()) matchIndex = (safeIndex + 1) % occurrences.size },
         onClose = { open = false; query = "" },
     )
 }
 
 /**
- * Compact in-thread find bar mirroring iOS `RichChatFind`: live match count,
- * previous/next navigation, and dismiss control.
+ * Compact in-thread find bar mirroring Desktop/iOS `RichChatFind`: live per-occurrence count,
+ * case sensitivity toggle (`Aa`), previous/next navigation, and dismiss control.
  */
 @Composable
 internal fun RichChatFindBar(
@@ -106,10 +154,13 @@ internal fun RichChatFindBar(
     onNext: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    matchCase: Boolean = false,
+    onToggleMatchCase: () -> Unit = {},
 ) {
     val colors = PoracodeTheme.colors
     val focusRequester = remember { FocusRequester() }
     val shape = RoundedCornerShape(PoracodeRadius.contentSurface)
+    val matchCaseDesc = stringResource(R.string.rich_chat_find_match_case)
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
     Row(
@@ -122,7 +173,7 @@ internal fun RichChatFindBar(
             .border(1.dp, colors.hairline, shape)
             .padding(start = 10.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Icon(
             PoracodeIcons.Search,
@@ -151,12 +202,34 @@ internal fun RichChatFindBar(
                     .focusRequester(focusRequester),
             )
         }
+        val caseChipShape = RoundedCornerShape(6.dp)
+        Box(
+            modifier = Modifier
+                .clip(caseChipShape)
+                .background(if (matchCase) colors.foreground else Color.Transparent)
+                .border(1.dp, if (matchCase) colors.foreground else colors.hairlineSoft, caseChipShape)
+                .clickable(role = Role.Switch, onClick = onToggleMatchCase)
+                .semantics {
+                    contentDescription = matchCaseDesc
+                    selected = matchCase
+                }
+                .padding(horizontal = 6.dp, vertical = 3.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "Aa",
+                style = PoracodeTextStyles.monoMeta.copy(fontWeight = FontWeight.SemiBold),
+                color = if (matchCase) colors.background else colors.muted,
+                maxLines = 1,
+            )
+        }
         if (query.isNotBlank()) {
             Text(
                 if (matchCount == 0) "0/0" else "${currentMatchIndex + 1}/$matchCount",
                 style = PoracodeTextStyles.monoMeta,
                 color = colors.muted,
                 maxLines = 1,
+                modifier = Modifier.padding(horizontal = 2.dp),
             )
         }
         PoracodeIconButton(

@@ -15,14 +15,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Web
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,7 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -52,6 +47,10 @@ import com.poracode.app.R
 import com.poracode.app.chat.RichHtmlVisualPresentation
 import com.poracode.app.chat.RichInlineVisualBlock
 import com.poracode.app.chat.RichInlineVisualParser
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.theme.PoracodeColors
+import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -60,8 +59,7 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
 
 /**
- * Settled assistant text split around `poracode-html` previews; native-visual
- * fences keep their source, as in the rest of the mobile transcript.
+ * Settled assistant text split around `poracode-html` previews and native-visual blocks.
  */
 @Composable
 internal fun RichAssistantMarkdown(source: String, settled: Boolean) {
@@ -90,35 +88,54 @@ internal fun RichAssistantMarkdown(source: String, settled: Boolean) {
     }
 }
 
-/** App theme values exposed to authored pages, mirroring the desktop variable set. */
-internal fun htmlVisualTheme(colors: ColorScheme, dark: Boolean): JsonObject {
-    fun hex(color: Color) = "#%06x".format(color.toArgb() and 0xFFFFFF)
-    return buildJsonObject {
-        put("appearance", if (dark) "dark" else "light")
-        put("variables", buildJsonObject {
-            put("--background", hex(colors.surfaceContainerLow))
-            put("--foreground", hex(colors.onSurface))
-            put("--surface", hex(colors.surfaceContainerHigh))
-            put("--surface-secondary", hex(colors.surfaceContainerHighest))
-            put("--muted", hex(colors.onSurfaceVariant))
-            put("--border", hex(colors.outlineVariant))
-            put("--accent", hex(colors.primary))
-            put("--accent-foreground", hex(colors.onPrimary))
-            put("--success", if (dark) "#3fb950" else "#1a7f37")
-            put("--warning", if (dark) "#d29922" else "#9a6700")
-            put("--danger", hex(colors.error))
-            put("--font-sans", "Roboto, system-ui, sans-serif")
-            put("--font-mono", "\"Roboto Mono\", monospace")
-        })
-    }
+private fun Color.toHex(): String = "#%06x".format(toArgb() and 0xFFFFFF)
+
+/** Poracode theme tokens exposed to authored HTML visuals. */
+internal fun htmlVisualTheme(colors: PoracodeColors): JsonObject = buildJsonObject {
+    put("appearance", if (colors.isDark) "dark" else "light")
+    put("variables", buildJsonObject {
+        put("--background", colors.surface.toHex())
+        put("--foreground", colors.foreground.toHex())
+        put("--surface", colors.surfaceSecondary.toHex())
+        put("--surface-secondary", colors.default.toHex())
+        put("--muted", colors.muted.toHex())
+        put("--border", colors.separator.toHex())
+        put("--accent", colors.accent.toHex())
+        put("--accent-foreground", colors.accentForeground.toHex())
+        put("--success", colors.success.toHex())
+        put("--warning", colors.warning.toHex())
+        put("--danger", colors.danger.toHex())
+        put("--font-sans", "Geist, system-ui, sans-serif")
+        put("--font-mono", "\"Geist Mono\", monospace")
+    })
+}
+
+/** Legacy Material [ColorScheme] overload retained for compatibility with existing unit tests. */
+internal fun htmlVisualTheme(colors: ColorScheme, dark: Boolean): JsonObject = buildJsonObject {
+    put("appearance", if (dark) "dark" else "light")
+    put("variables", buildJsonObject {
+        put("--background", colors.surfaceContainerLow.toHex())
+        put("--foreground", colors.onSurface.toHex())
+        put("--surface", colors.surfaceContainerHigh.toHex())
+        put("--surface-secondary", colors.surfaceContainerHighest.toHex())
+        put("--muted", colors.onSurfaceVariant.toHex())
+        put("--border", colors.outlineVariant.toHex())
+        put("--accent", colors.primary.toHex())
+        put("--accent-foreground", colors.onPrimary.toHex())
+        put("--success", if (dark) "#3fb950" else "#1a7f37")
+        put("--warning", if (dark) "#d29922" else "#9a6700")
+        put("--danger", colors.error.toHex())
+        put("--font-sans", "Geist, system-ui, sans-serif")
+        put("--font-mono", "\"Geist Mono\", monospace")
+    })
 }
 
 @Composable
 internal fun RichHtmlVisualView(visual: RichHtmlVisualPresentation) {
-    val colors = MaterialTheme.colorScheme
+    val colors = PoracodeTheme.colors
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
-    val theme = remember(colors) { htmlVisualTheme(colors, colors.background.luminance() < 0.5f) }
+    val theme = remember(colors) { htmlVisualTheme(colors) }
     var height by remember(visual) { mutableFloatStateOf(RichInlineVisualParser.MIN_HEIGHT.toFloat()) }
     var ready by remember(visual) { mutableStateOf(false) }
     var unavailable by remember(visual) { mutableStateOf(false) }
@@ -137,17 +154,18 @@ internal fun RichHtmlVisualView(visual: RichHtmlVisualPresentation) {
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(colors.surfaceContainerLow)
-            .border(0.5.dp, colors.outlineVariant, shape),
+            .background(colors.surface)
+            .border(1.dp, colors.hairlineSoft, shape),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Outlined.Web, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+            Icon(PoracodeIcons.Public, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.muted)
             Text(
                 title,
                 style = MaterialTheme.typography.labelMedium,
+                color = colors.foreground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
@@ -160,18 +178,22 @@ internal fun RichHtmlVisualView(visual: RichHtmlVisualPresentation) {
                     Text(stringResource(if (showSource) R.string.rich_chat_html_visual_preview else R.string.rich_chat_html_visual_source))
                 }
             }
-            IconButton(onClick = {
-                context.getSystemService(ClipboardManager::class.java)
-                    ?.setPrimaryClip(ClipData.newPlainText(title, visual.html))
-            }) {
-                Icon(Icons.Outlined.ContentCopy, contentDescription = stringResource(R.string.rich_chat_html_visual_copy_source))
-            }
+            PoracodeIconButton(
+                icon = PoracodeIcons.ContentCopy,
+                contentDescription = stringResource(R.string.rich_chat_html_visual_copy_source),
+                tint = colors.muted,
+                iconSize = 16.dp,
+                onClick = {
+                    context.getSystemService(ClipboardManager::class.java)
+                        ?.setPrimaryClip(ClipData.newPlainText(title, visual.html))
+                },
+            )
         }
-        HorizontalDivider(color = colors.outlineVariant)
+        HorizontalDivider(color = colors.hairlineSoft)
         when {
             status != null -> {
                 StatusText(status)
-                HorizontalDivider(color = colors.outlineVariant)
+                HorizontalDivider(color = colors.hairlineSoft)
                 HtmlSource(visual.html)
             }
             showSource -> HtmlSource(visual.html)
@@ -212,7 +234,7 @@ private fun StatusText(text: String) {
     Text(
         text,
         style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = PoracodeTheme.colors.muted,
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
     )
 }

@@ -1,26 +1,25 @@
 package com.poracode.app.ui.hosts
 
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import com.poracode.app.R
 import com.poracode.app.model.HostRecord
 import com.poracode.app.storage.HostCatalog
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
 import com.poracode.app.ui.components.PoracodeTextField
-import androidx.compose.material3.FilledTonalButton
 
 /**
  * Local removal confirmation. A host-owned environment names its own removal;
  * removing the paired parent that still has dependent environment records warns
- * that the cascade forgets those local records and their child credentials
- * (the host-owned environments themselves are never touched).
+ * that the cascade forgets those local records and their child credentials.
  */
 @Composable
 internal fun HostRemovalDialog(
@@ -48,7 +47,11 @@ internal fun HostRemovalDialog(
             )
         },
         confirmButton = {
-            FilledTonalButton(onClick = onConfirm) { Text(stringResource(R.string.hosts_remove_action)) }
+            PoracodeActionButton(
+                label = stringResource(R.string.hosts_remove_action),
+                onClick = onConfirm,
+                variant = PoracodeButtonVariant.DangerOutlined,
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
@@ -64,7 +67,7 @@ internal fun RenameHostDialog(
     onDismiss: () -> Unit,
     onRename: (String) -> Unit,
 ) {
-    var label by remember(host.connectionId) { mutableStateOf(host.label) }
+    var label by rememberSaveable(host.connectionId.value) { mutableStateOf(host.label) }
     val normalized = label.trim()
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -78,10 +81,12 @@ internal fun RenameHostDialog(
             )
         },
         confirmButton = {
-            FilledTonalButton(
+            PoracodeActionButton(
+                label = stringResource(R.string.hosts_rename_action),
                 onClick = { onRename(normalized) },
                 enabled = normalized.isNotEmpty() && normalized != host.label,
-            ) { Text(stringResource(R.string.hosts_rename_action)) }
+                variant = PoracodeButtonVariant.PrimaryNeutral,
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {

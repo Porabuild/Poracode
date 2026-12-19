@@ -1,12 +1,12 @@
 package com.poracode.app.ui.remoteintegrations
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -25,9 +25,10 @@ import com.poracode.app.model.remoteintegrations.PrWatch
 import com.poracode.app.model.remoteintegrations.PrWatchKey
 import com.poracode.app.session.remoteintegrations.IntegrationSlot
 import com.poracode.app.session.remoteintegrations.RemoteIntegrationsState
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
-import androidx.compose.material3.FilledTonalButton
 
 @Composable
 internal fun RemotePrWatchesPane(
@@ -43,7 +44,7 @@ internal fun RemotePrWatchesPane(
     val loading = IntegrationSlot.PrWatch in state.loading
     LazyColumn(
         modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
@@ -63,10 +64,12 @@ internal fun RemotePrWatchesPane(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 val key = targetNumber.toLongOrNull()?.let { PrWatchKey(targetProject.trim(), it) }
-                FilledTonalButton(
-                    onClick = { composition.selectPr(checkNotNull(key)) },
+                PoracodeActionButton(
+                    label = stringResource(R.string.remote_integrations_load_watch),
+                    variant = PoracodeButtonVariant.Tonal,
                     enabled = access.canRead && key?.isValid == true && !loading,
-                ) { Text(stringResource(R.string.remote_integrations_load_watch)) }
+                    onClick = { composition.selectPr(checkNotNull(key)) },
+                )
             }
         }
         if (loading) item { IntegrationLoading() }
@@ -75,15 +78,17 @@ internal fun RemotePrWatchesPane(
                 if (state.prWatch == null && !loading) {
                     IntegrationSectionCard(stringResource(R.string.remote_integrations_no_watch)) {
                         Text(stringResource(R.string.remote_integrations_no_watch_message))
-                        FilledTonalButton(
+                        PoracodeActionButton(
+                            label = stringResource(R.string.remote_integrations_create_watch),
+                            variant = PoracodeButtonVariant.Tonal,
+                            enabled = access.canOperate,
                             onClick = {
                                 editor = PrWatchEditorDraft(
                                     projectId = key.projectId,
                                     prNumber = key.prNumber.toString(),
                                 )
                             },
-                            enabled = access.canOperate,
-                        ) { Text(stringResource(R.string.remote_integrations_create_watch)) }
+                        )
                     }
                 }
             }
@@ -124,10 +129,14 @@ internal fun RemotePrWatchesPane(
             title = { Text(stringResource(R.string.remote_integrations_delete_watch_title)) },
             text = { Text(stringResource(R.string.remote_integrations_delete_watch_message)) },
             confirmButton = {
-                FilledTonalButton(onClick = {
-                    confirmDelete = false
-                    state.prWatch?.draft?.key?.let(composition::deletePrWatch)
-                }) { Text(stringResource(R.string.remote_integrations_delete)) }
+                PoracodeActionButton(
+                    label = stringResource(R.string.remote_integrations_delete),
+                    variant = PoracodeButtonVariant.DangerOutlined,
+                    onClick = {
+                        confirmDelete = false
+                        state.prWatch?.draft?.key?.let(composition::deletePrWatch)
+                    },
+                )
             },
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) {
@@ -150,10 +159,12 @@ private fun PrWatchCard(
         stringResource(R.string.remote_integrations_pr_value, watch.draft.key.prNumber),
     ) {
         Text(stringResource(R.string.remote_integrations_branch_value, watch.draft.headBranch))
-        Text(stringResource(
-            if (watch.draft.watchEnabled) R.string.remote_integrations_watch_enabled
-            else R.string.remote_integrations_watch_disabled,
-        ))
+        Text(
+            stringResource(
+                if (watch.draft.watchEnabled) R.string.remote_integrations_watch_enabled
+                else R.string.remote_integrations_watch_disabled,
+            ),
+        )
         if (watch.draft.autoMerge) Text(stringResource(R.string.remote_integrations_auto_merge_enabled))
         if (watch.isChecking) Text(stringResource(R.string.remote_integrations_check_in_progress))
         if (watch.hasError) {

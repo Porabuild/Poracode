@@ -15,12 +15,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,6 +36,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -42,19 +44,31 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
-import com.poracode.app.chat.RichContextUsage
+import com.poracode.app.chat.RichChatFileRef
 import com.poracode.app.model.ProjectLocation
 import com.poracode.app.model.RemoteGitSummary
 import com.poracode.app.model.RemoteThread
 import com.poracode.app.model.hostPath
 import com.poracode.app.session.richchat.RichChatSessionRuntime
 import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 
+private data class ThreadMetadataRow(
+    val label: String,
+    val value: String,
+    val mono: Boolean,
+    val stacked: Boolean,
+    val copyable: Boolean,
+)
+
 /**
- * Collapsible Thread Info card built on the unified [PoracodeCard] surface.
+ * Desktop-parity collapsible Thread info card (`ThreadWorkspaceDock`):
+ * - Defaults to collapsed with a compact branch/workspace pill badge + chevron.
+ * - Expanded body shows hairline-divided rows in exact Desktop order:
+ *   Workspace, Branch, Session ID (inline), Path, Worktree (stacked), with copy buttons.
  */
 @Composable
 internal fun RichChatThreadInfoCard(
@@ -67,27 +81,31 @@ internal fun RichChatThreadInfoCard(
     val resolvedPath = projectLocation?.hostPath()?.takeIf(String::isNotBlank)
     val resolvedBranch = gitSummary?.branch?.takeIf(String::isNotBlank)
         ?: thread?.worktreeBranch?.takeIf(String::isNotBlank)
+    val resolvedSessionId = thread?.sessionRef?.providerSessionId?.takeIf(String::isNotBlank)
+    val resolvedWorktree = thread?.worktreePath?.takeIf(String::isNotBlank)
     val rows = buildList {
         projectName?.takeIf(String::isNotBlank)?.let {
-            add(stringResource(R.string.inspector_thread_workspace) to it)
-        }
-        resolvedPath?.let {
-            add(stringResource(R.string.inspector_thread_path) to it)
-        }
-        thread?.worktreePath?.takeIf(String::isNotBlank)?.let {
-            add(stringResource(R.string.inspector_thread_worktree) to it)
+            add(ThreadMetadataRow(stringResource(R.string.rich_chat_thread_workspace_label), it, mono = false, stacked = false, copyable = false))
         }
         resolvedBranch?.let {
-            add(stringResource(R.string.inspector_thread_branch) to it)
+            add(ThreadMetadataRow(stringResource(R.string.inspector_thread_branch), it, mono = true, stacked = false, copyable = true))
         }
-        thread?.sessionRef?.providerSessionId?.takeIf(String::isNotBlank)?.let {
-            add(stringResource(R.string.inspector_thread_session_id) to it)
+        resolvedSessionId?.let {
+            add(ThreadMetadataRow(stringResource(R.string.inspector_thread_session_id), it, mono = true, stacked = false, copyable = true))
+        }
+        resolvedPath?.let {
+            add(ThreadMetadataRow(stringResource(R.string.inspector_thread_path), it, mono = true, stacked = true, copyable = true))
+        }
+        resolvedWorktree?.let {
+            add(ThreadMetadataRow(stringResource(R.string.inspector_thread_worktree), it, mono = true, stacked = true, copyable = true))
         }
     }
     if (rows.isEmpty()) return
 
     val colors = PoracodeTheme.colors
-    var expanded by rememberSaveable(thread?.id) { mutableStateOf(true) }
+    val context = LocalContext.current
+    val copyLabel = stringResource(R.string.rich_chat_copy_value)
+    var expanded by rememberSaveable(thread?.id) { mutableStateOf(false) }
     val collapsedSummary = resolvedBranch ?: projectName
 
     PoracodeCard(modifier = modifier) {
@@ -112,13 +130,33 @@ internal fun RichChatThreadInfoCard(
             )
             Spacer(Modifier.weight(1f))
             if (!expanded && !collapsedSummary.isNullOrBlank()) {
-                Text(
-                    collapsedSummary,
-                    style = PoracodeTextStyles.monoMeta,
-                    color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val pillShape = RoundedCornerShape(16.dp)
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 176.dp)
+                        .clip(pillShape)
+                        .background(colors.foreground.copy(alpha = 0.04f))
+                        .border(1.dp, colors.hairlineSoft, pillShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (resolvedBranch != null) {
+                        Icon(
+                            PoracodeIcons.AccountTree,
+                            contentDescription = null,
+                            modifier = Modifier.size(12.dp),
+                            tint = colors.muted,
+                        )
+                    }
+                    Text(
+                        collapsedSummary,
+                        style = if (resolvedBranch != null) PoracodeTextStyles.monoMeta else PoracodeTextStyles.rowMeta,
+                        color = colors.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Icon(
                 if (expanded) PoracodeIcons.ExpandMore else PoracodeIcons.KeyboardArrowRight,
@@ -130,102 +168,73 @@ internal fun RichChatThreadInfoCard(
 
         AnimatedVisibility(visible = expanded) {
             SelectionContainer {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    rows.forEach { (label, value) ->
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                label,
-                                style = PoracodeTextStyles.rowMeta,
-                                color = colors.muted,
-                            )
-                            Text(
-                                value,
-                                style = PoracodeTextStyles.rowDescription.copy(fontWeight = FontWeight.Medium),
-                                color = colors.foreground,
-                            )
+                Column(Modifier.padding(top = 4.dp)) {
+                    rows.forEachIndexed { index, row ->
+                        if (index > 0) HorizontalDivider(color = colors.hairlineSoft)
+                        if (row.stacked) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(row.label, style = PoracodeTextStyles.rowMeta, color = colors.muted)
+                                    if (row.copyable) {
+                                        PoracodeIconButton(
+                                            icon = PoracodeIcons.ContentCopy,
+                                            contentDescription = "$copyLabel ${row.label}",
+                                            tint = colors.muted,
+                                            iconSize = 13.dp,
+                                            onClick = { copyToClipboard(context, row.label, row.value) },
+                                        )
+                                    }
+                                }
+                                Text(
+                                    row.value,
+                                    style = PoracodeTextStyles.monoMeta,
+                                    color = colors.foreground.copy(alpha = 0.9f),
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(row.label, style = PoracodeTextStyles.rowMeta, color = colors.muted)
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    row.value,
+                                    style = if (row.mono) {
+                                        PoracodeTextStyles.monoMeta
+                                    } else {
+                                        PoracodeTextStyles.rowDescription.copy(fontWeight = FontWeight.Medium)
+                                    },
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 180.dp),
+                                )
+                                if (row.copyable) {
+                                    PoracodeIconButton(
+                                        icon = PoracodeIcons.ContentCopy,
+                                        contentDescription = "$copyLabel ${row.label}",
+                                        tint = colors.muted,
+                                        iconSize = 13.dp,
+                                        onClick = { copyToClipboard(context, row.label, row.value) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-/**
- * Unified Context Window card for the inspector Info tab — replaces the stock
- * Material FilterChip + OutlinedCard with the same [PoracodeCard] visual grammar.
- */
-@Composable
-internal fun RichChatContextWindowCard(
-    usage: RichContextUsage?,
-    modifier: Modifier = Modifier,
-) {
-    val summary = RuntimeContextUsageLogic.summarize(usage) ?: return
-    val colors = PoracodeTheme.colors
-    val percent = summary.percent?.coerceIn(0, 100)
-    val barColor = when (summary.indicatorTone) {
-        RuntimeContextTone.Danger -> colors.danger
-        RuntimeContextTone.Warning -> colors.warning
-        RuntimeContextTone.Normal, RuntimeContextTone.Unknown -> colors.foreground
-    }
-    PoracodeCard(
-        modifier = modifier,
-        title = stringResource(R.string.runtime_context_usage),
-        icon = PoracodeIcons.DataUsage,
-        trailing = {
-            if (percent != null) {
-                Text(
-                    stringResource(R.string.runtime_context_percent, percent),
-                    style = PoracodeTextStyles.monoMeta.copy(fontWeight = FontWeight.SemiBold),
-                    color = barColor,
-                )
-            }
-        },
-    ) {
-        if (percent != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(colors.default),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth((percent / 100f).coerceIn(0.02f, 1f))
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(barColor),
-                )
-            }
-        }
-        val usedText = summary.usedTokens?.let { "%,d".format(it) }
-            ?: stringResource(R.string.runtime_context_unknown)
-        val maxText = "%,d".format(summary.maxTokens)
-        Text(
-            stringResource(R.string.runtime_context_used_and_limit, usedText, maxText),
-            style = PoracodeTextStyles.monoMeta,
-            color = colors.muted,
-        )
-        summary.breakdown.forEach { entry ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    entry.providerLabel ?: stringResource(R.string.runtime_context_used),
-                    style = PoracodeTextStyles.rowDescription,
-                    color = colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "%,d".format(entry.tokens),
-                    style = PoracodeTextStyles.monoMeta,
-                    color = colors.muted,
-                )
             }
         }
     }
@@ -295,8 +304,9 @@ internal fun RichChatMediaGalleryCard(
     runtime: RichChatSessionRuntime,
     threadId: String,
     modifier: Modifier = Modifier,
+    videos: List<RichChatFileRef> = emptyList(),
 ) {
-    if (images.isEmpty()) return
+    if (images.isEmpty() && videos.isEmpty()) return
     val colors = PoracodeTheme.colors
     PoracodeCard(
         modifier = modifier,
@@ -304,13 +314,14 @@ internal fun RichChatMediaGalleryCard(
         icon = PoracodeIcons.Image,
         trailing = {
             Text(
-                images.size.toString(),
+                (images.size + videos.size).toString(),
                 style = PoracodeTextStyles.monoMeta,
                 color = colors.muted,
             )
         },
     ) {
-        key(threadId) {
+        if (images.isNotEmpty()) {
+            key(threadId) {
             val imageKeys = remember(images) { lightboxPageKeys(images) }
             val listState = rememberLazyListState(initialFirstVisibleItemIndex = images.lastIndex)
             var pinnedToEnd by rememberSaveable { mutableStateOf(true) }
@@ -329,26 +340,15 @@ internal fun RichChatMediaGalleryCard(
                         viewportWidth = listState.layoutInfo.viewportSize.width,
                     )
                 }.collect { (scrolling, canForward, totalCount, firstVisibleKey, viewportWidth) ->
-                    if (firstVisibleKey != null) {
-                        anchorKey = firstVisibleKey
-                    }
-                    if (totalCount > 0 && (scrolling || !canForward)) {
-                        pinnedToEnd = !canForward
-                    }
-                    if (
-                        viewportWidth > 0 &&
-                        previousViewportWidth != null &&
-                        previousViewportWidth != viewportWidth &&
-                        pinnedToEnd &&
-                        canForward &&
-                        !scrolling &&
-                        totalCount > 0
+                    if (firstVisibleKey != null) anchorKey = firstVisibleKey
+                    if (totalCount > 0 && (scrolling || !canForward)) pinnedToEnd = !canForward
+                    if (viewportWidth > 0 && previousViewportWidth != null &&
+                        previousViewportWidth != viewportWidth && pinnedToEnd &&
+                        canForward && !scrolling && totalCount > 0
                     ) {
                         listState.scrollToItem(totalCount - 1)
                     }
-                    if (viewportWidth > 0) {
-                        previousViewportWidth = viewportWidth
-                    }
+                    if (viewportWidth > 0) previousViewportWidth = viewportWidth
                 }
             }
 
@@ -415,6 +415,19 @@ internal fun RichChatMediaGalleryCard(
                             onOpenLightbox = { bitmap -> openedLightbox = source to bitmap },
                         )
                     }
+                }
+            }
+            }
+        }
+        if (videos.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    stringResource(R.string.rich_chat_videos_section),
+                    style = PoracodeTextStyles.rowMeta,
+                    color = colors.muted,
+                )
+                videos.forEach { videoRef ->
+                    RichChatInlineVideoCard(ref = videoRef)
                 }
             }
         }

@@ -3,7 +3,6 @@ package com.poracode.app.ui.settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -11,138 +10,40 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.poracode.app.BuildConfig
 import com.poracode.app.R
-import com.poracode.app.storage.DeviceAppearanceMode
-import com.poracode.app.storage.DeviceSettingsPreferences
 import com.poracode.app.storage.DeviceSettingsState
+import com.poracode.app.ui.components.PoracodeInlineSearchField
 import com.poracode.app.ui.components.PoracodeNavRow
 import com.poracode.app.ui.components.PoracodeSectionLabel
+import com.poracode.app.ui.components.PoracodeStepperRow
+import com.poracode.app.ui.components.PoracodeSwitch
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeMetrics
-import com.poracode.app.ui.components.PoracodeSwitch
-
-internal enum class SettingsRoute {
-    DeviceIndex,
-    General,
-    Appearance,
-    Notifications,
-    Audio,
-    Terminal,
-    Git,
-    KeyboardShortcuts,
-    ReleaseNotes,
-    Diagnostics,
-    DesktopIndex,
-    Host,
-    Agents,
-    Crews,
-    SessionImport,
-    Usage,
-    Profile,
-    Preferences,
-    Memory,
-    Workspace,
-    Environments,
-    GlobalMcp,
-    ArchivedThreads,
-}
-
-internal fun SettingsPane.route(): SettingsRoute = when (this) {
-    SettingsPane.Host -> SettingsRoute.Host
-    SettingsPane.Agents -> SettingsRoute.Agents
-    SettingsPane.Crews -> SettingsRoute.Crews
-    SettingsPane.Usage -> SettingsRoute.Usage
-    SettingsPane.Profile -> SettingsRoute.Profile
-    SettingsPane.Preferences -> SettingsRoute.Preferences
-    SettingsPane.Memory -> SettingsRoute.Memory
-    SettingsPane.Workspace -> SettingsRoute.Workspace
-    SettingsPane.Environments -> SettingsRoute.Environments
-}
-
-internal fun SettingsRoute.pane(): SettingsPane? = when (this) {
-    SettingsRoute.Host -> SettingsPane.Host
-    SettingsRoute.Agents -> SettingsPane.Agents
-    SettingsRoute.Crews -> SettingsPane.Crews
-    SettingsRoute.Usage -> SettingsPane.Usage
-    SettingsRoute.Profile -> SettingsPane.Profile
-    SettingsRoute.Preferences -> SettingsPane.Preferences
-    SettingsRoute.Memory -> SettingsPane.Memory
-    SettingsRoute.Workspace -> SettingsPane.Workspace
-    SettingsRoute.Environments -> SettingsPane.Environments
-    else -> null
-}
-
-internal fun SettingsRoute.parent(): SettingsRoute? = when (this) {
-    SettingsRoute.DeviceIndex -> null
-    SettingsRoute.General,
-    SettingsRoute.Appearance,
-    SettingsRoute.Notifications,
-    SettingsRoute.Audio,
-    SettingsRoute.Terminal,
-    SettingsRoute.Git,
-    SettingsRoute.KeyboardShortcuts,
-    SettingsRoute.ReleaseNotes,
-    SettingsRoute.DesktopIndex,
-    -> SettingsRoute.DeviceIndex
-    else -> SettingsRoute.DesktopIndex
-}
-
-internal fun SettingsRoute.depth(): Int = when (this) {
-    SettingsRoute.DeviceIndex -> 0
-    SettingsRoute.General,
-    SettingsRoute.Appearance,
-    SettingsRoute.Notifications,
-    SettingsRoute.Audio,
-    SettingsRoute.Terminal,
-    SettingsRoute.Git,
-    SettingsRoute.KeyboardShortcuts,
-    SettingsRoute.ReleaseNotes,
-    SettingsRoute.DesktopIndex,
-    -> 1
-    else -> 2
-}
-
-internal fun SettingsRoute.isDesktopRoute(): Boolean = when (this) {
-    SettingsRoute.DesktopIndex,
-    SettingsRoute.Host,
-    SettingsRoute.Agents,
-    SettingsRoute.Crews,
-    SettingsRoute.SessionImport,
-    SettingsRoute.Usage,
-    SettingsRoute.Profile,
-    SettingsRoute.Preferences,
-    SettingsRoute.Memory,
-    SettingsRoute.Workspace,
-    SettingsRoute.Environments,
-    SettingsRoute.GlobalMcp,
-    SettingsRoute.ArchivedThreads,
-    -> true
-    else -> false
-}
+import com.poracode.app.ui.theme.PoracodeTextStyles
+import com.poracode.app.ui.theme.PoracodeTheme
 
 @Composable
 internal fun DeviceSettingsIndex(
     onOpen: (SettingsRoute) -> Unit,
     onOpenWorkspaces: () -> Unit = {},
+    onOpenConnections: (() -> Unit)? = null,
     onOpenSchedules: () -> Unit = {},
     onOpenIntegrations: () -> Unit = {},
     onOpenAdvanced: () -> Unit = {},
@@ -151,8 +52,8 @@ internal fun DeviceSettingsIndex(
     onOpenPrivacy: () -> Unit,
     onOpenSupport: () -> Unit,
 ) {
-    val resources = androidx.compose.ui.platform.LocalResources.current
-    var query by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("") }
+    val resources = LocalResources.current
+    var query by rememberSaveable { mutableStateOf("") }
     val searchResults = if (query.isNotBlank()) {
         SettingsSearchIndex.search(query, environmentsAvailable) { resources.getString(it) }
     } else {
@@ -162,6 +63,7 @@ internal fun DeviceSettingsIndex(
         when (target) {
             is SettingsSearchTarget.Route -> onOpen(target.route)
             SettingsSearchTarget.Workspaces -> onOpenWorkspaces()
+            SettingsSearchTarget.Connections -> onOpenConnections?.invoke() ?: onOpen(SettingsRoute.Host)
             SettingsSearchTarget.Schedules -> onOpenSchedules()
             SettingsSearchTarget.Integrations -> onOpenIntegrations()
             SettingsSearchTarget.Advanced -> onOpenAdvanced()
@@ -171,7 +73,7 @@ internal fun DeviceSettingsIndex(
         }
     }
     Column(Modifier.fillMaxSize()) {
-        com.poracode.app.ui.components.PoracodeInlineSearchField(
+        PoracodeInlineSearchField(
             value = query,
             onValueChange = { query = it },
             placeholder = stringResource(R.string.settings_search_placeholder),
@@ -186,7 +88,7 @@ internal fun DeviceSettingsIndex(
                         Text(
                             stringResource(R.string.settings_search_no_results),
                             style = MaterialTheme.typography.bodySmall,
-                            color = com.poracode.app.ui.theme.PoracodeTheme.colors.muted,
+                            color = PoracodeTheme.colors.muted,
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
                         )
                     }
@@ -198,7 +100,7 @@ internal fun DeviceSettingsIndex(
             } else {
                 SettingsIndexSection(R.string.settings_device_section)
                 SettingsIndexRow(
-                    PoracodeIcons.Info,
+                    PoracodeIcons.Settings,
                     R.string.settings_device_general,
                     R.string.settings_device_general_description,
                 ) { onOpen(SettingsRoute.General) }
@@ -213,31 +115,31 @@ internal fun DeviceSettingsIndex(
                     R.string.settings_device_appearance_description,
                 ) { onOpen(SettingsRoute.Appearance) }
                 SettingsIndexRow(
-                    PoracodeIcons.Notifications,
-                    R.string.settings_device_notifications,
-                    R.string.settings_device_notifications_description,
-                ) { onOpen(SettingsRoute.Notifications) }
-                SettingsIndexRow(
                     PoracodeIcons.Mic,
                     R.string.settings_device_audio,
                     R.string.settings_device_audio_description,
                 ) { onOpen(SettingsRoute.Audio) }
+                SettingsIndexRow(
+                    PoracodeIcons.Notifications,
+                    R.string.settings_device_notifications,
+                    R.string.settings_device_notifications_description,
+                ) { onOpen(SettingsRoute.Notifications) }
                 SettingsIndexRow(
                     PoracodeIcons.Terminal,
                     R.string.settings_device_terminal,
                     R.string.settings_device_terminal_description,
                 ) { onOpen(SettingsRoute.Terminal) }
                 SettingsIndexRow(
-                    PoracodeIcons.Commit,
-                    R.string.settings_device_git,
-                    R.string.settings_device_git_description,
-                ) { onOpen(SettingsRoute.Git) }
-                SettingsIndexRow(
                     PoracodeIcons.Keyboard,
                     R.string.settings_keyboard_shortcuts,
                     R.string.settings_keyboard_shortcuts_description,
                 ) { onOpen(SettingsRoute.KeyboardShortcuts) }
                 SettingsIndexSection(R.string.settings_desktop_section)
+                SettingsIndexRow(
+                    PoracodeIcons.Lan,
+                    R.string.settings_connections_title,
+                    R.string.settings_connections_description,
+                ) { onOpenConnections?.invoke() ?: onOpen(SettingsRoute.DesktopIndex) }
                 SettingsIndexRow(
                     PoracodeIcons.Computer,
                     R.string.hosts_desktop_settings,
@@ -254,6 +156,11 @@ internal fun DeviceSettingsIndex(
                     R.string.diagnostics_title,
                     R.string.diagnostics_description,
                 ) { onOpen(SettingsRoute.Diagnostics) }
+                SettingsIndexRow(
+                    PoracodeIcons.Build,
+                    R.string.advanced_ops_title,
+                    onClick = onOpenAdvanced,
+                )
                 SettingsIndexRow(
                     PoracodeIcons.PrivacyTip,
                     R.string.settings_privacy,
@@ -290,14 +197,11 @@ internal fun DesktopSettingsIndex(
                     style = MaterialTheme.typography.titleLarge,
                 )
                 host?.platform?.takeIf(String::isNotBlank)?.let {
-                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(it, color = PoracodeTheme.colors.muted)
                 }
             }
         }
         SettingsIndexSection(R.string.settings_desktop_section)
-        SettingsIndexRow(PoracodeIcons.Computer, R.string.settings_host_title) {
-            onOpen(SettingsRoute.Host)
-        }
         SettingsIndexRow(PoracodeIcons.Person, R.string.settings_profile_title) {
             onOpen(SettingsRoute.Profile)
         }
@@ -315,10 +219,26 @@ internal fun DesktopSettingsIndex(
             R.string.settings_generation_description,
         ) { onOpen(SettingsRoute.Preferences) }
         SettingsIndexRow(
+            PoracodeIcons.Extension,
+            R.string.settings_skills_title,
+            R.string.settings_skills_description,
+            onClick = onOpenIntegrations,
+        )
+        SettingsIndexRow(
             PoracodeIcons.Brain,
             R.string.settings_memory_title,
             R.string.settings_memory_description,
         ) { onOpen(SettingsRoute.Memory) }
+        SettingsIndexRow(
+            PoracodeIcons.SettingsEthernet,
+            R.string.settings_global_mcp_title,
+            R.string.settings_global_mcp_description,
+        ) { onOpen(SettingsRoute.GlobalMcp) }
+        SettingsIndexRow(
+            PoracodeIcons.Inventory2,
+            R.string.settings_plugins_title,
+            R.string.settings_plugins_description,
+        ) { onOpen(SettingsRoute.Plugins) }
         SettingsIndexRow(PoracodeIcons.SmartToy, R.string.settings_agents_title) {
             onOpen(SettingsRoute.Agents)
         }
@@ -331,16 +251,6 @@ internal fun DesktopSettingsIndex(
             PoracodeIcons.Download,
             R.string.session_import_title,
         ) { onOpen(SettingsRoute.SessionImport) }
-        SettingsIndexRow(
-            PoracodeIcons.Extension,
-            R.string.settings_integrations_title,
-            onClick = onOpenIntegrations,
-        )
-        SettingsIndexRow(
-            PoracodeIcons.Extension,
-            R.string.settings_global_mcp_title,
-            R.string.settings_global_mcp_description,
-        ) { onOpen(SettingsRoute.GlobalMcp) }
         if (environmentsAvailable) {
             SettingsIndexRow(
                 PoracodeIcons.Dns,
@@ -350,43 +260,45 @@ internal fun DesktopSettingsIndex(
         }
         SettingsIndexSection(R.string.settings_configuration_section)
         SettingsIndexRow(
+            PoracodeIcons.Commit,
+            R.string.settings_device_git,
+            R.string.settings_device_git_description,
+        ) { onOpen(SettingsRoute.Git) }
+        SettingsIndexRow(
+            PoracodeIcons.CreateNewFolder,
+            R.string.settings_worktrees_title,
+            R.string.settings_worktrees_description,
+        ) { onOpen(SettingsRoute.Workspace) }
+        SettingsIndexRow(
+            PoracodeIcons.MarkChatUnread,
+            R.string.settings_threads_title,
+            R.string.settings_threads_description,
+        ) { onOpen(SettingsRoute.Threads) }
+        SettingsIndexRow(
+            PoracodeIcons.Search,
+            R.string.settings_search_exclusions_title,
+            R.string.settings_search_exclusions_description,
+        ) { onOpen(SettingsRoute.Search) }
+        SettingsIndexRow(
             PoracodeIcons.Archive,
             R.string.archived_threads_title,
             R.string.archived_threads_description,
         ) { onOpen(SettingsRoute.ArchivedThreads) }
-        SettingsIndexRow(
-            PoracodeIcons.CreateNewFolder,
-            R.string.settings_workspace_defaults,
-            R.string.settings_workspace_defaults_description,
-        ) { onOpen(SettingsRoute.Workspace) }
-        SettingsIndexSection(R.string.settings_utilities_section)
-        SettingsIndexRow(PoracodeIcons.Public, R.string.browser_mirror_title, onClick = onOpenBrowser)
-        SettingsIndexRow(PoracodeIcons.Build, R.string.advanced_ops_title, onClick = onOpenAdvanced)
     }
 }
 
 @Composable
 internal fun SettingsStepperRow(label: String, value: Int, onChange: (Int) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, Modifier.weight(1f))
-        OutlinedButton(
-            onClick = { onChange(value - 1) },
-            enabled = value > DeviceSettingsState.MIN_TERMINAL_TEXT_SIZE_SP,
-            contentPadding = PaddingValues(horizontal = 12.dp),
-            modifier = Modifier.semantics { contentDescription = "$label, −" },
-        ) { Text("−") }
-        Text(stringResource(R.string.settings_text_size_sp, value))
-        OutlinedButton(
-            onClick = { onChange(value + 1) },
-            enabled = value < DeviceSettingsState.MAX_TERMINAL_TEXT_SIZE_SP,
-            contentPadding = PaddingValues(horizontal = 12.dp),
-            modifier = Modifier.semantics { contentDescription = "$label, +" },
-        ) { Text("+") }
-    }
+    PoracodeStepperRow(
+        label = label,
+        valueText = stringResource(R.string.settings_text_size_sp, value),
+        canDecrement = value > DeviceSettingsState.MIN_TERMINAL_TEXT_SIZE_SP,
+        canIncrement = value < DeviceSettingsState.MAX_TERMINAL_TEXT_SIZE_SP,
+        onDecrement = { onChange(value - 1) },
+        onIncrement = { onChange(value + 1) },
+        decrementContentDescription = stringResource(R.string.settings_stepper_decrease, label),
+        incrementContentDescription = stringResource(R.string.settings_stepper_increase, label),
+    )
 }
 
 @Composable
@@ -399,11 +311,7 @@ internal fun SettingsChoiceRow(label: String, selected: Boolean, onClick: () -> 
             role = Role.RadioButton,
             onClick = onClick,
         ),
-        // Transparent so the row sits flat on its SettingsCard instead of
-        // painting a surface-colored box inside it.
-        colors = androidx.compose.material3.ListItemDefaults.colors(
-            containerColor = androidx.compose.ui.graphics.Color.Transparent,
-        ),
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
 }
 
@@ -421,8 +329,8 @@ internal fun SettingsSwitchRow(
             {
                 Text(
                     text,
-                    style = com.poracode.app.ui.theme.PoracodeTextStyles.rowDescription,
-                    color = com.poracode.app.ui.theme.PoracodeTheme.colors.muted,
+                    style = PoracodeTextStyles.rowDescription,
+                    color = PoracodeTheme.colors.muted,
                 )
             }
         },
@@ -440,9 +348,7 @@ internal fun SettingsSwitchRow(
             role = Role.Switch,
             onValueChange = onChange,
         ),
-        colors = androidx.compose.material3.ListItemDefaults.colors(
-            containerColor = androidx.compose.ui.graphics.Color.Transparent,
-        ),
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
 }
 

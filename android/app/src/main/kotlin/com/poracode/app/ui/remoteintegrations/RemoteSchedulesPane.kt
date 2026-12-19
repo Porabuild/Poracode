@@ -1,24 +1,20 @@
 package com.poracode.app.ui.remoteintegrations
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.LaunchedEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.poracode.app.ui.theme.PoracodeIcons
-import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,13 +25,20 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.poracode.app.R
 import com.poracode.app.model.remoteintegrations.ScheduleRecurrence
 import com.poracode.app.model.remoteintegrations.ScheduleRunStatus
 import com.poracode.app.model.remoteintegrations.ScheduledTask
 import com.poracode.app.session.remoteintegrations.IntegrationSlot
 import com.poracode.app.session.remoteintegrations.RemoteIntegrationsState
-import androidx.compose.material3.FilledTonalButton
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.theme.PoracodeIcons
+import kotlinx.coroutines.delay
 
 private sealed interface ScheduleConfirmation {
     data class Run(val task: ScheduledTask) : ScheduleConfirmation
@@ -53,10 +56,17 @@ internal fun RemoteSchedulesPane(
     modifier: Modifier = Modifier,
 ) {
     val hostLease by composition.hostLease.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showResults by remember(hostLease?.key) { mutableStateOf(false) }
     val automations by composition.automations.state.collectAsStateWithLifecycle()
-    LaunchedEffect(access.canRead, hostLease?.key) {
-        if (access.canRead) while (true) { composition.automations.load(); delay(15_000) }
+    LaunchedEffect(lifecycleOwner, access.canRead, hostLease?.key) {
+        if (!access.canRead) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                composition.automations.load()
+                delay(15_000)
+            }
+        }
     }
     var editor by remember(hostLease?.key) { mutableStateOf<ScheduleEditorDraft?>(null) }
     var confirmation by remember(hostLease?.key) { mutableStateOf<ScheduleConfirmation?>(null) }
@@ -64,7 +74,7 @@ internal fun RemoteSchedulesPane(
     val loading = IntegrationSlot.Schedules in state.loading
     LazyColumn(
         modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -79,19 +89,23 @@ internal fun RemoteSchedulesPane(
                     modifier = Modifier.semantics { heading() },
                 )
                 if (access.canOperate) {
-                    FloatingActionButton(
+                    PoracodeActionButton(
+                        label = stringResource(R.string.remote_integrations_create_schedule),
+                        icon = PoracodeIcons.Add,
+                        variant = PoracodeButtonVariant.Tonal,
                         onClick = { editor = ScheduleEditorDraft() },
-                        modifier = Modifier.semantics(mergeDescendants = true) {},
-                    ) {
-                        Icon(PoracodeIcons.Add, stringResource(R.string.remote_integrations_create_schedule))
-                    }
+                    )
                 }
             }
         }
         item {
-            TextButton(enabled = access.canRead, onClick = { showResults = true }) {
-                Text("${stringResource(R.string.automations_results)} (${automations.unreadCount})")
-            }
+            PoracodeActionButton(
+                label = "${stringResource(R.string.automations_results)} (${automations.unreadCount})",
+                icon = PoracodeIcons.Inbox,
+                variant = PoracodeButtonVariant.Outlined,
+                enabled = access.canRead,
+                onClick = { showResults = true },
+            )
         }
         if (loading && state.schedules.isEmpty()) item { IntegrationLoading() }
         if (!loading && state.schedules.isEmpty() && state.failures[IntegrationSlot.Schedules] == null) {
@@ -120,7 +134,15 @@ internal fun RemoteSchedulesPane(
         }
     }
 
-    if (showResults) AutomationResultsSheet(composition.automations, threads, access.canOperate, onOpenThread) { showResults = false }
+    if (showResults) {
+        AutomationResultsSheet(
+            controller = composition.automations,
+            threads = threads,
+            canOperate = access.canOperate,
+            onOpenThread = onOpenThread,
+            onDismiss = { showResults = false },
+        )
+    }
     editor?.let { draft ->
         ScheduleEditorDialog(
             initial = draft,
@@ -142,23 +164,39 @@ internal fun RemoteSchedulesPane(
         }
         AlertDialog(
             onDismissRequest = { confirmation = null },
-            title = { Text(stringResource(
-                if (delete) R.string.remote_integrations_delete_schedule_title
-                else R.string.remote_integrations_run_schedule_title,
-            )) },
-            text = { Text(stringResource(
-                if (delete) R.string.remote_integrations_delete_schedule_message
-                else R.string.remote_integrations_run_schedule_message,
-                task.draft.name,
-            )) },
+            title = {
+                Text(
+                    stringResource(
+                        if (delete) R.string.remote_integrations_delete_schedule_title
+                        else R.string.remote_integrations_run_schedule_title,
+                    ),
+                )
+            },
+            text = {
+                Text(
+                    stringResource(
+                        if (delete) R.string.remote_integrations_delete_schedule_message
+                        else R.string.remote_integrations_run_schedule_message,
+                        task.draft.name,
+                    ),
+                )
+            },
             confirmButton = {
-                FilledTonalButton(onClick = {
-                    confirmation = null
-                    if (delete) composition.deleteSchedule(task.id) else composition.runSchedule(task.id)
-                }) { Text(stringResource(
-                    if (delete) R.string.remote_integrations_delete
-                    else R.string.remote_integrations_run_now,
-                )) }
+                PoracodeActionButton(
+                    label = stringResource(
+                        if (delete) R.string.remote_integrations_delete
+                        else R.string.remote_integrations_run_now,
+                    ),
+                    variant = if (delete) {
+                        PoracodeButtonVariant.DangerOutlined
+                    } else {
+                        PoracodeButtonVariant.Tonal
+                    },
+                    onClick = {
+                        confirmation = null
+                        if (delete) composition.deleteSchedule(task.id) else composition.runSchedule(task.id)
+                    },
+                )
             },
             dismissButton = {
                 TextButton(onClick = { confirmation = null }) {
@@ -229,7 +267,13 @@ private fun scheduleRecurrenceLabel(recurrence: ScheduleRecurrence): String = wh
         recurrence.days.sorted().joinToString(),
         recurrence.time,
     )
-    is ScheduleRecurrence.Interval -> "${stringResource(R.string.automations_every)} ${recurrence.every} ${when(recurrence.unit) { "minutes" -> stringResource(R.string.automations_minutes); "hours" -> stringResource(R.string.automations_hours); else -> stringResource(R.string.automations_days) }}"
+    is ScheduleRecurrence.Interval -> "${stringResource(R.string.automations_every)} ${recurrence.every} ${
+        when (recurrence.unit) {
+            "minutes" -> stringResource(R.string.automations_minutes)
+            "hours" -> stringResource(R.string.automations_hours)
+            else -> stringResource(R.string.automations_days)
+        }
+    }"
     is ScheduleRecurrence.Cron -> "${recurrence.expression} · ${recurrence.timeZone}"
     is ScheduleRecurrence.Once -> stringResource(
         R.string.remote_integrations_recurrence_once_value,

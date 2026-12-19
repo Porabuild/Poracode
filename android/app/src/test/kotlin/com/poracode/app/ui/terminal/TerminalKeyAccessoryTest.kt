@@ -30,8 +30,20 @@ class TerminalKeyAccessoryTest {
 
     @Test
     fun ctrlLetterVirtualKeysFoldToC0ControlCodes() {
+        assertEquals("\u0003", terminalVirtualKeySequence(TerminalVirtualKey.C, ctrlActive = true))
         assertEquals("\u0004", terminalVirtualKeySequence(TerminalVirtualKey.D, ctrlActive = true))
         assertEquals("\u000c", terminalVirtualKeySequence(TerminalVirtualKey.L, ctrlActive = true))
+        assertEquals("\u0014", terminalVirtualKeySequence(TerminalVirtualKey.T, ctrlActive = true))
+    }
+
+    @Test
+    fun shiftAndAltModifiersEncodeBacktabArrowsAndEscPrefix() {
+        assertEquals("\t", terminalVirtualKeySequence(TerminalVirtualKey.Tab, ctrlActive = false))
+        assertEquals("\u001b[Z", terminalVirtualKeySequence(TerminalVirtualKey.Tab, ctrlActive = false, shiftActive = true))
+        assertEquals("\u001b[1;2A", terminalVirtualKeySequence(TerminalVirtualKey.Up, ctrlActive = false, shiftActive = true))
+        assertEquals("\u001b[1;3C", terminalVirtualKeySequence(TerminalVirtualKey.Right, ctrlActive = false, altActive = true))
+        assertEquals("\u001bd", terminalVirtualKeySequence(TerminalVirtualKey.D, ctrlActive = false, altActive = true))
+        assertEquals("T", terminalVirtualKeySequence(TerminalVirtualKey.T, ctrlActive = false, shiftActive = true))
     }
 
     @Test

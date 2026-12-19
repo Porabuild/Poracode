@@ -5,11 +5,21 @@ import SwiftUI
 /// workspace ids never become local ids: names join equivalent groups across
 /// hosts, while explicit local project filings take precedence.
 struct HomeWorkspace: Codable, Equatable, Identifiable {
+  static let iconIDs: [String] = [
+    "briefcase", "rocket", "palette", "code",
+    "building", "graduation", "heart", "sprout",
+    "globe", "lightbulb", "music", "gamepad",
+  ]
+
   let id: String
   var name: String
   var icon: String
 
   var systemImage: String {
+    Self.systemImage(for: icon)
+  }
+
+  static func systemImage(for icon: String) -> String {
     switch icon {
     case "rocket": "paperplane"
     case "palette": "paintpalette"
@@ -39,6 +49,7 @@ struct HomeWorkspacePreferences: Equatable {
   // changed. Missing data preserves all projects; future versions remain intact.
   static let storageKey = "ios.workspaces.v1"
   static let selectionKey = "ios.workspaces.active.v1"
+  static let allWorkspacesID = "__all_workspaces__"
   private(set) var workspaces: [HomeWorkspace] = [
     .init(id: "work", name: "Work", icon: "briefcase"),
     .init(id: "side-hustle", name: "Side Hustle", icon: "rocket"),
@@ -80,18 +91,21 @@ struct HomeWorkspacePreferences: Equatable {
   }
 
   func activeID(stored: String) -> String? {
-    workspaces.first { $0.id == stored }?.id ?? workspaces.first?.id
+    if stored == Self.allWorkspacesID { return nil }
+    return workspaces.first { $0.id == stored }?.id ?? workspaces.first?.id
   }
 
   func workspace(forProject id: String) -> String? { validAssignment(projectWorkspaceIDs[id]) }
   func workspace(forThread id: String) -> String? { validAssignment(threadWorkspaceIDs[id]) }
 
   func includes(projectID: String, activeID: String?) -> Bool {
+    guard let activeID else { return true }
     guard let assigned = workspace(forProject: projectID) else { return true }
     return assigned == activeID
   }
 
   func includes(_ item: UnifiedThreadListItem, activeID: String?) -> Bool {
+    guard let activeID else { return true }
     if item.project.id == RemoteProject.homeScopeID {
       guard let assigned = workspace(forThread: item.id) else { return true }
       return assigned == activeID
@@ -125,15 +139,18 @@ struct HomeWorkspacePreferences: Equatable {
     }
   }
 
-  @discardableResult mutating func add(name: String) -> String? {
+  @discardableResult mutating func add(name: String, icon: String? = nil) -> String? {
     guard canEdit else { return nil }
-    return findOrCreate(name: name)
+    return findOrCreate(name: name, icon: icon)
   }
 
-  mutating func rename(_ id: String, to name: String) {
+  mutating func rename(_ id: String, to name: String, icon: String? = nil) {
     guard canEdit, let index = workspaces.firstIndex(where: { $0.id == id }),
       let name = normalized(name), !workspaces.contains(where: { $0.id != id && nameKey($0.name) == nameKey(name) }) else { return }
     workspaces[index].name = name
+    if let icon, HomeWorkspace.iconIDs.contains(icon) {
+      workspaces[index].icon = icon
+    }
   }
 
   mutating func remove(_ id: String) {
@@ -165,11 +182,13 @@ struct HomeWorkspacePreferences: Equatable {
     return value.isEmpty ? nil : value
   }
   private func nameKey(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines).localizedLowercase }
-  private mutating func findOrCreate(name: String) -> String? {
+  private mutating func findOrCreate(name: String, icon: String? = nil) -> String? {
     guard let name = normalized(name) else { return nil }
     if let existing = workspaces.first(where: { nameKey($0.name) == nameKey(name) }) { return existing.id }
     let id = UUID().uuidString.lowercased()
-    workspaces.append(.init(id: id, name: name, icon: workspaces.count.isMultiple(of: 2) ? "code" : "globe"))
+    let resolvedIcon = icon.flatMap { HomeWorkspace.iconIDs.contains($0) ? $0 : nil }
+      ?? (workspaces.count.isMultiple(of: 2) ? "code" : "globe")
+    workspaces.append(.init(id: id, name: name, icon: resolvedIcon))
     return id
   }
 

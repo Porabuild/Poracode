@@ -90,15 +90,36 @@ private val terminalStandardPalette: List<Color> = listOf(
     Color(0xFFF5F5F5),
 )
 
-/** Resolves an ANSI color reference to a concrete Compose color, matching the iOS palette. */
-fun terminalAnsiColor(color: TerminalAnsiColor?): Color? = when (color) {
+private val terminalLightStandardPalette: List<Color> = listOf(
+    Color(0xFF1F2328),
+    Color(0xFFB42318),
+    Color(0xFF157347),
+    Color(0xFF9A6700),
+    Color(0xFF1D4ED8),
+    Color(0xFF8250DF),
+    Color(0xFF0E7490),
+    Color(0xFF57606A),
+    Color(0xFF6E7781),
+    Color(0xFFCF222E),
+    Color(0xFF1A7F37),
+    Color(0xFFB06D00),
+    Color(0xFF2563EB),
+    Color(0xFF9333EA),
+    Color(0xFF0891B2),
+    Color(0xFF24292F),
+)
+
+/** Resolves an ANSI color reference to a concrete Compose color, matching dark or light themes. */
+fun terminalAnsiColor(color: TerminalAnsiColor?, isDark: Boolean = true): Color? = when (color) {
     null -> null
-    is TerminalAnsiColor.Standard ->
-        terminalStandardPalette[color.index.coerceIn(0, terminalStandardPalette.size - 1)]
+    is TerminalAnsiColor.Standard -> {
+        val palette = if (isDark) terminalStandardPalette else terminalLightStandardPalette
+        palette[color.index.coerceIn(0, palette.size - 1)]
+    }
     is TerminalAnsiColor.Indexed -> {
         val index = color.index
         when {
-            index < 16 -> terminalAnsiColor(TerminalAnsiColor.Standard(index))
+            index < 16 -> terminalAnsiColor(TerminalAnsiColor.Standard(index), isDark = isDark)
             index >= 232 -> {
                 val level = (8 + ((index - 232) * 10)) / 255f
                 Color(level, level, level)

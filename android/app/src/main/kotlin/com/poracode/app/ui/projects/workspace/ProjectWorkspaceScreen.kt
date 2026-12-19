@@ -1,14 +1,5 @@
 package com.poracode.app.ui.projects.workspace
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -20,40 +11,36 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.poracode.app.R
+import com.poracode.app.model.AgentStatusEntry
 import com.poracode.app.model.GitFileChange
 import com.poracode.app.model.GitMutationOutcome
 import com.poracode.app.model.GitOperationRequest
+import com.poracode.app.model.GitRequests
 import com.poracode.app.model.ProjectWorkspaceTarget
-import com.poracode.app.model.hostPath
+import com.poracode.app.protocol.git.GitProcedure
 import com.poracode.app.session.projects.GitExecutionResult
-import com.poracode.app.session.projects.GithubOperationsController
-import com.poracode.app.session.projects.ProjectHostLease
 import com.poracode.app.session.projects.GitOperationsController
+import com.poracode.app.session.projects.GithubOperationsController
+import com.poracode.app.session.projects.GithubOperationsEntry
+import com.poracode.app.session.projects.ProjectHostLease
 import com.poracode.app.session.projects.ProjectOperationResult
-import com.poracode.app.session.projects.invalidates
 import com.poracode.app.session.projects.ProjectWorkspaceController
 import com.poracode.app.session.projects.ProjectWorkspaceEntry
 import com.poracode.app.session.projects.ProjectWorkspaceGateway
-import com.poracode.app.ui.components.PoracodeHazeHost
-import com.poracode.app.ui.components.rememberPredictiveBackModifier
-import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.session.projects.invalidates
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonPrimitive
 
-internal enum class EditorExitAction { Back, Reload, Open, Discard }
+internal enum class EditorExitAction { Back, CloseFile, CloseTab, Reload, Open, Discard }
 
 /**
- * Native project files/Git surface. The caller owns composition of the workspace controller and
- * generated gateway; this screen never creates a transport or retains credentials.
+ * Native project files/Git/GitHub surface. The caller owns composition of the workspace
+ * controllers and generated gateway; this screen never creates a transport or retains credentials.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProjectWorkspaceScreen(
     controller: ProjectWorkspaceController,
@@ -64,7 +51,7 @@ fun ProjectWorkspaceScreen(
     target: ProjectWorkspaceTarget,
     projectName: String,
     onBack: () -> Unit,
-    guideWriters: List<com.poracode.app.model.AgentStatusEntry> = emptyList(),
+    guideWriters: List<AgentStatusEntry> = emptyList(),
     initialSection: ProjectWorkspaceSection = ProjectWorkspaceSection.Files,
     initialGithubSection: ProjectGithubSection = ProjectGithubSection.PullRequests,
     initialPullRequestNumber: Long? = null,
@@ -73,8 +60,10 @@ fun ProjectWorkspaceScreen(
 ) {
     val workspace by controller.state.collectAsStateWithLifecycle()
     val gitOperations by gitController.state.collectAsStateWithLifecycle()
+    val githubOperations by githubController.state.collectAsStateWithLifecycle()
     val access = ProjectWorkspaceAccess.from(lease, target.identity)
     val scope = rememberCoroutineScope()
+
     var initialized by remember(lease?.key, target.identity, access) { mutableStateOf(false) }
     var sectionName by rememberSaveable(target.identity, initialSection) {
         mutableStateOf(initialSection.name)
@@ -82,16 +71,22 @@ fun ProjectWorkspaceScreen(
     val section = ProjectWorkspaceSection.valueOf(sectionName)
     var searchText by rememberSaveable(target.identity) { mutableStateOf("") }
     var showingSearch by rememberSaveable(target.identity) { mutableStateOf(false) }
-    var selectedDiffPath by rememberSaveable(target.identity) {
-        mutableStateOf<String?>(null)
-    }
+    var selectedDiffPath by rememberSaveable(target.identity) { mutableStateOf<String?>(null) }
     var selectedDiffStaged by rememberSaveable(target.identity) { mutableStateOf(false) }
     var diffRequest by rememberSaveable(target.identity) { mutableIntStateOf(0) }
     var editorEpoch by rememberSaveable(target.identity) { mutableIntStateOf(0) }
+    var gitAppliedEpoch by rememberSaveable(target.identity) { mutableIntStateOf(0) }
     var saveFailed by rememberSaveable(target.identity) { mutableStateOf(false) }
+    var openFilePaths by rememberSaveable(target.identity) { mutableStateOf<List<String>>(emptyList()) }
     var showReviewDetails by rememberSaveable(target.identity) { mutableStateOf(false) }
+    var showingCreatePr by rememberSaveable(target.identity) { mutableStateOf(false) }
     var showingBranches by rememberSaveable(target.identity) { mutableStateOf(false) }
     var showingWorktrees by rememberSaveable(target.identity) { mutableStateOf(false) }
+    val githubHostState = rememberProjectGithubHostState(
+        targetIdentity = target.identity,
+        initialSection = initialGithubSection,
+        initialPullRequestNumber = initialPullRequestNumber,
+    )
 
     LaunchedEffect(lease?.key, target, access) {
         controller.close(target.identity)
@@ -119,10 +114,13 @@ fun ProjectWorkspaceScreen(
         ProjectWorkspaceEntry()
     }
     val gitEntry = gitOperations.entries[target.identity]
+    val githubEntry = githubOperations.entries[target.identity] ?: GithubOperationsEntry()
+    ProjectGithubEffects(githubHostState, githubEntry, githubController, target, access.canRead, lease)
+
     val branchList = remember(gitEntry?.branches) { decodeGitBranchList(gitEntry?.branches) }
     val worktreeList = remember(gitEntry?.worktrees) { decodeGitWorktreeList(gitEntry?.worktrees) }
     val file = entry.openFile
-    var draft by remember(
+    var draft by rememberSaveable(
         target.identity,
         file?.path,
         file?.modifiedAtMs,
@@ -170,6 +168,25 @@ fun ProjectWorkspaceScreen(
     val executeAction: (EditorExitAction, String?) -> Unit = { action, path ->
         when (action) {
             EditorExitAction.Back -> onBack()
+            EditorExitAction.CloseFile -> {
+                controller.closeFile(target)
+                saveFailed = false
+            }
+            EditorExitAction.CloseTab -> path?.let { closingPath ->
+                val (remaining, nextActive) = removeOpenFileTab(openFilePaths, closingPath, file?.path)
+                openFilePaths = remaining
+                if (nextActive == null) {
+                    controller.closeFile(target)
+                    saveFailed = false
+                } else if (nextActive != file?.path) {
+                    scope.launch {
+                        if (controller.openFile(target, nextActive) is ProjectOperationResult.Success) {
+                            editorEpoch += 1
+                            saveFailed = false
+                        }
+                    }
+                }
+            }
             EditorExitAction.Reload -> file?.path?.let { openPath ->
                 scope.launch {
                     if (controller.openFile(target, openPath) is ProjectOperationResult.Success) {
@@ -181,14 +198,13 @@ fun ProjectWorkspaceScreen(
             EditorExitAction.Open -> path?.let { openPath ->
                 scope.launch {
                     if (controller.openFile(target, openPath) is ProjectOperationResult.Success) {
+                        openFilePaths = appendOpenFileTab(openFilePaths, openPath)
                         editorEpoch += 1
                         saveFailed = false
                     }
                 }
             }
             EditorExitAction.Discard -> {
-                // Reverts the in-editor buffer in place; unlike Back/Reload/Open this never
-                // navigates or re-fetches the file.
                 draft = file?.content.orEmpty()
                 saveFailed = false
             }
@@ -205,224 +221,181 @@ fun ProjectWorkspaceScreen(
     val executeMutation: (PendingProjectEntryMutation) -> Unit = { pending ->
         scope.launch { controller.mutateEntry(pending.target, pending.mutation) }
     }
-    val submitGit: (GitOperationRequest) -> Unit = { request ->
+    val executeGitApplied: suspend (GitOperationRequest) -> Boolean = { request ->
+        when (val result = gitController.execute(target, request)) {
+            is GitExecutionResult.Completed -> if (result.outcome is GitMutationOutcome.Applied) {
+                selectedDiffPath = null
+                gitAppliedEpoch += 1
+                controller.refreshGit(target)
+                gitController.refresh(target)
+                true
+            } else {
+                false
+            }
+            GitExecutionResult.ConfirmationRequired,
+            is GitExecutionResult.Failed,
+            GitExecutionResult.Stale,
+            -> false
+        }
+    }
+    val commitAndPush: (String, Boolean) -> Unit = { message, openPrAfter ->
         scope.launch {
-            when (val result = gitController.execute(target, request)) {
-                is GitExecutionResult.Completed -> if (result.outcome is GitMutationOutcome.Applied) {
-                    selectedDiffPath = null
-                    controller.refreshGit(target)
-                    gitController.refresh(target)
-                }
-                GitExecutionResult.ConfirmationRequired,
-                is GitExecutionResult.Failed,
-                GitExecutionResult.Stale,
-                -> Unit
+            val committed = if (message.isNotEmpty()) {
+                executeGitApplied(
+                    GitRequests.create(
+                        GitProcedure.Commit,
+                        target.location,
+                        mapOf("message" to JsonPrimitive(message)),
+                    ),
+                )
+            } else {
+                true
+            }
+            if (committed) {
+                executeGitApplied(GitRequests.create(GitProcedure.Push, target.location))
+                if (openPrAfter) showingCreatePr = true
             }
         }
     }
-    val backModifier = rememberPredictiveBackModifier(
-        enabled = !embeddedInInspector,
-        onBack = { requestAction(EditorExitAction.Back, null) },
-    )
+    val submitGit: (GitOperationRequest) -> Unit = { request ->
+        scope.launch { executeGitApplied(request) }
+    }
     val refreshSection: () -> Unit = {
-        if (section == ProjectWorkspaceSection.Files) {
-            scope.launch {
+        when (section) {
+            ProjectWorkspaceSection.Files -> scope.launch {
                 if (showingSearch && searchText.isNotBlank()) {
                     controller.searchFiles(target, searchText.trim())
                 } else {
-                    controller.loadTree(
-                        target,
-                        entry.tree?.directoryPath.orEmpty(),
-                    )
+                    controller.loadTree(target, entry.tree?.directoryPath.orEmpty())
                 }
             }
-        } else if (section == ProjectWorkspaceSection.Git) {
-            selectedDiffPath = null
-            scope.launch { controller.refreshGit(target) }
-        } else {
-            scope.launch { githubController.refresh(target) }
+            ProjectWorkspaceSection.Git -> {
+                selectedDiffPath = null
+                scope.launch { controller.refreshGit(target) }
+            }
+            ProjectWorkspaceSection.Github -> scope.launch { githubController.refresh(target) }
         }
     }
 
-    Scaffold(
-        modifier = modifier.then(backModifier),
-        contentWindowInsets = if (embeddedInInspector) {
-            androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0)
+    val callbacks = WorkspaceHostCallbacks(
+        onSelectSection = { sectionName = it.name },
+        onExitBack = { requestAction(EditorExitAction.Back, null) },
+        onShowBranches = { showingBranches = true },
+        onShowWorktrees = { showingWorktrees = true },
+        onRefresh = refreshSection,
+        onSearchTextChange = { searchText = it },
+        onSearch = {
+            val query = searchText.trim()
+            if (query.isNotEmpty()) {
+                showingSearch = true
+                scope.launch { controller.searchFiles(target, query) }
+            }
+        },
+        onClearSearch = {
+            searchText = ""
+            showingSearch = false
+        },
+        onDirectory = { path ->
+            showingSearch = false
+            scope.launch { controller.loadTree(target, path) }
+        },
+        onFile = { path ->
+            if (path != file?.path) requestAction(EditorExitAction.Open, path)
+        },
+        onCloseTab = { path ->
+            if (path == file?.path) requestAction(EditorExitAction.CloseTab, path)
+            else executeAction(EditorExitAction.CloseTab, path)
+        },
+        onCloseFile = { requestAction(EditorExitAction.CloseFile, null) },
+        onMutation = { mutation ->
+            val pending = PendingProjectEntryMutation(target, mutation, file?.path.orEmpty())
+            if (dirty && file != null && mutation.invalidates(file.path)) {
+                pendingMutation = pending
+            } else {
+                executeMutation(pending)
+            }
+        },
+        onDraftChange = {
+            draft = it
+            saveFailed = false
+        },
+        onSave = {
+            scope.launch {
+                saveFailed = controller.saveFile(target, draft) is ProjectOperationResult.Failed
+            }
+        },
+        onReload = { requestAction(EditorExitAction.Reload, null) },
+        onDiscard = { requestAction(EditorExitAction.Discard, null) },
+        onSelectChange = { change: GitFileChange ->
+            selectedDiffPath = change.path
+            selectedDiffStaged = change.staged
+            diffRequest += 1
+        },
+        onClearDiffSelection = {
+            selectedDiffPath = null
+            selectedDiffStaged = false
+        },
+        onStage = { change -> submitGit(gitStageRequest(target.location, change.path)) },
+        onUnstage = { change -> submitGit(gitUnstageRequest(target.location, change.path)) },
+        onRevert = { change -> submitGit(gitRevertRequest(target.location, change.path)) },
+        onResolveConflict = { change, choice ->
+            val currentLease = lease
+            if (currentLease != null) {
+                scope.launch {
+                    val result = resolveFileConflictsViaGateway(gateway, currentLease, target, change.path, choice)
+                    if (result.isSuccess) {
+                        executeGitApplied(gitStageRequest(target.location, change.path))
+                    }
+                }
+            }
+        },
+        onSubmitGit = submitGit,
+        onCommitAndPush = { message -> commitAndPush(message, false) },
+        onCommitPushAndPr = { message -> commitAndPush(message, true) },
+        onFixConflicts = {
+            val firstConflict = entry.gitSnapshot?.status?.conflictFiles.orEmpty().firstOrNull()?.path
+            if (firstConflict != null) {
+                sectionName = ProjectWorkspaceSection.Files.name
+                requestAction(EditorExitAction.Open, firstConflict)
+            }
+        },
+        onOpenCreatePr = { showingCreatePr = true },
+        onOpenReviewDetails = { showReviewDetails = true },
+        onRetryGit = if (actions.canRefreshGit) {
+            { scope.launch { controller.refreshGit(target) } }
         } else {
-            androidx.compose.material3.ScaffoldDefaults.contentWindowInsets
+            null
         },
-        topBar = {
-            if (!embeddedInInspector) {
-                ProjectWorkspaceTopBar(
-                    projectName = projectName,
-                    section = section,
-                    access = access,
-                    actions = actions,
-                    onBack = { requestAction(EditorExitAction.Back, null) },
-                    onShowBranches = { showingBranches = true },
-                    onShowWorktrees = { showingWorktrees = true },
-                    onRefresh = refreshSection,
-                )
-            }
-        },
-    ) { padding ->
-        PoracodeHazeHost { backdrop ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
-                Column(Modifier.fillMaxSize().then(backdrop)) {
-            if (
-                entry.loadingTree || entry.searching || entry.loadingFile ||
-                entry.savingFile || entry.mutatingEntry || entry.loadingGit ||
-                diffState == ProjectGitDiffUiState.Loading
-            ) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-            ProjectWorkspaceAccessBanner(lease, access)
-            if (entry.failure != null && !saveFailed) {
-                ProjectWorkspaceFailureCard(
-                    entry.failure,
-                    mutationUncertain = entry.mutationUncertain,
-                    modifier = Modifier,
-                )
-            }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-                val bookHinge = com.poracode.app.ui.components.rememberBookHingeSplit(
-                    containerWidthDp = maxWidth,
-                    defaultSidebarWidthDp = 320.dp,
-                )
-                val expanded = (maxWidth >= 900.dp || bookHinge.isBookPosture) && fontScale < 1.5f
-                if (section == ProjectWorkspaceSection.Files) {
-                    FilesWorkspaceContent(
-                        entry = entry,
-                        rootPath = target.location.hostPath(),
-                        draft = draft,
-                        dirty = dirty,
-                        saveFailed = saveFailed,
-                        searchText = searchText,
-                        showingSearch = showingSearch,
-                        actions = actions,
-                        access = access,
-                        expanded = expanded,
-                        onSearchTextChange = { searchText = it },
-                        onSearch = {
-                            val query = searchText.trim()
-                            if (query.isNotEmpty()) {
-                                showingSearch = true
-                                scope.launch { controller.searchFiles(target, query) }
-                            }
-                        },
-                        onClearSearch = { searchText = ""; showingSearch = false },
-                        onDirectory = { path ->
-                            showingSearch = false
-                            scope.launch { controller.loadTree(target, path) }
-                        },
-                        onFile = { path -> requestAction(EditorExitAction.Open, path) },
-                        onCloseFile = { controller.closeFile(target) },
-                        onMutation = { mutation ->
-                            val pending = PendingProjectEntryMutation(
-                                target,
-                                mutation,
-                                file?.path.orEmpty(),
-                            )
-                            if (dirty && file != null && mutation.invalidates(file.path)) {
-                                pendingMutation = pending
-                            } else {
-                                executeMutation(pending)
-                            }
-                        },
-                        onDraftChange = { draft = it; saveFailed = false },
-                        onSave = {
-                            scope.launch {
-                                saveFailed = controller.saveFile(target, draft) is
-                                    ProjectOperationResult.Failed
-                            }
-                        },
-                        onReload = { requestAction(EditorExitAction.Reload, null) },
-                        onDiscard = { requestAction(EditorExitAction.Discard, null) },
-                    )
-                } else if (section == ProjectWorkspaceSection.Git) {
-                    ProjectGitPane(
-                        status = entry.gitSnapshot?.status,
-                        snapshotLoaded = entry.gitSnapshot != null,
-                        loading = entry.loadingGit,
-                        failure = gitEntry?.failure ?: entry.failure,
-                        selectedPath = selectedDiffPath,
-                        selectedStaged = selectedDiffStaged,
-                        diffState = diffState,
-                        canLoadDiff = actions.canLoadDiff,
-                        canOperate = access.canWrite && gitEntry?.activeMutation == null,
-                        expanded = expanded,
-                        onSelectChange = { change: GitFileChange ->
-                            selectedDiffPath = change.path
-                            selectedDiffStaged = change.staged
-                            diffRequest += 1
-                        },
-                        onClearSelection = {
-                            selectedDiffPath = null
-                            selectedDiffStaged = false
-                        },
-                        onStage = { change -> submitGit(gitStageRequest(target.location, change.path)) },
-                        onUnstage = { change ->
-                            submitGit(gitUnstageRequest(target.location, change.path))
-                        },
-                        onRevert = { change ->
-                            submitGit(gitRevertRequest(target.location, change.path))
-                        },
-                        actions = {
-                            ProjectGitActions(
-                                location = target.location,
-                                status = requireNotNull(entry.gitSnapshot?.status),
-                                activeWorktreePaths = activeWorktreePaths(worktreeList),
-                                enabled = access.canWrite,
-                                busy = gitEntry?.activeMutation != null,
-                                outcome = gitEntry?.lastOutcome,
-                                onRequest = submitGit,
-                                onAutoCreatePr = if (access.canWrite) {
-                                    { sectionName = ProjectWorkspaceSection.Github.name }
-                                } else null,
-                                onOpenReviewDetails = { showReviewDetails = true },
-                            )
-                        },
-                        onRetry = if (actions.canRefreshGit) {
-                            { scope.launch { controller.refreshGit(target) } }
-                        } else {
-                            null
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    ProjectGithubPane(
-                        controller = githubController,
-                        target = target,
-                        canRead = access.canRead,
-                        canOperate = access.canWrite,
-                        expanded = expanded,
-                        guideWriters = guideWriters,
-                        lease = lease,
-                        initialSection = initialGithubSection,
-                        initialPullRequestNumber = initialPullRequestNumber,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
-        }
-                if (!embeddedInInspector) {
-                    ProjectWorkspaceBottomBar(
-                        section = section,
-                        refreshEnabled = when (section) {
-                            ProjectWorkspaceSection.Files -> actions.canBrowse
-                            ProjectWorkspaceSection.Git -> actions.canRefreshGit
-                            ProjectWorkspaceSection.Github -> access.canRead
-                        },
-                        onBack = { requestAction(EditorExitAction.Back, null) },
-                        onRefresh = refreshSection,
-                        onSelectSection = { sectionName = it.name },
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
-                }
-            }
-        }
-    }
+    )
+
+    ProjectWorkspaceContentHost(
+        projectName = projectName,
+        section = section,
+        target = target,
+        lease = lease,
+        access = access,
+        actions = actions,
+        entry = entry,
+        gitEntry = gitEntry,
+        githubEntry = githubEntry,
+        githubController = githubController,
+        githubHostState = githubHostState,
+        guideWriters = guideWriters,
+        worktreeList = worktreeList,
+        openFilePaths = openFilePaths,
+        draft = draft,
+        dirty = dirty,
+        saveFailed = saveFailed,
+        searchText = searchText,
+        showingSearch = showingSearch,
+        selectedDiffPath = selectedDiffPath,
+        selectedDiffStaged = selectedDiffStaged,
+        diffState = diffState,
+        gitAppliedEpoch = gitAppliedEpoch,
+        embeddedInInspector = embeddedInInspector,
+        callbacks = callbacks,
+        modifier = modifier,
+    )
 
     ProjectWorkspaceDiscardDialog(
         pendingAction = pendingAction,
@@ -434,26 +407,29 @@ fun ProjectWorkspaceScreen(
             pendingPath = null
             if (pending != null) executeAction(pending, path)
         },
-        onDismiss = { pendingAction = null; pendingPath = null },
+        onDismiss = {
+            pendingAction = null
+            pendingPath = null
+        },
     )
-
     ProjectWorkspaceGitConfirmationOverlay(
         visible = gitEntry?.pendingConfirmation != null,
         onConfirm = {
             scope.launch {
                 when (val result = gitController.confirm(target)) {
-                    is GitExecutionResult.Completed ->
-                        if (result.outcome is GitMutationOutcome.Applied) {
-                            selectedDiffPath = null
-                            controller.refreshGit(target)
-                            gitController.refresh(target)
-                        }
+                    is GitExecutionResult.Completed -> if (result.outcome is GitMutationOutcome.Applied) {
+                        selectedDiffPath = null
+                        gitAppliedEpoch += 1
+                        controller.refreshGit(target)
+                        gitController.refresh(target)
+                    }
                     else -> Unit
                 }
             }
         },
         onDismiss = { gitController.dismissConfirmation(target.identity) },
     )
+    ProjectGithubConfirmationOverlay(githubEntry, githubController, target)
     ProjectMutationDiscardDialog(
         pending = pendingMutation,
         onConfirm = {
@@ -462,7 +438,6 @@ fun ProjectWorkspaceScreen(
         },
         onDismiss = { pendingMutation = null },
     )
-
     ProjectWorkspaceBranchWorktreeOverlays(
         location = target.location,
         branches = branchList,
@@ -474,18 +449,37 @@ fun ProjectWorkspaceScreen(
         onDismissBranches = { showingBranches = false },
         onDismissWorktrees = { showingWorktrees = false },
     )
-    if (showReviewDetails) {
-        com.poracode.app.ui.components.PoracodeSheet(
-            onDismissRequest = { showReviewDetails = false },
-            title = stringResource(R.string.review_details_title),
-        ) {
-            ProjectReviewDetailsPane(
-                projectName = projectName,
-                status = entry.gitSnapshot?.status,
-                pullRequest = null,
-                sourceBranch = null,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+    val activePullRequest = remember(entry.gitSnapshot?.status, githubEntry.pullRequests) {
+        resolveActivePullRequest(entry.gitSnapshot?.status, githubEntry)
     }
+    val activeSourceBranch = remember(
+        entry.gitSnapshot?.status,
+        worktreeList,
+        githubEntry.prDetails,
+        branchList,
+    ) {
+        resolveActiveSourceBranch(entry.gitSnapshot?.status, worktreeList, githubEntry, branchList)
+    }
+    ProjectWorkspaceReviewDetailsOverlay(
+        visible = showReviewDetails,
+        projectName = projectName,
+        status = entry.gitSnapshot?.status,
+        pullRequest = activePullRequest,
+        sourceBranch = activeSourceBranch,
+        onDismiss = { showReviewDetails = false },
+    )
+    ProjectWorkspaceCreatePrOverlay(
+        visible = showingCreatePr,
+        target = target,
+        controller = githubController,
+        enabled = access.canWrite,
+        currentBranch = entry.gitSnapshot?.status?.branch.orEmpty(),
+        sourceBranch = activeSourceBranch,
+        guideWriters = guideWriters,
+        onCreated = {
+            showingCreatePr = false
+            sectionName = ProjectWorkspaceSection.Github.name
+        },
+        onDismiss = { showingCreatePr = false },
+    )
 }

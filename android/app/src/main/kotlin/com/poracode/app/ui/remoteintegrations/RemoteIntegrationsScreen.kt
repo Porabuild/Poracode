@@ -1,21 +1,18 @@
 package com.poracode.app.ui.remoteintegrations
 
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -29,7 +26,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
+import com.poracode.app.session.remoteintegrations.RemoteIntegrationsState
+import com.poracode.app.ui.components.PoracodeCenteredDetail
+import com.poracode.app.ui.components.PoracodeDrawerNavItem
 import com.poracode.app.ui.components.PoracodeTopAppBar
+import com.poracode.app.ui.components.PoracodeTwoPanePage
 import com.poracode.app.ui.components.rememberPredictiveBackModifier
 import com.poracode.app.ui.theme.PoracodeIcons
 
@@ -74,7 +75,7 @@ fun RemoteIntegrationsScreen(
                 title = {
                     Column {
                         Text(stringResource(R.string.remote_integrations_title))
-                        hostLabel?.let { Text(it, style = androidx.compose.material3.MaterialTheme.typography.labelSmall) }
+                        hostLabel?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
                     }
                 },
                 navigationIcon = {
@@ -99,47 +100,50 @@ fun RemoteIntegrationsScreen(
             )
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             RemoteIntegrationsAccessBanner(access, section)
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-                val bookHinge = com.poracode.app.ui.components.rememberBookHingeSplit(
-                    containerWidthDp = maxWidth,
-                    defaultSidebarWidthDp = 88.dp,
-                )
-                if ((maxWidth >= 840.dp || bookHinge.isBookPosture) && fontScale < 1.5f) {
-                    Row(Modifier.fillMaxSize()) {
-                        IntegrationNavigationRail(section) { sectionName = it.name }
-                        if (bookHinge.hingeGapDp > 0.dp) {
-                            androidx.compose.foundation.layout.Spacer(Modifier.width(bookHinge.hingeGapDp))
-                        } else {
-                            VerticalDivider()
-                        }
-                        com.poracode.app.ui.components.PoracodeCenteredDetail(
-                            modifier = Modifier.weight(1f),
-                            maxWidth = 840.dp,
-                        ) {
-                            SectionContent(
-                                section, access, state, composition, scheduleThreads, completionAgentKinds,
-                                onOpenThread, Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
-                } else {
+            PoracodeTwoPanePage(
+                modifier = Modifier.weight(1f),
+                splitBreakpointDp = 840.dp,
+                defaultSidebarWidthDp = 240.dp,
+                minSidebarWidthDp = 200.dp,
+                centerDetailMaxWidth = 840.dp,
+                compactContent = {
                     Column(Modifier.fillMaxSize()) {
                         IntegrationTabs(section) { sectionName = it.name }
-                        com.poracode.app.ui.components.PoracodeCenteredDetail(
+                        PoracodeCenteredDetail(
                             modifier = Modifier.weight(1f),
                             maxWidth = 840.dp,
                         ) {
                             SectionContent(
-                                section, access, state, composition, scheduleThreads, completionAgentKinds,
-                                onOpenThread, Modifier.fillMaxSize(),
+                                section, access, state, composition, scheduleThreads,
+                                completionAgentKinds, onOpenThread, Modifier.fillMaxSize(),
                             )
                         }
                     }
-                }
-            }
+                },
+                sidebar = { sidebarModifier ->
+                    Column(
+                        sidebarModifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        RemoteIntegrationsSection.entries.forEach { entry ->
+                            PoracodeDrawerNavItem(
+                                label = sectionLabel(entry),
+                                icon = sectionIcon(entry),
+                                selected = entry == section,
+                                onClick = { sectionName = entry.name },
+                            )
+                        }
+                    }
+                },
+                detail = {
+                    SectionContent(
+                        section, access, state, composition, scheduleThreads,
+                        completionAgentKinds, onOpenThread, Modifier.fillMaxSize(),
+                    )
+                },
+            )
         }
     }
 }
@@ -148,7 +152,7 @@ fun RemoteIntegrationsScreen(
 private fun SectionContent(
     section: RemoteIntegrationsSection,
     access: RemoteIntegrationsAccess,
-    state: com.poracode.app.session.remoteintegrations.RemoteIntegrationsState,
+    state: RemoteIntegrationsState,
     composition: RemoteIntegrationsComposition,
     scheduleThreads: List<ScheduleRunThreadTarget>,
     completionAgentKinds: Set<String>,
@@ -182,23 +186,6 @@ private fun IntegrationTabs(
                 onClick = { onSelect(section) },
                 text = { Text(sectionLabel(section)) },
                 icon = { Icon(sectionIcon(section), contentDescription = null) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun IntegrationNavigationRail(
-    selected: RemoteIntegrationsSection,
-    onSelect: (RemoteIntegrationsSection) -> Unit,
-) {
-    NavigationRail {
-        RemoteIntegrationsSection.entries.forEach { section ->
-            NavigationRailItem(
-                selected = section == selected,
-                onClick = { onSelect(section) },
-                icon = { Icon(sectionIcon(section), contentDescription = null) },
-                label = { Text(sectionLabel(section)) },
             )
         }
     }

@@ -7,6 +7,7 @@ import com.poracode.app.ui.theme.PoracodeIcons
 internal sealed interface SettingsSearchTarget {
     data class Route(val route: SettingsRoute) : SettingsSearchTarget
     data object Workspaces : SettingsSearchTarget
+    data object Connections : SettingsSearchTarget
     data object Schedules : SettingsSearchTarget
     data object Integrations : SettingsSearchTarget
     data object Advanced : SettingsSearchTarget
@@ -32,8 +33,8 @@ internal object SettingsSearchIndex {
         SettingsSearchEntry(
             target = SettingsSearchTarget.Route(SettingsRoute.General),
             titleRes = R.string.settings_device_general,
-            icon = PoracodeIcons.Info,
-            keywords = listOf("general", "language", "version", "shortcuts", "pinned", "home"),
+            icon = PoracodeIcons.Settings,
+            keywords = listOf("general", "language", "version", "shortcuts", "pinned", "home", "scope", "news", "commit"),
         ),
         SettingsSearchEntry(
             target = SettingsSearchTarget.Workspaces,
@@ -45,7 +46,16 @@ internal object SettingsSearchIndex {
             target = SettingsSearchTarget.Route(SettingsRoute.Appearance),
             titleRes = R.string.settings_device_appearance,
             icon = PoracodeIcons.ColorLens,
-            keywords = listOf("appearance", "theme", "custom", "dark", "light", "system", "text", "font", "size", "color"),
+            keywords = listOf(
+                "appearance", "theme", "custom", "dark", "light", "system", "text", "font",
+                "size", "color", "colorful", "project", "badges", "translucent", "sidebar",
+            ),
+        ),
+        SettingsSearchEntry(
+            target = SettingsSearchTarget.Connections,
+            titleRes = R.string.settings_connections_title,
+            icon = PoracodeIcons.Lan,
+            keywords = listOf("connections", "hosts", "paired", "switch", "desktop"),
         ),
         SettingsSearchEntry(
             target = SettingsSearchTarget.Route(SettingsRoute.Notifications),
@@ -63,13 +73,19 @@ internal object SettingsSearchIndex {
             target = SettingsSearchTarget.Route(SettingsRoute.Terminal),
             titleRes = R.string.settings_device_terminal,
             icon = PoracodeIcons.Terminal,
-            keywords = listOf("terminal", "pty", "shell", "font", "size"),
+            keywords = listOf("terminal", "pty", "shell", "font", "size", "collapse", "composer"),
         ),
         SettingsSearchEntry(
             target = SettingsSearchTarget.Route(SettingsRoute.Git),
             titleRes = R.string.settings_device_git,
             icon = PoracodeIcons.Commit,
-            keywords = listOf("git", "commit", "merge", "pr", "pull request", "branch", "github", "link", "chat", "review", "browser"),
+            keywords = listOf("git", "commit", "merge", "pr", "pull request", "branch", "github", "automation"),
+        ),
+        SettingsSearchEntry(
+            target = SettingsSearchTarget.Route(SettingsRoute.Threads),
+            titleRes = R.string.settings_threads_title,
+            icon = PoracodeIcons.MarkChatUnread,
+            keywords = listOf("threads", "follow-up", "steer", "queue", "archive", "delete", "permission", "idle", "unload"),
         ),
         SettingsSearchEntry(
             target = SettingsSearchTarget.Route(SettingsRoute.KeyboardShortcuts),
@@ -90,16 +106,10 @@ internal object SettingsSearchIndex {
             keywords = listOf("diagnostics", "crash", "reports", "logs", "exit"),
         ),
         SettingsSearchEntry(
-            target = SettingsSearchTarget.Route(SettingsRoute.Host),
-            titleRes = R.string.settings_host_title,
-            icon = PoracodeIcons.Computer,
-            keywords = listOf("host", "desktop", "connection", "pairing", "device"),
-        ),
-        SettingsSearchEntry(
             target = SettingsSearchTarget.Route(SettingsRoute.Profile),
             titleRes = R.string.settings_profile_title,
             icon = PoracodeIcons.Person,
-            keywords = listOf("profile", "account", "activity", "costs"),
+            keywords = listOf("profile", "account", "activity", "costs", "heatmap"),
         ),
         SettingsSearchEntry(
             target = SettingsSearchTarget.Route(SettingsRoute.Usage),
@@ -147,16 +157,28 @@ internal object SettingsSearchIndex {
             keywords = listOf("import", "sessions", "cli", "history"),
         ),
         SettingsSearchEntry(
+            target = SettingsSearchTarget.Route(SettingsRoute.Plugins),
+            titleRes = R.string.settings_plugins_title,
+            icon = PoracodeIcons.Inventory2,
+            keywords = listOf("plugins", "bundles", "skills", "mcp", "extensions"),
+        ),
+        SettingsSearchEntry(
             target = SettingsSearchTarget.Integrations,
-            titleRes = R.string.settings_integrations_title,
+            titleRes = R.string.settings_skills_title,
             icon = PoracodeIcons.Extension,
-            keywords = listOf("integrations", "github", "gitlab", "plugins", "skills"),
+            keywords = listOf("skills", "marketplace", "integrations", "github", "gitlab"),
         ),
         SettingsSearchEntry(
             target = SettingsSearchTarget.Route(SettingsRoute.GlobalMcp),
             titleRes = R.string.settings_global_mcp_title,
-            icon = PoracodeIcons.Extension,
+            icon = PoracodeIcons.SettingsEthernet,
             keywords = listOf("mcp", "servers", "tools", "oauth"),
+        ),
+        SettingsSearchEntry(
+            target = SettingsSearchTarget.Route(SettingsRoute.Search),
+            titleRes = R.string.settings_search_exclusions_title,
+            icon = PoracodeIcons.Search,
+            keywords = listOf("search", "exclusions", "exclude", "gitignore", "ignore", "files", "glob"),
         ),
         SettingsSearchEntry(
             target = SettingsSearchTarget.Route(SettingsRoute.Environments),
@@ -173,9 +195,9 @@ internal object SettingsSearchIndex {
         ),
         SettingsSearchEntry(
             target = SettingsSearchTarget.Route(SettingsRoute.Workspace),
-            titleRes = R.string.settings_workspace_defaults,
+            titleRes = R.string.settings_worktrees_title,
             icon = PoracodeIcons.CreateNewFolder,
-            keywords = listOf("workspace", "worktrees", "defaults", "storage"),
+            keywords = listOf("workspace", "worktrees", "defaults", "storage", "base", "path"),
         ),
         SettingsSearchEntry(
             target = SettingsSearchTarget.Browser,

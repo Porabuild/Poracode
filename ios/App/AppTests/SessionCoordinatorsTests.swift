@@ -723,7 +723,14 @@ final class UnifiedThreadPresentationTests: XCTestCase {
         from: [newer, projectOnlyMatch, olderStarred],
         query: "search"
       ).map(\.thread.id),
-      ["starred"]
+      ["starred", "other"]
+    )
+    XCTAssertEqual(
+      HomeThreadSearchPresentation.results(
+        from: [newer, projectOnlyMatch, olderStarred],
+        query: "studio"
+      ).map(\.thread.id),
+      ["newer", "other"]
     )
   }
 

@@ -42,9 +42,35 @@ struct HomeProjectFilterDrawer: View {
           }
         }
 
-        if let workspaceSelection, workspace.preferences.workspaces.count > 1 {
+        let showsWorkspaces = workspaceSelection != nil && workspace.preferences.workspaces.count > 1
+        if let workspaceSelection, showsWorkspaces {
           let activeWorkspaceID = workspace.preferences.activeID(stored: workspaceSelection.wrappedValue)
           Section(HomeStrings.workspaces) {
+            Button {
+              workspaceSelection.wrappedValue = HomeWorkspacePreferences.allWorkspacesID
+            } label: {
+              HStack(spacing: 12) {
+                Image(systemName: "square.grid.2x2")
+                  .foregroundStyle(.secondary)
+                  .frame(width: 22)
+                  .accessibilityHidden(true)
+                Text(HomeStrings.unfiled)
+                  .font(.subheadline)
+                Spacer(minLength: 8)
+                if activeWorkspaceID == nil {
+                  Image(systemName: "checkmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .accessibilityHidden(true)
+                }
+              }
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .poracodeDrawerRowSurface()
+            .accessibilityAddTraits(activeWorkspaceID == nil ? .isSelected : [])
+            .accessibilityIdentifier("native-e2e.project-filter.workspace.all")
+
             ForEach(workspace.preferences.workspaces) { item in
               HomeWorkspaceFilterRow(
                 item: item,
@@ -69,6 +95,10 @@ struct HomeProjectFilterDrawer: View {
               select: { toggle(option.id) },
               openActions: { projectActions = option }
             )
+          }
+        } header: {
+          if showsWorkspaces {
+            Text(ProjectManagementStrings.title)
           }
         }
       }
@@ -104,7 +134,7 @@ struct HomeProjectFilterDrawer: View {
   private var preferredHeight: CGFloat {
     let extraWorkspaceCount =
       workspaceSelection != nil && workspace.preferences.workspaces.count > 1
-      ? workspace.preferences.workspaces.count
+      ? workspace.preferences.workspaces.count + 1
       : 0
     return Self.filterPreferredHeight(
       optionCount: options.count + extraWorkspaceCount,

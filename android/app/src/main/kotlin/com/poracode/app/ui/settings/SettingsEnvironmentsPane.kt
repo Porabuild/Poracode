@@ -1,35 +1,23 @@
 package com.poracode.app.ui.settings
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.model.ClientConnectionId
@@ -37,7 +25,14 @@ import com.poracode.app.model.RemoteEnvironmentProjection
 import com.poracode.app.session.environments.EnvironmentManagementController
 import com.poracode.app.session.environments.EnvironmentManagementController.EnvironmentUiState
 import com.poracode.app.session.environments.EnvironmentManagementController.LoadState
-import androidx.compose.material3.FilledTonalButton
+import com.poracode.app.ui.components.EmptyStateView
+import com.poracode.app.ui.components.LoadingStateView
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeStatusBanner
+import com.poracode.app.ui.theme.PoracodeIcons
 
 /**
  * Host-owned environment management (C1). Every action is an explicit user
@@ -59,7 +54,12 @@ internal fun SettingsEnvironmentsPane(
     var adopting by remember { mutableStateOf<RemoteEnvironmentProjection?>(null) }
     val busy = state.busy != null
 
-    Column(modifier.fillMaxSize()) {
+    Column(
+        modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         EnvironmentHeaderCard(
             state = state,
             onCreate = { editor = EnvironmentEditorTarget.Create },
@@ -81,40 +81,40 @@ internal fun SettingsEnvironmentsPane(
                 isError = true,
             )
             state.loadState == LoadState.Loading && state.environments.isEmpty() -> {
-                Row(
-                    Modifier.fillMaxWidth().padding(24.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
+                LoadingStateView(
+                    message = stringResource(R.string.environments_loading),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            state.environments.isEmpty() -> {
+                Column(
+                    Modifier.fillMaxWidth().weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    CircularProgressIndicator()
-                    Text(
-                        stringResource(R.string.environments_loading),
-                        Modifier.padding(start = 12.dp),
+                    state.listError?.let {
+                        EnvironmentMessageCard(text = environmentCallErrorText(it), isError = true)
+                    }
+                    EmptyStateView(
+                        title = stringResource(R.string.environments_empty),
+                        message = stringResource(R.string.environments_mode_explanation),
+                        modifier = Modifier.weight(1f),
+                    )
+                    PoracodeActionButton(
+                        label = stringResource(R.string.settings_retry),
+                        icon = PoracodeIcons.Refresh,
+                        variant = PoracodeButtonVariant.Outlined,
+                        enabled = !busy,
+                        onClick = controller::refresh,
                     )
                 }
             }
-            state.environments.isEmpty() -> {
-                Column(Modifier.fillMaxWidth().padding(24.dp)) {
-                    Text(stringResource(R.string.environments_empty))
-                    state.listError?.let {
-                        Text(
-                            environmentCallErrorText(it),
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(top = 8.dp),
-                        )
-                    }
-                    TextButton(onClick = controller::refresh, enabled = !busy) {
-                        Text(stringResource(R.string.settings_retry))
-                    }
-                }
-            }
             else -> LazyColumn(
-                Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(state.environments, key = { it.environmentId }) { environment ->
-                    EnvironmentCard(
+                    EnvironmentRowCard(
                         state = state,
                         environment = environment,
                         controller = controller,
@@ -201,11 +201,10 @@ private fun EnvironmentHeaderCard(
     onCreate: () -> Unit,
     enabled: Boolean,
 ) {
-    Column(Modifier.fillMaxWidth().padding(16.dp)) {
-        Text(
-            stringResource(R.string.environments_mode_host_owned),
-            style = MaterialTheme.typography.titleMedium,
-        )
+    PoracodeCard(
+        title = stringResource(R.string.environments_mode_host_owned),
+        icon = PoracodeIcons.Dns,
+    ) {
         state.hostLabel?.let {
             Text(
                 stringResource(R.string.environments_header_host, it),
@@ -219,177 +218,25 @@ private fun EnvironmentHeaderCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (state.capabilityAvailable && state.access.canRead && state.access.canManage) {
-            FilledTonalButton(
+            PoracodeActionButton(
+                label = stringResource(R.string.environments_add),
                 onClick = onCreate,
+                icon = PoracodeIcons.Add,
+                variant = PoracodeButtonVariant.Tonal,
                 enabled = enabled,
-                modifier = Modifier.padding(top = 8.dp).testTag("environment_add"),
-            ) {
-                Text(stringResource(R.string.environments_add))
-            }
-        }
-    }
-}
-
-@Composable
-@OptIn(ExperimentalFoundationApi::class)
-private fun EnvironmentCard(
-    state: EnvironmentUiState,
-    environment: RemoteEnvironmentProjection,
-    controller: EnvironmentManagementController,
-    busy: Boolean,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-    onUpgrade: () -> Unit,
-    onAdopt: () -> Unit,
-    onUse: (ClientConnectionId) -> Unit,
-) {
-    var menuOpen by remember { mutableStateOf(false) }
-    val moreLabel = stringResource(R.string.environments_action_more, environment.label)
-    val localConnectionId = state.localRecordFor(environment.environmentId)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .testTag("environment_row_${environment.environmentId}")
-            .combinedClickable(
-                onClickLabel = moreLabel,
-                onLongClickLabel = moreLabel,
-                onClick = { menuOpen = true },
-                onLongClick = { menuOpen = true },
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(environment.label, style = MaterialTheme.typography.titleMedium)
-            Text(
-                environment.target + (environment.port?.let { ":$it" } ?: ""),
-                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("environment_add"),
             )
-            Text(
-                stringResource(R.string.environments_mode_host_owned) + " · " +
-                    environmentStateText(environment) + " · " + trustStateText(environment),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            val child = environment.childIdentity?.desktopId
-            Text(
-                if (child != null) {
-                    stringResource(R.string.environments_child_label, child)
-                } else {
-                    stringResource(R.string.environments_child_unverified)
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Box {
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                if (state.access.canUse) {
-                    if (environment.connected) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.environments_action_disconnect)) },
-                            onClick = {
-                                menuOpen = false
-                                controller.disconnect(environment.environmentId)
-                            },
-                        )
-                    } else {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.environments_action_connect)) },
-                            onClick = {
-                                menuOpen = false
-                                controller.connect(environment.environmentId)
-                            },
-                        )
-                    }
-                    if (localConnectionId == null && state.directParent) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.environments_action_pair)) },
-                            onClick = {
-                                menuOpen = false
-                                controller.pairDevice(environment)
-                            },
-                        )
-                    }
-                }
-                if (localConnectionId != null) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.environments_action_use)) },
-                        onClick = {
-                            menuOpen = false
-                            onUse(localConnectionId)
-                        },
-                    )
-                }
-                if (state.access.canManage) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.environments_action_edit)) },
-                        onClick = { menuOpen = false; onEdit() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.environments_action_trust)) },
-                        onClick = {
-                            menuOpen = false
-                            controller.probeTrust(environment.environmentId)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.environments_action_adopt)) },
-                        onClick = { menuOpen = false; onAdopt() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.environments_action_upgrade)) },
-                        onClick = { menuOpen = false; onUpgrade() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.environments_action_delete)) },
-                        onClick = { menuOpen = false; onDelete() },
-                    )
-                }
-            }
         }
     }
 }
 
 @Composable
 internal fun EnvironmentMessageCard(text: String, isError: Boolean) {
-    Text(
-        text,
-        color = if (isError) {
-            MaterialTheme.colorScheme.error
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        style = MaterialTheme.typography.bodyMedium,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    PoracodeStatusBanner(
+        message = text,
+        tone = if (isError) PoracodeBannerTone.Danger else PoracodeBannerTone.Info,
     )
 }
-
-@Composable
-private fun environmentStateText(environment: RemoteEnvironmentProjection): String =
-    stringResource(
-        when (environment.state) {
-            "connecting" -> R.string.environments_state_connecting
-            "connected" -> R.string.environments_state_connected
-            "error" -> R.string.environments_state_error
-            "credential-missing" -> R.string.environments_state_credential_missing
-            "owner-unverified" -> R.string.environments_state_owner_unverified
-            "identity-changed" -> R.string.environments_state_identity_changed
-            "hostkey-mismatch" -> R.string.environments_state_hostkey_mismatch
-            "needs-repair" -> R.string.environments_state_needs_repair
-            "trust-required" -> R.string.environments_state_trust_required
-            else -> R.string.environments_state_disconnected
-        },
-    )
-
-@Composable
-private fun trustStateText(environment: RemoteEnvironmentProjection): String =
-    stringResource(
-        when (environment.trust.state) {
-            "pinned" -> R.string.environments_trust_pinned
-            "observed" -> R.string.environments_trust_observed
-            else -> R.string.environments_trust_unknown
-        },
-    )
 
 @Composable
 internal fun environmentCallErrorText(

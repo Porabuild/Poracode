@@ -1,8 +1,6 @@
 package com.poracode.app.ui.home
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -20,10 +18,15 @@ import com.poracode.app.storage.HomeShortcut
 import com.poracode.app.storage.PinnedSettingsShortcut
 import com.poracode.app.ui.components.PoracodeSheet
 import com.poracode.app.ui.components.PoracodeSheetAction
-import com.poracode.app.ui.components.PoracodeSheetDivider
 import com.poracode.app.ui.components.PoracodeTone
 import com.poracode.app.ui.theme.PoracodeIcons
 
+/**
+ * Unified mobile "More" sheet matching PWA `MobileHomeActions.tsx`:
+ * Profile, Usage, Connections, Projects, Browser, Ports, Notes, Terminal,
+ * configured sidebar shortcuts, and Settings. Multi-host pairing lifecycle
+ * belongs in Connections; workspace switching belongs in Filter / Sidebar.
+ */
 @Composable
 internal fun HomeMoreSheet(
     pushState: PushUiState,
@@ -31,7 +34,6 @@ internal fun HomeMoreSheet(
     onDismiss: () -> Unit,
     onManageHosts: () -> Unit,
     onManageProjects: () -> Unit,
-    onDisconnect: () -> Unit,
     onOpenBrowserMirror: () -> Unit,
     onOpenSchedules: () -> Unit,
     onOpenProfile: () -> Unit,
@@ -45,13 +47,15 @@ internal fun HomeMoreSheet(
     visibleShortcuts: List<HomeShortcut>,
     pinnedSettingsShortcuts: List<PinnedSettingsShortcut> = emptyList(),
     onOpenPinnedSettings: (PinnedSettingsShortcut) -> Unit = {},
-    onManageWorkspaces: (() -> Unit)? = null,
     remoteAvailable: Boolean,
     availableUtilities: Set<HomeProjectUtility>,
-    onRefresh: () -> Unit,
 ) {
     PoracodeSheet(onDismissRequest = onDismiss, title = stringResource(R.string.home_more)) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
+        Column(
+            Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 12.dp),
+        ) {
             if (pushState.availability == PushAvailability.PermissionRequired ||
                 pushState.availability == PushAvailability.PermissionDenied
             ) {
@@ -70,13 +74,16 @@ internal fun HomeMoreSheet(
                 enabled = remoteAvailable,
             )
             HomeMoreRow(R.string.home_connections, PoracodeIcons.Computer, onManageHosts)
-            onManageWorkspaces?.let { manageWorkspaces ->
-                HomeMoreRow(R.string.home_workspaces_title, PoracodeIcons.Layers, manageWorkspaces)
-            }
             HomeMoreRow(
                 R.string.projects_manage_title,
                 PoracodeIcons.FolderOpen,
                 onManageProjects,
+                enabled = remoteAvailable,
+            )
+            HomeMoreRow(
+                R.string.home_more_browser,
+                PoracodeIcons.Public,
+                onOpenBrowserMirror,
                 enabled = remoteAvailable,
             )
             HomeMoreRow(
@@ -90,6 +97,12 @@ internal fun HomeMoreSheet(
                 utilityIcon(HomeProjectUtility.Notes),
                 onOpenNotes,
                 enabled = HomeProjectUtility.Notes in availableUtilities,
+            )
+            HomeMoreRow(
+                R.string.terminal_title,
+                utilityIcon(HomeProjectUtility.Terminal),
+                onOpenTerminal,
+                enabled = HomeProjectUtility.Terminal in availableUtilities,
             )
             visibleShortcuts.forEach { shortcut ->
                 when (shortcut) {
@@ -113,18 +126,6 @@ internal fun HomeMoreSheet(
                     )
                 }
             }
-            HomeMoreRow(
-                R.string.terminal_title,
-                utilityIcon(HomeProjectUtility.Terminal),
-                onOpenTerminal,
-                enabled = HomeProjectUtility.Terminal in availableUtilities,
-            )
-            HomeMoreRow(
-                R.string.home_more_browser,
-                PoracodeIcons.Public,
-                onOpenBrowserMirror,
-                enabled = remoteAvailable,
-            )
             pinnedSettingsShortcuts.forEach { shortcut ->
                 HomeMoreRow(
                     shortcut.labelRes(),
@@ -133,18 +134,6 @@ internal fun HomeMoreSheet(
                 )
             }
             HomeMoreRow(R.string.settings_title, PoracodeIcons.Settings, onOpenSettings)
-            HomeMoreRow(R.string.home_more_refresh, PoracodeIcons.Refresh, onRefresh)
-            // Pairing lifecycle stays reachable from Home: the one action that
-            // repairs a broken local store or an incompatible desktop without a
-            // fresh pairing link (mirrors the onboarding DisconnectButton).
-            PoracodeSheetDivider()
-            HomeMoreRow(
-                R.string.disconnect,
-                PoracodeIcons.LinkOff,
-                onDisconnect,
-                tone = PoracodeTone.Danger,
-            )
-            Spacer(Modifier.height(4.dp))
         }
     }
 }

@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,8 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,8 +24,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -42,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeRadius
+import com.poracode.app.ui.theme.PoracodeTheme
 
 /** The primary — and on most devices the only necessary — pairing route. */
 @Composable
@@ -49,68 +50,60 @@ internal fun ScanPairingCard(
     enabled: Boolean,
     onScan: () -> Unit,
 ) {
+    val colors = PoracodeTheme.colors
     val scanCd = stringResource(R.string.pair_scan_card_action)
-    val shape = RoundedCornerShape(24.dp)
-    Card(
-        onClick = onScan,
-        enabled = enabled,
+    val shape = RoundedCornerShape(PoracodeRadius.pane)
+    Row(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
+            .clip(shape)
+            .background(colors.paneCard)
+            .border(1.dp, colors.hairlineSoft, shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onScan)
             .testTag("onboarding_scan_qr")
-            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
             .semantics(mergeDescendants = true) {
                 contentDescription = scanCd
                 role = Role.Button
-            },
-        shape = shape,
-        colors = CardDefaults.cardColors(
-            // Keep the code wall subdued without turning the glass card gray.
-            // This mirrors the PWA's mostly opaque near-black surface.
-            containerColor = Color(0xE617161B),
-            contentColor = OnboardingForeground,
-        ),
+            }
+            .padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.padding(18.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            modifier = Modifier
+                .size(50.dp)
+                .clip(RoundedCornerShape(PoracodeRadius.control))
+                .background(colors.accentSoft),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(54.dp)
-                    .clip(RoundedCornerShape(17.dp))
-                    .background(
-                        OnboardingViolet.copy(alpha = 0.14f),
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    PoracodeIcons.QrCode2,
-                    contentDescription = null,
-                    tint = OnboardingViolet,
-                    modifier = Modifier.size(28.dp),
-                )
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    stringResource(R.string.pair_scan_card_title),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    stringResource(R.string.pair_scan_card_message),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = OnboardingMuted,
-                )
-            }
             Icon(
-                PoracodeIcons.KeyboardArrowRight,
+                PoracodeIcons.QrCode2,
                 contentDescription = null,
-                tint = OnboardingMuted,
+                tint = colors.accent,
+                modifier = Modifier.size(26.dp),
             )
         }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                stringResource(R.string.pair_scan_card_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.foreground,
+            )
+            Text(
+                stringResource(R.string.pair_scan_card_message),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+            )
+        }
+        Icon(
+            PoracodeIcons.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.muted,
+        )
     }
 }
 
@@ -122,6 +115,7 @@ internal fun OtherWaysButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val colors = PoracodeTheme.colors
     val actionCd = stringResource(R.string.pair_other_ways)
     TextButton(
         onClick = onClick,
@@ -144,17 +138,17 @@ internal fun OtherWaysButton(
                 PoracodeIcons.MoreHoriz,
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),
-                tint = OnboardingMuted,
+                tint = colors.muted,
             )
             Text(
                 stringResource(R.string.pair_other_ways),
                 style = MaterialTheme.typography.titleSmall,
-                color = OnboardingMuted,
+                color = colors.muted,
             )
             Icon(
                 PoracodeIcons.KeyboardArrowRight,
                 contentDescription = null,
-                tint = OnboardingMuted,
+                tint = colors.muted,
             )
         }
     }

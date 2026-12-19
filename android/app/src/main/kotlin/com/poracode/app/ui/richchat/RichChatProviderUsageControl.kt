@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -95,7 +96,9 @@ internal fun RichChatProviderUsageControl(
     }
     val colors = PoracodeTheme.colors
     Box(
-        Modifier.size(28.dp)
+        Modifier
+            .minimumInteractiveComponentSize()
+            .size(28.dp)
             .poracodeFloatingSurface(shape = CircleShape)
             .clickable(role = Role.Button, onClick = { expanded = true })
             .semantics { contentDescription = "$label $usageTitle" },

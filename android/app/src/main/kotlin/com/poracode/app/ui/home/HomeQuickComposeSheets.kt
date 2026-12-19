@@ -1,23 +1,17 @@
 package com.poracode.app.ui.home
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -25,19 +19,27 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.model.ClientConnectionId
 import com.poracode.app.model.RemoteProject
 import com.poracode.app.session.projects.ProjectSessionRuntime
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeListRow
+import com.poracode.app.ui.components.PoracodeRowText
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeSheetDivider
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
-import androidx.compose.material3.FilledTonalButton
+import com.poracode.app.ui.theme.PoracodeMetrics
+import com.poracode.app.ui.theme.PoracodeTheme
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HomeQuickComposeWorktreeSheet(
     worktrees: List<HomeQuickComposeWorktree>,
@@ -48,23 +50,25 @@ internal fun HomeQuickComposeWorktreeSheet(
     onSelect: (HomeQuickComposeWorktree) -> Unit,
     onCreate: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val colors = PoracodeTheme.colors
+    PoracodeSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.home_quick_compose_worktree_title),
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding(),
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(PoracodeMetrics.rowGap),
         ) {
-            Text(
-                stringResource(R.string.home_quick_compose_worktree_title),
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-            )
-            OutlinedButton(
-                onClick = onCreate,
+            PoracodeActionButton(
+                label = stringResource(R.string.git_add_worktree),
+                icon = PoracodeIcons.Add,
+                variant = PoracodeButtonVariant.Outlined,
                 enabled = canCreate,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            ) { Text(stringResource(R.string.git_add_worktree)) }
+                onClick = onCreate,
+                modifier = Modifier.fillMaxWidth(),
+            )
             HomeQuickComposeWorktreeRow(
                 option = HomeQuickComposeWorktree(path = null, branch = currentBranch),
                 title = stringResource(R.string.home_quick_compose_current_branch),
@@ -76,11 +80,12 @@ internal fun HomeQuickComposeWorktreeSheet(
             if (worktrees.isEmpty()) {
                 Text(
                     stringResource(R.string.home_quick_compose_no_worktrees),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
                 )
             } else {
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                PoracodeSheetDivider()
                 worktrees.forEach { worktree ->
                     HomeQuickComposeWorktreeRow(
                         option = worktree,
@@ -97,7 +102,6 @@ internal fun HomeQuickComposeWorktreeSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HomeQuickComposeNewWorktreeSheet(
     branch: String,
@@ -106,18 +110,16 @@ internal fun HomeQuickComposeNewWorktreeSheet(
     onDismiss: () -> Unit,
     onCreate: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() }) {
+    PoracodeSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = stringResource(R.string.git_add_worktree),
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                stringResource(R.string.git_add_worktree),
-                style = MaterialTheme.typography.headlineSmall,
-            )
             PoracodeTextField(
                 value = branch,
                 onValueChange = onBranchChange,
@@ -126,7 +128,7 @@ internal fun HomeQuickComposeNewWorktreeSheet(
                 label = { Text(stringResource(R.string.git_branch_name)) },
                 modifier = Modifier.fillMaxWidth(),
             )
-            androidx.compose.foundation.layout.Row(
+            Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -135,16 +137,21 @@ internal fun HomeQuickComposeNewWorktreeSheet(
                     enabled = !busy,
                     modifier = Modifier.weight(1f),
                 ) { Text(stringResource(R.string.git_cancel)) }
-                FilledTonalButton(
-                    onClick = onCreate,
-                    enabled = branch.isNotBlank() && !busy,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    if (busy) {
-                        CircularProgressIndicator(strokeWidth = 2.dp)
-                    } else {
-                        Text(stringResource(R.string.git_create_branch))
+                if (busy) {
+                    Row(
+                        modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     }
+                } else {
+                    PoracodeActionButton(
+                        label = stringResource(R.string.git_create_branch),
+                        variant = PoracodeButtonVariant.PrimaryNeutral,
+                        enabled = branch.isNotBlank(),
+                        onClick = onCreate,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
@@ -167,8 +174,8 @@ internal fun HomeQuickComposeWorktreePicker(
     onCreated: (HomeQuickComposeWorktree) -> Unit,
 ) {
     var creating by remember(project?.id) { mutableStateOf(false) }
-    var createOpen by remember(project?.id) { mutableStateOf(false) }
-    var branch by remember(project?.id) { mutableStateOf("") }
+    var createOpen by rememberSaveable(project?.id) { mutableStateOf(false) }
+    var branch by rememberSaveable(project?.id) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     if (open) {
         HomeQuickComposeWorktreeSheet(
@@ -224,65 +231,77 @@ private fun HomeQuickComposeWorktreeRow(
     title: String,
     detail: String?,
     selected: Boolean,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     onClick: (HomeQuickComposeWorktree) -> Unit,
 ) {
-    ListItem(
-        leadingContent = { Icon(icon, contentDescription = null) },
-        headlineContent = { Text(title) },
-        supportingContent = { detail?.let { Text(it, maxLines = 1) } },
-        trailingContent = { RadioButton(selected = selected, onClick = null) },
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onClick(option) },
-    )
+    val colors = PoracodeTheme.colors
+    PoracodeListRow(
+        selected = selected,
+        onClick = { onClick(option) },
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = if (selected) colors.foreground else colors.muted,
+        )
+        PoracodeRowText(
+            title = title,
+            description = detail,
+        )
+        if (selected) {
+            Icon(
+                imageVector = PoracodeIcons.Check,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = colors.foreground,
+            )
+        }
+    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HomeQuickComposeSlashCommandSheet(
     commands: List<HomeQuickComposeSlashCommand>,
     onDismiss: () -> Unit,
     onSelect: (HomeQuickComposeSlashCommand) -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val colors = PoracodeTheme.colors
+    PoracodeSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.home_quick_compose_commands),
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding(),
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(PoracodeMetrics.rowGap),
         ) {
-            Text(
-                stringResource(R.string.home_quick_compose_commands),
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-            )
             if (commands.isEmpty()) {
                 Text(
                     stringResource(R.string.home_quick_compose_no_commands),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
                 )
             } else {
                 commands.forEach { command ->
-                    ListItem(
-                        leadingContent = {
-                            Icon(PoracodeIcons.Terminal, contentDescription = null)
-                        },
-                        headlineContent = {
-                            Text(command.invocation)
-                        },
-                        supportingContent = {
-                            Text(
-                                listOfNotNull(command.label, command.description, command.argumentHint)
-                                    .joinToString(" · "),
-                                maxLines = 2,
-                            )
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelect(command) },
-                    )
+                    val subtitle = listOfNotNull(command.label, command.description, command.argumentHint)
+                        .joinToString(" · ")
+                        .takeIf(String::isNotBlank)
+                    PoracodeListRow(onClick = { onSelect(command) }) {
+                        Icon(
+                            imageVector = PoracodeIcons.Terminal,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = colors.muted,
+                        )
+                        PoracodeRowText(
+                            title = command.invocation,
+                            description = subtitle,
+                            maxDescriptionLines = 2,
+                        )
+                    }
                 }
             }
         }

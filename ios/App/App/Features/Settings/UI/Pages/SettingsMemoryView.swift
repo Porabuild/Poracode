@@ -4,6 +4,7 @@ struct SettingsMemoryView: View {
   let composition: SettingsComposition
   let agentStatuses: SettingsAgentStatuses?
   let refresh: () -> Void
+  var loadClient: (@MainActor () async -> RemoteAPIClient?)? = nil
 
   var body: some View {
     SettingsDocumentState(composition: composition, refresh: refresh) { document, lease in
@@ -14,7 +15,8 @@ struct SettingsMemoryView: View {
           lease: lease,
           composition: composition,
           agentStatuses: agentStatuses,
-          refresh: refresh
+          refresh: refresh,
+          loadClient: loadClient
         )
       } else {
         ContentUnavailableView(
@@ -34,8 +36,11 @@ private struct SettingsMemoryEditor: View {
   let composition: SettingsComposition
   let agentStatuses: SettingsAgentStatuses?
   let refresh: () -> Void
+  let loadClient: (@MainActor () async -> RemoteAPIClient?)?
 
   @State private var draft: SettingsDocumentDraft
+  @State private var memoryStatus: HostMemoryStatus?
+  @State private var loadingStatus = false
 
   init(
     document: SettingsDocument,
@@ -43,7 +48,8 @@ private struct SettingsMemoryEditor: View {
     lease: SettingsHostLease,
     composition: SettingsComposition,
     agentStatuses: SettingsAgentStatuses?,
-    refresh: @escaping () -> Void
+    refresh: @escaping () -> Void,
+    loadClient: (@MainActor () async -> RemoteAPIClient?)?
   ) {
     self.document = document
     self.initialMemory = initialMemory
@@ -51,6 +57,7 @@ private struct SettingsMemoryEditor: View {
     self.composition = composition
     self.agentStatuses = agentStatuses
     self.refresh = refresh
+    self.loadClient = loadClient
     var initial = SettingsDocumentDraft(document)
     initial.memory = initialMemory
     _draft = State(initialValue: initial)
@@ -71,6 +78,47 @@ private struct SettingsMemoryEditor: View {
         Text(composition.selection?.name ?? SettingsUIStrings.memoryTitle)
       } footer: {
         Text(SettingsUIStrings.memoryDescription)
+      }
+
+      if let loadClient {
+        Section {
+          if let status = memoryStatus {
+            HStack(spacing: 12) {
+              memoryCountStat(value: status.entryCount, label: SettingsUIStrings.memorySavedLabel)
+              Divider().frame(height: 24)
+              memoryCountStat(value: status.pendingCandidates, label: SettingsUIStrings.memoryWaitingLabel)
+              Divider().frame(height: 24)
+              memoryCountStat(value: status.suggestionCount, label: SettingsUIStrings.memorySuggestionsLabel)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 2)
+            .accessibilityIdentifier("native-e2e.settings.memory.status-counts")
+            if let summary = status.lastDreamSummary, !summary.isEmpty {
+              Text(summary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          } else if loadingStatus {
+            HStack(spacing: 8) {
+              ProgressView()
+              Text(SettingsUIStrings.loading)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+          }
+          NavigationLink {
+            HostMemoryCatalogView(loadClient: loadClient)
+          } label: {
+            DeviceSettingsLabel(
+              title: SettingsUIStrings.memoryManageMemories,
+              description: SettingsUIStrings.memoryManageMemoriesDescription,
+              systemImage: "books.vertical"
+            )
+          }
+          .accessibilityIdentifier("native-e2e.settings.memory.manage")
+        } header: {
+          Text(SettingsUIStrings.memoryStatusSection)
+        }
       }
 
       if !eligibleAgents.isEmpty {
@@ -145,7 +193,13 @@ private struct SettingsMemoryEditor: View {
     .poracodeReadableListMargins(740)
     .settingsSearchScroll()
     .disabled(composition.gate(.sessionOperate) != nil || composition.isMutating)
-    .refreshable { refresh() }
+    .refreshable {
+      refresh()
+      await loadMemoryStatus()
+    }
+    .task(id: lease) {
+      await loadMemoryStatus()
+    }
     .toolbar {
       SettingsDocumentSaveButton(
         composition: composition, lease: lease, patch: draft.memoryPatch(comparedTo: document)
@@ -164,6 +218,27 @@ private struct SettingsMemoryEditor: View {
 
   private var currentMemory: SettingsMemoryPreferences {
     draft.memory ?? document.memory ?? initialMemory
+  }
+
+  private func memoryCountStat(value: Int, label: String) -> some View {
+    VStack(spacing: 2) {
+      Text(value.formatted())
+        .font(.headline.monospacedDigit())
+      Text(label)
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+    }
+    .frame(maxWidth: .infinity)
+    .accessibilityElement(children: .combine)
+  }
+
+  private func loadMemoryStatus() async {
+    guard let loadClient else { return }
+    loadingStatus = true
+    defer { loadingStatus = false }
+    guard let api = await loadClient() else { return }
+    memoryStatus = try? await HostMemoryAndUsageWire.fetchMemoryStatus(api: api)
   }
 
   private func memoryBinding<Value>(

@@ -2,7 +2,6 @@ package com.poracode.app.ui.thread
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -23,17 +22,17 @@ import com.poracode.app.model.threads.ThreadLifecycleCommand
 import com.poracode.app.session.threads.ThreadLifecycleController
 import com.poracode.app.session.threads.ThreadOperationFailure
 import com.poracode.app.session.threads.ThreadOperationResult
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
 import com.poracode.app.ui.components.PoracodeSheet
 import com.poracode.app.ui.components.PoracodeSheetAction
 import com.poracode.app.ui.components.PoracodeSheetDivider
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.components.PoracodeTone
 import com.poracode.app.ui.theme.PoracodeIcons
-import com.poracode.app.ui.theme.PoracodeTheme
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import androidx.compose.material3.FilledTonalButton
 
 /** A screen-owned entry shown above the lifecycle actions in the thread actions drawer. */
 data class ThreadSheetAction(
@@ -60,11 +59,23 @@ fun ThreadLifecycleActionsSheet(
     onThreadRemoved: () -> Unit,
     contextActions: List<ThreadSheetAction> = emptyList(),
     nativeActions: List<ThreadSheetAction> = emptyList(),
+    transferDestinations: List<ThreadTransferHostOption> = emptyList(),
+    onTransfer: (suspend (hostId: String, projectId: String) -> Result<Unit>)? = null,
 ) {
     val controllerState by controller.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var dialog by remember(thread.id) { mutableStateOf<ThreadActionDialog?>(null) }
+    var dialogKind by rememberSaveable(thread.id) { mutableStateOf<String?>(null) }
+    var transferSheetOpen by rememberSaveable(thread.id) { mutableStateOf(false) }
     var failure by remember(thread.id) { mutableStateOf<ThreadOperationFailure?>(null) }
+    val dialog = when (dialogKind) {
+        DIALOG_RENAME -> ThreadActionDialog.Rename(thread.title)
+        DIALOG_RELAUNCH -> ThreadActionDialog.Relaunch("")
+        DIALOG_ARCHIVE -> ThreadActionDialog.Archive
+        DIALOG_DELETE -> ThreadActionDialog.Delete
+        else -> null
+    }
+    fun openDialog(kind: String) { dialogKind = kind }
+    fun closeDialog() { dialogKind = null }
     val actionsEnabled = enabled && controllerState.active == null
     fun select(action: () -> Unit) {
         onDismiss()
@@ -80,7 +91,7 @@ fun ThreadLifecycleActionsSheet(
                 label = stringResource(R.string.thread_lifecycle_rename),
                 icon = PoracodeIcons.Edit,
                 enabled = actionsEnabled,
-                onClick = { select { dialog = ThreadActionDialog.Rename(thread.title) } },
+                onClick = { select { openDialog(DIALOG_RENAME) } },
             )
             contextActions.forEach { action ->
                 PoracodeSheetAction(
@@ -152,7 +163,7 @@ fun ThreadLifecycleActionsSheet(
                 label = stringResource(R.string.thread_lifecycle_relaunch),
                 icon = PoracodeIcons.PlayArrow,
                 enabled = actionsEnabled,
-                onClick = { select { dialog = ThreadActionDialog.Relaunch("") } },
+                onClick = { select { openDialog(DIALOG_RELAUNCH) } },
             )
             PoracodeSheetAction(
                 label = stringResource(R.string.thread_lifecycle_acknowledge),
@@ -166,6 +177,14 @@ fun ThreadLifecycleActionsSheet(
                     }
                 },
             )
+            if (transferDestinations.isNotEmpty() && onTransfer != null) {
+                PoracodeSheetAction(
+                    label = stringResource(R.string.home_thread_move_to_machine),
+                    icon = PoracodeIcons.SwapHoriz,
+                    enabled = actionsEnabled,
+                    onClick = { select { transferSheetOpen = true } },
+                )
+            }
             PoracodeSheetDivider()
             PoracodeSheetAction(
                 label = stringResource(
@@ -185,7 +204,7 @@ fun ThreadLifecycleActionsSheet(
                                 controller.execute(ThreadLifecycleCommand.Unarchive(thread.id))
                             }
                         } else {
-                            dialog = ThreadActionDialog.Archive
+                            openDialog(DIALOG_ARCHIVE)
                         }
                     }
                 },
@@ -195,7 +214,7 @@ fun ThreadLifecycleActionsSheet(
                 icon = PoracodeIcons.Delete,
                 tone = PoracodeTone.Danger,
                 enabled = actionsEnabled,
-                onClick = { select { dialog = ThreadActionDialog.Delete } },
+                onClick = { select { openDialog(DIALOG_DELETE) } },
             )
         }
     }
@@ -205,9 +224,9 @@ fun ThreadLifecycleActionsSheet(
             title = stringResource(R.string.thread_lifecycle_rename),
             label = stringResource(R.string.thread_lifecycle_rename_prompt),
             initialValue = current.title,
-            onDismiss = { dialog = null },
+            onDismiss = ::closeDialog,
             onSubmit = { title ->
-                dialog = null
+                closeDialog()
                 launch(scope, { failure = it }) {
                     controller.execute(ThreadLifecycleCommand.Rename(thread.id, title))
                 }
@@ -217,9 +236,9 @@ fun ThreadLifecycleActionsSheet(
             title = stringResource(R.string.thread_lifecycle_relaunch),
             label = stringResource(R.string.thread_lifecycle_relaunch_prompt),
             initialValue = current.prompt,
-            onDismiss = { dialog = null },
+            onDismiss = ::closeDialog,
             onSubmit = { prompt ->
-                dialog = null
+                closeDialog()
                 launch(scope, { failure = it }) {
                     controller.startExisting(
                         ThreadLifecycleUiLogic.startExistingRequest(
@@ -235,9 +254,9 @@ fun ThreadLifecycleActionsSheet(
         ThreadActionDialog.Archive -> ConfirmationDialog(
             title = stringResource(R.string.thread_lifecycle_archive_confirmation),
             action = stringResource(R.string.thread_lifecycle_archive),
-            onDismiss = { dialog = null },
+            onDismiss = ::closeDialog,
             onConfirm = {
-                dialog = null
+                closeDialog()
                 launch(scope, { failure = it }, onThreadRemoved) {
                     controller.execute(ThreadLifecycleCommand.Archive(thread.id))
                 }
@@ -247,9 +266,9 @@ fun ThreadLifecycleActionsSheet(
             title = stringResource(R.string.thread_lifecycle_delete_confirmation),
             action = stringResource(R.string.thread_lifecycle_delete),
             destructive = true,
-            onDismiss = { dialog = null },
+            onDismiss = ::closeDialog,
             onConfirm = {
-                dialog = null
+                closeDialog()
                 controller.requestDestructive(ThreadLifecycleCommand.Delete(thread.id))
                 launch(scope, { failure = it }, onThreadRemoved) {
                     controller.confirmDestructive()
@@ -259,15 +278,26 @@ fun ThreadLifecycleActionsSheet(
         null -> Unit
     }
 
+    if (transferSheetOpen && transferDestinations.isNotEmpty() && onTransfer != null) {
+        ThreadTransferSheet(
+            threadTitle = thread.title.ifBlank { stringResource(R.string.untitled_thread) },
+            destinations = transferDestinations,
+            onTransfer = onTransfer,
+            onDismiss = { transferSheetOpen = false },
+        )
+    }
+
     failure?.let { problem ->
         AlertDialog(
             onDismissRequest = { failure = null },
             title = { Text(stringResource(R.string.thread_lifecycle_failed)) },
             text = { Text(stringResource(ThreadLifecycleUiLogic.failureMessage(problem))) },
             confirmButton = {
-                FilledTonalButton(onClick = { failure = null }) {
-                    Text(stringResource(R.string.thread_lifecycle_close))
-                }
+                PoracodeActionButton(
+                    label = stringResource(R.string.thread_lifecycle_close),
+                    onClick = { failure = null },
+                    variant = PoracodeButtonVariant.Tonal,
+                )
             },
         )
     }
@@ -299,9 +329,12 @@ private fun TextEntryDialog(
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.thread_lifecycle_cancel)) }
         },
         confirmButton = {
-            FilledTonalButton(onClick = { onSubmit(normalized) }, enabled = normalized.isNotEmpty()) {
-                Text(stringResource(R.string.thread_lifecycle_submit))
-            }
+            PoracodeActionButton(
+                label = stringResource(R.string.thread_lifecycle_submit),
+                onClick = { onSubmit(normalized) },
+                enabled = normalized.isNotEmpty(),
+                variant = PoracodeButtonVariant.PrimaryNeutral,
+            )
         },
     )
 }
@@ -314,7 +347,6 @@ private fun ConfirmationDialog(
     onConfirm: () -> Unit,
     destructive: Boolean = false,
 ) {
-    val colors = PoracodeTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -322,20 +354,23 @@ private fun ConfirmationDialog(
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.thread_lifecycle_cancel)) }
         },
         confirmButton = {
-            Button(
+            PoracodeActionButton(
+                label = action,
                 onClick = onConfirm,
-                colors = if (destructive) {
-                    androidx.compose.material3.ButtonDefaults.buttonColors(
-                        containerColor = colors.danger,
-                        contentColor = colors.dangerForeground,
-                    )
+                variant = if (destructive) {
+                    PoracodeButtonVariant.DangerOutlined
                 } else {
-                    androidx.compose.material3.ButtonDefaults.buttonColors()
+                    PoracodeButtonVariant.PrimaryNeutral
                 },
-            ) { Text(action) }
+            )
         },
     )
 }
+
+private const val DIALOG_RENAME = "rename"
+private const val DIALOG_RELAUNCH = "relaunch"
+private const val DIALOG_ARCHIVE = "archive"
+private const val DIALOG_DELETE = "delete"
 
 private fun launch(
     scope: CoroutineScope,

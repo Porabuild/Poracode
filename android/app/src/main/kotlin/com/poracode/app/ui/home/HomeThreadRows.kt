@@ -37,10 +37,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.poracode.app.R
+import com.poracode.app.model.GitSummaryTargetKey
 import com.poracode.app.model.RemoteGitSummary
 import com.poracode.app.model.RemoteThread
 import com.poracode.app.session.HostPresentation
 import com.poracode.app.session.threads.ThreadLifecycleController
+import com.poracode.app.ui.GitSummaryResolver
 import com.poracode.app.ui.GitSummaryText
 import com.poracode.app.ui.components.PoracodeListRow
 import com.poracode.app.ui.components.PoracodeProjectHostLine
@@ -59,9 +61,17 @@ internal fun HomeWorktreeGroup(
     onOpenThread: (String) -> Unit,
     lifecycleController: ThreadLifecycleController,
     canOperateThreads: Boolean,
-    online: Boolean = false,
+    selectedThreadId: String? = null,
+    selectedConnectionId: String? = null,
+    hostOnline: Boolean = false,
+    gitSummaries: Map<String, RemoteGitSummary> = emptyMap(),
+    gitSummaryByTarget: Map<GitSummaryTargetKey, RemoteGitSummary> = emptyMap(),
+    agentLabels: Map<String, String> = emptyMap(),
+    draftKeys: Set<String> = emptySet(),
+    actionCallbacks: HomeThreadActionCallbacks = HomeThreadActionCallbacks(),
 ) {
     val colors = PoracodeTheme.colors
+    val sameHost = group.connectionId == selectedConnectionId
     val rotation by animateFloatAsState(if (collapsed) -90f else 0f, label = "worktree-chevron")
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         PoracodeListRow(
@@ -99,12 +109,23 @@ internal fun HomeWorktreeGroup(
                         tint = colors.muted,
                     )
                 }
-                PoracodeProjectHostLine(group.project.name, group.hostName, online = online)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    HomeProjectBadgeDot(group.project.name)
+                    PoracodeProjectHostLine(
+                        group.project.name,
+                        group.hostName,
+                        online = sameHost && hostOnline,
+                    )
+                }
             }
         }
         AnimatedVisibility(visible = !collapsed) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 group.threads.forEach { item ->
+                    val childSameHost = item.connectionId.value == selectedConnectionId
                     Row(Modifier.height(IntrinsicSize.Min)) {
                         Box(
                             Modifier
@@ -116,10 +137,19 @@ internal fun HomeWorktreeGroup(
                         HomeThreadRowWithActions(
                             item = item,
                             grouped = true,
-                            gitSummary = null,
-                            selected = false,
+                            gitSummary = if (childSameHost) {
+                                GitSummaryResolver.forThread(item.thread, gitSummaries, gitSummaryByTarget)
+                            } else {
+                                null
+                            },
+                            selected = item.id == selectedThreadId,
+                            agentLabel = if (childSameHost) agentLabels[item.thread.agentKind] else null,
+                            online = childSameHost && hostOnline,
+                            hasDraft = item.id in draftKeys,
                             lifecycleController = lifecycleController,
-                            canOperateThreads = canOperateThreads,
+                            canOperateThreads = canOperateThreads && childSameHost,
+                            sameHost = childSameHost,
+                            actionCallbacks = actionCallbacks,
                             onClick = { onOpenThread(item.id) },
                             modifier = Modifier.weight(1f),
                         )
@@ -191,6 +221,14 @@ internal fun HomeThreadRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (thread.presentationMode == "terminal") {
+                    Icon(
+                        PoracodeIcons.Terminal,
+                        contentDescription = stringResource(R.string.terminal_title),
+                        tint = colors.muted,
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
                 if (hasDraft) {
                     Icon(
                         PoracodeIcons.Edit,
@@ -209,19 +247,59 @@ internal fun HomeThreadRow(
                 }
                 HomeRelativeTime(thread.updatedAt)
             }
+            val worktreeBranch = thread.worktreeBranch?.takeIf(String::isNotBlank)
+            val showStandaloneWorktreeChip = !grouped &&
+                !thread.worktreePath.isNullOrBlank() &&
+                worktreeBranch != null &&
+                gitSummary?.hasSignal != true
             if (!grouped) {
                 Row(
                     Modifier.heightIn(min = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
+                    HomeProjectBadgeDot(item.project.name)
                     PoracodeProjectHostLine(
                         item.project.name,
                         item.hostName,
                         modifier = Modifier.weight(1f),
                         online = online,
                     )
-                    GitSummaryText.ThreadBadge(summary = gitSummary)
+                    if (showStandaloneWorktreeChip && worktreeBranch != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                PoracodeIcons.AccountTree,
+                                contentDescription = null,
+                                tint = colors.gitBranchTone,
+                                modifier = Modifier.size(10.dp),
+                            )
+                            Text(
+                                worktreeBranch,
+                                style = PoracodeTextStyles.rowMeta,
+                                color = colors.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        GitSummaryText.ThreadBadge(
+                            summary = gitSummary,
+                            showsBranch = !thread.worktreePath.isNullOrBlank(),
+                        )
+                    }
+                }
+            } else if (gitSummary != null) {
+                Row(
+                    Modifier.heightIn(min = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GitSummaryText.ThreadBadge(
+                        summary = gitSummary,
+                        showsBranch = false,
+                    )
                 }
             }
             if (thread.status == "error" && !thread.errorMessage.isNullOrBlank()) {
@@ -253,26 +331,19 @@ internal fun homeThreadDisplayStatus(status: String, attention: String): String 
 }
 
 /**
- * The PWA's generic provider icon: the provider's initial in a hairline tile,
- * replaced by a spinner while the agent works and tinted for attention states.
+ * Provider status glyph matching PWA/iOS: rounded provider badge with live
+ * working spinner, attention dot, and green Done checkmark overlay.
  */
 @Composable
 private fun HomeProviderGlyph(thread: RemoteThread, agentLabel: String?) {
     val colors = PoracodeTheme.colors
-    Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
-        if (thread.isActiveStatus) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(12.dp),
-                strokeWidth = 1.5.dp,
-                color = colors.success,
-                trackColor = Color.Transparent,
-            )
-        } else {
-            val tone = homeStatusColor(thread)
+    Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+        if (thread.isDone) {
             Box(
                 Modifier
-                    .size(12.dp)
-                    .border(1.dp, tone.copy(alpha = 0.34f), RoundedCornerShape(4.dp)),
+                    .size(14.dp)
+                    .background(colors.muted.copy(alpha = 0.08f), RoundedCornerShape(4.dp))
+                    .border(1.dp, colors.muted.copy(alpha = 0.25f), RoundedCornerShape(4.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -282,6 +353,38 @@ private fun HomeProviderGlyph(thread: RemoteThread, agentLabel: String?) {
                         lineHeight = 7.sp,
                         fontWeight = FontWeight.SemiBold,
                     ),
+                    color = colors.muted.copy(alpha = 0.45f),
+                )
+            }
+            Icon(
+                PoracodeIcons.Check,
+                contentDescription = stringResource(R.string.home_done_threads),
+                tint = colors.success,
+                modifier = Modifier.size(10.dp),
+            )
+        } else if (thread.isActiveStatus) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                strokeWidth = 1.6.dp,
+                color = colors.success,
+                trackColor = colors.success.copy(alpha = 0.2f),
+            )
+        } else {
+            val tone = homeStatusColor(thread)
+            Box(
+                Modifier
+                    .size(14.dp)
+                    .background(tone.copy(alpha = 0.08f), RoundedCornerShape(4.dp))
+                    .border(1.dp, tone.copy(alpha = 0.36f), RoundedCornerShape(4.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    providerInitial(agentLabel ?: thread.agentKind),
+                    style = PoracodeTextStyles.rowMeta.copy(
+                        fontSize = 7.sp,
+                        lineHeight = 7.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
                     color = tone,
                 )
             }
@@ -289,7 +392,7 @@ private fun HomeProviderGlyph(thread: RemoteThread, agentLabel: String?) {
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)
-                        .offset(x = 2.dp, y = (-2).dp)
+                        .offset(x = 1.dp, y = (-1).dp)
                         .size(5.dp)
                         .background(tone, CircleShape),
                 )

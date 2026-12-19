@@ -13,11 +13,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,6 +41,7 @@ import com.poracode.app.ui.components.PoracodeButtonVariant
 import com.poracode.app.ui.components.PoracodeCard
 import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeSheetAction
 import com.poracode.app.ui.settings.SettingsFailure
 import com.poracode.app.ui.settings.SettingsLoading
 import com.poracode.app.ui.settings.SettingsMutationState
@@ -105,9 +104,15 @@ internal fun CrewsSettingsPane(
     }
     var editing by remember { mutableStateOf<SavedCrew?>(null) }
     var isCreating by remember { mutableStateOf(false) }
+    var showTemplates by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<SavedCrew?>(null) }
 
     val defaultCrewName = stringResource(R.string.crews_default_name)
     val defaultRoleName = stringResource(R.string.crews_default_role)
+    val templateCustomName = stringResource(R.string.crews_template_custom)
+    val templateReviewName = stringResource(R.string.crews_template_code_review)
+    val templatePlanBuildName = stringResource(R.string.crews_template_plan_build)
+    val templateResearchName = stringResource(R.string.crews_template_research)
 
     LazyColumn(
         modifier = modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -137,18 +142,7 @@ internal fun CrewsSettingsPane(
                     icon = PoracodeIcons.Add,
                     variant = PoracodeButtonVariant.Tonal,
                     enabled = canWrite && crews.size < SavedCrew.MAX_SAVED_CREWS && canCreateCrew,
-                    onClick = {
-                        SavedCrew.createDefault(
-                            agents,
-                            defaultCrewName,
-                            defaultRoleName,
-                            hiddenModels,
-                            crossagentHiddenModels,
-                        )?.let {
-                            editing = it
-                            isCreating = true
-                        }
-                    },
+                    onClick = { showTemplates = true },
                 )
             }
         }
@@ -187,11 +181,76 @@ internal fun CrewsSettingsPane(
                         onSave(SavedCrew.encodePatch(crews + copy))
                     },
                     onDelete = {
-                        onSave(SavedCrew.encodePatch(crews.filterNot { it.id == crew.id }))
+                        pendingDelete = crew
                     },
                 )
             }
         }
+    }
+
+    if (showTemplates) {
+        fun startFromTemplate(template: CrewTemplateKind, title: String) {
+            showTemplates = false
+            SavedCrew.createFromTemplate(
+                template = template,
+                agents = agents,
+                templateName = title,
+                defaultRoleLabel = defaultRoleName,
+                hiddenModels = hiddenModels,
+                crossagentHiddenModels = crossagentHiddenModels,
+            )?.let {
+                editing = it
+                isCreating = true
+            }
+        }
+        PoracodeSheet(
+            onDismissRequest = { showTemplates = false },
+            title = stringResource(R.string.crews_templates_title),
+        ) {
+            PoracodeSheetAction(
+                label = templateCustomName,
+                icon = PoracodeIcons.Add,
+                onClick = { startFromTemplate(CrewTemplateKind.Custom, defaultCrewName) },
+            )
+            PoracodeSheetAction(
+                label = templateReviewName,
+                icon = PoracodeIcons.Checklist,
+                onClick = { startFromTemplate(CrewTemplateKind.CodeReview, templateReviewName) },
+            )
+            PoracodeSheetAction(
+                label = templatePlanBuildName,
+                icon = PoracodeIcons.AutoAwesome,
+                onClick = { startFromTemplate(CrewTemplateKind.PlanBuild, templatePlanBuildName) },
+            )
+            PoracodeSheetAction(
+                label = templateResearchName,
+                icon = PoracodeIcons.Search,
+                onClick = { startFromTemplate(CrewTemplateKind.Research, templateResearchName) },
+            )
+        }
+    }
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(stringResource(R.string.crews_delete_title)) },
+            text = { Text(stringResource(R.string.crews_delete_message, target.name)) },
+            confirmButton = {
+                PoracodeActionButton(
+                    label = stringResource(R.string.thread_lifecycle_delete),
+                    variant = PoracodeButtonVariant.DangerOutlined,
+                    onClick = {
+                        pendingDelete = null
+                        onSave(SavedCrew.encodePatch(crews.filterNot { it.id == target.id }))
+                    },
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text(stringResource(R.string.git_cancel))
+                }
+            },
+        )
     }
 
     editing?.let { target ->
@@ -273,9 +332,12 @@ private fun SavedCrewCard(
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onDuplicate, enabled = canDuplicate) {
-                Text(stringResource(R.string.crews_duplicate))
-            }
+            PoracodeActionButton(
+                label = stringResource(R.string.crews_duplicate),
+                variant = PoracodeButtonVariant.Outlined,
+                enabled = canDuplicate,
+                onClick = onDuplicate,
+            )
             TextButton(onClick = onDelete, enabled = canWrite) {
                 Text(stringResource(R.string.thread_lifecycle_delete), color = colors.danger)
             }
@@ -301,12 +363,12 @@ internal fun SavedCrewPickerSheet(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (selectedCrewId != null) {
-                OutlinedButton(
+                PoracodeActionButton(
+                    label = stringResource(R.string.crews_clear_selection),
+                    variant = PoracodeButtonVariant.Outlined,
                     onClick = { onSelect(null) },
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(R.string.crews_clear_selection))
-                }
+                )
             }
             if (crews.isEmpty()) {
                 Text(
@@ -335,9 +397,13 @@ internal fun SavedCrewPickerSheet(
                                     color = colors.muted,
                                 )
                             }
-                            FilledTonalButton(onClick = { onSelect(crew) }) {
-                                Text(stringResource(if (selected) R.string.crews_selected else R.string.crews_use))
-                            }
+                            PoracodeActionButton(
+                                label = stringResource(
+                                    if (selected) R.string.crews_selected else R.string.crews_use,
+                                ),
+                                variant = PoracodeButtonVariant.Tonal,
+                                onClick = { onSelect(crew) },
+                            )
                         }
                     }
                 }

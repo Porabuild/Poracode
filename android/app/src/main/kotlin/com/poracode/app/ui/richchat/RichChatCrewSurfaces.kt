@@ -6,22 +6,27 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.AssistChip
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
+import com.poracode.app.model.RemoteThread
+import com.poracode.app.model.ThreadConfig
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeTagChip
+import com.poracode.app.ui.crews.SavedCrew
+import com.poracode.app.ui.crews.SavedCrewPickerSheet
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 
 @Composable
 internal fun RichChatCrewChip(
@@ -31,21 +36,15 @@ internal fun RichChatCrewChip(
 ) {
     val name = crew.name.ifBlank { stringResource(R.string.rich_chat_crew) }
     val description = "$name, ${stringResource(R.string.rich_chat_crew_helpers_count, crew.helperCount)}"
-    AssistChip(
-        onClick = onClick,
+    PoracodeTagChip(
+        text = "$name +${crew.helperCount}",
+        icon = PoracodeIcons.Groups,
         enabled = enabled,
-        label = {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("+${crew.helperCount}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        },
-        leadingIcon = { Icon(PoracodeIcons.Groups, contentDescription = null) },
-        modifier = Modifier.semantics { contentDescription = description },
+        onClick = onClick,
+        contentDescription = description,
     )
 }
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReadOnlyCrewRosterSheet(
     crew: ReadOnlyCrew,
@@ -55,14 +54,18 @@ internal fun ReadOnlyCrewRosterSheet(
     leadFast: Boolean,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val colors = PoracodeTheme.colors
+    PoracodeSheet(
+        onDismissRequest = onDismiss,
+        title = crew.name.ifBlank { stringResource(R.string.rich_chat_crew) },
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(crew.name.ifBlank { stringResource(R.string.rich_chat_crew) }, style = MaterialTheme.typography.titleLarge)
             ReadOnlyCrewMember(
                 label = stringResource(R.string.rich_chat_crew_lead),
                 agentKind = leadAgentKind,
@@ -71,7 +74,7 @@ internal fun ReadOnlyCrewRosterSheet(
                 fast = leadFast,
                 noEdits = false,
             )
-            HorizontalDivider()
+            HorizontalDivider(color = colors.hairlineSoft)
             crew.roles.forEach { role ->
                 ReadOnlyCrewMember(
                     label = role.label,
@@ -88,8 +91,7 @@ internal fun ReadOnlyCrewRosterSheet(
                     else R.string.rich_chat_crew_policy_first,
                 ),
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 16.dp),
+                color = colors.muted,
             )
         }
     }
@@ -104,6 +106,7 @@ private fun ReadOnlyCrewMember(
     fast: Boolean,
     noEdits: Boolean,
 ) {
+    val colors = PoracodeTheme.colors
     val modelLabels = LocalRichChatModelLabels.current
     val resolvedModel = modelLabels[model] ?: model
     val resolvedEffort = effort?.takeIf(String::isNotBlank)?.let(::formatComposerEffortLabel)
@@ -113,21 +116,32 @@ private fun ReadOnlyCrewMember(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            if (fast) Text(stringResource(R.string.rich_chat_fast_mode), style = MaterialTheme.typography.labelSmall)
+            Text(
+                label,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.foreground,
+                modifier = Modifier.weight(1f),
+            )
+            if (fast) {
+                Text(
+                    stringResource(R.string.rich_chat_fast_mode),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted,
+                )
+            }
             if (noEdits) {
                 Icon(
                     PoracodeIcons.EditOff,
                     contentDescription = stringResource(R.string.rich_chat_crew_no_edits),
                     modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = colors.muted,
                 )
             }
         }
         Text(
             listOfNotNull(agentKind, resolvedModel, resolvedEffort).joinToString(" · "),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.muted,
         )
     }
 }
@@ -136,7 +150,7 @@ private fun ReadOnlyCrewMember(
 internal fun RichChatComposerCrewControl(
     crewPresentation: ReadOnlyCrew?,
     hasStartedSession: Boolean,
-    savedCrews: List<com.poracode.app.ui.crews.SavedCrew>,
+    savedCrews: List<SavedCrew>,
     controlsEnabled: Boolean,
     onOpenPicker: () -> Unit,
     onOpenRoster: () -> Unit,
@@ -150,12 +164,12 @@ internal fun RichChatComposerCrewControl(
             },
         )
     } ?: if (!hasStartedSession && savedCrews.isNotEmpty()) {
-        com.poracode.app.ui.components.PoracodeIconButton(
+        PoracodeIconButton(
             icon = PoracodeIcons.Groups,
             contentDescription = stringResource(R.string.crews_title),
             enabled = controlsEnabled,
             onClick = onOpenPicker,
-            tint = com.poracode.app.ui.theme.PoracodeTheme.colors.muted,
+            tint = PoracodeTheme.colors.muted,
             iconSize = 18.dp,
         )
     } else Unit
@@ -166,11 +180,11 @@ internal fun RichChatComposerCrewOverlays(
     showRoster: Boolean,
     showPicker: Boolean,
     crewPresentation: ReadOnlyCrew?,
-    savedCrews: List<com.poracode.app.ui.crews.SavedCrew>,
+    savedCrews: List<SavedCrew>,
     currentCrewId: String?,
-    currentThread: com.poracode.app.model.RemoteThread?,
-    configuration: com.poracode.app.model.ThreadConfig,
-    onConfigurationChange: (com.poracode.app.model.ThreadConfig) -> Unit,
+    currentThread: RemoteThread?,
+    configuration: ThreadConfig,
+    onConfigurationChange: (ThreadConfig) -> Unit,
     onDismissRoster: () -> Unit,
     onDismissPicker: () -> Unit,
 ) {
@@ -187,7 +201,7 @@ internal fun RichChatComposerCrewOverlays(
         }
     }
     if (showPicker) {
-        com.poracode.app.ui.crews.SavedCrewPickerSheet(
+        SavedCrewPickerSheet(
             crews = savedCrews,
             selectedCrewId = currentCrewId,
             onSelect = { crew ->

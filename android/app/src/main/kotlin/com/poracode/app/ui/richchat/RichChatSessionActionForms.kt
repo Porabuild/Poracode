@@ -1,5 +1,3 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-
 package com.poracode.app.ui.richchat
 
 import androidx.compose.foundation.layout.Arrangement
@@ -7,14 +5,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -23,11 +18,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.components.PoracodeTextField
-import androidx.compose.material3.FilledTonalButton
+import com.poracode.app.ui.theme.GeistMono
+import com.poracode.app.ui.theme.PoracodeTheme
 
 /** Localized menu labels for the shared panel capabilities. */
 @Composable
@@ -51,13 +52,20 @@ internal fun RichChatSessionReviseSheet(
     onInsert: (String) -> Unit,
     onDiscard: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = { if (!isPending) onDismiss() }) {
+    val sheetTitle = stringResource(
+        if (suggestion != null) R.string.rich_chat_session_revise_result_title
+        else R.string.rich_chat_session_action_revise,
+    )
+    PoracodeSheet(
+        onDismissRequest = { if (!isPending) onDismiss() },
+        title = sheetTitle,
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (suggestion != null) {
@@ -69,10 +77,9 @@ internal fun RichChatSessionReviseSheet(
                 )
             } else {
                 if (missingSuggestion) {
-                    Text(
-                        stringResource(R.string.rich_chat_session_revise_empty),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
+                    PoracodeStatusBanner(
+                        message = stringResource(R.string.rich_chat_session_revise_empty),
+                        tone = PoracodeBannerTone.Danger,
                     )
                 }
                 ReviseCommandForm(
@@ -93,37 +100,35 @@ private fun ReviseSuggestionReview(
     onInsert: (String) -> Unit,
     onDiscard: () -> Unit,
 ) {
-    Text(
-        stringResource(R.string.rich_chat_session_revise_result_title),
-        style = MaterialTheme.typography.titleMedium,
-    )
-    Surface(
-        tonalElevation = 2.dp,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    val colors = PoracodeTheme.colors
+    PoracodeCard(modifier = Modifier.fillMaxWidth()) {
         Text(
             suggestion,
-            style = MaterialTheme.typography.bodySmall
-                .copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono),
+            color = colors.foreground,
             modifier = Modifier
-                .padding(12.dp)
+                .fillMaxWidth()
                 .heightIn(max = 220.dp)
                 .verticalScroll(rememberScrollState()),
         )
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton(onClick = { onInsert(suggestion) }, enabled = enabled) {
-            Text(stringResource(R.string.rich_chat_session_revise_insert))
-        }
-        OutlinedButton(onClick = onDiscard) {
-            Text(stringResource(R.string.rich_chat_session_revise_discard))
-        }
+        PoracodeActionButton(
+            label = stringResource(R.string.rich_chat_session_revise_insert),
+            variant = PoracodeButtonVariant.PrimaryNeutral,
+            enabled = enabled,
+            onClick = { onInsert(suggestion) },
+        )
+        PoracodeActionButton(
+            label = stringResource(R.string.rich_chat_session_revise_discard),
+            variant = PoracodeButtonVariant.Outlined,
+            onClick = onDiscard,
+        )
     }
     Text(
         stringResource(R.string.rich_chat_session_revise_insert_hint),
         style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = colors.muted,
     )
 }
 
@@ -134,14 +139,11 @@ private fun ReviseCommandForm(
     failureText: String?,
     onSubmit: (command: String, note: String) -> Unit,
 ) {
+    val colors = PoracodeTheme.colors
     var command by rememberSaveable { mutableStateOf("") }
     var note by rememberSaveable { mutableStateOf("") }
     val normalizedCommand = command.trim()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            stringResource(R.string.rich_chat_session_action_revise),
-            style = MaterialTheme.typography.titleMedium,
-        )
         PoracodeTextField(
             value = command,
             onValueChange = { command = it },
@@ -156,24 +158,19 @@ private fun ReviseCommandForm(
             enabled = enabled && !isPending,
             modifier = Modifier.fillMaxWidth(),
         )
-        FilledTonalButton(
-            onClick = { onSubmit(normalizedCommand, note.trim()) },
+        PoracodeActionButton(
+            label = stringResource(R.string.rich_chat_session_revise_submit),
+            variant = PoracodeButtonVariant.PrimaryNeutral,
             enabled = enabled && !isPending && normalizedCommand.isNotEmpty(),
-        ) {
-            Text(stringResource(R.string.rich_chat_session_revise_submit))
-        }
+            onClick = { onSubmit(normalizedCommand, note.trim()) },
+        )
         Text(
             stringResource(R.string.rich_chat_session_revise_hint),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.muted,
         )
         failureText?.let {
-            Text(
-                it,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-            )
+            PoracodeStatusBanner(message = it, tone = PoracodeBannerTone.Danger)
         }
     }
 }
-

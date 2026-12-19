@@ -184,6 +184,10 @@ extension HomeView {
         canStartTask: session.canOperate,
         isCompactHeight: layout.isCompactHeight,
         workspace: workspacePreferences.workspaces.first { $0.id == activeWorkspaceID },
+        workspaces: workspacePreferences.workspaces,
+        workspaceForProject: { option in
+          workspacePreferences.workspace(forProject: option.identity.id.rawValue)
+        },
         projects: projectFilterOptions,
         recentThreads: threadListScope.active,
         gitSummary: gitSummary,
@@ -203,6 +207,7 @@ extension HomeView {
         },
         openProject: { option in openProjectOption(option, isSplit: true) },
         openThread: { item in open(item, isSplit: true) },
+        lifecycle: threadLifecycle,
         hasBackgroundActivity: workflowIsLive
       )
       .navigationBarTitleDisplayMode(.inline)
@@ -316,9 +321,7 @@ extension HomeView {
         drafts: session.richChatComposerDrafts,
         hasBackgroundActivity: workflowIsLive
       ) {
-        if !isSplit && !composerExpanded {
-          homeQuickComposer(newsPlacement: .listFooter)
-        }
+        EmptyView()
       }
       .background(background)
     }
@@ -331,18 +334,6 @@ extension HomeView {
     systemImage: String = "tray",
     isSplit: Bool
   ) -> some View {
-    let empty = EmptyStateView(title: title, systemImage: systemImage, description: description)
-    if isSplit {
-      empty
-    } else {
-      ScrollView {
-        VStack(spacing: 7) {
-          empty
-          if !composerExpanded { homeQuickComposer(newsPlacement: .listFooter) }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-      }
-    }
+    EmptyStateView(title: title, systemImage: systemImage, description: description)
   }
 }

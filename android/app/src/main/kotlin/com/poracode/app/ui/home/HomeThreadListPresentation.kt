@@ -162,7 +162,7 @@ internal object HomeThreadListPresentation {
         // Workflow mode is a per-draft choice: a new thread never inherits it.
         val kind = canonicalHomeQuickComposeKind(latest.agentKind)
         val sdk = kind != latest.agentKind ||
-            (kind.substringBefore(':') == "grok" && latest.sessionRef?.providerSessionId?.startsWith("sdk:") == true)
+            latest.sessionRef?.providerSessionId?.startsWith("sdk:") == true
         return HomeThreadLaunchDefaults(
             kind,
             latest.agentInstanceId,

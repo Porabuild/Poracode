@@ -1,6 +1,7 @@
 package com.poracode.app.storage
 
 import android.content.Context
+import androidx.core.content.edit
 import com.poracode.app.model.RemoteJson
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -133,6 +134,8 @@ data class DeviceSettingsState(
     val voiceBackend: String = "hex",
     val usageDisplayMode: UsageDisplayMode = UsageDisplayMode.Used,
     val openGithubPullRequestsInPoracode: Boolean = true,
+    val colorfulProjectBadges: Boolean = false,
+    val translucentSidebar: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_THEME_ID = "default"
@@ -168,6 +171,8 @@ private data class DeviceSettingsDocument(
     val voiceBackend: String = "hex",
     val usageDisplayMode: String = UsageDisplayMode.Used.wireId,
     val openGithubPullRequestsInPoracode: Boolean = true,
+    val colorfulProjectBadges: Boolean = false,
+    val translucentSidebar: Boolean = true,
 )
 
 interface DeviceSettingsDocumentStore {
@@ -181,7 +186,7 @@ class SharedPreferencesDeviceSettingsDocumentStore(context: Context) : DeviceSet
     override fun read(): String? = preferences.getString(DOCUMENT_KEY, null)
 
     override fun write(document: String) {
-        preferences.edit().putString(DOCUMENT_KEY, document).apply()
+        preferences.edit { putString(DOCUMENT_KEY, document) }
     }
 
     companion object {
@@ -288,6 +293,12 @@ class DeviceSettingsPreferences(
     fun setOpenGithubPullRequestsInPoracode(enabled: Boolean) = update {
         it.copy(openGithubPullRequestsInPoracode = enabled)
     }
+    fun setColorfulProjectBadges(enabled: Boolean) = update {
+        it.copy(colorfulProjectBadges = enabled)
+    }
+    fun setTranslucentSidebar(enabled: Boolean) = update {
+        it.copy(translucentSidebar = enabled)
+    }
 
     private fun update(transform: (DeviceSettingsState) -> DeviceSettingsState) {
         if (preservesFutureDocument) return
@@ -334,6 +345,8 @@ class DeviceSettingsPreferences(
                 voiceBackend = document.voiceBackend,
                 usageDisplayMode = UsageDisplayMode.fromWireId(document.usageDisplayMode),
                 openGithubPullRequestsInPoracode = document.openGithubPullRequestsInPoracode,
+                colorfulProjectBadges = document.colorfulProjectBadges,
+                translucentSidebar = document.translucentSidebar,
             )
             document.version > DOCUMENT_VERSION -> preservesFutureDocument = true
             else -> Unit
@@ -365,6 +378,8 @@ class DeviceSettingsPreferences(
             voiceBackend = state.voiceBackend,
             usageDisplayMode = state.usageDisplayMode.wireId,
             openGithubPullRequestsInPoracode = state.openGithubPullRequestsInPoracode,
+            colorfulProjectBadges = state.colorfulProjectBadges,
+            translucentSidebar = state.translucentSidebar,
         )
         store.write(RemoteJson.encodeToString(document))
     }

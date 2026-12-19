@@ -1,69 +1,41 @@
 package com.poracode.app.ui.hosts
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.model.ClientConnectionId
-import com.poracode.app.model.HostRecord
 import com.poracode.app.session.AppSession
 import com.poracode.app.session.HostUiCatalog
-import com.poracode.app.storage.HostCatalog
-import com.poracode.app.ui.components.PoracodeBottomBar
-import com.poracode.app.ui.components.PoracodeCircleButton
+import com.poracode.app.transport.RemoteWebSocketClient
 import com.poracode.app.ui.components.PoracodeHazeHost
-import com.poracode.app.ui.components.PoracodeListRow
-import com.poracode.app.ui.components.PoracodeTextField
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.components.PoracodePaneHeader
 import com.poracode.app.ui.components.PoracodeTopAppBar
+import com.poracode.app.ui.components.PoracodeTwoPanePage
 import com.poracode.app.ui.components.rememberPredictiveBackModifier
 import com.poracode.app.ui.onboarding.PairingScanScreen
-import com.poracode.app.transport.RemoteWebSocketClient
 import com.poracode.app.ui.theme.PoracodeIcons
-import com.poracode.app.ui.theme.PoracodeTextStyles
-import com.poracode.app.ui.theme.PoracodeTheme
-import com.poracode.app.ui.components.PoracodeAccentButton
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,15 +51,29 @@ fun HostSwitcherScreen(
     selectedConnectionState: RemoteWebSocketClient.ConnectionState,
     pairingBusy: Boolean,
     navigationBusy: Boolean,
+    onOpenEnvironments: ((ClientConnectionId) -> Unit)? = null,
+    pairingError: String? = null,
+    onDismissPairingError: () -> Unit = {},
 ) {
-    var selectedDetail by remember(catalog.selectedConnectionId) {
-        mutableStateOf(catalog.selectedConnectionId)
+    var selectedDetailValue by rememberSaveable(catalog.selectedConnectionId?.value) {
+        mutableStateOf(catalog.selectedConnectionId?.value)
     }
-    var showAdd by remember { mutableStateOf(false) }
-    var showScanner by remember { mutableStateOf(false) }
-    var pendingRemoval by remember { mutableStateOf<HostRecord?>(null) }
-    var pendingRename by remember { mutableStateOf<HostRecord?>(null) }
+    var showAdd by rememberSaveable { mutableStateOf(false) }
+    var showScanner by rememberSaveable { mutableStateOf(false) }
+    var pendingRemovalId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingRenameId by rememberSaveable { mutableStateOf<String?>(null) }
+    var actionSheetHostId by rememberSaveable { mutableStateOf<String?>(null) }
     var switchingTo by rememberSaveable { mutableStateOf<String?>(null) }
+    var hostCountAtAdd by rememberSaveable { mutableIntStateOf(catalog.hosts.size) }
+    var savedSecondaryNotice by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(catalog.hosts.size, showAdd) {
+        if (showAdd && catalog.hosts.size > hostCountAtAdd) {
+            savedSecondaryNotice = true
+            hostCountAtAdd = catalog.hosts.size
+        }
+    }
+
     LaunchedEffect(catalog.selectedConnectionId, catalog.hosts, switchingTo) {
         val target = switchingTo ?: return@LaunchedEffect
         if (catalog.selectedConnectionId?.value == target ||
@@ -96,6 +82,8 @@ fun HostSwitcherScreen(
             switchingTo = null
         }
     }
+
+    val selectedDetail = selectedDetailValue?.let(::ClientConnectionId)
     val actionsEnabled = !pairingBusy && !navigationBusy && switchingTo == null
     val selectHost: (ClientConnectionId) -> Unit = { id ->
         if (actionsEnabled) {
@@ -103,6 +91,7 @@ fun HostSwitcherScreen(
             onSelect(id)
         }
     }
+
     if (showScanner) {
         PairingScanScreen(
             onDismiss = { showScanner = false },
@@ -117,375 +106,238 @@ fun HostSwitcherScreen(
         )
         return
     }
-    val backModifier = rememberPredictiveBackModifier(onBack = onBack)
-    Scaffold(
-        modifier = backModifier,
-        topBar = {
-            PoracodeTopAppBar(
-                title = { Text(stringResource(R.string.home_connections)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            PoracodeIcons.ArrowBack,
-                            contentDescription = stringResource(R.string.back),
-                        )
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        PoracodeHazeHost { backdrop ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-        BoxWithConstraints(Modifier.fillMaxSize().then(backdrop)) {
-            val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-            val bookHinge = com.poracode.app.ui.components.rememberBookHingeSplit(
-                containerWidthDp = maxWidth,
-                defaultSidebarWidthDp = if (maxWidth >= 900.dp) 340.dp else 280.dp,
-            )
-            if ((maxWidth >= 720.dp || bookHinge.isBookPosture) && fontScale < 1.5f) {
-                val detailState = if (selectedDetail == catalog.selectedConnectionId) {
-                    selectedConnectionState
-                } else {
-                    catalog.connectionStates[selectedDetail]
-                }
-                Row(Modifier.fillMaxSize().background(com.poracode.app.ui.theme.PoracodeTheme.colors.paneShell).padding(end = 8.dp, bottom = 8.dp)) {
-                    HostList(
-                        catalog, selectedDetail, { selectedDetail = it.connectionId }, selectHost,
-                        { pendingRemoval = it }, { pendingRename = it }, onOpenProjects,
-                        onOpenDesktopSettings, selectedConnectionState, actionsEnabled,
-                        openDetails = true, modifier = Modifier.width(bookHinge.sidebarWidthDp),
+
+    val handleBack: () -> Unit = {
+        if (showAdd) showAdd = false else onBack()
+    }
+
+    PoracodeTwoPanePage(
+        splitBreakpointDp = 720.dp,
+        defaultSidebarWidthDp = 280.dp,
+        wideSidebarBreakpointDp = 900.dp,
+        wideSidebarWidthDp = 340.dp,
+        centerDetailMaxWidth = 640.dp,
+        compactContent = {
+            val compactBackModifier = rememberPredictiveBackModifier(onBack = handleBack)
+            Scaffold(
+                modifier = compactBackModifier,
+                topBar = {
+                    PoracodeTopAppBar(
+                        title = {
+                            Text(
+                                stringResource(
+                                    if (showAdd) R.string.hosts_add else R.string.home_connections,
+                                ),
+                            )
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = handleBack) {
+                                Icon(
+                                    PoracodeIcons.ArrowBack,
+                                    contentDescription = stringResource(R.string.back),
+                                )
+                            }
+                        },
+                        actions = {
+                            if (!showAdd) {
+                                PoracodeIconButton(
+                                    icon = PoracodeIcons.Add,
+                                    contentDescription = stringResource(R.string.hosts_add),
+                                    onClick = {
+                                        hostCountAtAdd = catalog.hosts.size
+                                        savedSecondaryNotice = false
+                                        showAdd = true
+                                    },
+                                    enabled = actionsEnabled,
+                                )
+                            }
+                        },
                     )
-                    androidx.compose.foundation.layout.Spacer(Modifier.width(if (bookHinge.hingeGapDp > 0.dp) bookHinge.hingeGapDp else 8.dp))
-                    com.poracode.app.ui.components.PoracodePaneContainer(Modifier.weight(1f)) {
-                        if (showAdd) AddHostPanel(onPair, { showScanner = true }, pairingBusy, Modifier.fillMaxSize())
-                        else HostDetail(catalog.hosts.firstOrNull { it.connectionId == selectedDetail }, selectedDetail == catalog.selectedConnectionId, detailState, Modifier.fillMaxSize())
+                },
+            ) { padding ->
+                PoracodeHazeHost { backdrop ->
+                    Box(Modifier.fillMaxSize().padding(padding)) {
+                        if (showAdd) {
+                            AddHostPanel(
+                                onPair = { input ->
+                                    savedSecondaryNotice = false
+                                    onPair(input)
+                                },
+                                onScan = { showScanner = true },
+                                pairingBusy = pairingBusy,
+                                pairingError = pairingError,
+                                onDismissError = onDismissPairingError,
+                                savedNotice = if (savedSecondaryNotice) {
+                                    stringResource(R.string.hosts_saved_secondary_notice)
+                                } else {
+                                    null
+                                },
+                                onDismissSavedNotice = {
+                                    savedSecondaryNotice = false
+                                    showAdd = false
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            HostList(
+                                catalog = catalog,
+                                selectedDetail = selectedDetail,
+                                inSplitSidebar = false,
+                                selectedConnectionState = selectedConnectionState,
+                                onTapHost = { host ->
+                                    if (host.connectionId != catalog.selectedConnectionId) {
+                                        selectHost(host.connectionId)
+                                    } else {
+                                        actionSheetHostId = host.connectionId.value
+                                    }
+                                },
+                                onLongPressHost = { host ->
+                                    actionSheetHostId = host.connectionId.value
+                                },
+                                modifier = Modifier.fillMaxSize().then(backdrop),
+                            )
+                        }
                     }
                 }
-            } else if (showAdd) {
+            }
+        },
+        sidebar = { sidebarModifier ->
+            val splitBackModifier = rememberPredictiveBackModifier(onBack = handleBack)
+            Column(
+                modifier = sidebarModifier
+                    .then(splitBackModifier)
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                PoracodePaneHeader(
+                    title = stringResource(R.string.home_connections),
+                    horizontalPadding = 6.dp,
+                    leading = {
+                        PoracodeIconButton(
+                            icon = PoracodeIcons.ArrowBack,
+                            contentDescription = stringResource(R.string.back),
+                            onClick = handleBack,
+                        )
+                    },
+                    trailing = {
+                        PoracodeIconButton(
+                            icon = PoracodeIcons.Add,
+                            contentDescription = stringResource(R.string.hosts_add),
+                            onClick = { showAdd = true },
+                            enabled = actionsEnabled && !showAdd,
+                        )
+                    },
+                )
+                HostList(
+                    catalog = catalog,
+                    selectedDetail = selectedDetail,
+                    inSplitSidebar = true,
+                    selectedConnectionState = selectedConnectionState,
+                    onTapHost = { host ->
+                        showAdd = false
+                        selectedDetailValue = host.connectionId.value
+                    },
+                    onLongPressHost = { host ->
+                        actionSheetHostId = host.connectionId.value
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
+        },
+        detail = {
+            if (showAdd) {
                 AddHostPanel(
-                    onPair, { showScanner = true }, pairingBusy, Modifier.fillMaxSize(),
+                    onPair = { input ->
+                        savedSecondaryNotice = false
+                        onPair(input)
+                    },
+                    onScan = { showScanner = true },
+                    pairingBusy = pairingBusy,
+                    pairingError = pairingError,
+                    onDismissError = onDismissPairingError,
+                    savedNotice = if (savedSecondaryNotice) {
+                        stringResource(R.string.hosts_saved_secondary_notice)
+                    } else {
+                        null
+                    },
+                    onDismissSavedNotice = {
+                        savedSecondaryNotice = false
+                        showAdd = false
+                    },
+                    modifier = Modifier.fillMaxSize(),
                 )
             } else {
-                HostList(
-                    catalog, selectedDetail, { selectedDetail = it.connectionId }, selectHost,
-                    { pendingRemoval = it }, { pendingRename = it }, onOpenProjects,
-                    onOpenDesktopSettings, selectedConnectionState, actionsEnabled,
-                    openDetails = false,
+                val host = catalog.hosts.firstOrNull { it.connectionId == selectedDetail }
+                    ?: catalog.hosts.firstOrNull { it.connectionId == catalog.selectedConnectionId }
+                    ?: catalog.hosts.firstOrNull()
+                val isSelectedHost = host?.connectionId == catalog.selectedConnectionId
+                val detailState = if (isSelectedHost) {
+                    selectedConnectionState
+                } else {
+                    host?.let { catalog.connectionStates[it.connectionId] }
+                }
+                HostDetailPanel(
+                    host = host,
+                    selected = isSelectedHost,
+                    connectionState = detailState,
+                    actionsEnabled = actionsEnabled,
+                    onSelect = selectHost,
+                    onRename = { pendingRenameId = it.connectionId.value },
+                    onOpenProjects = onOpenProjects,
+                    onOpenDesktopSettings = onOpenDesktopSettings,
+                    onOpenEnvironments = onOpenEnvironments,
+                    onRemove = { pendingRemovalId = it.connectionId.value },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-        }
-        PoracodeBottomBar(
-            Modifier.align(Alignment.BottomCenter),
-            trailing = {
-                PoracodeCircleButton(
-                    icon = PoracodeIcons.Add,
-                    contentDescription = stringResource(R.string.hosts_add),
-                    onClick = { showAdd = true },
-                    enabled = actionsEnabled,
-                )
+        },
+    )
+
+    val actionSheetHost = catalog.hosts.firstOrNull { it.connectionId.value == actionSheetHostId }
+    if (actionSheetHost != null) {
+        HostActionsSheet(
+            host = actionSheetHost,
+            selected = actionSheetHost.connectionId == catalog.selectedConnectionId,
+            enabled = actionsEnabled,
+            onDismiss = { actionSheetHostId = null },
+            onSelect = { id -> actionSheetHostId = null; selectHost(id) },
+            onRename = { host -> actionSheetHostId = null; pendingRenameId = host.connectionId.value },
+            onOpenProjects = { id -> actionSheetHostId = null; onOpenProjects(id) },
+            onOpenDesktopSettings = { id -> actionSheetHostId = null; onOpenDesktopSettings(id) },
+            onOpenEnvironments = onOpenEnvironments?.let { openEnv ->
+                { id -> actionSheetHostId = null; openEnv(id) }
             },
+            onRemove = { host -> actionSheetHostId = null; pendingRemovalId = host.connectionId.value },
         )
-        }
-        }
     }
-    pendingRemoval?.let { host ->
-        val dependents = if (host.environment == null) {
-            catalog.hosts.count { it.environment?.parentConnectionId == host.connectionId }
+
+    val pendingRemoval = catalog.hosts.firstOrNull { it.connectionId.value == pendingRemovalId }
+    if (pendingRemoval != null) {
+        val dependents = if (pendingRemoval.environment == null) {
+            catalog.hosts.count { it.environment?.parentConnectionId == pendingRemoval.connectionId }
         } else {
             0
         }
         HostRemovalDialog(
-            host = host,
+            host = pendingRemoval,
             dependents = dependents,
             onConfirm = {
-                pendingRemoval = null
-                onRemove(host.connectionId)
+                pendingRemovalId = null
+                onRemove(pendingRemoval.connectionId)
             },
-            onDismiss = { pendingRemoval = null },
+            onDismiss = { pendingRemovalId = null },
         )
     }
-    pendingRename?.let { host ->
+
+    val pendingRename = catalog.hosts.firstOrNull { it.connectionId.value == pendingRenameId }
+    if (pendingRename != null) {
         RenameHostDialog(
-            host = host,
-            onDismiss = { pendingRename = null },
+            host = pendingRename,
+            onDismiss = { pendingRenameId = null },
             onRename = { label ->
-                pendingRename = null
-                onRename(host.connectionId, label)
+                pendingRenameId = null
+                onRename(pendingRename.connectionId, label)
             },
         )
-    }
-}
-
-@Composable
-private fun HostList(
-    catalog: HostUiCatalog,
-    selectedDetail: ClientConnectionId?,
-    onDetail: (HostRecord) -> Unit,
-    onSelect: (ClientConnectionId) -> Unit,
-    onRemove: (HostRecord) -> Unit,
-    onRename: (HostRecord) -> Unit,
-    onOpenProjects: (ClientConnectionId) -> Unit,
-    onOpenDesktopSettings: (ClientConnectionId) -> Unit,
-    selectedConnectionState: RemoteWebSocketClient.ConnectionState,
-    actionsEnabled: Boolean,
-    openDetails: Boolean,
-    modifier: Modifier,
-) {
-    val colors = PoracodeTheme.colors
-    LazyColumn(
-        modifier.padding(12.dp),
-        contentPadding = PaddingValues(bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (catalog.hosts.isEmpty()) {
-            item { Text(stringResource(R.string.hosts_empty)) }
-        }
-        items(catalog.hosts, key = { it.connectionId.value }) { host ->
-            val selected = host.connectionId == catalog.selectedConnectionId
-            val secondary = catalog.lru.firstOrNull { it != catalog.selectedConnectionId } ==
-                host.connectionId
-            val connectionState = if (selected) {
-                selectedConnectionState
-            } else {
-                catalog.connectionStates[host.connectionId]
-            }
-            val colors = PoracodeTheme.colors
-            val details = listOf(
-                hostModeLabel(host),
-                when {
-                    connectionState != null -> hostConnectionStateLabel(connectionState)
-                    selected -> stringResource(R.string.hosts_selected)
-                    secondary -> stringResource(R.string.hosts_kept_ready)
-                    else -> stringResource(R.string.socket_idle)
-                },
-                host.httpBaseUrl,
-            ).joinToString(" · ")
-            var menuExpanded by remember { mutableStateOf(false) }
-            PoracodeListRow(
-                onClick = if (openDetails || !selected) {
-                    { if (openDetails) onDetail(host) else onSelect(host.connectionId) }
-                } else {
-                    null
-                },
-                onLongClick = { menuExpanded = true },
-                onLongClickLabel = stringResource(R.string.common_more_actions),
-                selected = host.connectionId == selectedDetail &&
-                    host.connectionId != catalog.selectedConnectionId,
-            ) {
-                Icon(
-                    PoracodeIcons.Laptop,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp),
-                    tint = colors.muted,
-                )
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        host.label,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (connectionState ==
-                                        RemoteWebSocketClient.ConnectionState.Online
-                                    ) {
-                                        colors.success
-                                    } else {
-                                        colors.muted
-                                    },
-                                ),
-                        )
-                        Text(
-                            details,
-                            style = PoracodeTextStyles.rowDescription,
-                            color = colors.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                HostRowMenu(
-                    expanded = menuExpanded,
-                    onDismiss = { menuExpanded = false },
-                    host = host,
-                    selected = selected,
-                    onSelect = onSelect,
-                    onRename = onRename,
-                    onOpenProjects = onOpenProjects,
-                    onOpenDesktopSettings = onOpenDesktopSettings,
-                    onRemove = onRemove,
-                    enabled = actionsEnabled,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HostDetail(
-    host: HostRecord?,
-    selected: Boolean,
-    connectionState: RemoteWebSocketClient.ConnectionState?,
-    modifier: Modifier,
-) {
-    Column(modifier.padding(32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (host == null) {
-            Text(stringResource(R.string.hosts_choose_detail))
-            return@Column
-        }
-        Icon(PoracodeIcons.Computer, contentDescription = null)
-        Text(host.label, style = MaterialTheme.typography.headlineSmall)
-        Text(hostModeLabel(host), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (host.environment != null) {
-            Text(
-                host.environment?.childDesktopId?.let {
-                    stringResource(R.string.environments_child_label, it)
-                } ?: stringResource(R.string.environments_child_unverified),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            Text(host.desktopId, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Text(host.httpBaseUrl, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (connectionState != null) {
-            Text(hostConnectionStateLabel(connectionState))
-        } else if (selected) {
-            Text(
-                stringResource(R.string.hosts_selected),
-            )
-        }
-    }
-}
-
-@Composable
-private fun AddHostPanel(
-    onPair: (AppSession.PairingInput) -> Unit,
-    onScan: () -> Unit,
-    pairingBusy: Boolean,
-    modifier: Modifier,
-) {
-    var link by remember { mutableStateOf("") }
-    var endpoint by remember { mutableStateOf("") }
-    var token by remember { mutableStateOf("") }
-    com.poracode.app.ui.components.PoracodeCenteredDetail(modifier = modifier, maxWidth = 540.dp) {
-        Column(
-            Modifier.fillMaxSize().padding(24.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-        Text(stringResource(R.string.hosts_add), style = MaterialTheme.typography.headlineSmall)
-        Text(stringResource(R.string.hosts_add_description))
-        PoracodeAccentButton(onClick = onScan, enabled = !pairingBusy, modifier = Modifier.fillMaxWidth()) {
-            Icon(PoracodeIcons.QrCodeScanner, contentDescription = null)
-            Text(stringResource(R.string.pair_scan_card_title), Modifier.padding(start = 8.dp))
-        }
-        PoracodeTextField(
-            link, { link = it }, label = { Text(stringResource(R.string.pairing_link_label)) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            enabled = !pairingBusy,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        PoracodeTextField(
-            endpoint, { endpoint = it },
-            label = { Text(stringResource(R.string.server_base_url)) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            enabled = !pairingBusy,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        PoracodeTextField(
-            token, { token = it },
-            label = { Text(stringResource(R.string.one_time_pairing_token)) },
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            enabled = !pairingBusy,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        PoracodeAccentButton(
-            onClick = {
-                onPair(AppSession.PairingInput(link, endpoint, token))
-            },
-            enabled = !pairingBusy && (
-                link.isNotBlank() || (endpoint.isNotBlank() && token.isNotBlank())
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text(stringResource(R.string.hosts_add_action)) }
-        }
-    }
-}
-
-@Composable
-private fun HostRowMenu(
-    expanded: Boolean,
-    onDismiss: () -> Unit,
-    host: HostRecord,
-    selected: Boolean,
-    onSelect: (ClientConnectionId) -> Unit,
-    onRename: (HostRecord) -> Unit,
-    onOpenProjects: (ClientConnectionId) -> Unit,
-    onOpenDesktopSettings: (ClientConnectionId) -> Unit,
-    onRemove: (HostRecord) -> Unit,
-    enabled: Boolean,
-) {
-    Box {
-        DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.hosts_rename)) },
-                leadingIcon = { Icon(PoracodeIcons.Edit, contentDescription = null) },
-                onClick = {
-                    onDismiss()
-                    onRename(host)
-                },
-                enabled = enabled,
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.projects_manage_title)) },
-                leadingIcon = { Icon(PoracodeIcons.Folder, contentDescription = null) },
-                onClick = {
-                    onDismiss()
-                    onOpenProjects(host.connectionId)
-                },
-                enabled = enabled,
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.hosts_desktop_settings)) },
-                leadingIcon = { Icon(PoracodeIcons.Settings, contentDescription = null) },
-                onClick = {
-                    onDismiss()
-                    onOpenDesktopSettings(host.connectionId)
-                },
-                enabled = enabled,
-            )
-            if (!selected) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.hosts_switch)) },
-                    leadingIcon = { Icon(PoracodeIcons.Computer, contentDescription = null) },
-                    onClick = {
-                        onDismiss()
-                        onSelect(host.connectionId)
-                    },
-                    enabled = enabled,
-                )
-            }
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.hosts_remove)) },
-                leadingIcon = { Icon(PoracodeIcons.Delete, contentDescription = null) },
-                onClick = {
-                    onDismiss()
-                    onRemove(host)
-                },
-                enabled = enabled,
-            )
-        }
     }
 }

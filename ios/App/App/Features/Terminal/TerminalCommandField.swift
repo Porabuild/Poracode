@@ -32,6 +32,7 @@ struct TerminalCommandField: UIViewRepresentable {
   let font: UIFont
   let isDisabled: Bool
   let accessibilityLabel: String
+  var requestedFocus: Bool? = nil
   var onFocusChanged: (Bool) -> Void = { _ in }
   let onSubmit: () -> Void
   @Environment(\.colorScheme) private var colorScheme
@@ -73,6 +74,21 @@ struct TerminalCommandField: UIViewRepresentable {
     if view.text != text {
       view.text = text
       view.invalidateIntrinsicContentSize()
+    }
+    if let requestedFocus {
+      if requestedFocus, editable, !view.isFirstResponder {
+        DispatchQueue.main.async {
+          if view.window != nil, view.isEditable, !view.isFirstResponder {
+            view.becomeFirstResponder()
+          }
+        }
+      } else if !requestedFocus, view.isFirstResponder {
+        DispatchQueue.main.async {
+          if view.isFirstResponder {
+            view.resignFirstResponder()
+          }
+        }
+      }
     }
   }
 

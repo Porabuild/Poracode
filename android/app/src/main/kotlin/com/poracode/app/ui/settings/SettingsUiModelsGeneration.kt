@@ -19,11 +19,15 @@ data class SettingsGenerationSlotDraft(
     val fast: Boolean,
     /** Non-null only for the conflict-resolution slot, which can run terminal or graphical. */
     val presentationMode: String? = null,
+    val thinking: Boolean = false,
+    val contextSize: String = "",
 ) {
     fun selectModel(model: String, agent: SettingsGenerationAgentOption) = copy(
         model = model,
         effort = agent.displayEffort(model, effort),
         fast = fast && model in agent.fastModels,
+        thinking = thinking && agent.supportsThinking(model),
+        contextSize = contextSize.takeIf { id -> agent.contextOptionsFor(model).any { it.id == id } }.orEmpty(),
     )
 
     companion object {
@@ -50,8 +54,18 @@ data class SettingsGenerationAgentOption(
     val defaultEffort: String?,
     val fastModels: Set<String>,
     val supportsOneShot: Boolean,
+    val thinkingModels: Set<String> = emptySet(),
+    val supportsThinkingAll: Boolean = false,
+    val contextOptions: List<SettingsAgentModel> = emptyList(),
+    val modelContextOptions: Map<String, List<SettingsAgentModel>> = emptyMap(),
 ) {
     fun effortsFor(model: String): List<String> = modelEfforts[model] ?: efforts
+
+    fun supportsThinking(model: String): Boolean =
+        supportsThinkingAll || (model.isNotEmpty() && model in thinkingModels)
+
+    fun contextOptionsFor(model: String): List<SettingsAgentModel> =
+        modelContextOptions[model] ?: contextOptions
 
     fun displayEffort(model: String, effort: String): String {
         val choices = effortsFor(model)
@@ -91,6 +105,8 @@ private fun JsonObjectBuilder.putGenerationSlotDiff(
     if (value.model != baseline.model) put("${prefix}Model", value.model)
     if (value.effort != baseline.effort) put("${prefix}Effort", value.effort)
     if (value.fast != baseline.fast) put("${prefix}Fast", value.fast)
+    if (value.thinking != baseline.thinking) put("${prefix}Thinking", value.thinking)
+    if (value.contextSize != baseline.contextSize) put("${prefix}ContextSize", value.contextSize)
     val presentationChanged = value.presentationMode != null &&
         value.presentationMode != (baseline.presentationMode ?: SettingsGenerationSlotDraft.PRESENTATION_TERMINAL)
     if (presentationChanged) put("${prefix}PresentationMode", value.presentationMode)
@@ -125,6 +141,8 @@ private fun JsonObject.generationSlot(
     } else {
         null
     },
+    thinking = bool("${prefix}Thinking"),
+    contextSize = string("${prefix}ContextSize").orEmpty(),
 )
 
 /**
@@ -155,6 +173,21 @@ private fun JsonObject.generationAgentOption(): SettingsGenerationAgentOption? {
         val modelLabel = model.string("label") ?: return@mapNotNull null
         SettingsAgentModel(id, modelLabel)
     }
+    val contextOptions = capabilities.objects("contextSizes").ifEmpty {
+        capabilities.objects("contextOptions")
+    }.mapNotNull { opt ->
+        val id = opt.string("id") ?: return@mapNotNull null
+        val optLabel = opt.string("label") ?: id
+        SettingsAgentModel(id, optLabel)
+    }
+    val modelContextOptions = capabilities.obj("modelContextSizes")?.let { mapObj ->
+        mapObj.keys.associateWith { key ->
+            mapObj.objects(key).mapNotNull { opt ->
+                val id = opt.string("id") ?: return@mapNotNull null
+                SettingsAgentModel(id, opt.string("label") ?: id)
+            }
+        }
+    }.orEmpty()
     return SettingsGenerationAgentOption(
         kind = kind,
         label = label,
@@ -170,5 +203,9 @@ private fun JsonObject.generationAgentOption(): SettingsGenerationAgentOption? {
             emptySet()
         },
         supportsOneShot = capabilities.bool("supportsOneShot"),
+        thinkingModels = capabilities.stringArray("thinkingModels").toSet(),
+        supportsThinkingAll = capabilities.bool("supportsThinking"),
+        contextOptions = contextOptions,
+        modelContextOptions = modelContextOptions,
     )
 }

@@ -49,11 +49,43 @@ enum HostAgentRegistryWire {
   static func logoutAcpAgent(agentId: String, api: RemoteAPIClient) async throws -> [String: Any] {
     try await call(procedure: "logoutAcpAgent", payload: ["agentId": agentId], api: api)
   }
+
+  static func readExternalFile(
+    absolutePath: String,
+    projectLocation: ProjectLocation?,
+    api: RemoteAPIClient
+  ) async throws -> String? {
+    let resolvedLocation: [String: Any]
+    if let projectLocation,
+      let encoded = try? JSONEncoder().encode(projectLocation),
+      let dict = try? JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+    {
+      resolvedLocation = dict
+    } else if absolutePath.contains("\\") || (absolutePath.count >= 2 && absolutePath[absolutePath.index(after: absolutePath.startIndex)] == ":") {
+      resolvedLocation = ["kind": "windows", "path": absolutePath]
+    } else {
+      resolvedLocation = ["kind": "posix", "path": absolutePath]
+    }
+    let response = try await call(
+      procedure: "readExternalFile",
+      payload: [
+        "projectLocation": resolvedLocation,
+        "absolutePath": absolutePath,
+      ],
+      api: api
+    )
+    let result = (response["result"] as? [String: Any]) ?? response
+    guard (result["status"] as? String) == "ready",
+      let content = result["content"] as? String
+    else { return nil }
+    return content
+  }
 }
 
 struct AcpRegistryEntry: Identifiable, Equatable {
   let id: String
   let name: String
+  let description: String?
   let installed: Bool
   let version: String?
 }
@@ -83,12 +115,23 @@ struct AcpRegistryManagementView: View {
   let loadClient: @MainActor () async -> RemoteAPIClient?
   @State private var resolvedAPI: RemoteAPIClient?
   @State private var entries: [AcpRegistryEntry] = []
+  @State private var searchQuery = ""
   @State private var loading = false
   @State private var statusMessage: String?
   @State private var pendingRemoval: AcpRegistryEntry?
 
   init(api: RemoteAPIClient? = nil, loadClient: (@MainActor () async -> RemoteAPIClient?)? = nil) {
     self.loadClient = loadClient ?? { api }
+  }
+
+  private var filteredEntries: [AcpRegistryEntry] {
+    let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return entries }
+    return entries.filter { entry in
+      entry.name.localizedCaseInsensitiveContains(trimmed)
+        || entry.id.localizedCaseInsensitiveContains(trimmed)
+        || (entry.description?.localizedCaseInsensitiveContains(trimmed) == true)
+    }
   }
 
   var body: some View {
@@ -104,13 +147,24 @@ struct AcpRegistryManagementView: View {
           systemImage: "cpu"
         )
         .listRowBackground(Color.clear)
+      } else if filteredEntries.isEmpty && !loading {
+        ContentUnavailableView.search(text: searchQuery)
+          .listRowBackground(Color.clear)
       }
-      ForEach(entries) { entry in
-        HStack(spacing: 12) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text(entry.name).font(.body)
-            if let version = entry.version {
-              Text(version).font(.caption).foregroundStyle(.secondary)
+      ForEach(filteredEntries) { entry in
+        HStack(alignment: .top, spacing: 12) {
+          VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+              Text(entry.name).font(.body.weight(.medium))
+              if let version = entry.version, !version.isEmpty {
+                Text(version).font(.caption).foregroundStyle(.secondary)
+              }
+            }
+            if let description = entry.description, !description.isEmpty {
+              Text(description)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
             }
           }
           Spacer(minLength: 8)
@@ -158,6 +212,11 @@ struct AcpRegistryManagementView: View {
     }
     .poracodeGroupedListTheme()
     .poracodeReadableListMargins(760)
+    .searchable(
+      text: $searchQuery,
+      placement: .navigationBarDrawer(displayMode: .always),
+      prompt: SettingsUIStrings.acpRegistrySearchPrompt
+    )
     .navigationTitle(SettingsUIStrings.acpRegistry)
     .navigationBarTitleDisplayMode(.inline)
     .refreshable { await refresh() }
@@ -208,9 +267,11 @@ struct AcpRegistryManagementView: View {
     else { return }
     entries = rawAgents.compactMap { item in
       guard let id = item["id"] as? String else { return nil }
+      let rawDescription = (item["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
       return AcpRegistryEntry(
         id: id,
         name: (item["name"] as? String) ?? id,
+        description: rawDescription?.isEmpty == false ? rawDescription : nil,
         installed: (item["installed"] as? Bool) ?? false,
         version: item["version"] as? String
       )
@@ -348,6 +409,13 @@ struct HostPluginsManagementView: View {
 
 // MARK: - Memory Catalog & Sync (`memory-catalog`, `memory-sync`), Provider Usage & Environments Alignment, Hex Voice Wait
 
+struct HostMemoryStatus: Equatable, Sendable {
+  let entryCount: Int
+  let pendingCandidates: Int
+  let suggestionCount: Int
+  let lastDreamSummary: String?
+}
+
 enum HostMemoryAndUsageWire {
   static let memoryCatalogRouteId = "memory-catalog"
   static let memorySyncRouteId = "memory-sync"
@@ -369,10 +437,39 @@ enum HostMemoryAndUsageWire {
   ]
 
   static func fetchMemoryCatalog(projectId: String? = nil, api: RemoteAPIClient) async throws -> [String: Any] {
+    var payload: [String: Any] = ["action": "list"]
+    if let projectId { payload["projectId"] = projectId }
+    if let body = try? JSONSerialization.data(withJSONObject: payload),
+      let data = try? await api.requestData(path: "/api/memory/catalog", method: "POST", jsonBody: body),
+      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    {
+      return json
+    }
     var query: [URLQueryItem] = []
     if let projectId { query.append(URLQueryItem(name: "projectId", value: projectId)) }
     let data = try await api.requestData(path: "/api/memory/catalog", queryItems: query)
     return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+  }
+
+  static func fetchMemoryStatus(api: RemoteAPIClient) async throws -> HostMemoryStatus? {
+    let body = try JSONSerialization.data(withJSONObject: ["action": "status"])
+    let data = try await api.requestData(path: "/api/memory/catalog", method: "POST", jsonBody: body)
+    guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      return nil
+    }
+    let status = (root["status"] as? [String: Any]) ?? root
+    let entryCount = status["entryCount"] as? Int
+    let pendingCandidates = status["pendingCandidates"] as? Int
+    let suggestionCount = status["suggestionCount"] as? Int
+    guard entryCount != nil || pendingCandidates != nil || suggestionCount != nil else {
+      return nil
+    }
+    return HostMemoryStatus(
+      entryCount: entryCount ?? 0,
+      pendingCandidates: pendingCandidates ?? 0,
+      suggestionCount: suggestionCount ?? 0,
+      lastDreamSummary: status["lastDreamSummary"] as? String
+    )
   }
 
   static func runMemorySync(payload: [String: Any], api: RemoteAPIClient) async throws -> [String: Any] {

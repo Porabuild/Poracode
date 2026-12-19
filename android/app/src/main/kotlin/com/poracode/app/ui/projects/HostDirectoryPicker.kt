@@ -1,6 +1,5 @@
 package com.poracode.app.ui.projects
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,10 +11,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,9 +34,14 @@ import com.poracode.app.model.BrowseHostDirectoryResult
 import com.poracode.app.model.HostDirectoryEntryType
 import com.poracode.app.session.projects.ProjectHostLease
 import com.poracode.app.session.projects.ProjectSessionRuntime
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.components.PoracodeListRow
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.launch
-import androidx.compose.material3.FilledTonalButton
 
 @Composable
 internal fun HostDirectoryPicker(
@@ -65,20 +67,28 @@ internal fun HostDirectoryPicker(
     ) {
         Surface(
             shape = MaterialTheme.shapes.extraLarge,
-            tonalElevation = 6.dp,
-            modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 680.dp).heightIn(max = 720.dp),
+            color = PoracodeTheme.colors.surface,
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 640.dp)
+                .heightIn(max = 720.dp),
         ) {
             Column(
                 Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(title, style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = PoracodeTheme.colors.foreground,
+                )
                 DirectoryToolbar(listing, navigation?.loading == true, ::browse)
                 ProjectFailureText(navigation?.failure)
                 when {
                     navigation?.loading == true -> {
                         Column(
-                            Modifier.fillMaxWidth().heightIn(min = 240.dp),
+                            Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 140.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
@@ -86,12 +96,13 @@ internal fun HostDirectoryPicker(
                             Text(
                                 stringResource(R.string.projects_loading_folders),
                                 modifier = Modifier.padding(top = 12.dp),
+                                color = PoracodeTheme.colors.muted,
                             )
                         }
                     }
                     listing == null -> {
                         Column(
-                            Modifier.fillMaxWidth().heightIn(min = 240.dp),
+                            Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 140.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
@@ -101,7 +112,11 @@ internal fun HostDirectoryPicker(
                             }
                         }
                     }
-                    else -> DirectoryEntries(listing, ::browse)
+                    else -> DirectoryEntries(
+                        listing = listing,
+                        browse = ::browse,
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                    )
                 }
                 Row(
                     Modifier.fillMaxWidth(),
@@ -112,14 +127,14 @@ internal fun HostDirectoryPicker(
                         Text(stringResource(R.string.projects_cancel))
                     }
                     Spacer(Modifier.size(8.dp))
-                    FilledTonalButton(
-                        onClick = { onSelect(listing!!.path) },
+                    PoracodeActionButton(
+                        label = stringResource(R.string.projects_use_folder),
+                        variant = PoracodeButtonVariant.PrimaryNeutral,
                         enabled = listing != null &&
                             !listing.isDrivePseudoRoot &&
                             navigation?.loading != true,
-                    ) {
-                        Text(stringResource(R.string.projects_use_folder))
-                    }
+                        onClick = { listing?.path?.let(onSelect) },
+                    )
                 }
             }
         }
@@ -132,26 +147,33 @@ private fun DirectoryToolbar(
     loading: Boolean,
     browse: (String) -> Unit,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = MaterialTheme.shapes.large,
+    val colors = PoracodeTheme.colors
+    PoracodeCard(
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(4.dp),
+        verticalSpacing = 0.dp,
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(4.dp),
+            Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(
-                onClick = { listing?.parentPath?.let(browse) },
+            PoracodeIconButton(
+                icon = PoracodeIcons.ArrowUpward,
+                contentDescription = stringResource(R.string.projects_up_folder),
                 enabled = !loading && listing?.parentPath != null,
-            ) { Icon(PoracodeIcons.ArrowUpward, stringResource(R.string.projects_up_folder)) }
-            IconButton(
-                onClick = { listing?.homePath?.let(browse) },
+                onClick = { listing?.parentPath?.let(browse) },
+            )
+            PoracodeIconButton(
+                icon = PoracodeIcons.Home,
+                contentDescription = stringResource(R.string.projects_home_folder),
                 enabled = !loading && listing != null,
-            ) { Icon(PoracodeIcons.Home, stringResource(R.string.projects_home_folder)) }
-            IconButton(
-                onClick = { browse(BrowseHostDirectoryResult.DRIVE_PSEUDO_ROOT) },
+                onClick = { listing?.homePath?.let(browse) },
+            )
+            PoracodeIconButton(
+                icon = PoracodeIcons.Storage,
+                contentDescription = stringResource(R.string.projects_drives),
                 enabled = !loading,
-            ) { Icon(PoracodeIcons.Storage, stringResource(R.string.projects_drives)) }
+                onClick = { browse(BrowseHostDirectoryResult.DRIVE_PSEUDO_ROOT) },
+            )
             Text(
                 if (listing?.isDrivePseudoRoot == true) {
                     stringResource(R.string.projects_drives)
@@ -162,6 +184,7 @@ private fun DirectoryToolbar(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall,
+                color = colors.foreground,
             )
         }
     }
@@ -171,33 +194,48 @@ private fun DirectoryToolbar(
 private fun DirectoryEntries(
     listing: BrowseHostDirectoryResult,
     browse: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    LazyColumn(Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 500.dp)) {
+    val colors = PoracodeTheme.colors
+    LazyColumn(
+        modifier = modifier.heightIn(max = 420.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         if (listing.entries.isEmpty()) {
-            item { Text(stringResource(R.string.projects_folder_empty), Modifier.padding(16.dp)) }
+            item {
+                Text(
+                    stringResource(R.string.projects_folder_empty),
+                    Modifier.padding(16.dp),
+                    color = colors.muted,
+                )
+            }
         }
         items(listing.entries, key = { it.path }) { entry ->
             val directory = entry.type == HostDirectoryEntryType.DIRECTORY
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (directory) Modifier.clickable { browse(entry.path) } else Modifier)
-                    .padding(horizontal = 8.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            PoracodeListRow(
+                onClick = if (directory) ({ browse(entry.path) }) else null,
+                enabled = directory,
             ) {
                 Icon(
                     if (directory) PoracodeIcons.Folder else PoracodeIcons.Description,
                     contentDescription = null,
-                    tint = if (directory) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    modifier = Modifier.size(16.dp),
+                    tint = if (directory) colors.foreground else colors.muted,
                 )
-                Text(entry.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    entry.name,
+                    Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = colors.foreground,
+                )
                 if (directory) {
-                    Icon(PoracodeIcons.KeyboardArrowRight, contentDescription = null)
+                    Icon(
+                        PoracodeIcons.KeyboardArrowRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = colors.muted,
+                    )
                 }
             }
         }
@@ -207,7 +245,7 @@ private fun DirectoryEntries(
                     stringResource(R.string.projects_folder_truncated),
                     modifier = Modifier.padding(12.dp),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = colors.muted,
                 )
             }
         }

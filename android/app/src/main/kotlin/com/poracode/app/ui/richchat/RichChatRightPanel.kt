@@ -1,24 +1,14 @@
 package com.poracode.app.ui.richchat
 
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,17 +16,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
@@ -47,30 +28,33 @@ import com.poracode.app.model.ProjectWorkspaceTarget
 import com.poracode.app.model.RemoteGitSummary
 import com.poracode.app.model.RemoteProject
 import com.poracode.app.model.RemoteThread
+import com.poracode.app.model.ThreadConfig
+import com.poracode.app.protocol.BackgroundTask
 import com.poracode.app.session.browsermirror.BrowserMirrorComposition
 import com.poracode.app.session.ports.PortForwardRuntime
 import com.poracode.app.session.projects.ProjectSessionRuntime
 import com.poracode.app.session.richchat.RichChatSessionRuntime
+import com.poracode.app.session.threads.ThreadLifecycleController
 import com.poracode.app.ui.browsermirror.BrowserMirrorScreen
+import com.poracode.app.ui.components.EmptyStateView
 import com.poracode.app.ui.components.PoracodeDockedBar
 import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.components.PoracodePaneHeader
 import com.poracode.app.ui.home.HomeProjectUtility
 import com.poracode.app.ui.ports.PortForwardScreen
 import com.poracode.app.ui.projects.ProjectNotesScreen
 import com.poracode.app.ui.projects.ProjectUiAccess
 import com.poracode.app.ui.projects.workspace.ProjectWorkspaceScreen
 import com.poracode.app.ui.projects.workspace.ProjectWorkspaceSection
+import com.poracode.app.ui.sidechat.SideChatPanel
 import com.poracode.app.ui.terminal.ProjectTerminalScreen
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeMetrics
-import com.poracode.app.ui.theme.PoracodeRadius
-import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 
 /**
  * Switchable right-hand Material 3 supporting pane / side sheet for tablets and
- * unfolded foldables (Thread Info, Files, Git, Terminal, Notes, Browser, Ports),
- * using a clean docked tonal bottom tab bar instead of floating iOS glass capsules.
+ * unfolded foldables (Thread Info, Files, Git, Terminal, Notes, Browser, Ports, Side Chat).
  */
 @Composable
 internal fun RichChatRightPanel(
@@ -94,9 +78,15 @@ internal fun RichChatRightPanel(
     onOpenBrowserMirror: () -> Unit,
     onManagePorts: () -> Unit,
     onOpenAgentSettings: () -> Unit,
-    onOpenBackgroundTask: (com.poracode.app.protocol.BackgroundTask) -> Unit,
+    onOpenBackgroundTask: (BackgroundTask) -> Unit,
     onTransferSideChat: (String) -> Unit = {},
     onClose: () -> Unit = {},
+    activeTab: RichChatRightPanelTab? = null,
+    onSelectTab: ((RichChatRightPanelTab) -> Unit)? = null,
+    isTerminalThread: Boolean = false,
+    fallbackConfig: ThreadConfig? = null,
+    threadLifecycleController: ThreadLifecycleController? = null,
+    onOpenThread: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = PoracodeTheme.colors
@@ -110,7 +100,7 @@ internal fun RichChatRightPanel(
         project != null &&
         project.id != HOME_PROJECT_ID &&
         projectRuntime != null
-    val availableTabs = remember(hasProjectWorkspace, project != null, browserMirror != null, ports != null) {
+    val availableTabs = remember(hasProjectWorkspace, project != null, browserMirror != null, ports != null, isTerminalThread) {
         buildList {
             add(RichChatRightPanelTab.Info)
             if (hasProjectWorkspace) {
@@ -123,16 +113,21 @@ internal fun RichChatRightPanel(
             }
             if (browserMirror != null) add(RichChatRightPanelTab.Browser)
             if (ports != null) add(RichChatRightPanelTab.Ports)
-            add(RichChatRightPanelTab.SideChat)
+            if (!isTerminalThread) add(RichChatRightPanelTab.SideChat)
         }
     }
 
-    var activeTab by rememberSaveable(threadId) { mutableStateOf(RichChatRightPanelTab.Info) }
-    LaunchedEffect(availableTabs) {
-        if (activeTab !in availableTabs) activeTab = RichChatRightPanelTab.Info
+    var localActiveTab by rememberSaveable(threadId) { mutableStateOf(RichChatRightPanelTab.Info) }
+    val resolvedTab = activeTab ?: localActiveTab
+    fun selectTab(next: RichChatRightPanelTab) {
+        localActiveTab = next
+        onSelectTab?.invoke(next)
+    }
+    LaunchedEffect(availableTabs, resolvedTab) {
+        if (resolvedTab !in availableTabs) selectTab(RichChatRightPanelTab.Info)
     }
 
-    val expandAction: (() -> Unit)? = when (activeTab) {
+    val expandAction: (() -> Unit)? = when (resolvedTab) {
         RichChatRightPanelTab.Info, RichChatRightPanelTab.SideChat -> null
         RichChatRightPanelTab.Files, RichChatRightPanelTab.Git ->
             if (hasProjectWorkspace) ({ onOpenProjectUtility(HomeProjectUtility.Workspace) }) else null
@@ -143,8 +138,9 @@ internal fun RichChatRightPanel(
         RichChatRightPanelTab.Browser -> if (browserMirror != null) onOpenBrowserMirror else null
         RichChatRightPanelTab.Ports -> if (ports != null) onManagePorts else null
     }
-    val tabSplit = remember(availableTabs, panelWidthDp, expandAction != null) {
-        RichChatPanelTabLayout.split(availableTabs, panelWidthDp, reservesExpand = expandAction != null)
+    // Expand action sits in the top pane header, so the bottom tab bar gets full width.
+    val tabSplit = remember(availableTabs, panelWidthDp) {
+        RichChatPanelTabLayout.split(availableTabs, panelWidthDp, reservesExpand = false)
     }
     val transcriptItems = chatState.transcript?.itemsInOrder.orEmpty()
     val galleryImages = remember(transcriptItems) {
@@ -152,6 +148,8 @@ internal fun RichChatRightPanel(
             transcriptItems.flatMap { RichChatUiLogic.images(it) },
         )
     }
+    val galleryVideos = remember(transcriptItems) { extractThreadVideoFiles(transcriptItems) }
+    val readOnlyCrew = remember(thread?.config?.crew) { decodeReadOnlyCrew(thread?.config?.crew) }
     val refreshing = "history" in chatState.activeOperations
     val mutating = chatState.activeOperations.any { it != "history" && it != "older" }
 
@@ -160,8 +158,8 @@ internal fun RichChatRightPanel(
             .fillMaxSize()
             .background(colors.paneSurface),
     ) {
-        com.poracode.app.ui.components.PoracodePaneHeader(
-            title = stringResource(activeTab.labelRes),
+        PoracodePaneHeader(
+            title = stringResource(resolvedTab.labelRes),
             horizontalPadding = 12.dp,
             trailing = {
                 if (expandAction != null) {
@@ -184,7 +182,7 @@ internal fun RichChatRightPanel(
         )
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (activeTab) {
+            when (resolvedTab) {
                 RichChatRightPanelTab.Info -> {
                     Column(
                         modifier = Modifier
@@ -193,20 +191,9 @@ internal fun RichChatRightPanel(
                             .padding(horizontal = PoracodeMetrics.paneInline, vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        RichChatThreadInfoCard(
-                            thread = thread,
-                            projectName = projectName ?: project?.name,
-                            projectLocation = projectLocation,
-                            gitSummary = gitSummary,
-                        )
-                        RichChatContextWindowCard(
-                            usage = chatState.transcript?.contextUsage,
-                        )
-                        RichChatMediaGalleryCard(
-                            images = galleryImages,
-                            runtime = runtime,
-                            threadId = threadId,
-                        )
+                        // Exact Desktop ThreadDocksPanel order:
+                        // 1. Urgent banners + active runtime cards (Goal, Plan, Delegated Agents, Background Tasks)
+                        //    — Pending steer and Checkpoints are intentionally omitted from Thread Info.
                         RichChatControlPanel(
                             runtime = runtime,
                             items = transcriptItems,
@@ -220,10 +207,50 @@ internal fun RichChatRightPanel(
                             projectLocation = projectLocation,
                             selection = chatState.selection,
                             config = chatState.config,
+                            fallbackConfig = fallbackConfig,
                             canOperate = canOperate,
                             busy = mutating || refreshing,
                             onOpenAgentSettings = onOpenAgentSettings,
+                            showSteerAndCheckpoints = false,
                             modifier = Modifier.fillMaxWidth(),
+                        )
+                        // 2. Crew, Media Gallery (Images + Videos), Files, Artifacts
+                        RichChatCrewInspectorCard(
+                            crew = readOnlyCrew,
+                            threadId = threadId,
+                        )
+                        RichChatMediaGalleryCard(
+                            images = galleryImages,
+                            videos = galleryVideos,
+                            runtime = runtime,
+                            threadId = threadId,
+                        )
+                        RichChatFilesDockCard(
+                            items = transcriptItems,
+                            threadId = threadId,
+                        )
+                        RichChatArtifactsDockCard(
+                            items = transcriptItems,
+                            threadId = threadId,
+                        )
+                        // 3. Bottom metadata cards (all default collapsed, exact Desktop order):
+                        //    Thread info -> Context window -> Usage
+                        RichChatThreadInfoCard(
+                            thread = thread,
+                            projectName = projectName ?: project?.name,
+                            projectLocation = projectLocation,
+                            gitSummary = gitSummary,
+                        )
+                        RichChatContextWindowCard(
+                            usage = chatState.transcript?.contextUsage,
+                            threadId = threadId,
+                            collapsible = true,
+                        )
+                        RichChatThreadUsageCard(
+                            thread = thread,
+                            agentLabel = agentStatus?.label,
+                            projectLocation = projectLocation,
+                            expectedConnectionId = chatState.selection?.host?.connectionId?.value,
                         )
                     }
                 }
@@ -240,8 +267,8 @@ internal fun RichChatRightPanel(
                             lease = projectLease,
                             target = targetRef,
                             projectName = projectRef.name,
-                            onBack = { activeTab = RichChatRightPanelTab.Info },
-                            initialSection = if (activeTab == RichChatRightPanelTab.Git) {
+                            onBack = { selectTab(RichChatRightPanelTab.Info) },
+                            initialSection = if (resolvedTab == RichChatRightPanelTab.Git) {
                                 ProjectWorkspaceSection.Git
                             } else {
                                 ProjectWorkspaceSection.Files
@@ -251,14 +278,15 @@ internal fun RichChatRightPanel(
                     }
                 }
                 RichChatRightPanelTab.Terminal -> {
+                    val hostKey = "${projectLease?.connectionId?.value.orEmpty()}:${projectLease?.generation ?: 0}"
                     ProjectTerminalScreen(
                         runtime = runtime,
                         canOperate = canOperate,
                         projectName = projectName ?: project?.name,
                         projectLocation = projectLocation,
-                        activationKey = "inspector:$threadId",
+                        activationKey = "inspector:$hostKey:$threadId",
                         terminalTextSizeSp = terminalTextSizeSp,
-                        onBack = { activeTab = RichChatRightPanelTab.Info },
+                        onBack = { selectTab(RichChatRightPanelTab.Info) },
                         embeddedInInspector = true,
                     )
                 }
@@ -270,8 +298,13 @@ internal fun RichChatRightPanel(
                             project = project,
                             identity = workspaceTarget.identity,
                             access = ProjectUiAccess.from(projectLease),
-                            onBack = { activeTab = RichChatRightPanelTab.Info },
+                            onBack = { selectTab(RichChatRightPanelTab.Info) },
                             embeddedInInspector = true,
+                        )
+                    } else {
+                        EmptyStateView(
+                            title = stringResource(R.string.projects_notes),
+                            message = stringResource(R.string.rich_chat_offline),
                         )
                     }
                 }
@@ -279,7 +312,7 @@ internal fun RichChatRightPanel(
                     if (browserMirror != null) {
                         BrowserMirrorScreen(
                             controller = browserMirror.controller,
-                            onBack = { activeTab = RichChatRightPanelTab.Info },
+                            onBack = { selectTab(RichChatRightPanelTab.Info) },
                             embeddedInInspector = true,
                         )
                     }
@@ -288,120 +321,40 @@ internal fun RichChatRightPanel(
                     if (ports != null) {
                         PortForwardScreen(
                             controller = ports.controller,
-                            onBack = { activeTab = RichChatRightPanelTab.Info },
+                            onBack = { selectTab(RichChatRightPanelTab.Info) },
                             openBrowser = openExternalUrl,
                             embeddedInInspector = true,
                         )
                     }
                 }
                 RichChatRightPanelTab.SideChat -> {
-                    com.poracode.app.ui.sidechat.SideChatPanel(
+                    SideChatPanel(
                         threadId = threadId,
                         threadTitle = thread?.title,
                         onTransferToComposer = onTransferSideChat,
+                        parentThread = thread,
+                        threadLifecycleController = threadLifecycleController,
+                        onOpenThread = onOpenThread,
                     )
                 }
             }
         }
 
-        // Clean docked Material 3 inspector tab bar (no hard top divider)
         PoracodeDockedBar(containerColor = colors.paneSurface) {
             tabSplit.inline.forEach { tab ->
                 InspectorTabButton(
                     tab = tab,
-                    selected = activeTab == tab,
-                    onClick = { activeTab = tab },
+                    selected = resolvedTab == tab,
+                    onClick = { selectTab(tab) },
                     modifier = Modifier.weight(1f),
                 )
             }
             if (tabSplit.overflow.isNotEmpty()) {
                 InspectorOverflowButton(
                     tabs = tabSplit.overflow,
-                    activeTab = activeTab,
-                    onSelect = { activeTab = it },
+                    activeTab = resolvedTab,
+                    onSelect = ::selectTab,
                     modifier = Modifier.weight(1f),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun InspectorTabButton(
-    tab: RichChatRightPanelTab,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = PoracodeTheme.colors
-    val label = stringResource(tab.labelRes)
-    Box(
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .height(44.dp)
-            .clip(RoundedCornerShape(PoracodeRadius.control))
-            .background(if (selected) colors.rowActive else Color.Transparent)
-            .clickable(role = Role.Tab, onClick = onClick)
-            .semantics {
-                contentDescription = label
-                this.selected = selected
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            tab.icon(),
-            contentDescription = null,
-            modifier = Modifier.size(17.dp),
-            tint = if (selected) colors.foreground else colors.muted,
-        )
-    }
-}
-
-@Composable
-private fun InspectorOverflowButton(
-    tabs: List<RichChatRightPanelTab>,
-    activeTab: RichChatRightPanelTab,
-    onSelect: (RichChatRightPanelTab) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = PoracodeTheme.colors
-    var expanded by remember { mutableStateOf(false) }
-    val overflowSelected = activeTab in tabs
-    val moreLabel = stringResource(R.string.home_more)
-    Box(
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .height(44.dp)
-            .clip(RoundedCornerShape(PoracodeRadius.control))
-            .background(if (overflowSelected) colors.rowActive else Color.Transparent)
-            .clickable(role = Role.Button, onClick = { expanded = true })
-            .semantics {
-                contentDescription = moreLabel
-                selected = overflowSelected
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            if (overflowSelected) activeTab.icon() else PoracodeIcons.MoreHoriz,
-            contentDescription = null,
-            modifier = Modifier.size(17.dp),
-            tint = if (overflowSelected) colors.foreground else colors.muted,
-        )
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            tabs.forEach { tab ->
-                DropdownMenuItem(
-                    text = { Text(stringResource(tab.labelRes)) },
-                    leadingIcon = {
-                        Icon(
-                            if (activeTab == tab) PoracodeIcons.Check else tab.icon(),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelect(tab)
-                    },
                 )
             }
         }

@@ -4,15 +4,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -20,6 +19,9 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,26 +34,61 @@ import com.poracode.app.R
 import com.poracode.app.model.ProjectIdentity
 import com.poracode.app.model.ProjectTodo
 import com.poracode.app.session.projects.ProjectSessionRuntime
+import com.poracode.app.ui.components.ErrorStateView
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 import java.time.Instant
 import java.util.UUID
-import androidx.compose.material3.FilledTonalButton
 import kotlinx.coroutines.launch
+
+private val ProjectTodoListSaver = listSaver<List<ProjectTodo>, Any>(
+    save = { list ->
+        list.flatMap { todo -> listOf(todo.id, todo.text, todo.done, todo.createdAt) }
+    },
+    restore = { values ->
+        values.chunked(4).mapNotNull { chunk ->
+            if (chunk.size < 4) null
+            else ProjectTodo(
+                id = chunk[0] as String,
+                text = chunk[1] as String,
+                done = chunk[2] as Boolean,
+                createdAt = chunk[3] as String,
+            )
+        }
+    },
+)
 
 @Composable
 internal fun ProjectNotesSection(
     runtime: ProjectSessionRuntime,
     identity: ProjectIdentity,
     access: ProjectUiAccess,
+    onStartThreadFromTodo: ((String) -> Unit)? = null,
 ) {
     val state by runtime.notes.state.collectAsStateWithLifecycle()
     val entry = state.entries[identity]
     val scope = rememberCoroutineScope()
-    var noteText by remember(identity) { mutableStateOf("") }
-    var todos by remember(identity) { mutableStateOf(emptyList<ProjectTodo>()) }
-    var initializedEpoch by remember(identity) { mutableLongStateOf(-1L) }
-    var newTodo by remember(identity) { mutableStateOf("") }
+    val idKey = "${identity.connectionId.value}:${identity.projectId}"
+    var noteText by rememberSaveable(idKey) { mutableStateOf("") }
+    var todos by rememberSaveable(idKey, stateSaver = ProjectTodoListSaver) {
+        mutableStateOf(emptyList())
+    }
+    var initializedEpoch by rememberSaveable(idKey) { mutableLongStateOf(-1L) }
+    var newTodo by rememberSaveable(idKey) { mutableStateOf("") }
+    var renamingTodo by remember(idKey) { mutableStateOf<ProjectTodo?>(null) }
+
+    val latestNoteText by rememberUpdatedState(noteText)
+    val latestTodos by rememberUpdatedState(todos)
+    val latestInitializedEpoch by rememberUpdatedState(initializedEpoch)
+    val latestCanOperate by rememberUpdatedState(access.canOperate)
+    val latestEntry by rememberUpdatedState(entry)
 
     LaunchedEffect(identity, access.canRead) {
         if (access.canRead) runtime.notes.load(identity)
@@ -64,10 +101,20 @@ internal fun ProjectNotesSection(
             initializedEpoch = current.changeEpoch
         }
     }
-    LaunchedEffect(entry?.failure) {
-        if (entry?.failure != null) {
-            noteText = ProjectNoteDocument.text(entry.notes?.doc)
-            todos = entry.notes?.todos.orEmpty()
+    DisposableEffect(runtime, identity) {
+        onDispose {
+            val current = latestEntry
+            if (latestCanOperate && latestInitializedEpoch >= 0 && current?.conflict != true) {
+                val persistedText = ProjectNoteDocument.text(current?.notes?.doc)
+                val persistedTodos = current?.notes?.todos.orEmpty()
+                if (latestNoteText != persistedText || latestTodos != persistedTodos) {
+                    runtime.notes.edit(
+                        identity,
+                        ProjectNoteDocument.fromText(latestNoteText),
+                        latestTodos,
+                    )
+                }
+            }
         }
     }
 
@@ -81,7 +128,17 @@ internal fun ProjectNotesSection(
         if (!access.canRead) {
             Text(
                 stringResource(R.string.projects_notes_read_denied),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = PoracodeTheme.colors.muted,
+            )
+            return@ProjectSection
+        }
+        // P0 fix: if initial load fails, show ErrorStateView with Retry instead of an
+        // infinite loading spinner when initializedEpoch is still -1.
+        if (entry != null && !entry.loading && entry.failure != null && initializedEpoch < 0) {
+            ErrorStateView(
+                message = stringResource(R.string.projects_notes_load_failed) +
+                    " " + projectFailureMessage(entry.failure),
+                onRetry = { scope.launch { runtime.notes.load(identity) } },
             )
             return@ProjectSection
         }
@@ -93,17 +150,25 @@ internal fun ProjectNotesSection(
                 CircularProgressIndicator(Modifier.padding(4.dp))
                 Text(stringResource(R.string.projects_loading_notes))
             }
-            ProjectFailureText(entry?.failure)
             return@ProjectSection
         }
         if (entry.conflict) {
-            Text(
-                stringResource(R.string.projects_notes_conflict),
-                style = MaterialTheme.typography.bodySmall,
+            PoracodeStatusBanner(
+                message = stringResource(R.string.projects_notes_conflict),
+                tone = PoracodeBannerTone.Warning,
+                actionLabel = stringResource(R.string.projects_notes_load_saved),
+                onAction = { scope.launch { runtime.notes.load(identity, discardDraft = true) } },
             )
-            FilledTonalButton(onClick = { scope.launch { runtime.notes.load(identity, discardDraft = true) } }) {
-                Text(stringResource(R.string.projects_notes_load_saved))
-            }
+        }
+        // P0 fix: never wipe user edits on transient autosave failure; surface a
+        // non-destructive retryable banner while preserving the current buffer.
+        entry.failure?.let { saveFailure ->
+            PoracodeStatusBanner(
+                message = projectFailureMessage(saveFailure),
+                tone = PoracodeBannerTone.Danger,
+                actionLabel = stringResource(R.string.retry),
+                onAction = { commit() },
+            )
         }
         PoracodeTextField(
             value = noteText,
@@ -121,14 +186,24 @@ internal fun ProjectNotesSection(
                     todo = todo,
                     enabled = access.canOperate,
                     onToggle = {
-                        commit(nextTodos = todos.map {
-                            if (it.id == todo.id) it.copy(done = !it.done) else it
-                        })
+                        commit(
+                            nextTodos = todos.map {
+                                if (it.id == todo.id) it.copy(done = !it.done) else it
+                            },
+                        )
                     },
                     onText = { text ->
-                        commit(nextTodos = todos.map {
-                            if (it.id == todo.id) it.copy(text = text) else it
-                        })
+                        commit(
+                            nextTodos = todos.map {
+                                if (it.id == todo.id) it.copy(text = text) else it
+                            },
+                        )
+                    },
+                    onRename = { renamingTodo = todo },
+                    onStartThread = if (onStartThreadFromTodo != null && todo.text.isNotBlank()) {
+                        { onStartThreadFromTodo(todo.text.trim()) }
+                    } else {
+                        null
                     },
                     onDelete = { commit(nextTodos = todos.filterNot { it.id == todo.id }) },
                 )
@@ -147,7 +222,11 @@ internal fun ProjectNotesSection(
                 enabled = access.canOperate,
                 modifier = Modifier.weight(1f),
             )
-            FilledTonalButton(
+            PoracodeActionButton(
+                label = stringResource(R.string.projects_add_task),
+                icon = PoracodeIcons.Add,
+                variant = PoracodeButtonVariant.Tonal,
+                enabled = access.canOperate && newTodo.isNotBlank(),
                 onClick = {
                     val text = newTodo.trim()
                     if (text.isNotEmpty()) {
@@ -162,16 +241,12 @@ internal fun ProjectNotesSection(
                         newTodo = ""
                     }
                 },
-                enabled = access.canOperate && newTodo.isNotBlank(),
-            ) {
-                Icon(PoracodeIcons.Add, contentDescription = null)
-                Text(stringResource(R.string.projects_add_task), Modifier.padding(start = 6.dp))
-            }
+            )
         }
         if (!access.canOperate) {
             Text(
                 stringResource(R.string.projects_notes_write_denied),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = PoracodeTheme.colors.muted,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -180,7 +255,53 @@ internal fun ProjectNotesSection(
             saving = entry.saving,
             failed = entry.failure != null,
         )
-        ProjectFailureText(entry.failure)
+    }
+    renamingTodo?.let { targetTodo ->
+        RenameTodoSheet(
+            todo = targetTodo,
+            onDismiss = { renamingTodo = null },
+            onSave = { updatedText ->
+                commit(
+                    nextTodos = todos.map {
+                        if (it.id == targetTodo.id) it.copy(text = updatedText) else it
+                    },
+                )
+                renamingTodo = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun RenameTodoSheet(
+    todo: ProjectTodo,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var draft by rememberSaveable(todo.id) { mutableStateOf(todo.text) }
+    PoracodeSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.projects_rename_task),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().imePadding(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            PoracodeTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                placeholder = { Text(stringResource(R.string.projects_new_task)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            PoracodeActionButton(
+                label = stringResource(R.string.rich_chat_save),
+                variant = PoracodeButtonVariant.PrimaryNeutral,
+                enabled = draft.trim().isNotEmpty() && draft.trim() != todo.text,
+                onClick = { onSave(draft.trim()) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
@@ -190,6 +311,8 @@ private fun TodoEditorRow(
     enabled: Boolean,
     onToggle: () -> Unit,
     onText: (String) -> Unit,
+    onRename: () -> Unit,
+    onStartThread: (() -> Unit)?,
     onDelete: () -> Unit,
 ) {
     Row(
@@ -210,8 +333,28 @@ private fun TodoEditorRow(
             enabled = enabled,
             modifier = Modifier.weight(1f),
         )
-        IconButton(onClick = onDelete, enabled = enabled) {
-            Icon(PoracodeIcons.Delete, stringResource(R.string.projects_delete_task))
+        if (onStartThread != null) {
+            PoracodeIconButton(
+                icon = PoracodeIcons.PlayArrow,
+                contentDescription = stringResource(R.string.projects_start_thread_from_task),
+                enabled = enabled,
+                tint = PoracodeTheme.colors.foreground,
+                onClick = onStartThread,
+            )
         }
+        PoracodeIconButton(
+            icon = PoracodeIcons.Edit,
+            contentDescription = stringResource(R.string.projects_rename_task),
+            enabled = enabled,
+            tint = PoracodeTheme.colors.muted,
+            onClick = onRename,
+        )
+        PoracodeIconButton(
+            icon = PoracodeIcons.Delete,
+            contentDescription = stringResource(R.string.projects_delete_task),
+            enabled = enabled,
+            tint = PoracodeTheme.colors.muted,
+            onClick = onDelete,
+        )
     }
 }

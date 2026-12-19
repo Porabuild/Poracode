@@ -11,17 +11,21 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +47,8 @@ import com.poracode.app.model.browsermirror.BrowserFrame
 import com.poracode.app.model.browsermirror.BrowserInput
 import com.poracode.app.model.browsermirror.BrowserSafeKey
 import com.poracode.app.session.browsermirror.BrowserMirrorController
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
 import com.poracode.app.ui.components.PoracodeTextField
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -52,8 +58,11 @@ internal fun BrowserFrameSurface(
     frame: BrowserFrame?,
     controller: BrowserMirrorController,
     modifier: Modifier,
+    viewportMode: BrowserViewportMode = BrowserViewportMode.Fit,
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
+    val currentFrame by rememberUpdatedState(frame)
+    val currentSize by rememberUpdatedState(size)
     val bitmap by produceState<ImageBitmap?>(null, frame) {
         value = withContext(Dispatchers.Default) {
             frame?.jpegBytes?.let { bytes ->
@@ -62,26 +71,57 @@ internal fun BrowserFrameSurface(
         }
     }
     val frameDescription = stringResource(R.string.browser_mirror_frame_description)
+    if (viewportMode == BrowserViewportMode.ActualSize && bitmap != null && frame != null) {
+        val hScroll = rememberScrollState()
+        val vScroll = rememberScrollState()
+        Box(
+            modifier
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .semantics { contentDescription = frameDescription }
+                .horizontalScroll(hScroll)
+                .verticalScroll(vScroll),
+        ) {
+            Image(
+                bitmap = bitmap!!,
+                contentDescription = null,
+                contentScale = ContentScale.None,
+                modifier = Modifier
+                    .width(frame.metadata.deviceWidth.dp)
+                    .height(frame.metadata.deviceHeight.dp)
+                    .onSizeChanged { size = it }
+                    .pointerInput(controller) {
+                        detectTapGestures { offset ->
+                            val point = mappedImage(currentFrame, currentSize)
+                                ?.point(offset.x.toDouble(), offset.y.toDouble())
+                            point?.let { controller.launchInput(BrowserInput.Tap(it.x, it.y)) }
+                        }
+                    },
+            )
+        }
+        return
+    }
     Box(
         modifier
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .semantics { contentDescription = frameDescription }
             .onSizeChanged { size = it }
-            .pointerInput(frame, size) {
+            .pointerInput(controller) {
                 detectTapGestures { offset ->
-                    val point = mappedImage(frame, size)?.point(offset.x.toDouble(), offset.y.toDouble())
+                    val point = mappedImage(currentFrame, currentSize)
+                        ?.point(offset.x.toDouble(), offset.y.toDouble())
                     point?.let { controller.launchInput(BrowserInput.Tap(it.x, it.y)) }
                 }
             }
-            .pointerInput(frame, size) {
+            .pointerInput(controller) {
                 var origin: BrowserMirrorPoint? = null
                 detectDragGestures(
                     onDragStart = { offset ->
-                        origin = mappedImage(frame, size)?.point(offset.x.toDouble(), offset.y.toDouble())
+                        origin = mappedImage(currentFrame, currentSize)
+                            ?.point(offset.x.toDouble(), offset.y.toDouble())
                     },
                     onDrag = { _, drag: Offset ->
                         val start = origin ?: return@detectDragGestures
-                        val delta = mappedImage(frame, size)?.scrollDelta(
+                        val delta = mappedImage(currentFrame, currentSize)?.scrollDelta(
                             drag.x.toDouble(),
                             drag.y.toDouble(),
                         ) ?: return@detectDragGestures
@@ -135,8 +175,11 @@ internal fun BrowserInputProxy(controller: BrowserMirrorController) {
         modifier = Modifier.fillMaxWidth(),
     )
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(top = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         SafeKeyButton(R.string.browser_mirror_key_enter, BrowserSafeKey.Enter, controller)
         SafeKeyButton(R.string.browser_mirror_key_backspace, BrowserSafeKey.Backspace, controller)
@@ -151,7 +194,9 @@ internal fun BrowserInputProxy(controller: BrowserMirrorController) {
 
 @Composable
 private fun SafeKeyButton(label: Int, key: BrowserSafeKey, controller: BrowserMirrorController) {
-    OutlinedButton(onClick = { controller.launchInput(BrowserInput.Key(key)) }) {
-        Text(stringResource(label))
-    }
+    PoracodeActionButton(
+        label = stringResource(label),
+        variant = PoracodeButtonVariant.Outlined,
+        onClick = { controller.launchInput(BrowserInput.Key(key)) },
+    )
 }

@@ -29,6 +29,7 @@ import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 import com.poracode.app.ui.thread.ThreadLifecycleActionsSheet
 import com.poracode.app.ui.thread.ThreadSheetAction
+import com.poracode.app.ui.thread.ThreadTransferHostOption
 
 /**
  * Compact thread header from the PWA: back chevron, one-line title over the
@@ -65,6 +66,12 @@ internal fun RichChatThreadTopBar(
     inspectorOpen: Boolean = false,
     onToggleInspector: () -> Unit = {},
     onToggleFind: (() -> Unit)? = null,
+    onOpenThreadInfo: (() -> Unit)? = null,
+    onOpenPrompts: (() -> Unit)? = null,
+    onOpenAgentVision: (() -> Unit)? = null,
+    onNewThreadInWorktree: (() -> Unit)? = null,
+    transferDestinations: List<ThreadTransferHostOption> = emptyList(),
+    onTransfer: (suspend (hostId: String, projectId: String) -> Result<Unit>)? = null,
 ) {
     val colors = PoracodeTheme.colors
     var actionsOpen by rememberSaveable(thread?.id) { mutableStateOf(false) }
@@ -131,6 +138,13 @@ internal fun RichChatThreadTopBar(
                     onClick = onToggleInspector,
                     tint = if (inspectorOpen) colors.foreground else colors.muted,
                 )
+            } else if (onOpenThreadInfo != null && hasSelection) {
+                PoracodeIconButton(
+                    icon = PoracodeIcons.Info,
+                    contentDescription = stringResource(R.string.rich_chat_open_thread_info),
+                    onClick = onOpenThreadInfo,
+                    tint = colors.muted,
+                )
             }
             PoracodeIconButton(
                 icon = PoracodeIcons.MoreHoriz,
@@ -143,6 +157,13 @@ internal fun RichChatThreadTopBar(
         projectLocation != null && thread != null && thread.projectId != HOME_PROJECT_ID
     val contextActions = buildList {
         if (hasProjectTarget) {
+            add(
+                ThreadSheetAction(
+                    label = stringResource(RichChatRightPanelTab.Files.labelRes),
+                    icon = PoracodeIcons.Folder,
+                    onClick = { onOpenProjectUtility(HomeProjectUtility.Workspace) },
+                ),
+            )
             add(
                 ThreadSheetAction(
                     label = stringResource(R.string.thread_lifecycle_notes),
@@ -164,6 +185,15 @@ internal fun RichChatThreadTopBar(
                     onClick = onOpenWorkspaceGit,
                 ),
             )
+            if (thread.worktreePath != null && onNewThreadInWorktree != null) {
+                add(
+                    ThreadSheetAction(
+                        label = stringResource(R.string.rich_chat_new_thread_in_worktree),
+                        icon = PoracodeIcons.Add,
+                        onClick = onNewThreadInWorktree,
+                    ),
+                )
+            }
             onMoveToWorktree?.let { move ->
                 add(
                     ThreadSheetAction(
@@ -211,6 +241,26 @@ internal fun RichChatThreadTopBar(
                 ),
             )
         }
+        onOpenPrompts?.let { openPrompts ->
+            add(
+                ThreadSheetAction(
+                    label = stringResource(R.string.rich_chat_prompts_title),
+                    icon = PoracodeIcons.Checklist,
+                    enabled = hasSelection,
+                    onClick = openPrompts,
+                ),
+            )
+        }
+        onOpenAgentVision?.let { openVision ->
+            add(
+                ThreadSheetAction(
+                    label = stringResource(R.string.rich_chat_agent_vision_title),
+                    icon = PoracodeIcons.Visibility,
+                    enabled = hasSelection,
+                    onClick = openVision,
+                ),
+            )
+        }
         add(
             ThreadSheetAction(
                 label = stringResource(R.string.rich_chat_refresh_transcript),
@@ -241,6 +291,8 @@ internal fun RichChatThreadTopBar(
             onThreadRemoved = onBack,
             contextActions = contextActions,
             nativeActions = nativeActions,
+            transferDestinations = transferDestinations,
+            onTransfer = onTransfer,
         )
     } else if (actionsOpen) {
         com.poracode.app.ui.components.PoracodeSheet(

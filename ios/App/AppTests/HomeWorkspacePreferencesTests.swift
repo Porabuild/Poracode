@@ -145,6 +145,25 @@ final class HomeWorkspacePreferencesTests: XCTestCase {
     XCTAssertEqual(newer.encoded, future)
   }
 
+  func testAllWorkspacesSentinelAndIconSelectionPersistCleanly() throws {
+    var preferences = HomeWorkspacePreferences()
+    XCTAssertNil(preferences.activeID(stored: HomeWorkspacePreferences.allWorkspacesID))
+    let connection = ClientConnectionID()
+    let project = try project(id: "p", workspace: "remote")
+    let key = project.identity(on: connection).id.rawValue
+    preferences.assignProject(key, to: "side-hustle")
+    XCTAssertFalse(preferences.includes(projectID: key, activeID: "work"))
+    XCTAssertTrue(preferences.includes(projectID: key, activeID: nil))
+
+    let addedID = try XCTUnwrap(preferences.add(name: "Design", icon: "palette"))
+    XCTAssertEqual(preferences.workspaces.first(where: { $0.id == addedID })?.icon, "palette")
+    preferences.rename(addedID, to: "Studio", icon: "music")
+    let restored = HomeWorkspacePreferences(stored: preferences.encoded)
+    XCTAssertEqual(restored.workspaces.first(where: { $0.id == addedID })?.name, "Studio")
+    XCTAssertEqual(restored.workspaces.first(where: { $0.id == addedID })?.icon, "music")
+    XCTAssertEqual(HomeWorkspace.iconIDs.count, 12)
+  }
+
   private func project(id: String, workspace: String) throws -> RemoteProject {
     let object: [String:Any] = ["id":id,"name":"Project","location":["kind":"posix","path":"/repo"],"workspaceId":workspace,"createdAt":"2026-11-14T00:00:00Z"]
     return try JSONDecoder().decode(RemoteProject.self, from: JSONSerialization.data(withJSONObject: object))

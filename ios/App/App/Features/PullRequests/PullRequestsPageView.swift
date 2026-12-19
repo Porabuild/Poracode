@@ -11,6 +11,7 @@ struct PullRequestsPageView: View {
   @Bindable var session: AppSession
   @State private var controller: PullRequestsController
   @State private var category: PullRequestsCategory = .all
+  @State private var sort: PullRequestsSort = .recentlyUpdated
   @State private var query = ""
   @State private var hiddenProjectIDs: Set<String> = []
   @State private var hiddenAccounts: Set<String> = []
@@ -36,7 +37,8 @@ struct PullRequestsPageView: View {
             && !(entry.viewerLogin.map(hiddenAccounts.contains) ?? false)
             && PullRequestsPresentation.matches(entry, query: query)
         }
-      )
+      ),
+      by: sort
     )
   }
 
@@ -108,6 +110,8 @@ struct PullRequestsPageView: View {
       }
       ToolbarItemGroup(placement: .bottomBar) {
         filtersMenu(projects: scope.projects)
+          .disabled(controller.scope != scope)
+        sortMenu
           .disabled(controller.scope != scope)
         Spacer()
         Button(
@@ -189,6 +193,22 @@ struct PullRequestsPageView: View {
     .tint(.primary)
     .accessibilityLabel(PullRequestsStrings.filter)
     .accessibilityIdentifier("native-e2e.pull-requests.filter")
+  }
+
+  private var sortMenu: some View {
+    Menu {
+      Picker(PullRequestsStrings.guideText("Sort"), selection: $sort) {
+        ForEach(PullRequestsSort.allCases) { option in
+          Text(option.title).tag(option)
+        }
+      }
+    } label: {
+      Label(PullRequestsStrings.guideText("Sort"), systemImage: "arrow.up.arrow.down")
+        .symbolRenderingMode(.monochrome)
+    }
+    .tint(.primary)
+    .accessibilityLabel(PullRequestsStrings.guideText("Sort"))
+    .accessibilityIdentifier("native-e2e.pull-requests.sort")
   }
 
   private var accounts: [String] {

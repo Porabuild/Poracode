@@ -37,7 +37,8 @@ data class RemoteIntegrationsAccess(
             val compatible = lease?.protocolVersion == ProtocolConstants.REMOTE_PROTOCOL_VERSION
             val ready = lease?.ready == true
             val online = lease?.online == true
-            fun scope(value: String) = compatible && ready && online && value in lease!!.scopes
+            val scopes = lease?.scopes.orEmpty()
+            fun scope(value: String) = compatible && ready && online && value in scopes
             return RemoteIntegrationsAccess(
                 hasHost = lease != null,
                 compatible = compatible,

@@ -1,5 +1,3 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-
 package com.poracode.app.ui.richchat
 
 import androidx.compose.foundation.layout.Arrangement
@@ -12,17 +10,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -31,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
@@ -44,12 +38,19 @@ import com.poracode.app.session.richchat.RichChatSessionRuntime
 import com.poracode.app.session.richchat.RichChatThreadLease
 import com.poracode.app.session.richchat.richChatBackgroundTaskReadKey
 import com.poracode.app.session.richchat.richChatBackgroundTaskStopKey
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeStatusBanner
+import com.poracode.app.ui.theme.GeistMono
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 import java.text.NumberFormat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import androidx.compose.material3.FilledTonalButton
 
 /**
  * Single selected-task detail surface. Output polls only while this sheet is
@@ -66,6 +67,7 @@ internal fun RichChatBackgroundTaskDetailsSheet(
     onStopTask: (BackgroundTask) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val colors = PoracodeTheme.colors
     val foreground by runtime.foreground.collectAsStateWithLifecycle()
     val hostLease by runtime.hostLease.collectAsStateWithLifecycle()
     val outputState by runtime.backgroundTasks.output.collectAsStateWithLifecycle()
@@ -80,21 +82,14 @@ internal fun RichChatBackgroundTaskDetailsSheet(
         selection?.let { richChatBackgroundTaskReadKey(it, task) }
     }
     val outputListed = outputAction?.let { it.id in (actionIds ?: emptyList()) } == true
-    // The live host lease must still own this sheet: a replaced/reconnecting
-    // host with the same thread ids never renders the previous host's tail.
     val hostCurrent = outputKey != null &&
         hostLease?.key == outputKey.host &&
         hostLease?.online == true &&
         hostLease?.ready == true
     val readEnabled = canOperate && foreground && hostCurrent && outputListed
-    // A sheet can remain composed across a host lease replacement or app
-    // backgrounding. Explain why the reader is paused instead of spinning a
-    // Loading row that no LaunchedEffect will ever resolve; the effect restarts
-    // the real read as soon as this becomes null and readEnabled is true.
     val readBlockedFailure = when {
         outputKey == null -> RichChatOperationFailure.NoThread
-        hostLease == null || hostLease?.key != outputKey.host ->
-            RichChatOperationFailure.NoSession
+        hostLease == null || hostLease?.key != outputKey.host -> RichChatOperationFailure.NoSession
         hostLease?.online != true -> RichChatOperationFailure.Offline
         hostLease?.ready != true -> RichChatOperationFailure.SessionNotReady
         !foreground -> RichChatOperationFailure.Backgrounded
@@ -103,7 +98,7 @@ internal fun RichChatBackgroundTaskDetailsSheet(
     val visibleOutput = outputKey
         ?.takeIf { it.host == hostLease?.key }
         ?.let { key -> outputState.takeIf { it.key == key }?.output }
-    var retryVersion by rememberSaveable(task.taskId, outputAction?.id) { mutableStateOf(0) }
+    var retryVersion by rememberSaveable(task.taskId, outputAction?.id) { mutableIntStateOf(0) }
 
     LaunchedEffect(outputKey, readEnabled, retryVersion) {
         if (!readEnabled) return@LaunchedEffect
@@ -114,13 +109,12 @@ internal fun RichChatBackgroundTaskDetailsSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    PoracodeSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp)
+                .padding(bottom = 16.dp)
                 .testTag("background-task-details"),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -128,8 +122,8 @@ internal fun RichChatBackgroundTaskDetailsSheet(
                 Icon(
                     taskCategoryIcon(presentation.category),
                     contentDescription = null,
-                    modifier = Modifier.size(22.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                    tint = colors.muted,
                 )
                 Column(
                     Modifier
@@ -138,16 +132,11 @@ internal fun RichChatBackgroundTaskDetailsSheet(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     if (commandIsLabel) {
-                        // Purpose and command are the same value here: render
-                        // the single copy with the bounded command treatment so
-                        // a long command cannot grow the header and push Close
-                        // offscreen. This remains the only command surface.
                         SelectionContainer {
                             Text(
                                 label,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                ),
+                                style = MaterialTheme.typography.titleMedium.copy(fontFamily = GeistMono),
+                                color = colors.foreground,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(max = 200.dp)
@@ -156,88 +145,59 @@ internal fun RichChatBackgroundTaskDetailsSheet(
                             )
                         }
                     } else {
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.titleMedium,
-                        )
+                        Text(label, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                     }
-                    Text(
-                        typeLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    Text(typeLabel, style = MaterialTheme.typography.labelSmall, color = colors.accent)
                 }
-                IconButton(
+                PoracodeIconButton(
+                    icon = PoracodeIcons.Close,
+                    contentDescription = stringResource(R.string.rich_chat_background_task_close),
                     onClick = onDismiss,
+                    tint = colors.muted,
                     modifier = Modifier.testTag("background-task-close"),
-                ) {
-                    Icon(
-                        PoracodeIcons.Close,
-                        contentDescription = stringResource(R.string.rich_chat_background_task_close),
-                    )
-                }
+                )
             }
 
             taskAgeLabel(task.startedAt)?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(it, style = MaterialTheme.typography.bodySmall, color = colors.muted)
             }
             presentation.progress?.let { progress ->
-                Text(progress, style = MaterialTheme.typography.bodySmall)
+                Text(progress, style = MaterialTheme.typography.bodySmall, color = colors.foreground)
                 taskAgeLabel(task.lastProgressAt, progress = true)?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = colors.muted)
                 }
             }
 
-            // Stop sits above the long command/output sections so it is visible
-            // without scrolling; pending/error are independent of the read slot.
             val stopAction = task.stopAction
             if (stopAction != null && stopAction.id in (actionIds ?: emptyList())) {
                 val stopKey = selection?.let { richChatBackgroundTaskStopKey(it, task) }
                 val pending = stopKey != null && stopState.key == stopKey && stopState.pending
                 val failure = stopState.failure.takeIf { stopState.key == stopKey }
-                FilledTonalButton(
-                    onClick = { onStopTask(task) },
+                PoracodeActionButton(
+                    label = stringResource(
+                        if (pending) R.string.rich_chat_background_task_stopping
+                        else R.string.rich_chat_background_task_stop,
+                    ),
+                    variant = PoracodeButtonVariant.DangerOutlined,
                     enabled = canOperate && !pending,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("background-task-stop"),
-                ) {
-                    Text(
-                        stringResource(
-                            if (pending) R.string.rich_chat_background_task_stopping
-                            else R.string.rich_chat_background_task_stop,
-                        ),
-                    )
-                }
+                    onClick = { onStopTask(task) },
+                    modifier = Modifier.fillMaxWidth().testTag("background-task-stop"),
+                )
                 failure?.let {
-                    Text(
-                        backgroundTaskStopFailureText(it),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                    PoracodeStatusBanner(
+                        message = backgroundTaskStopFailureText(it),
+                        tone = PoracodeBannerTone.Danger,
                     )
                 }
             }
 
             presentation.command?.let { command ->
-                Text(
-                    stringResource(R.string.rich_chat_command),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(stringResource(R.string.rich_chat_command), style = MaterialTheme.typography.labelMedium, color = colors.muted)
                 SelectionContainer {
                     Text(
                         command,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                        ),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono),
+                        color = colors.foreground,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 200.dp)
@@ -247,34 +207,31 @@ internal fun RichChatBackgroundTaskDetailsSheet(
                 }
             }
 
-            Text(
-                stringResource(R.string.rich_chat_background_task_output),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text(stringResource(R.string.rich_chat_background_task_output), style = MaterialTheme.typography.labelMedium, color = colors.muted)
             when {
                 outputAction == null || !outputListed || !canOperate ->
                     Text(
                         stringResource(R.string.rich_chat_background_task_output_unavailable),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.muted,
                     )
                 readBlockedFailure != null ->
                     Text(
                         richChatFailureText(readBlockedFailure)
                             ?: stringResource(R.string.rich_chat_background_task_output_unavailable),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.muted,
                     )
                 visibleOutput == null || visibleOutput is RichChatBackgroundTaskOutput.Loading ->
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
                         Text(
                             stringResource(R.string.rich_chat_background_task_output_loading),
                             style = MaterialTheme.typography.bodySmall,
+                            color = colors.muted,
                         )
                     }
                 visibleOutput is RichChatBackgroundTaskOutput.Failed ->
@@ -300,28 +257,18 @@ private fun BackgroundTaskOutputFailure(
         richChatFailureText(failure)
             ?: stringResource(R.string.rich_chat_background_task_output_read_failed)
     }
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            message,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.weight(1f),
-        )
-        TextButton(
-            onClick = onRetry,
-            modifier = Modifier.testTag("background-task-output-retry"),
-        ) {
-            Text(stringResource(R.string.rich_chat_retry))
-        }
-    }
+    PoracodeStatusBanner(
+        message = message,
+        tone = PoracodeBannerTone.Danger,
+        actionLabel = stringResource(R.string.rich_chat_retry),
+        onAction = onRetry,
+        modifier = Modifier.testTag("background-task-output-retry"),
+    )
 }
 
 @Composable
 private fun BackgroundTaskOutputTail(output: RichChatBackgroundTaskOutput.Ready) {
+    val colors = PoracodeTheme.colors
     if (output.truncated) {
         val bytes = remember(output.totalBytes) {
             NumberFormat.getIntegerInstance().format(output.totalBytes)
@@ -329,21 +276,22 @@ private fun BackgroundTaskOutputTail(output: RichChatBackgroundTaskOutput.Ready)
         Text(
             stringResource(R.string.rich_chat_background_task_output_truncated, bytes),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.muted,
         )
     }
     if (output.output.isEmpty()) {
         Text(
             stringResource(R.string.rich_chat_background_task_no_output),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.muted,
         )
         return
     }
     SelectionContainer {
         Text(
             output.output,
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono),
+            color = colors.foreground,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 240.dp)

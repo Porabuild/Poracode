@@ -32,6 +32,11 @@ data class SettingsProviderUsageRow(
     val plan: String?,
     val meters: List<SettingsUsageMeter>,
     val ringLayout: SettingsUsageRingLayout? = null,
+    val creditsRemaining: Double? = null,
+    val creditsLimit: Double? = null,
+    val creditsCurrency: String? = null,
+    val estimatedCostUsd: Double? = null,
+    val hasError: Boolean = false,
 )
 
 data class SettingsUsageRingLayout(val outerWindowId: String?, val innerWindowId: String?)
@@ -79,6 +84,8 @@ internal fun projectAgents(
     val providers = usage?.snapshots.orEmpty().mapNotNull { value ->
         val providerId = value.string("providerId") ?: return@mapNotNull null
         if (providerId.startsWith("grok:") && value.string("status") == "unsupported") return@mapNotNull null
+        val creditsObj = value.obj("credits")
+        val costObj = value.obj("cost")
         SettingsProviderUsageRow(
             providerId = providerId,
             displayName = SettingsUsagePresentation.providerLabel(providerId),
@@ -87,6 +94,13 @@ internal fun projectAgents(
             ringLayout = (usage?.ringLayouts?.get(providerId) as? JsonObject)?.let {
                 SettingsUsageRingLayout(it.string("outerWindowId"), it.string("innerWindowId"))
             },
+            creditsRemaining = creditsObj?.double("remaining") ?: value.double("creditsRemaining"),
+            creditsLimit = creditsObj?.double("limit") ?: value.double("creditsLimit"),
+            creditsCurrency = creditsObj?.string("currency") ?: value.string("creditsCurrency"),
+            estimatedCostUsd = costObj?.double("estimatedUsd")
+                ?: value.double("estimatedCostUsd")
+                ?: costObj?.double("totalUsd"),
+            hasError = value.string("error") != null || value.bool("refreshFailed"),
             meters = value.objects("windows").mapNotNull { window ->
                 val id = window.string("id") ?: return@mapNotNull null
                 val label = window.string("label") ?: return@mapNotNull null

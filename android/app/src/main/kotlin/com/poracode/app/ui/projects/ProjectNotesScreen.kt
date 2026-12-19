@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -21,6 +19,8 @@ import com.poracode.app.model.ProjectIdentity
 import com.poracode.app.model.RemoteProject
 import com.poracode.app.session.projects.ProjectHostLease
 import com.poracode.app.session.projects.ProjectSessionRuntime
+import com.poracode.app.ui.components.PoracodeCenteredDetail
+import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeTopAppBar
 import com.poracode.app.ui.components.rememberPredictiveBackModifier
 import com.poracode.app.ui.theme.PoracodeIcons
@@ -34,6 +34,7 @@ internal fun ProjectNotesScreen(
     identity: ProjectIdentity,
     access: ProjectUiAccess,
     onBack: () -> Unit,
+    onStartThreadFromTodo: ((String) -> Unit)? = null,
     embeddedInInspector: Boolean = false,
 ) {
     val backModifier = rememberPredictiveBackModifier(enabled = !embeddedInInspector, onBack = onBack)
@@ -49,23 +50,22 @@ internal fun ProjectNotesScreen(
                 PoracodeTopAppBar(
                     title = { Text(stringResource(R.string.projects_notes)) },
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                PoracodeIcons.ArrowBack,
-                                contentDescription = stringResource(R.string.back),
-                            )
-                        }
+                        PoracodeIconButton(
+                            icon = PoracodeIcons.ArrowBack,
+                            contentDescription = stringResource(R.string.back),
+                            onClick = onBack,
+                        )
                     },
                 )
             }
         },
     ) { padding ->
-        com.poracode.app.ui.components.PoracodeCenteredDetail(
+        PoracodeCenteredDetail(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .imePadding(),
-            maxWidth = 760.dp,
+            maxWidth = 720.dp,
         ) {
             LazyColumn(Modifier.fillMaxSize()) {
                 item("access") { ProjectAccessBanner(lease, access) }
@@ -82,6 +82,7 @@ internal fun ProjectNotesScreen(
                             runtime = runtime,
                             identity = identity,
                             access = access,
+                            onStartThreadFromTodo = onStartThreadFromTodo,
                         )
                     }
                 }

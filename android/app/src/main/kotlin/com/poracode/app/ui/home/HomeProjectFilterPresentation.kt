@@ -52,6 +52,39 @@ internal object HomeProjectFilterPresentation {
             .thenBy { it.id },
     )
 
+    /** Disabled or unavailable projects shown dimmed in the Filter sheet (mirrors PWA `unavailableRows`). */
+    fun unavailableOptions(
+        hosts: List<HostRecord>,
+        selectedConnectionId: ClientConnectionId?,
+        selectedSnapshot: RemoteShellSnapshot?,
+        hostSnapshots: Map<ClientConnectionId, RemoteShellSnapshot>,
+        excludedProjectIds: Map<String, Set<String>> = emptyMap(),
+    ): List<HomeProjectFilterOption> = hosts.flatMap { host ->
+        val snapshot = snapshotFor(
+            host.connectionId,
+            selectedConnectionId,
+            selectedSnapshot,
+            hostSnapshots,
+        ) ?: return@flatMap emptyList()
+        snapshot.projects.mapNotNull { project ->
+            if (project.disabled != true) return@mapNotNull null
+            if (project.id in excludedProjectIds[host.connectionId.value].orEmpty()) {
+                return@mapNotNull null
+            }
+            HomeProjectFilterOption(
+                id = projectIdentity(host.connectionId, project.id),
+                connectionId = host.connectionId,
+                project = project,
+                hostName = host.label,
+                threadCount = 0,
+            )
+        }
+    }.sortedWith(
+        compareBy<HomeProjectFilterOption> { it.project.name.lowercase() }
+            .thenBy { it.hostName.lowercase() }
+            .thenBy { it.id },
+    )
+
     fun resolveProject(
         connectionId: ClientConnectionId,
         projectId: String,
