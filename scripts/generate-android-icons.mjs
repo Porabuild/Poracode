@@ -73,6 +73,7 @@ const ICONS = {
   FilterList: ["list-filter"],
   Folder: ["folder"],
   FolderOpen: ["folder-open"],
+  FolderSearch: ["folder-search"],
   FolderZip: ["folder-archive"],
   Gamepad2: ["gamepad-2"],
   GitPullRequest: ["git-pull-request"],

@@ -2,20 +2,16 @@ package com.poracode.app.ui.projects
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,11 +21,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -48,35 +44,37 @@ import com.poracode.app.session.projects.ProjectCommandOutcome
 import com.poracode.app.session.projects.ProjectHostLease
 import com.poracode.app.session.projects.ProjectOperationFailure
 import com.poracode.app.session.projects.ProjectSessionRuntime
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeSegmentedControl
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.launch
-import androidx.compose.material3.FilledTonalButton
 
 private enum class ProjectAddMode { EXISTING, CREATE, CLONE }
 
 @Composable
-@OptIn(ExperimentalLayoutApi::class)
 internal fun AddProjectDialog(
     runtime: ProjectSessionRuntime,
     lease: ProjectHostLease,
     enabled: Boolean,
     onDismiss: () -> Unit,
 ) {
-    var mode by remember { mutableStateOf(ProjectAddMode.EXISTING) }
-    var path by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var cloneUrl by remember { mutableStateOf("") }
-    var nameEditedByUser by remember { mutableStateOf(false) }
+    var modeName by rememberSaveable { mutableStateOf(ProjectAddMode.EXISTING.name) }
+    val mode = ProjectAddMode.entries.firstOrNull { it.name == modeName } ?: ProjectAddMode.EXISTING
+    var path by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
+    var cloneUrl by rememberSaveable { mutableStateOf("") }
+    var nameEditedByUser by rememberSaveable { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<ProjectOperationFailure?>(null) }
-    var validationMessage by remember { mutableStateOf<Int?>(null) }
-    var showFolders by remember { mutableStateOf(false) }
+    var validationMessage by rememberSaveable { mutableStateOf<Int?>(null) }
+    var showFolders by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    // Clone mode derives the destination folder/project name from the repository URL, matching
-    // the compact PWA clone flow and iOS's ProjectCloneNaming, so cloning never asks for a
-    // second, redundant name. The user can still type over the derived value.
     LaunchedEffect(mode, cloneUrl) {
         if (mode == ProjectAddMode.CLONE && !nameEditedByUser) {
             name = projectNameFromCloneUrl(cloneUrl)
@@ -84,14 +82,16 @@ internal fun AddProjectDialog(
     }
 
     fun validateAndBuild(): ProjectCommand? {
+        val nameProblem = projectNameProblem(name)
+        val urlProblem = cloneUrlProblem(cloneUrl)
         validationMessage = when {
             path.isBlank() -> R.string.projects_path_required
-            mode != ProjectAddMode.EXISTING && projectNameProblem(name) != null ->
-                projectNameMessage(projectNameProblem(name)!!)
-            mode == ProjectAddMode.EXISTING && name.isNotBlank() &&
-                projectNameProblem(name) != null -> projectNameMessage(projectNameProblem(name)!!)
-            mode == ProjectAddMode.CLONE && cloneUrlProblem(cloneUrl) != null ->
-                cloneUrlMessage(cloneUrlProblem(cloneUrl)!!)
+            mode != ProjectAddMode.EXISTING && nameProblem != null ->
+                projectNameMessage(nameProblem)
+            mode == ProjectAddMode.EXISTING && name.isNotBlank() && nameProblem != null ->
+                projectNameMessage(nameProblem)
+            mode == ProjectAddMode.CLONE && urlProblem != null ->
+                cloneUrlMessage(urlProblem)
             else -> null
         }
         if (validationMessage != null) return null
@@ -116,38 +116,36 @@ internal fun AddProjectDialog(
     ) {
         Surface(
             shape = MaterialTheme.shapes.extraLarge,
-            tonalElevation = 6.dp,
-            modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 640.dp).heightIn(max = 720.dp),
+            color = PoracodeTheme.colors.surface,
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 640.dp)
+                .heightIn(max = 720.dp)
+                .imePadding(),
         ) {
             Column(
                 Modifier.padding(20.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
                     stringResource(R.string.projects_add_title),
                     style = MaterialTheme.typography.headlineSmall,
+                    color = PoracodeTheme.colors.foreground,
                 )
-                FlowRow(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AddModeChip(
-                        selected = mode == ProjectAddMode.EXISTING,
-                        label = stringResource(R.string.projects_add_existing),
-                        onClick = { mode = ProjectAddMode.EXISTING },
-                    )
-                    AddModeChip(
-                        selected = mode == ProjectAddMode.CREATE,
-                        label = stringResource(R.string.projects_create_new),
-                        onClick = { mode = ProjectAddMode.CREATE },
-                    )
-                    AddModeChip(
-                        selected = mode == ProjectAddMode.CLONE,
-                        label = stringResource(R.string.projects_clone_repository),
-                        onClick = { mode = ProjectAddMode.CLONE },
-                    )
-                }
+                PoracodeSegmentedControl(
+                    options = listOf(
+                        stringResource(R.string.projects_add_existing),
+                        stringResource(R.string.projects_create_new),
+                        stringResource(R.string.projects_clone_repository),
+                    ),
+                    selectedIndex = mode.ordinal,
+                    onSelect = {
+                        modeName = ProjectAddMode.entries[it].name
+                        validationMessage = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 PoracodeTextField(
                     value = path,
                     onValueChange = { path = it; validationMessage = null },
@@ -166,13 +164,13 @@ internal fun AddProjectDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedButton(
-                    onClick = { showFolders = true },
+                PoracodeActionButton(
+                    label = stringResource(R.string.projects_browse),
+                    icon = PoracodeIcons.FolderOpen,
+                    variant = PoracodeButtonVariant.Outlined,
                     enabled = enabled && !submitting,
-                ) {
-                    Icon(PoracodeIcons.FolderOpen, contentDescription = null)
-                    Text(stringResource(R.string.projects_browse), Modifier.padding(start = 8.dp))
-                }
+                    onClick = { showFolders = true },
+                )
                 PoracodeTextField(
                     value = name,
                     onValueChange = { name = it; nameEditedByUser = true; validationMessage = null },
@@ -201,16 +199,27 @@ internal fun AddProjectDialog(
                     )
                 }
                 validationMessage?.let {
-                    Text(stringResource(it), color = MaterialTheme.colorScheme.error)
+                    PoracodeStatusBanner(
+                        message = stringResource(it),
+                        tone = PoracodeBannerTone.Danger,
+                    )
                 }
                 ProjectFailureText(failure)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),
+                ) {
                     TextButton(onClick = onDismiss, enabled = !submitting) {
                         Text(stringResource(R.string.projects_cancel))
                     }
-                    FilledTonalButton(
+                    PoracodeActionButton(
+                        label = stringResource(
+                            if (submitting) R.string.projects_working else R.string.projects_add,
+                        ),
+                        variant = PoracodeButtonVariant.PrimaryNeutral,
+                        enabled = enabled && !submitting,
                         onClick = {
-                            val command = validateAndBuild() ?: return@FilledTonalButton
+                            val command = validateAndBuild() ?: return@PoracodeActionButton
                             submitting = true
                             failure = null
                             scope.launch {
@@ -222,14 +231,7 @@ internal fun AddProjectDialog(
                                 submitting = false
                             }
                         },
-                        enabled = enabled && !submitting,
-                    ) {
-                        Text(
-                            stringResource(
-                                if (submitting) R.string.projects_working else R.string.projects_add,
-                            ),
-                        )
-                    }
+                    )
                 }
             }
         }
@@ -247,12 +249,7 @@ internal fun AddProjectDialog(
     }
 }
 
-@Composable
-private fun AddModeChip(selected: Boolean, label: String, onClick: () -> Unit) {
-    FilterChip(selected = selected, onClick = onClick, label = { Text(label) })
-}
-
-private fun projectNameMessage(problem: ProjectNameProblem): Int = when (problem) {
+internal fun projectNameMessage(problem: ProjectNameProblem): Int = when (problem) {
     ProjectNameProblem.EMPTY -> R.string.projects_name_required
     ProjectNameProblem.RESERVED -> R.string.projects_name_reserved
     ProjectNameProblem.ILLEGAL_CHARACTER -> R.string.projects_name_illegal

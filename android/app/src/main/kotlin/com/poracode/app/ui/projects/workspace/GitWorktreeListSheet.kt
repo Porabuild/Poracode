@@ -1,10 +1,8 @@
 package com.poracode.app.ui.projects.workspace
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -12,15 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SuggestionChip
-import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,17 +25,24 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeListRow
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeSheetAction
+import com.poracode.app.ui.components.PoracodeTagChip
 import com.poracode.app.ui.components.PoracodeTextField
-import androidx.compose.material3.FilledTonalButton
+import com.poracode.app.ui.components.PoracodeTone
+import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 
 private enum class GitWorktreeSourceAction { PullFromSource, MergeToSource }
 
 /**
  * Browsable worktree list reached from the workspace Git tab, with per-worktree actions. The
- * host already returns this data via `gitListWorktrees`; this sheet is the first Android surface
- * that renders it instead of requiring a free-text worktree path.
+ * host already returns this data via `gitListWorktrees`; this sheet renders it directly instead
+ * of requiring a free-text worktree path.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GitWorktreeListSheet(
     worktrees: List<GitWorktreeInfo>?,
@@ -57,45 +54,75 @@ internal fun GitWorktreeListSheet(
     onRemove: (GitWorktreeInfo) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var actionTarget by remember { mutableStateOf<GitWorktreeInfo?>(null) }
     var sourceActionTarget by remember {
         mutableStateOf<Pair<GitWorktreeInfo, GitWorktreeSourceAction>?>(null)
     }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(stringResource(R.string.git_worktrees_title), style = MaterialTheme.typography.headlineSmall)
-            val list = worktrees.orEmpty()
-            if (list.isEmpty()) {
-                Text(
-                    stringResource(R.string.git_worktree_list_empty),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
-                    items(list, key = { it.path }) { worktree ->
-                        GitWorktreeRow(
-                            worktree = worktree,
-                            enabled = enabled,
-                            onPullFromSource = {
-                                sourceActionTarget = worktree to GitWorktreeSourceAction.PullFromSource
-                            },
-                            onMergeToSource = {
-                                sourceActionTarget = worktree to GitWorktreeSourceAction.MergeToSource
-                            },
-                            onAbortMerge = { onAbortMerge(worktree) },
-                            onFinishMerge = { onFinishMerge(worktree) },
-                            onRemove = { onRemove(worktree) },
-                        )
-                        HorizontalDivider()
-                    }
+
+    PoracodeSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.git_worktrees_title),
+        skipPartiallyExpanded = true,
+    ) {
+        val list = worktrees.orEmpty()
+        if (list.isEmpty()) {
+            Text(
+                stringResource(R.string.git_worktree_list_empty),
+                style = MaterialTheme.typography.bodyMedium,
+                color = PoracodeTheme.colors.muted,
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(vertical = 4.dp),
+            ) {
+                items(list, key = { it.path }) { worktree ->
+                    GitWorktreeRow(
+                        worktree = worktree,
+                        enabled = enabled,
+                        onOpenActions = { if (enabled) actionTarget = worktree },
+                    )
                 }
             }
-            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.git_close_sheet))
-            }
         }
+        PoracodeActionButton(
+            label = stringResource(R.string.git_close_sheet),
+            onClick = onDismiss,
+            variant = PoracodeButtonVariant.Outlined,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        )
+    }
+
+    actionTarget?.let { worktree ->
+        GitWorktreeActionsSheet(
+            worktree = worktree,
+            enabled = enabled,
+            onPullFromSource = {
+                actionTarget = null
+                sourceActionTarget = worktree to GitWorktreeSourceAction.PullFromSource
+            },
+            onMergeToSource = {
+                actionTarget = null
+                sourceActionTarget = worktree to GitWorktreeSourceAction.MergeToSource
+            },
+            onAbortMerge = {
+                actionTarget = null
+                onAbortMerge(worktree)
+            },
+            onFinishMerge = {
+                actionTarget = null
+                onFinishMerge(worktree)
+            },
+            onRemove = {
+                actionTarget = null
+                onRemove(worktree)
+            },
+            onDismiss = { actionTarget = null },
+        )
     }
 
     sourceActionTarget?.let { (worktree, action) ->
@@ -113,8 +140,54 @@ internal fun GitWorktreeListSheet(
 }
 
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
 private fun GitWorktreeRow(
+    worktree: GitWorktreeInfo,
+    enabled: Boolean,
+    onOpenActions: () -> Unit,
+) {
+    val colors = PoracodeTheme.colors
+    val actionsLabel = stringResource(R.string.git_worktree_actions_description, worktree.path)
+    PoracodeListRow(
+        enabled = enabled,
+        onClick = onOpenActions,
+        onLongClick = onOpenActions,
+        onClickLabel = actionsLabel,
+        onLongClickLabel = actionsLabel,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    worktree.branch,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (worktree.isMain) {
+                    PoracodeTagChip(
+                        text = stringResource(R.string.git_worktree_main_badge),
+                        selected = true,
+                    )
+                }
+            }
+            Text(
+                worktree.path,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GitWorktreeActionsSheet(
     worktree: GitWorktreeInfo,
     enabled: Boolean,
     onPullFromSource: () -> Unit,
@@ -122,75 +195,50 @@ private fun GitWorktreeRow(
     onAbortMerge: () -> Unit,
     onFinishMerge: () -> Unit,
     onRemove: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
-    val actionsLabel = stringResource(R.string.git_worktree_actions_description, worktree.path)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp)
-            .combinedClickable(
-                onClickLabel = actionsLabel,
-                onLongClickLabel = actionsLabel,
-                onClick = { menuOpen = true },
-                onLongClick = { menuOpen = true },
-            ),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(worktree.branch, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (worktree.isMain) {
-                    SuggestionChip(
-                        onClick = {},
-                        enabled = false,
-                        colors = SuggestionChipDefaults.suggestionChipColors(),
-                        label = { Text(stringResource(R.string.git_worktree_main_badge)) },
-                    )
-                }
-            }
-            Text(
-                worktree.path,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    PoracodeSheet(onDismissRequest = onDismiss, title = worktree.branch) {
+        // Pull-from-source/abort/finish-merge are always applied to the main checkout by
+        // the host contract (GitOwner.WorktreeLocation must equal the open project's own
+        // location), so they are only offered here on the main worktree row to avoid
+        // implying a per-worktree effect the protocol cannot deliver.
+        if (worktree.isMain) {
+            PoracodeSheetAction(
+                label = stringResource(R.string.git_pull_from_source),
+                icon = PoracodeIcons.Sync,
+                enabled = enabled,
+                onClick = onPullFromSource,
             )
         }
-        Box {
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                // Pull-from-source/abort/finish-merge are always applied to the main checkout by
-                // the host contract (GitOwner.WorktreeLocation must equal the open project's own
-                // location), so they are only offered here on the main worktree row to avoid
-                // implying a per-worktree effect the protocol cannot deliver.
-                if (worktree.isMain) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.git_pull_from_source)) },
-                        onClick = { menuOpen = false; onPullFromSource() },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.git_merge_to_source)) },
-                    onClick = { menuOpen = false; onMergeToSource() },
-                )
-                if (worktree.isMain) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.git_abort_merge)) },
-                        onClick = { menuOpen = false; onAbortMerge() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.git_finish_merge)) },
-                        onClick = { menuOpen = false; onFinishMerge() },
-                    )
-                }
-                if (!worktree.isMain) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.git_remove_worktree)) },
-                        onClick = { menuOpen = false; onRemove() },
-                    )
-                }
-            }
+        PoracodeSheetAction(
+            label = stringResource(R.string.git_merge_to_source),
+            icon = PoracodeIcons.Merge,
+            enabled = enabled,
+            onClick = onMergeToSource,
+        )
+        if (worktree.isMain) {
+            PoracodeSheetAction(
+                label = stringResource(R.string.git_abort_merge),
+                icon = PoracodeIcons.Close,
+                tone = PoracodeTone.Danger,
+                enabled = enabled,
+                onClick = onAbortMerge,
+            )
+            PoracodeSheetAction(
+                label = stringResource(R.string.git_finish_merge),
+                icon = PoracodeIcons.CheckCircle,
+                enabled = enabled,
+                onClick = onFinishMerge,
+            )
+        }
+        if (!worktree.isMain) {
+            PoracodeSheetAction(
+                label = stringResource(R.string.git_remove_worktree),
+                icon = PoracodeIcons.DeleteOutline,
+                tone = PoracodeTone.Danger,
+                enabled = enabled,
+                onClick = onRemove,
+            )
         }
     }
 }
@@ -211,10 +259,12 @@ private fun GitWorktreeSourceBranchDialog(onDismiss: () -> Unit, onConfirm: (Str
             )
         },
         confirmButton = {
-            FilledTonalButton(
+            PoracodeActionButton(
+                label = stringResource(R.string.git_confirm),
                 onClick = { onConfirm(sourceBranch.trim()) },
+                variant = PoracodeButtonVariant.PrimaryNeutral,
                 enabled = sourceBranch.isNotBlank(),
-            ) { Text(stringResource(R.string.git_confirm)) }
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.git_cancel)) }

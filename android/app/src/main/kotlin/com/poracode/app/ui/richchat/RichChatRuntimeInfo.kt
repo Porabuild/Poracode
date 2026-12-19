@@ -105,6 +105,14 @@ internal object RichChatRuntimeInfo {
     ): Boolean = (status == "idle" || status == "finished") &&
         (hasLiveDelegatedAgent || hasBackgroundTasks)
 
+    /**
+     * Live delegated agents shown in the active roster and settled-work checks.
+     * Filters out stale `Workflow` tool items whose launch call can stay open after
+     * the workflow manifest ends (this client has no separate workflow-liveness tracker).
+     */
+    fun liveDelegatedAgents(items: List<RichRuntimeItem>): List<RichDelegatedAgentPresentation> =
+        activeDelegatedAgents(items).filter { it.kind != RichDelegatedAgentKind.Workflow }
+
     fun activeDelegatedAgents(items: List<RichRuntimeItem>): List<RichDelegatedAgentPresentation> {
         val childCounts = items.mapNotNull { item -> item.parentItemId?.let { it to item.id } }
             .groupingBy { it.first }

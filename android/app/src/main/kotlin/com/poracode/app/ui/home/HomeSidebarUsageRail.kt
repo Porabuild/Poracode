@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -87,6 +88,7 @@ internal fun HomeSidebarUsageRail(
     ) {
         Box(
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .clip(CircleShape)
                 .clickable(role = Role.Button, onClick = onOpenUsage)
                 .padding(horizontal = 6.dp, vertical = 8.dp),
@@ -133,6 +135,7 @@ private fun SidebarUsageRingItem(
     val colors = PoracodeTheme.colors
     Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .size(38.dp)
             .clip(CircleShape)
             .clickable(role = Role.Button, onClick = onClick)

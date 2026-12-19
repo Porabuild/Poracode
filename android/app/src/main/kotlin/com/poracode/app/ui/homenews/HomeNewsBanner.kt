@@ -31,7 +31,8 @@ private const val BUILT_IN_TIP_ID = "android-built-in-adaptive-tip"
 
 /**
  * Quiet dismissible inline news & feature-discovery line backed by [HomeNewsStore]
- * (fetches/caches `news.json`, persists dismissed item IDs, opens Release Notes or HTTPS URLs).
+ * (loads cache off main thread, refreshes `news.json`, persists dismissed item IDs,
+ * opens Release Notes or allowed HTTPS URLs).
  */
 @Composable
 internal fun HomeNewsBanner(
@@ -40,9 +41,15 @@ internal fun HomeNewsBanner(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val store = remember(context) { HomeNewsStore.create(context) }
+    val store = remember(context) { HomeNewsStore.shared(context) }
     val state by store.state.collectAsStateWithLifecycle()
-    LaunchedEffect(store) { store.refresh() }
+    LaunchedEffect(store) {
+        if (!state.loadedFromRemote) {
+            store.refresh()
+        } else {
+            store.loadCacheIfNeeded()
+        }
+    }
 
     val remoteItem = state.activeItem
     val activeId = remoteItem?.id ?: BUILT_IN_TIP_ID
@@ -52,14 +59,20 @@ internal fun HomeNewsBanner(
     val text = remoteItem?.text ?: stringResource(R.string.home_news_whats_new_tip)
     val onTap: () -> Unit = {
         when (val action = remoteItem?.action) {
-            is HomeNewsAction.OpenUrl -> onOpenUrl?.invoke(action.url) ?: onOpenReleaseNotes()
+            is HomeNewsAction.OpenUrl -> {
+                if (HomeNewsParser.isAllowedUrl(action.url) && onOpenUrl != null) {
+                    runCatching { onOpenUrl(action.url) }
+                } else {
+                    onOpenReleaseNotes()
+                }
+            }
             HomeNewsAction.OpenWhatsNew, is HomeNewsAction.OpenFeature, null -> onOpenReleaseNotes()
         }
     }
 
     PoracodeCard(
         modifier = modifier,
-        contentPadding = PaddingValues(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
     ) {
         Row(
             modifier = Modifier
@@ -72,7 +85,7 @@ internal fun HomeNewsBanner(
                 PoracodeIcons.AutoAwesome,
                 contentDescription = null,
                 modifier = Modifier.size(15.dp),
-                tint = colors.accent,
+                tint = colors.muted,
             )
             Text(
                 text,

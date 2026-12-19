@@ -63,7 +63,8 @@ struct SettingsRouteView: View {
       SettingsMemoryView(
         composition: composition,
         agentStatuses: composition.hostInformation.agentStatuses,
-        refresh: refresh
+        refresh: refresh,
+        loadClient: { await session.currentBoundAPIClient() }
       )
     case .workspace:
       SettingsWorkspaceView(

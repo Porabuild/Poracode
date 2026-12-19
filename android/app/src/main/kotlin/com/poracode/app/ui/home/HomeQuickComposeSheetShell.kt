@@ -18,11 +18,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -42,29 +42,41 @@ internal fun HomeQuickComposeSheetShell(
 ) {
     val backModifier = rememberPredictiveBackModifier(onBack = onDismiss)
     val scrimInteraction = remember { MutableInteractionSource() }
+    val colors = PoracodeTheme.colors
     Box(Modifier.fillMaxSize().then(backModifier)) {
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.32f))
+                .background(colors.scrim)
                 .clickable(
                     interactionSource = scrimInteraction,
                     indication = null,
                     onClick = onDismiss,
                 ),
         )
-        val colors = PoracodeTheme.colors
         val paneTitleText = stringResource(R.string.home_new_thread)
-        val sheetShape = if (centeredModal) RoundedCornerShape(PoracodeRadius.sheet)
-        else RoundedCornerShape(topStart = PoracodeRadius.sheet, topEnd = PoracodeRadius.sheet)
-        androidx.compose.material3.Surface(
-            modifier = Modifier
-                .align(if (centeredModal) Alignment.Center else Alignment.BottomCenter)
+        val sheetShape = if (centeredModal) {
+            RoundedCornerShape(PoracodeRadius.sheet)
+        } else {
+            RoundedCornerShape(topStart = PoracodeRadius.sheet, topEnd = PoracodeRadius.sheet)
+        }
+        val surfaceModifier = if (centeredModal) {
+            Modifier
+                .align(Alignment.Center)
                 .statusBarsPadding()
-                .imePadding()
                 .navigationBarsPadding()
-                .then(if (centeredModal) Modifier.padding(horizontal = 24.dp, vertical = 16.dp).widthIn(max = 640.dp) else Modifier)
-                .fillMaxWidth(),
+                .imePadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp)
+                .widthIn(max = 640.dp)
+                .fillMaxWidth()
+        } else {
+            Modifier
+                .align(Alignment.BottomCenter)
+                .statusBarsPadding()
+                .fillMaxWidth()
+        }
+        Surface(
+            modifier = surfaceModifier,
             shape = sheetShape,
             color = colors.surface,
             shadowElevation = if (centeredModal) 8.dp else 12.dp,
@@ -72,14 +84,23 @@ internal fun HomeQuickComposeSheetShell(
             Column(
                 modifier = Modifier
                     .semantics { paneTitle = paneTitleText }
+                    .then(
+                        if (centeredModal) {
+                            Modifier
+                        } else {
+                            Modifier.navigationBarsPadding().imePadding()
+                        },
+                    )
                     .verticalScroll(rememberScrollState()),
             ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(colors.hairline),
-                )
+                if (!centeredModal) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(colors.hairline),
+                    )
+                }
                 Column(
                     modifier = Modifier.padding(
                         horizontal = PoracodeMetrics.pageInline,

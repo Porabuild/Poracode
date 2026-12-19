@@ -1,20 +1,10 @@
 package com.poracode.app.ui.settingsintegrations
 
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Tab
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +16,12 @@ import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.protocol.settingsintegrations.SkillOwner
 import com.poracode.app.session.settingsintegrations.SettingsIntegrationsState
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeCenteredDetail
+import com.poracode.app.ui.components.PoracodeDrawerNavItem
+import com.poracode.app.ui.components.PoracodeSegmentedControl
+import com.poracode.app.ui.components.PoracodeStatusBanner
+import com.poracode.app.ui.components.PoracodeTwoPanePage
 import com.poracode.app.ui.theme.PoracodeIcons
 
 internal enum class SettingsIntegrationsPage { Skills, Mcp }
@@ -42,74 +38,80 @@ internal fun SettingsIntegrationsScreen(
     modifier: Modifier = Modifier,
 ) {
     var page by rememberSaveable(initialPage) { mutableStateOf(initialPage) }
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-        val bookHinge = com.poracode.app.ui.components.rememberBookHingeSplit(
-            containerWidthDp = maxWidth,
-            defaultSidebarWidthDp = 88.dp,
-        )
-        val expanded = (maxWidth >= 840.dp || bookHinge.isBookPosture) && fontScale < 1.5f
-        if (expanded) {
-            Row(Modifier.fillMaxSize()) {
-                NavigationRail {
-                    NavigationRailItem(
-                        selected = page == SettingsIntegrationsPage.Skills,
-                        onClick = { page = SettingsIntegrationsPage.Skills },
-                        icon = { Icon(PoracodeIcons.Extension, null) },
-                        label = { Text(stringResource(R.string.settings_integrations_skills)) },
-                    )
-                    NavigationRailItem(
-                        selected = page == SettingsIntegrationsPage.Mcp,
-                        onClick = { page = SettingsIntegrationsPage.Mcp },
-                        icon = { Icon(PoracodeIcons.SettingsEthernet, null) },
-                        label = { Text(stringResource(R.string.settings_integrations_mcp)) },
-                    )
-                }
-                if (bookHinge.hingeGapDp > 0.dp) {
-                    androidx.compose.foundation.layout.Spacer(Modifier.width(bookHinge.hingeGapDp))
-                }
-                com.poracode.app.ui.components.PoracodeCenteredDetail(
-                    modifier = Modifier.weight(1f),
-                    maxWidth = 840.dp,
-                ) {
-                    Content(
-                        page, state, access, globalOwner, projectOwner, callbacks,
-                        lockProjectOwner, Modifier.fillMaxSize(),
-                    )
-                }
-            }
-        } else {
+    val skillsLabel = stringResource(R.string.settings_integrations_skills)
+    val mcpLabel = stringResource(R.string.settings_integrations_mcp)
+
+    PoracodeTwoPanePage(
+        modifier = modifier,
+        splitBreakpointDp = 760.dp,
+        defaultSidebarWidthDp = 240.dp,
+        minSidebarWidthDp = 200.dp,
+        centerDetailMaxWidth = 840.dp,
+        compactContent = {
             Column(Modifier.fillMaxSize()) {
-                PrimaryTabRow(selectedTabIndex = page.ordinal) {
-                    Tab(
-                        selected = page == SettingsIntegrationsPage.Skills,
-                        onClick = { page = SettingsIntegrationsPage.Skills },
-                        text = { Text(stringResource(R.string.settings_integrations_skills)) },
-                        icon = { Icon(PoracodeIcons.Extension, null) },
-                    )
-                    Tab(
-                        selected = page == SettingsIntegrationsPage.Mcp,
-                        onClick = { page = SettingsIntegrationsPage.Mcp },
-                        text = { Text(stringResource(R.string.settings_integrations_mcp)) },
-                        icon = { Icon(PoracodeIcons.SettingsEthernet, null) },
-                    )
-                }
-                com.poracode.app.ui.components.PoracodeCenteredDetail(
+                PoracodeSegmentedControl(
+                    options = listOf(skillsLabel, mcpLabel),
+                    selectedIndex = page.ordinal,
+                    onSelect = { index ->
+                        page = SettingsIntegrationsPage.entries[index]
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+                PoracodeCenteredDetail(
                     modifier = Modifier.weight(1f),
                     maxWidth = 840.dp,
                 ) {
-                    Content(
-                        page, state, access, globalOwner, projectOwner, callbacks,
-                        lockProjectOwner, Modifier.fillMaxSize(),
+                    IntegrationsPageContent(
+                        page = page,
+                        state = state,
+                        access = access,
+                        globalOwner = globalOwner,
+                        projectOwner = projectOwner,
+                        callbacks = callbacks,
+                        lockProjectOwner = lockProjectOwner,
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
-        }
-    }
+        },
+        sidebar = { sidebarModifier ->
+            Column(
+                sidebarModifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                PoracodeDrawerNavItem(
+                    label = skillsLabel,
+                    icon = PoracodeIcons.Extension,
+                    selected = page == SettingsIntegrationsPage.Skills,
+                    onClick = { page = SettingsIntegrationsPage.Skills },
+                )
+                PoracodeDrawerNavItem(
+                    label = mcpLabel,
+                    icon = PoracodeIcons.SettingsEthernet,
+                    selected = page == SettingsIntegrationsPage.Mcp,
+                    onClick = { page = SettingsIntegrationsPage.Mcp },
+                )
+            }
+        },
+        detail = {
+            IntegrationsPageContent(
+                page = page,
+                state = state,
+                access = access,
+                globalOwner = globalOwner,
+                projectOwner = projectOwner,
+                callbacks = callbacks,
+                lockProjectOwner = lockProjectOwner,
+                modifier = Modifier.fillMaxSize(),
+            )
+        },
+    )
 }
 
 @Composable
-private fun Content(
+private fun IntegrationsPageContent(
     page: SettingsIntegrationsPage,
     state: SettingsIntegrationsState,
     access: SettingsIntegrationsAccess,
@@ -135,19 +137,21 @@ private fun Content(
 
 @Composable
 private fun AccessBanner(access: SettingsIntegrationsAccess) {
-    val message = when {
-        !access.hostSelected -> R.string.settings_integrations_unavailable
-        !access.protocolCompatible -> R.string.settings_integrations_protocol_unavailable
-        !access.ready -> R.string.settings_integrations_not_ready
-        !access.online -> R.string.settings_integrations_offline
-        !access.canRead -> R.string.settings_integrations_read_scope_missing
-        !access.canOperate -> R.string.settings_integrations_read_only
-        else -> null
-    } ?: return
-    Text(
-        stringResource(message),
-        modifier = Modifier.fillMaxWidth().padding(12.dp),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodySmall,
+    val (message, tone) = when {
+        !access.hostSelected -> R.string.settings_integrations_unavailable to PoracodeBannerTone.Info
+        !access.protocolCompatible ->
+            R.string.settings_integrations_protocol_unavailable to PoracodeBannerTone.Warning
+        !access.ready -> R.string.settings_integrations_not_ready to PoracodeBannerTone.Info
+        !access.online -> R.string.settings_integrations_offline to PoracodeBannerTone.Warning
+        !access.canRead ->
+            R.string.settings_integrations_read_scope_missing to PoracodeBannerTone.Danger
+        !access.canOperate ->
+            R.string.settings_integrations_read_only to PoracodeBannerTone.Warning
+        else -> return
+    }
+    PoracodeStatusBanner(
+        message = stringResource(message),
+        tone = tone,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
     )
 }

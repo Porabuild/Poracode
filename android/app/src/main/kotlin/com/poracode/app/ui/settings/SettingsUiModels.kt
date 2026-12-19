@@ -13,7 +13,10 @@ enum class SettingsPane {
     Profile,
     Preferences,
     Memory,
+    Git,
     Workspace,
+    Threads,
+    Search,
     Environments,
 }
 
@@ -31,14 +34,15 @@ data class SettingsUiAccess(
             val compatible = lease?.protocolVersion == ProtocolConstants.REMOTE_PROTOCOL_VERSION
             val online = lease?.online == true
             val ready = lease?.ready == true
+            val scopes = lease?.scopes.orEmpty()
             return SettingsUiAccess(
                 hasSelection = lease != null,
                 compatible = compatible,
                 online = online,
                 ready = ready,
-                canRead = compatible && online && ready && "session:read" in lease!!.scopes,
-                canWrite = compatible && online && ready && "session:operate" in lease!!.scopes,
-                canManageProjects = compatible && online && ready && "projects:manage" in lease.scopes,
+                canRead = compatible && online && ready && "session:read" in scopes,
+                canWrite = compatible && online && ready && "session:operate" in scopes,
+                canManageProjects = compatible && online && ready && "projects:manage" in scopes,
             )
         }
     }

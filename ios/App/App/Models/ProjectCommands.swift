@@ -86,6 +86,7 @@ struct ProjectPatch: Codable, Equatable, Sendable {
     var scripts: PatchValue<ProjectScripts> = .unchanged
     var searchSettings: PatchValue<ProjectSearchSettings> = .unchanged
     var worktreeLocation: PatchValue<ProjectWorktreeLocation> = .unchanged
+    var worktreeBaseBranch: PatchValue<String> = .unchanged
     var mcpServers: PatchValue<[ProjectMCPServer]> = .unchanged
     var disabled: PatchValue<Bool> = .unchanged
 
@@ -94,6 +95,7 @@ struct ProjectPatch: Codable, Equatable, Sendable {
         case scripts
         case searchSettings
         case worktreeLocation
+        case worktreeBaseBranch
         case mcpServers
         case disabled
     }
@@ -103,6 +105,7 @@ struct ProjectPatch: Codable, Equatable, Sendable {
         scripts: PatchValue<ProjectScripts> = .unchanged,
         searchSettings: PatchValue<ProjectSearchSettings> = .unchanged,
         worktreeLocation: PatchValue<ProjectWorktreeLocation> = .unchanged,
+        worktreeBaseBranch: PatchValue<String> = .unchanged,
         mcpServers: PatchValue<[ProjectMCPServer]> = .unchanged,
         disabled: PatchValue<Bool> = .unchanged
     ) {
@@ -110,6 +113,7 @@ struct ProjectPatch: Codable, Equatable, Sendable {
         self.scripts = scripts
         self.searchSettings = searchSettings
         self.worktreeLocation = worktreeLocation
+        self.worktreeBaseBranch = worktreeBaseBranch
         self.mcpServers = mcpServers
         self.disabled = disabled
     }
@@ -128,6 +132,11 @@ struct ProjectPatch: Codable, Equatable, Sendable {
             key: .worktreeLocation,
             from: values
         )
+        worktreeBaseBranch = try Self.decodeNullable(
+            String.self,
+            key: .worktreeBaseBranch,
+            from: values
+        )
         mcpServers = try Self.decodeNullable(
             [ProjectMCPServer].self, key: .mcpServers, from: values)
         disabled = try Self.decodeNonNullable(Bool.self, key: .disabled, from: values)
@@ -139,6 +148,7 @@ struct ProjectPatch: Codable, Equatable, Sendable {
         try Self.encodeNullable(scripts, key: .scripts, to: &values)
         try Self.encodeNullable(searchSettings, key: .searchSettings, to: &values)
         try Self.encodeNullable(worktreeLocation, key: .worktreeLocation, to: &values)
+        try Self.encodeNullable(worktreeBaseBranch, key: .worktreeBaseBranch, to: &values)
         try Self.encodeNullable(mcpServers, key: .mcpServers, to: &values)
         try Self.encodeNonNullable(disabled, key: .disabled, to: &values)
     }

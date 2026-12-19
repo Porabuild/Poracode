@@ -128,6 +128,26 @@ class HomeProjectFilterPresentationTest {
     }
 
     @Test
+    fun unavailableOptionsReturnOnlyDisabledNonExcludedProjects() {
+        val first = connection(1)
+        val unavailable = HomeProjectFilterPresentation.unavailableOptions(
+            hosts = listOf(host(first, "MacBook")),
+            selectedConnectionId = first,
+            selectedSnapshot = snapshot(
+                projects = listOf(
+                    project("active", "Active"),
+                    project("off", "Archived Repo", disabled = true),
+                    project("excluded", "Excluded Repo", disabled = true),
+                ),
+            ),
+            hostSnapshots = emptyMap(),
+            excludedProjectIds = mapOf(first.value to setOf("excluded")),
+        )
+
+        assertEquals(listOf("Archived Repo"), unavailable.map { it.project.name })
+    }
+
+    @Test
     fun homeScopeIsAvailableOnlyToTheTerminalUtility() {
         assertEquals("__lightcode_home__", HOME_PROJECT_ID)
         val home = project(HOME_PROJECT_ID, "Home")

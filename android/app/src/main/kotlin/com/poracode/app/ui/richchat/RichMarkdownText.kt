@@ -11,6 +11,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,33 +30,54 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
+
+internal data class RichChatFindHighlight(
+    val query: String = "",
+    val matchCase: Boolean = false,
+)
+
+internal val LocalRichChatFindHighlight = compositionLocalOf { RichChatFindHighlight() }
 
 private data class WebLinkMenu(val url: String, val position: Offset)
 
 @Composable
 internal fun RichMarkdownText(
     text: AnnotatedString,
-    style: TextStyle = LocalTextStyle.current,
     modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
     fontSize: TextUnit = TextUnit.Unspecified,
     lineHeight: TextUnit = TextUnit.Unspecified,
     fontWeight: FontWeight? = null,
     fontStyle: FontStyle? = null,
     color: Color = Color.Unspecified,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+    onTextLayout: ((TextLayoutResult) -> Unit)? = null,
 ) {
-    val hasWebLink = remember(text) {
-        text.getStringAnnotations("URL", 0, text.length).any {
+    val findHighlight = LocalRichChatFindHighlight.current
+    val highlightColor = PoracodeTheme.colors.accent.copy(alpha = 0.28f)
+    val displayText = remember(text, findHighlight, highlightColor) {
+        if (findHighlight.query.isBlank()) {
+            text
+        } else {
+            applyFindHighlight(text, findHighlight.query, findHighlight.matchCase, highlightColor)
+        }
+    }
+    val hasWebLink = remember(displayText) {
+        displayText.getStringAnnotations("URL", 0, displayText.length).any {
             ChatPullRequestLinks.webUrl(it.item) != null
         }
     }
     if (!hasWebLink) {
         Text(
-            text = text,
+            text = displayText,
             modifier = modifier,
             style = style,
             fontSize = fontSize,
@@ -63,11 +85,14 @@ internal fun RichMarkdownText(
             fontWeight = fontWeight,
             fontStyle = fontStyle,
             color = color,
+            maxLines = maxLines,
+            overflow = overflow,
+            onTextLayout = onTextLayout ?: {},
         )
         return
     }
     WebLinkMarkdownText(
-        text = text,
+        text = displayText,
         modifier = modifier,
         style = style,
         fontSize = fontSize,
@@ -75,6 +100,9 @@ internal fun RichMarkdownText(
         fontWeight = fontWeight,
         fontStyle = fontStyle,
         color = color,
+        maxLines = maxLines,
+        overflow = overflow,
+        onTextLayout = onTextLayout,
     )
 }
 
@@ -88,6 +116,9 @@ private fun WebLinkMarkdownText(
     fontWeight: FontWeight?,
     fontStyle: FontStyle?,
     color: Color,
+    maxLines: Int,
+    overflow: TextOverflow,
+    onTextLayout: ((TextLayoutResult) -> Unit)?,
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
@@ -133,13 +164,18 @@ private fun WebLinkMarkdownText(
                         }
                     }
                 },
-            onTextLayout = { layoutState.value = it },
+            onTextLayout = { result ->
+                layoutState.value = result
+                onTextLayout?.invoke(result)
+            },
             style = style,
             fontSize = fontSize,
             lineHeight = lineHeight,
             fontWeight = fontWeight,
             fontStyle = fontStyle,
             color = color,
+            maxLines = maxLines,
+            overflow = overflow,
         )
         val activeMenu = menu
         DropdownMenu(

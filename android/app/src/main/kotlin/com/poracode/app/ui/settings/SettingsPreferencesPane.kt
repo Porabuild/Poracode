@@ -8,29 +8,34 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
+import com.poracode.app.model.RemoteJson
+import com.poracode.app.model.settings.HostSettingsSnapshot
 import com.poracode.app.session.settings.SettingsHostInformationEntry
 import com.poracode.app.session.settings.SettingsInformationSlot
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeSegmentedControl
 import com.poracode.app.ui.theme.PoracodeIcons
-import androidx.compose.material3.FilledTonalButton
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Full parity with the iOS/PWA "Generation" settings: per-environment (Windows/WSL) provider,
@@ -95,9 +100,17 @@ private fun SettingsGenerationEditor(
     leaseKey: String?,
     onSave: (SettingsPreferencesDraft, SettingsPreferencesDraft) -> Unit,
 ) {
-    var draft by remember(leaseKey) { mutableStateOf(baseline) }
-    LaunchedEffect(baseline, mutation.settingsSaving) {
-        if (!mutation.settingsSaving) draft = baseline
+    val baselineKey = baseline.serializeToJson()
+    var draft by rememberSaveable(leaseKey, stateSaver = SettingsPreferencesDraftSaver) {
+        mutableStateOf(baseline)
+    }
+    var lastSyncedBaseline by rememberSaveable(leaseKey) { mutableStateOf(baselineKey) }
+    // Sync only when authoritative baseline changes; preserve edits across rotation and save failure.
+    LaunchedEffect(baselineKey) {
+        if (baselineKey != lastSyncedBaseline) {
+            draft = baseline
+            lastSyncedBaseline = baselineKey
+        }
     }
     val enabled = access.canWrite && !mutation.settingsSaving
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -150,18 +163,16 @@ private fun SettingsGenerationEditor(
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(
+            PoracodeActionButton(
+                label = stringResource(
+                    if (mutation.settingsSaving) R.string.settings_saving
+                    else R.string.settings_save_preferences,
+                ),
+                variant = PoracodeButtonVariant.PrimaryNeutral,
                 onClick = { onSave(draft, baseline) },
                 enabled = enabled && draft != baseline,
                 modifier = Modifier.align(Alignment.End),
-            ) {
-                Text(
-                    stringResource(
-                        if (mutation.settingsSaving) R.string.settings_saving
-                        else R.string.settings_save_preferences,
-                    ),
-                )
-            }
+            )
             if (!access.canWrite) {
                 Text(
                     stringResource(R.string.settings_write_denied),
@@ -170,18 +181,6 @@ private fun SettingsGenerationEditor(
                 )
             }
             SettingsMutationMessage(mutation.settingsOutcome)
-        }
-        SettingsSection(stringResource(R.string.settings_secrets_title)) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(PoracodeIcons.Security, contentDescription = null)
-                Text(
-                    stringResource(R.string.settings_secrets_description),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
         }
     }
 }
@@ -236,6 +235,24 @@ private fun GenerationSlotGroup(
                     enabled = enabled,
                 ) { effort -> onChange(slot.copy(effort = effort)) }
             }
+            if (selectedAgent.supportsThinking(slot.model)) {
+                SettingsSwitchRow(
+                    label = stringResource(R.string.settings_generation_thinking),
+                    checked = slot.thinking,
+                    onChange = { onChange(slot.copy(thinking = it)) },
+                    enabled = enabled,
+                )
+            }
+            val contextChoices = selectedAgent.contextOptionsFor(slot.model)
+            if (contextChoices.isNotEmpty()) {
+                val autoCtx = stringResource(R.string.settings_generation_context_auto)
+                SettingsDropdownRow(
+                    label = stringResource(R.string.settings_generation_context_window),
+                    value = slot.contextSize,
+                    options = listOf("" to autoCtx) + contextChoices.map { it.id to it.label },
+                    enabled = enabled,
+                ) { ctx -> onChange(slot.copy(contextSize = ctx)) }
+            }
             val supportsFast = slot.model in selectedAgent.fastModels
             SettingsSwitchRow(
                 label = stringResource(R.string.settings_generation_fast_mode),
@@ -252,24 +269,48 @@ private fun GenerationSlotGroup(
             }
         }
         if (slot.presentationMode != null) {
-            SingleChoiceSegmentedButtonRow {
-                SegmentedButton(
-                    selected = slot.presentationMode == SettingsGenerationSlotDraft.PRESENTATION_TERMINAL,
-                    onClick = {
-                        onChange(slot.copy(presentationMode = SettingsGenerationSlotDraft.PRESENTATION_TERMINAL))
-                    },
-                    enabled = enabled,
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                ) { Text(stringResource(R.string.settings_generation_presentation_terminal)) }
-                SegmentedButton(
-                    selected = slot.presentationMode == SettingsGenerationSlotDraft.PRESENTATION_GUI,
-                    onClick = {
-                        onChange(slot.copy(presentationMode = SettingsGenerationSlotDraft.PRESENTATION_GUI))
-                    },
-                    enabled = enabled,
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                ) { Text(stringResource(R.string.settings_generation_presentation_graphical)) }
-            }
+            val modes = listOf(
+                SettingsGenerationSlotDraft.PRESENTATION_TERMINAL to
+                    stringResource(R.string.settings_generation_presentation_terminal),
+                SettingsGenerationSlotDraft.PRESENTATION_GUI to
+                    stringResource(R.string.settings_generation_presentation_graphical),
+            )
+            PoracodeSegmentedControl(
+                options = modes.map { it.second },
+                selectedIndex = modes.indexOfFirst { it.first == slot.presentationMode }.coerceAtLeast(0),
+                onSelect = { if (enabled) onChange(slot.copy(presentationMode = modes[it].first)) },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
+
+
+private fun JsonObjectBuilder.putSlot(prefix: String, slot: SettingsGenerationSlotDraft) {
+    put("${prefix}Provider", slot.provider)
+    put("${prefix}Model", slot.model)
+    put("${prefix}Effort", slot.effort)
+    put("${prefix}Fast", slot.fast)
+    put("${prefix}Thinking", slot.thinking)
+    put("${prefix}ContextSize", slot.contextSize)
+    slot.presentationMode?.let { put("${prefix}PresentationMode", it) }
+}
+
+private fun SettingsPreferencesDraft.serializeToJson(): String = buildJsonObject {
+    putSlot("titleGen", windows.title)
+    putSlot("commitGen", windows.commit)
+    putSlot("conflictResolver", windows.conflict)
+    putSlot("wslTitleGen", wsl.title)
+    putSlot("wslCommitGen", wsl.commit)
+    putSlot("wslConflictResolver", wsl.conflict)
+}.toString()
+
+private val SettingsPreferencesDraftSaver: Saver<SettingsPreferencesDraft, String> = Saver(
+    save = { it.serializeToJson() },
+    restore = { raw ->
+        runCatching {
+            val settings = RemoteJson.parseToJsonElement(raw) as? JsonObject ?: return@runCatching null
+            projectPreferences(HostSettingsSnapshot(buildJsonObject { put("settings", settings) }))
+        }.getOrNull()
+    },
+)

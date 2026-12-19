@@ -1,13 +1,15 @@
 package com.poracode.app.ui.settingsintegrations
 
-import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -24,6 +26,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
 import com.poracode.app.protocol.ProtocolConstants
@@ -31,6 +35,8 @@ import com.poracode.app.protocol.settingsintegrations.SkillOwner
 import com.poracode.app.protocol.settingsintegrations.McpDiscoveryRequest
 import com.poracode.app.protocol.settingsintegrations.McpDiscoveryScope
 import com.poracode.app.model.ProjectIdentity
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeSheetAction
 import com.poracode.app.ui.components.PoracodeTopAppBar
 import com.poracode.app.ui.components.rememberPredictiveBackModifier
 import com.poracode.app.ui.theme.PoracodeIcons
@@ -130,48 +136,23 @@ internal fun SettingsIntegrationsSessionScreen(
                 actions = {
                     if (projects.isNotEmpty() && initialProjectIdentity == null) {
                         val selectedName = projects.firstOrNull { it.id == selectedProjectId }?.name
-                        Box {
-                            TextButton(
-                                onClick = { projectMenuExpanded = true },
-                                modifier = Modifier.widthIn(max = 160.dp),
-                            ) {
-                                Text(
-                                    selectedName
-                                        ?: stringResource(R.string.settings_integrations_global),
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = projectMenuExpanded,
-                                onDismissRequest = { projectMenuExpanded = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(stringResource(R.string.settings_integrations_global))
-                                    },
-                                    onClick = {
-                                        projectMenuExpanded = false
-                                        composition.selectProject(null)
-                                    },
-                                )
-                                projects.forEach { project ->
-                                    DropdownMenuItem(
-                                        text = { Text(project.name) },
-                                        onClick = {
-                                            projectMenuExpanded = false
-                                            composition.selectProject(project.id)
-                                        },
-                                    )
-                                }
-                            }
+                        TextButton(
+                            onClick = { projectMenuExpanded = true },
+                            modifier = Modifier.widthIn(max = 160.dp),
+                        ) {
+                            Text(
+                                selectedName
+                                    ?: stringResource(R.string.settings_integrations_global),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 },
             )
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             SettingsIntegrationsScreen(
                 state = state,
                 access = access,
@@ -183,6 +164,40 @@ internal fun SettingsIntegrationsSessionScreen(
                     initialPage == SettingsIntegrationsPage.Mcp,
                 modifier = Modifier.weight(1f),
             )
+        }
+    }
+    if (projectMenuExpanded && projects.isNotEmpty() && initialProjectIdentity == null) {
+        PoracodeSheet(
+            onDismissRequest = { projectMenuExpanded = false },
+            title = stringResource(R.string.settings_integrations_project),
+        ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                item(key = "__global__") {
+                    PoracodeSheetAction(
+                        label = stringResource(R.string.settings_integrations_global),
+                        icon = PoracodeIcons.Public,
+                        selected = selectedProjectId == null,
+                        onClick = {
+                            projectMenuExpanded = false
+                            composition.selectProject(null)
+                        },
+                    )
+                }
+                items(projects, key = { it.id }) { project ->
+                    PoracodeSheetAction(
+                        label = project.name,
+                        icon = PoracodeIcons.Folder,
+                        selected = selectedProjectId == project.id,
+                        onClick = {
+                            projectMenuExpanded = false
+                            composition.selectProject(project.id)
+                        },
+                    )
+                }
+            }
         }
     }
 }

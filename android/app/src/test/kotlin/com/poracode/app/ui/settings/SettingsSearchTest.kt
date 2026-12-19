@@ -46,4 +46,36 @@ class SettingsSearchTest {
             assertTrue(hits.any { it.target == SettingsSearchTarget.Route(SettingsRoute.Usage) })
         }
     }
+
+    @Test
+    fun findsPluginsSearchExclusionsConnectionsAndAppearanceToggles() {
+        val plugins = SettingsSearchIndex.search("plugins", environmentsAvailable = false) { "" }
+        assertTrue(plugins.any { it.target == SettingsSearchTarget.Route(SettingsRoute.Plugins) })
+
+        val exclusions = SettingsSearchIndex.search("gitignore", environmentsAvailable = false) { "" }
+        assertTrue(exclusions.any { it.target == SettingsSearchTarget.Route(SettingsRoute.Search) })
+
+        val connections = SettingsSearchIndex.search("connections", environmentsAvailable = false) { "" }
+        assertTrue(connections.any { it.target == SettingsSearchTarget.Connections })
+
+        for (query in listOf("colorful badges", "translucent sidebar")) {
+            val appearance = SettingsSearchIndex.search(query, environmentsAvailable = false) { "" }
+            assertTrue(appearance.any { it.target == SettingsSearchTarget.Route(SettingsRoute.Appearance) })
+        }
+    }
+
+    @Test
+    fun findsThreadsWorktreesSkillsAndGitSections() {
+        val threads = SettingsSearchIndex.search("follow-up", environmentsAvailable = false) { "" }
+        assertTrue(threads.any { it.target == SettingsSearchTarget.Route(SettingsRoute.Threads) })
+
+        val worktrees = SettingsSearchIndex.search("worktrees", environmentsAvailable = false) { "" }
+        assertTrue(worktrees.any { it.target == SettingsSearchTarget.Route(SettingsRoute.Workspace) })
+
+        val skills = SettingsSearchIndex.search("skills", environmentsAvailable = false) { "" }
+        assertTrue(skills.any { it.target == SettingsSearchTarget.Integrations })
+
+        val git = SettingsSearchIndex.search("automation", environmentsAvailable = false) { "" }
+        assertTrue(git.any { it.target == SettingsSearchTarget.Route(SettingsRoute.Git) })
+    }
 }

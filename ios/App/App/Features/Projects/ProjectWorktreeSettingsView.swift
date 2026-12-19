@@ -9,6 +9,7 @@ enum ProjectWorktreeLocationChoice: String, CaseIterable, Hashable, Identifiable
 }
 
 struct ProjectWorktreeSettingsDraft: Equatable {
+  var baseBranch: String
   var location: ProjectWorktreeLocationChoice
   var basePath: String
   var setupScript: String
@@ -16,6 +17,7 @@ struct ProjectWorktreeSettingsDraft: Equatable {
   var copyPatterns: String
 
   init(project: RemoteProject) {
+    baseBranch = project.worktreeBaseBranch ?? ""
     switch project.worktreeLocation?.mode {
     case .global: location = .custom
     case .projectRelative: location = .projectRelative
@@ -53,6 +55,30 @@ struct ProjectWorktreeSettingsView: View {
 
   var body: some View {
     Form {
+      Section {
+        let branches = availableBranches
+        if !branches.isEmpty {
+          Picker(ProjectSettingsStrings.worktreeBaseBranch, selection: $draft.baseBranch) {
+            Text(ProjectSettingsStrings.repositoryDefaultBranch).tag("")
+            ForEach(branches, id: \.self) { branch in
+              Text(branch).tag(branch)
+            }
+          }
+          .accessibilityIdentifier("native-e2e.projects.worktrees.base-branch")
+        } else {
+          TextField(
+            ProjectSettingsStrings.worktreeBaseBranch,
+            text: $draft.baseBranch,
+            prompt: Text(ProjectSettingsStrings.repositoryDefaultBranch)
+          )
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .accessibilityIdentifier("native-e2e.projects.worktrees.base-branch")
+        }
+      } footer: {
+        Text(ProjectSettingsStrings.worktreeBaseBranchDescription)
+      }
+
       Section {
         Picker(ProjectSettingsStrings.worktreeLocation, selection: $draft.location) {
           ForEach(ProjectWorktreeLocationChoice.allCases) { choice in
@@ -142,6 +168,25 @@ struct ProjectWorktreeSettingsView: View {
     }
   }
 
+  private var availableBranches: [String] {
+    var names: [String] = []
+    var seen = Set<String>()
+    let pinned = normalized(draft.baseBranch) ?? normalized(project.worktreeBaseBranch ?? "")
+    if let pinned, seen.insert(pinned).inserted {
+      names.append(pinned)
+    }
+    for state in session.state.replay.gitState.projects.values where state.ref.projectId == project.id {
+      let rawBranches = state.branches?.objectValue?["branches"]?.arrayValue ?? []
+      for item in rawBranches {
+        guard let name = item.objectValue?["name"]?.stringValue, !name.isEmpty,
+          seen.insert(name).inserted
+        else { continue }
+        names.append(name)
+      }
+    }
+    return names
+  }
+
   private var inheritedStorageMode: SettingsWorktreeStorageMode {
     settingsComposition.document.document?.worktreeStorageMode ?? .global
   }
@@ -212,10 +257,21 @@ struct ProjectWorktreeSettingsView: View {
       locationPatch = .clear
     }
 
+    let nextBaseBranch = normalized(draft.baseBranch)
+    let baseBranchPatch: PatchValue<String>
+    if nextBaseBranch == project.worktreeBaseBranch {
+      baseBranchPatch = .unchanged
+    } else if let nextBaseBranch {
+      baseBranchPatch = .set(nextBaseBranch)
+    } else {
+      baseBranchPatch = .clear
+    }
+
     guard let lease = commandController.state.session?.lease else { return }
     let patch = ProjectPatch(
       scripts: scripts == originalScripts ? .unchanged : .set(scripts),
-      worktreeLocation: locationPatch
+      worktreeLocation: locationPatch,
+      worktreeBaseBranch: baseBranchPatch
     )
     Task {
       let succeeded = await commandController.perform(

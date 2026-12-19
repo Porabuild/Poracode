@@ -40,18 +40,53 @@ object CustomThemeColorMath {
     }
 
     /**
+     * Aligned with PWA `themeTokens.ts` (`panel`) and iOS `CustomThemeColorMath.contentSurface`:
+     * derives the opaque content/card fill while preserving >= 9:1 contrast for primary text.
+     */
+    fun contentSurface(palette: CustomThemePalette, isDark: Boolean): String {
+        val tintedPanel = mix(palette.fg, palette.surface, if (isDark) 0.06 else 0.085) ?: palette.surface
+        val readablePanel = if ((contrast(palette.fg, tintedPanel) ?: 0.0) >= 9.0) tintedPanel else palette.surface
+        return if (isDark) {
+            mix("#000000", readablePanel, 0.05) ?: readablePanel
+        } else {
+            readablePanel
+        }
+    }
+
+    /**
+     * Aligned with PWA `themeTokens.ts` (`placeholder`) and iOS `CustomThemeColorMath.fieldPlaceholder`:
+     * sweeps foreground->background mix from 0.30..1.00 until composited field fills clear >= 5.0:1.
+     */
+    fun fieldPlaceholder(palette: CustomThemePalette, isDark: Boolean): String {
+        val content = palette.content ?: palette.bg
+        val panel = contentSurface(palette, isDark)
+        val composer = palette.composer ?: panel
+        val overlayApprox = mix(palette.fg, palette.surface, if (isDark) 0.02 else 0.07) ?: palette.surface
+        val fieldTint = if (isDark) 0.065 else 0.075
+        val targets = listOf(
+            (mix(palette.fg, content, fieldTint) ?: content) to 5.0,
+            (mix(palette.fg, panel, fieldTint) ?: panel) to 5.0,
+            (mix(palette.fg, overlayApprox, fieldTint) ?: overlayApprox) to 5.0,
+            composer to 5.0,
+        )
+        var step = 30
+        while (step <= 100) {
+            val color = mix(palette.fg, palette.bg, step / 100.0) ?: break
+            if (targets.all { (bg, minRatio) -> (contrast(color, bg) ?: 0.0) >= minRatio }) {
+                return color
+            }
+            step += 1
+        }
+        return mix(palette.fg, palette.bg, 1.0) ?: palette.fg
+    }
+
+    /**
      * Aligned with PWA `themeTokens.ts` and iOS `CustomThemeColorMath.muted`:
      * sweeps foreground->background mix from 0.30..0.85 until all surface contrast
      * targets pass WCAG thresholds.
      */
     fun muted(palette: CustomThemePalette, isDark: Boolean): String? {
-        val tintedPanel = mix(palette.fg, palette.surface, if (isDark) 0.06 else 0.085) ?: palette.surface
-        val readablePanel = if ((contrast(palette.fg, tintedPanel) ?: 0.0) >= 9.0) tintedPanel else palette.surface
-        val panel = if (isDark) {
-            mix("#000000", readablePanel, 0.05) ?: readablePanel
-        } else {
-            readablePanel
-        }
+        val panel = contentSurface(palette, isDark)
         val targets = listOf(
             palette.bg to 4.5,
             (palette.content ?: palette.bg) to 4.5,
@@ -92,28 +127,30 @@ object CustomThemeColorMath {
 
     fun toPoracodeColors(palette: CustomThemePalette, isDark: Boolean): PoracodeColors {
         val base = if (isDark) PoracodeDarkColors else PoracodeLightColors
-        val bgHex = CustomThemePalette.normalizedHex(palette.content ?: palette.bg) ?: "#000000"
+        val bgHex = CustomThemePalette.normalizedHex(palette.bg) ?: if (isDark) "#000000" else "#f1f1f4"
+        val contentHex = palette.content?.let(CustomThemePalette::normalizedHex) ?: bgHex
         val surfaceHex = CustomThemePalette.normalizedHex(palette.surface) ?: bgHex
         val fgHex = CustomThemePalette.normalizedHex(palette.fg) ?: if (isDark) "#fafafa" else "#18181b"
         val accentHex = CustomThemePalette.normalizedHex(palette.accent) ?: "#5f6cd9"
         val accentFgHex = CustomThemePalette.normalizedHex(palette.accentFg) ?: "#fcfcfc"
         val borderHex = CustomThemePalette.normalizedHex(palette.border) ?: surfaceHex
+        val panelHex = contentSurface(palette, isDark)
         val mutedHex = muted(palette, isDark) ?: mix(fgHex, bgHex, 0.55) ?: fgHex
+        val placeholderHex = fieldPlaceholder(palette, isDark)
         val sidebarHex = CustomThemePalette.normalizedHex(palette.sidebar ?: palette.surface) ?: surfaceHex
-        val composerHex = palette.composer?.let(CustomThemePalette::normalizedHex)
-            ?: mix(fgHex, surfaceHex, 0.08)
-            ?: surfaceHex
-        val listRowHex = mix(fgHex, surfaceHex, if (isDark) 0.05 else 0.04) ?: surfaceHex
-        val defaultHex = mix(fgHex, surfaceHex, if (isDark) 0.12 else 0.10) ?: surfaceHex
-        val segmentHex = mix(fgHex, surfaceHex, if (isDark) 0.16 else 0.02) ?: surfaceHex
-        val surfaceSecondaryHex = mix(fgHex, surfaceHex, if (isDark) 0.08 else 0.04) ?: surfaceHex
-        val surfaceTertiaryHex = mix(fgHex, surfaceHex, if (isDark) 0.14 else 0.07) ?: surfaceHex
+        val composerHex = palette.composer?.let(CustomThemePalette::normalizedHex) ?: panelHex
+        val overlayHex = mix(fgHex, surfaceHex, if (isDark) 0.02 else 0.07) ?: surfaceHex
+        val defaultHex = mix(fgHex, surfaceHex, if (isDark) 0.14 else 0.18) ?: surfaceHex
+        val surfaceSecondaryHex = mix(fgHex, surfaceHex, 0.08) ?: surfaceHex
+        val surfaceTertiaryHex = mix(fgHex, surfaceHex, 0.15) ?: surfaceHex
 
-        val background = parseColor(bgHex, base.background)
+        val background = parseColor(contentHex, base.background)
         val foreground = parseColor(fgHex, base.foreground)
         val mutedColor = parseColor(mutedHex, base.muted)
+        val placeholderColor = parseColor(placeholderHex, mutedColor)
         val surface = parseColor(surfaceHex, base.surface)
-        val listRow = parseColor(listRowHex, base.listRow)
+        val overlay = parseColor(overlayHex, surface)
+        val listRow = parseColor(panelHex, base.listRow)
         val accent = parseColor(accentHex, base.accent)
         val accentFg = parseColor(accentFgHex, base.accentForeground)
         val border = parseColor(borderHex, base.border)
@@ -122,12 +159,24 @@ object CustomThemeColorMath {
             mix(fgHex, accentHex, if (isDark) 0.30 else 0.25) ?: accentHex,
             base.accentSoftForeground,
         )
-        val sidebarBg = if (palette.sidebarFill == true) {
-            parseColor(sidebarHex, surface)
-        } else {
-            palette.sidebar?.let { parseColor(it, surface) }
+        // Honor sidebarFill == false (falls back to bg/content shell rather than sidebar color),
+        // matching PWA `themeTokens.ts` (`sidebarBackdrop = spec.sidebarFill ? sidebar : content`).
+        val sidebarBgHex = when {
+            palette.sidebarFill == false -> bgHex
+            palette.sidebar != null -> sidebarHex
+            palette.sidebarFill == true -> sidebarHex
+            else -> bgHex
         }
+        val sidebarBg = parseColor(sidebarBgHex, surface)
+        val minimumDarkActiveHex = mix(fgHex, sidebarBgHex, 0.075) ?: panelHex
+        val darkSidebarActiveHex =
+            if ((contrast(sidebarBgHex, panelHex) ?: 0.0) < (contrast(sidebarBgHex, minimumDarkActiveHex) ?: 0.0)) {
+                minimumDarkActiveHex
+            } else {
+                panelHex
+            }
         val sidebarActive = palette.sidebarRowActive?.let { parseColor(it, base.rowActive) }
+            ?: if (isDark) parseColor(darkSidebarActiveHex, base.rowActive) else foreground.copy(alpha = 0.11f)
 
         return PoracodeColors(
             isDark = isDark,
@@ -137,14 +186,14 @@ object CustomThemeColorMath {
             surface = surface,
             surfaceSecondary = parseColor(surfaceSecondaryHex, base.surfaceSecondary),
             surfaceTertiary = parseColor(surfaceTertiaryHex, base.surfaceTertiary),
-            overlay = surface,
+            overlay = overlay,
             listRow = listRow,
-            glass = listRow.copy(alpha = if (isDark) 0.92f else 0.80f),
+            glass = composer.copy(alpha = if (isDark) 0.92f else 0.80f),
             composerSurface = composer,
             default = parseColor(defaultHex, base.default),
             accent = accent,
             accentForeground = accentFg,
-            accentSoft = accent.copy(alpha = if (isDark) 0.18f else 0.15f),
+            accentSoft = accent.copy(alpha = if (isDark) 0.12f else 0.15f),
             accentSoftForeground = accentSoftFg,
             success = base.success,
             successForeground = base.successForeground,
@@ -152,15 +201,15 @@ object CustomThemeColorMath {
             warningForeground = base.warningForeground,
             danger = base.danger,
             dangerForeground = base.dangerForeground,
-            fieldBackground = foreground.copy(alpha = if (isDark) 0.07f else 0.075f),
-            fieldPlaceholder = mutedColor,
-            fieldBorder = border.copy(alpha = 0.78f),
-            segment = parseColor(segmentHex, base.segment),
+            fieldBackground = foreground.copy(alpha = if (isDark) 0.065f else 0.075f),
+            fieldPlaceholder = placeholderColor,
+            fieldBorder = border.copy(alpha = 0.70f),
+            segment = surface,
             border = border,
-            separator = border.copy(alpha = 0.65f),
+            separator = border.copy(alpha = 0.75f),
             hairline = foreground.copy(alpha = 0.09f),
             hairlineStrong = foreground.copy(alpha = 0.15f),
-            rowActive = foreground.copy(alpha = if (isDark) 0.16f else 0.11f),
+            rowActive = foreground.copy(alpha = if (isDark) 0.20f else 0.11f),
             finishedTone = base.finishedTone,
             prMerged = base.prMerged,
             gitBranchTone = if (isDark) mutedColor else base.gitBranchTone,

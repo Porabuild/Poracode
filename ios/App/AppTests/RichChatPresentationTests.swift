@@ -326,7 +326,11 @@ final class RichChatPresentationTests: XCTestCase {
 
   func testInspectorPreferencesPreserveCollapseAndOrderAcrossLaunches() {
     var preferences = RichChatInspectorPreferences(stored: "")
-    XCTAssertTrue(preferences.collapsed.contains(.context))
+    XCTAssertEqual(
+      preferences.order,
+      [.goal, .plan, .crew, .agents, .backgroundTasks, .media, .files, .artifacts, .info, .context, .usage]
+    )
+    XCTAssertEqual(preferences.collapsed, [.info, .context, .usage])
     preferences.collapsed.insert(.goal)
     preferences.move(.media, to: .goal)
     let restored = RichChatInspectorPreferences(stored: preferences.encoded)
@@ -336,6 +340,99 @@ final class RichChatPresentationTests: XCTestCase {
     let older = RichChatInspectorPreferences(stored: #"{"order":["info","info"],"collapsed":["info"]}"#)
     XCTAssertEqual(older.order.first, .info)
     XCTAssertEqual(older.order.count, RichChatInspectorSectionID.allCases.count)
+    XCTAssertEqual(older.collapsed, [.info])
+  }
+
+  func testInspectorPreferencesMigrateLegacySteerAndCheckpointsWithoutDroppingUserChoices() {
+    let legacy = RichChatInspectorPreferences(
+      stored: #"{"order":["checkpoints","context","steer","info","images"],"collapsed":["steer","checkpoints","usage"]}"#
+    )
+    XCTAssertEqual(
+      legacy.order,
+      [.context, .info, .media, .goal, .plan, .crew, .agents, .backgroundTasks, .files, .artifacts, .usage]
+    )
+    XCTAssertEqual(legacy.collapsed, [.usage])
+
+    let expandedAll = RichChatInspectorPreferences(
+      stored: #"{"order":["steer","info"],"collapsed":[]}"#
+    )
+    XCTAssertEqual(expandedAll.order.first, .info)
+    XCTAssertTrue(expandedAll.collapsed.isEmpty)
+
+    let missingCollapsed = RichChatInspectorPreferences(
+      stored: #"{"order":["usage","steer"]}"#
+    )
+    XCTAssertEqual(missingCollapsed.order.first, .usage)
+    XCTAssertEqual(missingCollapsed.collapsed, [.info, .context, .usage])
+  }
+
+  func testThreadInfoPresentationMatchesDesktopRowOrderAndCollapsedSummary() throws {
+    let threadData = try JSONSerialization.data(withJSONObject: [
+      "id": "thread-1",
+      "projectId": "project-1",
+      "title": "Thread",
+      "agentKind": "codex",
+      "config": ["model": "gpt-5"],
+      "status": "idle",
+      "attention": "none",
+      "worktreePath": "/tmp/worktrees/feature-x",
+      "worktreeBranch": "feature-x",
+      "sessionRef": [
+        "providerSessionId": "sess-123456",
+        "discoveredAt": "2026-08-22T00:00:00Z",
+      ],
+      "createdAt": "2026-08-22T00:00:00Z",
+      "updatedAt": "2026-08-22T00:00:00Z",
+    ])
+    let thread = try JSONDecoder().decode(RemoteThread.self, from: threadData)
+    let project = RemoteProject(
+      id: "project-1",
+      name: "Poracode",
+      location: .posix(path: "/Users/dev/Poracode"),
+      createdAt: "2026-08-22T00:00:00Z"
+    )
+    let gitSummary = try GitThreadSummary(wire: .object([
+      "isRepo": .bool(true),
+      "branch": .string("live-branch"),
+      "totalInsertions": .number(0),
+      "totalDeletions": .number(0),
+      "ahead": .number(0),
+      "behind": .number(0),
+      "pr": .null,
+    ]))
+
+    let full = RichChatThreadInfoPresentation(
+      thread: thread,
+      project: project,
+      projectLocation: project.location,
+      gitSummary: gitSummary
+    )
+    XCTAssertEqual(full.rows.map(\.id), ["workspace", "branch", "sessionId", "path", "worktree"])
+    XCTAssertEqual(full.rows.map(\.mono), [false, true, true, true, true])
+    XCTAssertEqual(full.rows.map(\.stacked), [false, false, false, true, true])
+    XCTAssertEqual(full.rows.map(\.copyable), [false, true, true, true, true])
+    XCTAssertEqual(full.rows[1].value, "live-branch")
+    XCTAssertEqual(full.collapsedSummaryText, "live-branch")
+    XCTAssertTrue(full.collapsedSummaryIsBranch)
+
+    let worktreeFallback = RichChatThreadInfoPresentation(
+      thread: thread,
+      project: project,
+      projectLocation: project.location,
+      gitSummary: nil
+    )
+    XCTAssertEqual(worktreeFallback.collapsedSummaryText, "feature-x")
+    XCTAssertTrue(worktreeFallback.collapsedSummaryIsBranch)
+
+    let workspaceOnly = RichChatThreadInfoPresentation(
+      thread: nil,
+      project: project,
+      projectLocation: project.location,
+      gitSummary: nil
+    )
+    XCTAssertEqual(workspaceOnly.rows.map(\.id), ["workspace", "path"])
+    XCTAssertEqual(workspaceOnly.collapsedSummaryText, "Poracode")
+    XCTAssertFalse(workspaceOnly.collapsedSummaryIsBranch)
   }
 
   func testGoalMetadataAndActionsBelongToTheCurrentProviderEra() throws {
@@ -524,6 +621,270 @@ final class RichChatPresentationTests: XCTestCase {
       RichContextUsage(usedTokens: 20_000, maxTokens: 8192))
     XCTAssertEqual(overflow?.percent, 100)
     XCTAssertEqual(overflow?.remainingTokens, 0)
+  }
+
+  func testContextPresentationDeduplicatesSingleUsedBreakdownAndMatchesDesktopTone() {
+    XCTAssertEqual(RichChatContextPresentation.formatTokenCount(595), "595")
+    XCTAssertEqual(RichChatContextPresentation.formatTokenCount(8_400), "8.4K")
+    XCTAssertEqual(RichChatContextPresentation.formatTokenCount(200_000), "200K")
+    XCTAssertEqual(RichChatContextPresentation.formatTokenCount(1_000_000), "1M")
+    XCTAssertEqual(RichChatContextPresentation.formatTokenCount(24_767_000), "24.8M")
+
+    let unreported = RichChatContextPresentation(usage: nil)
+    XCTAssertFalse(unreported.hasReportedUsage)
+    XCTAssertNil(unreported.percent)
+    XCTAssertEqual(unreported.tone, .unknown)
+    XCTAssertTrue(unreported.breakdown.isEmpty)
+
+    // Single total "Used" breakdown row must be suppressed so it never duplicates the top line.
+    let singleUsed = RichChatContextPresentation(
+      usage: RichContextUsage(
+        usedTokens: 42_000,
+        maxTokens: 200_000,
+        breakdown: [RichContextBreakdownEntry(id: "used", label: "Used", tokens: 42_000)]
+      )
+    )
+    XCTAssertTrue(singleUsed.hasReportedUsage)
+    XCTAssertEqual(singleUsed.percent, 21)
+    XCTAssertEqual(singleUsed.tone, .normal)
+    XCTAssertTrue(singleUsed.breakdown.isEmpty)
+
+    let singleUsedByLabel = RichChatContextPresentation(
+      usage: RichContextUsage(
+        usedTokens: 42_000,
+        maxTokens: 200_000,
+        breakdown: [RichContextBreakdownEntry(id: "total", label: " used ", tokens: 42_000)]
+      )
+    )
+    XCTAssertTrue(singleUsedByLabel.breakdown.isEmpty)
+
+    // Distinct single breakdown category or multi-category breakdown stays visible.
+    let singleCategory = RichChatContextPresentation(
+      usage: RichContextUsage(
+        usedTokens: 12_000,
+        maxTokens: 200_000,
+        breakdown: [RichContextBreakdownEntry(id: "system", label: "System", tokens: 12_000)]
+      )
+    )
+    XCTAssertEqual(singleCategory.breakdown.map(\.id), ["system"])
+
+    let multiCategory = RichChatContextPresentation(
+      usage: RichContextUsage(
+        usedTokens: 130_000,
+        maxTokens: 200_000,
+        breakdown: [
+          RichContextBreakdownEntry(id: "system", label: "System", tokens: 20_000),
+          RichContextBreakdownEntry(id: "conversation", label: "Conversation", tokens: 110_000),
+        ]
+      )
+    )
+    XCTAssertEqual(multiCategory.percent, 65)
+    XCTAssertEqual(multiCategory.tone, .warning)
+    XCTAssertEqual(multiCategory.breakdown.count, 2)
+
+    // >= 300K tokens triggers warning even below 60%; >= 90% triggers danger.
+    let highAbsolute = RichChatContextPresentation(
+      usage: RichContextUsage(usedTokens: 320_000, maxTokens: 1_000_000)
+    )
+    XCTAssertEqual(highAbsolute.percent, 32)
+    XCTAssertEqual(highAbsolute.tone, .warning)
+
+    let critical = RichChatContextPresentation(
+      usage: RichContextUsage(usedTokens: 185_000, maxTokens: 200_000)
+    )
+    XCTAssertEqual(critical.percent, 93)
+    XCTAssertEqual(critical.tone, .danger)
+  }
+
+  func testProviderUsageCollapsedSummaryMatchesDesktopRingAndFallbackRules() throws {
+    let twoWindowSnapshot = SettingsUsageSnapshot(
+      providerId: "claude",
+      status: .ok,
+      windows: [
+        SettingsUsageWindow(id: "session-5h", label: "5h", usedPercent: 25, used: nil, limit: nil, unit: nil, currency: nil, resetsAt: nil),
+        SettingsUsageWindow(id: "weekly", label: "Weekly", usedPercent: 78, used: nil, limit: nil, unit: nil, currency: nil, resetsAt: nil),
+      ],
+      fetchedAt: 1_000,
+      authenticatedAs: nil,
+      plan: "Max",
+      error: nil,
+      rateLimitedUntil: nil,
+      cost: nil,
+      credits: nil,
+      tokens: nil
+    )
+    let presentation = RichChatProviderUsagePresentation(
+      providerID: "claude",
+      label: "Claude",
+      snapshot: twoWindowSnapshot,
+      ringLayout: SettingsUsageRingLayout(outerWindowId: "weekly", innerWindowId: "session-5h")
+    )
+    let usedSummary = try XCTUnwrap(
+      RichChatProviderUsageSummary(presentation: presentation, displayMode: .used, showEstimatedCost: true)
+    )
+    XCTAssertEqual(
+      usedSummary.kind,
+      .rings(outerUsedPercent: 78, innerUsedPercent: 25, label: "78% · 25%", highestUsedPercent: 78)
+    )
+
+    let remainingSummary = try XCTUnwrap(
+      RichChatProviderUsageSummary(presentation: presentation, displayMode: .remaining, showEstimatedCost: true)
+    )
+    XCTAssertEqual(
+      remainingSummary.kind,
+      .rings(outerUsedPercent: 78, innerUsedPercent: 25, label: "22% · 75%", highestUsedPercent: 78)
+    )
+
+    let tokensOnly = RichChatProviderUsagePresentation(
+      providerID: "opencode",
+      label: "OpenCode",
+      snapshot: SettingsUsageSnapshot(
+        providerId: "opencode",
+        status: .ok,
+        windows: [],
+        fetchedAt: 1_000,
+        authenticatedAs: nil,
+        plan: nil,
+        error: nil,
+        rateLimitedUntil: nil,
+        cost: nil,
+        credits: nil,
+        tokens: SettingsUsageTokens(input: nil, output: nil, cacheRead: nil, cacheWrite: nil, total: 42_000, period: nil)
+      )
+    )
+    let tokenSummary = try XCTUnwrap(
+      RichChatProviderUsageSummary(presentation: tokensOnly, displayMode: .used, showEstimatedCost: true)
+    )
+    XCTAssertEqual(tokenSummary.kind, .text(SettingsUIStrings.tokenCount("42K")))
+
+    let unlimitedCredits = RichChatProviderUsagePresentation(
+      providerID: "copilot",
+      label: "Copilot",
+      snapshot: SettingsUsageSnapshot(
+        providerId: "copilot",
+        status: .ok,
+        windows: [],
+        fetchedAt: 1_000,
+        authenticatedAs: nil,
+        plan: nil,
+        error: nil,
+        rateLimitedUntil: nil,
+        cost: nil,
+        credits: SettingsUsageCredits(balance: 0, currency: nil, label: nil, unlimited: true),
+        tokens: nil
+      )
+    )
+    let creditsSummary = try XCTUnwrap(
+      RichChatProviderUsageSummary(presentation: unlimitedCredits, displayMode: .used, showEstimatedCost: true)
+    )
+    XCTAssertEqual(creditsSummary.kind, .text(SettingsUIStrings.unlimited))
+  }
+
+  func testThreadFilesAndArtifactsExtractDeliverablesAndWorkspacePaths() {
+    let userFile = RichRuntimeItem(
+      id: "u1",
+      type: RichItemType.userMessage,
+      state: .completed,
+      payload: .object([
+        "content": .array([
+          .object(["kind": .string("file"), "path": .string("/tmp/report.pdf"), "name": .string("Q4 Report.pdf")]),
+          .object(["kind": .string("file"), "path": .string("/tmp/photo.png"), "mimeType": .string("image/png")]),
+        ]),
+      ]),
+      streams: [:],
+      parentItemID: nil
+    )
+    let assistantLinks = RichRuntimeItem(
+      id: "a1",
+      type: RichItemType.assistantMessage,
+      state: .completed,
+      payload: nil,
+      streams: [
+        "assistant_text": "Updated [App.swift](src/App.swift:42) and exported [summary.csv](out/summary.csv).",
+      ],
+      parentItemID: nil
+    )
+    let fileChange = RichRuntimeItem(
+      id: "f1",
+      type: "file_change",
+      state: .completed,
+      payload: .object([
+        "changes": .array([
+          .object(["path": .string("src/Model.swift")]),
+        ]),
+      ]),
+      streams: [:],
+      parentItemID: nil
+    )
+
+    let extracted = RichChatThreadFilesAndArtifacts.extract(from: [userFile, assistantLinks, fileChange])
+    XCTAssertEqual(extracted.files.map(\.target), ["out/summary.csv", "/tmp/report.pdf"])
+    XCTAssertEqual(extracted.files.last?.name, "Q4 Report.pdf")
+    XCTAssertEqual(extracted.artifacts.map(\.target), ["src/Model.swift", "src/App.swift"])
+  }
+
+  func testStickyPromptResolvesScrolledPastPromptAndPlanReviewFormatsNotes() throws {
+    let prompt1 = RichRuntimeItem(
+      id: "p1", type: RichItemType.userMessage, state: .completed,
+      payload: .object(["content": .array([.object(["kind": .string("text"), "text": .string("First question")])])]),
+      streams: [:], parentItemID: nil
+    )
+    let reply1 = RichRuntimeItem(
+      id: "r1", type: RichItemType.assistantMessage, state: .completed,
+      payload: nil, streams: ["assistant_text": "First answer"], parentItemID: nil
+    )
+    let prompt2 = RichRuntimeItem(
+      id: "p2", type: RichItemType.userMessage, state: .completed,
+      payload: .object(["content": .array([.object(["kind": .string("text"), "text": .string("Second question")])])]),
+      streams: [:], parentItemID: nil
+    )
+    let reply2 = RichRuntimeItem(
+      id: "r2", type: RichItemType.assistantMessage, state: .completed,
+      payload: nil, streams: ["assistant_text": "Second answer"], parentItemID: nil
+    )
+    let entries = RichTimeline.project([prompt1, reply1, prompt2, reply2]).visibleEntries
+    XCTAssertNil(RichChatStickyPrompt.resolve(entries: entries, visibleEntryIDs: [entries[0].stableID]))
+    let sticky = try XCTUnwrap(
+      RichChatStickyPrompt.resolve(entries: entries, visibleEntryIDs: [entries[3].stableID])
+    )
+    XCTAssertEqual(sticky.text, "Second question")
+    XCTAssertEqual(sticky.index, 1)
+    XCTAssertEqual(sticky.total, 2)
+
+    let request = RichOpenRequest(
+      requestID: .text("plan-1"),
+      threadID: "thread-1",
+      type: .toolCallApproval,
+      payload: .init(
+        summary: "Approve plan",
+        details: .object([
+          "toolName": .string("ExitPlanMode"),
+          "input": .object([
+            "plan": .string("Step 1\nStep 2"),
+            "planFilePath": .string("docs/plan.md"),
+          ]),
+        ]),
+        options: [
+          RichRequestOption(optionID: "approve", label: "Approve", description: nil),
+          RichRequestOption(optionID: "keep_planning", label: "Keep planning", description: nil),
+        ],
+        multiSelect: false
+      ),
+      receivedAtMilliseconds: 0
+    )
+    let planApproval = try XCTUnwrap(
+      RichChatPlanApprovalDetails.extract(from: request, options: request.payload.options ?? [])
+    )
+    XCTAssertEqual(planApproval.planText, "Step 1\nStep 2")
+    XCTAssertEqual(planApproval.planFilePath, "docs/plan.md")
+    XCTAssertEqual(planApproval.revisionOptionID, "keep_planning")
+    let formatted = RichChatPlanFeedbackFormatter.format(
+      planText: "Step 1\nStep 2",
+      notes: [RichChatPlanLineNote(lineNumber: 2, text: "Add tests")],
+      overall: "Looks close"
+    )
+    XCTAssertTrue(formatted.contains("Line 2 (`Step 2`): Add tests"))
+    XCTAssertTrue(formatted.contains("Looks close"))
   }
 
   func testContextStringsAreLocalizedWithFullCatalogParity() throws {

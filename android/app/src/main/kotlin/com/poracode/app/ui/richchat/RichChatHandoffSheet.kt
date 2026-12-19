@@ -2,17 +2,17 @@ package com.poracode.app.ui.richchat
 
 import com.poracode.app.ui.thread.ThreadLifecycleUiLogic
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,9 +36,13 @@ import com.poracode.app.model.threads.ThreadPresentationMode
 import com.poracode.app.session.threads.ThreadLifecycleController
 import com.poracode.app.session.threads.ThreadOperationResult
 import com.poracode.app.ui.components.LocalShowAllPermissionModes
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeButtonVariant
 import com.poracode.app.ui.components.PoracodeListRow
 import com.poracode.app.ui.components.PoracodeSegmentedControl
 import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.home.HomeQuickComposeCatalog
 import com.poracode.app.ui.home.homeQuickComposeRuntimes
@@ -61,8 +65,8 @@ private fun handoffSourceRuntime(thread: RemoteThread): String = when {
 
 internal fun isHandoffCandidate(thread: RemoteThread, agent: AgentStatusEntry): Boolean =
     agent.installed && when {
-        agent.kind == thread.agentKind || agent.kind.substringBefore(':') == "grok" &&
-            agent.raw["runtimeVariants"] != null -> handoffRuntimes(thread, agent).isNotEmpty()
+        agent.kind == thread.agentKind || agent.raw["runtimeVariants"] != null ->
+            handoffRuntimes(thread, agent).isNotEmpty()
         else -> true
     }
 
@@ -109,11 +113,12 @@ internal fun RichChatHandoffSheet(
         onDismissRequest = { if (!busy) onDismiss() },
         title = stringResource(R.string.thread_lifecycle_continue_in),
     ) {
-        androidx.compose.foundation.layout.Column(
+        Column(
             Modifier
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             PoracodeSegmentedControl(
                 options = listOf(
@@ -164,24 +169,25 @@ internal fun RichChatHandoffSheet(
                     .height(96.dp),
             )
             failureMessage?.let { message ->
-                Text(
-                    stringResource(message),
-                    style = PoracodeTextStyles.rowDescription,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                PoracodeStatusBanner(
+                    message = stringResource(message),
+                    tone = PoracodeBannerTone.Danger,
+                    modifier = Modifier.padding(vertical = 4.dp),
                 )
             }
             Row(
                 Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(onClick = onDismiss, enabled = !busy) {
                     Text(stringResource(R.string.rich_chat_cancel))
                 }
-                FilledTonalButton(
+                PoracodeActionButton(
+                    label = stringResource(R.string.rich_chat_handoff_switch),
+                    variant = PoracodeButtonVariant.PrimaryNeutral,
                     enabled = !busy && target != null &&
                         (runtimeId == null || runtime?.id == runtimeId),
                     onClick = {
@@ -254,9 +260,7 @@ internal fun RichChatHandoffSheet(
                             onOpenThread(newThreadId)
                         }
                     },
-                ) {
-                    Text(stringResource(R.string.rich_chat_handoff_switch))
-                }
+                )
             }
         }
     }

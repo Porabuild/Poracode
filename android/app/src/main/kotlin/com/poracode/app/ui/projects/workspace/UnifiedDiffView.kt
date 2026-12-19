@@ -1,7 +1,12 @@
 package com.poracode.app.ui.projects.workspace
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,31 +15,41 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.ui.components.EmptyStateView
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeStatusBanner
+import com.poracode.app.ui.theme.PoracodeTheme
 
 private val GUTTER_COLUMN_WIDTH = 34.dp
+private val GUTTER_TOTAL_WIDTH = 76.dp
 
 /**
- * Shared monospaced unified-diff renderer used by the working-tree git pane and the pull-request
- * review pane so both surfaces stay visually identical. Renders a dual old/new line-number gutter
- * and lightweight, dependency-free syntax highlighting (subordinate to the add/delete/header diff
- * coloring) on top of the plain unified-diff text.
+ * Shared monospaced unified-diff renderer used by the working-tree git pane and pull-request
+ * review pane. Keeps the dual old/new line-number gutter pinned at the start while horizontally
+ * scrolling the code viewport with a uniform computed width so rows never thrash [ScrollState]
+ * maxValue or clip long lines, and paints full-width semantic addition/deletion/hunk backgrounds.
  */
 @Composable
 internal fun UnifiedDiffView(
@@ -43,7 +58,11 @@ internal fun UnifiedDiffView(
     emptyMessage: String,
     modifier: Modifier = Modifier,
     path: String? = title,
+    lineCommentCounts: Map<Int, Int> = emptyMap(),
+    onSelectLine: ((line: Int, isOldSide: Boolean, text: String) -> Unit)? = null,
+    bottomClearance: Dp = WorkspaceBottomBarClearance,
 ) {
+    val colors = PoracodeTheme.colors
     val document = remember(diff) { parseGitDiff(diff) }
     if (document.lines.all { it.text.isBlank() }) {
         EmptyStateView(title, emptyMessage, modifier)
@@ -51,77 +70,128 @@ internal fun UnifiedDiffView(
     }
     val lineNumbers = remember(document) { computeDiffLineNumbers(document.lines) }
     val language = remember(path) { resolveDiffSyntaxLanguage(path) }
+    val maxChars = remember(document) { document.lines.maxOfOrNull { it.text.length } ?: 0 }
     val horizontal = rememberScrollState()
+    val codeStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val charWidthPx = remember(codeStyle, density) {
+        measurer.measure("M", style = codeStyle).size.width.coerceAtLeast(1)
+    }
+
     Column(modifier) {
         Text(
             title,
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             style = MaterialTheme.typography.titleSmall,
+            color = colors.foreground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        HorizontalDivider()
+        HorizontalDivider(color = colors.hairline)
         if (document.truncated) {
-            Text(
-                stringResource(R.string.workspace_diff_truncated),
-                modifier = Modifier.padding(12.dp),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.tertiary,
+            PoracodeStatusBanner(
+                message = stringResource(R.string.workspace_diff_truncated),
+                tone = PoracodeBannerTone.Warning,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             )
         }
-        LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                bottom = WorkspaceBottomBarClearance,
-            ),
-        ) {
-            items(document.lines.size) { index ->
-                val line = document.lines[index]
-                val numbers = lineNumbers[index]
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(horizontal),
-                ) {
-                    Text(
-                        numbers.old?.toString().orEmpty(),
-                        modifier = Modifier.width(GUTTER_COLUMN_WIDTH),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontFamily = FontFamily.Monospace,
-                        textAlign = TextAlign.End,
-                        softWrap = false,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        numbers.new?.toString().orEmpty(),
-                        modifier = Modifier.width(GUTTER_COLUMN_WIDTH),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontFamily = FontFamily.Monospace,
-                        textAlign = TextAlign.End,
-                        softWrap = false,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    DiffLineText(line, language)
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val availableCodeWidth = (maxWidth - GUTTER_TOTAL_WIDTH).coerceAtLeast(120.dp)
+            val measuredCodeWidth = with(density) { (maxChars * charWidthPx).toDp() } + 24.dp
+            val uniformCodeWidth = maxOf(availableCodeWidth, measuredCodeWidth)
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = bottomClearance),
+            ) {
+                items(document.lines.size) { index ->
+                    val line = document.lines[index]
+                    val numbers = lineNumbers[index]
+                    val lineBg = diffLineBackground(line.kind)
+                    val targetLine = numbers.new ?: numbers.old
+                    val isOldOnly = numbers.new == null && numbers.old != null
+                    val commentCount = targetLine?.let { lineCommentCounts[it] } ?: 0
+                    val rowModifier = Modifier
+                        .fillMaxWidth()
+                        .background(lineBg)
+                        .let { base ->
+                            if (onSelectLine != null && targetLine != null && line.kind != GitDiffLineKind.Header) {
+                                base.clickable { onSelectLine(targetLine, isOldOnly, line.text) }
+                            } else {
+                                base
+                            }
+                        }
+                    Row(
+                        modifier = rowModifier,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .width(GUTTER_TOTAL_WIDTH)
+                                .padding(vertical = 1.dp),
+                        ) {
+                            Text(
+                                numbers.old?.toString().orEmpty(),
+                                modifier = Modifier.width(GUTTER_COLUMN_WIDTH),
+                                color = colors.muted,
+                                textAlign = TextAlign.End,
+                                softWrap = false,
+                                style = codeStyle,
+                            )
+                            Text(
+                                numbers.new?.toString().orEmpty(),
+                                modifier = Modifier.width(GUTTER_COLUMN_WIDTH),
+                                color = colors.muted,
+                                textAlign = TextAlign.End,
+                                softWrap = false,
+                                style = codeStyle,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(horizontal)
+                                .padding(vertical = 1.dp),
+                        ) {
+                            Box(Modifier.width(uniformCodeWidth)) {
+                                DiffLineText(line, language, codeStyle)
+                            }
+                        }
+                        if (commentCount > 0) {
+                            Text(
+                                "$commentCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.foreground,
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.paneControl)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-/**
- * Renders a single diff line's text. Syntax highlighting is only applied to context lines so the
- * add/delete/header diff coloring always stays the dominant, unmistakable signal; header and
- * changed lines render in their plain diff color with no token coloring layered on top.
- */
 @Composable
-private fun DiffLineText(line: GitDiffLine, language: DiffSyntaxLanguage?) {
+private fun DiffLineText(
+    line: GitDiffLine,
+    language: DiffSyntaxLanguage?,
+    codeStyle: androidx.compose.ui.text.TextStyle,
+) {
+    val colors = PoracodeTheme.colors
     val displayText = line.text.ifEmpty { " " }
     val diffColor = diffLineColor(line.kind)
     if (line.kind == GitDiffLineKind.Context && language != null) {
         val tokens = remember(displayText, language) { tokenizeDiffLine(displayText, language) }
-        val keywordColor = MaterialTheme.colorScheme.primary
-        val stringColor = MaterialTheme.colorScheme.secondary
-        val numberColor = MaterialTheme.colorScheme.secondary
-        val commentColor = MaterialTheme.colorScheme.onSurfaceVariant
+        val keywordColor = colors.foreground
+        val stringColor = colors.muted
+        val numberColor = colors.muted
+        val commentColor = colors.muted.copy(alpha = 0.8f)
         val annotated = buildAnnotatedString {
             for (token in tokens) {
                 val color = when (token.kind) {
@@ -138,25 +208,38 @@ private fun DiffLineText(line: GitDiffLine, language: DiffSyntaxLanguage?) {
         }
         Text(
             annotated,
-            fontFamily = FontFamily.Monospace,
             softWrap = false,
-            style = MaterialTheme.typography.bodySmall,
+            style = codeStyle,
         )
     } else {
         Text(
             displayText,
             color = diffColor,
-            fontFamily = FontFamily.Monospace,
             softWrap = false,
-            style = MaterialTheme.typography.bodySmall,
+            style = codeStyle,
         )
     }
 }
 
 @Composable
-internal fun diffLineColor(kind: GitDiffLineKind): Color = when (kind) {
-    GitDiffLineKind.Header -> MaterialTheme.colorScheme.primary
-    GitDiffLineKind.Addition -> MaterialTheme.colorScheme.tertiary
-    GitDiffLineKind.Deletion -> MaterialTheme.colorScheme.error
-    GitDiffLineKind.Context -> MaterialTheme.colorScheme.onSurface
+internal fun diffLineColor(kind: GitDiffLineKind): Color {
+    val colors = PoracodeTheme.colors
+    return when (kind) {
+        GitDiffLineKind.Header -> colors.muted
+        GitDiffLineKind.Addition -> colors.success
+        GitDiffLineKind.Deletion -> colors.danger
+        GitDiffLineKind.Context -> colors.foreground
+    }
+}
+
+@Composable
+private fun diffLineBackground(kind: GitDiffLineKind): Color {
+    val colors = PoracodeTheme.colors
+    val tintAlpha = if (colors.isDark) 0.14f else 0.10f
+    return when (kind) {
+        GitDiffLineKind.Header -> colors.paneControl.copy(alpha = if (colors.isDark) 0.55f else 0.7f)
+        GitDiffLineKind.Addition -> colors.success.copy(alpha = tintAlpha)
+        GitDiffLineKind.Deletion -> colors.danger.copy(alpha = tintAlpha)
+        GitDiffLineKind.Context -> Color.Transparent
+    }
 }

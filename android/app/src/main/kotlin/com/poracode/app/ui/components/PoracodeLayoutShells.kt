@@ -116,8 +116,8 @@ fun rememberBookHingeSplit(
  */
 @Composable
 fun PoracodePaneHeader(
-    title: String? = null,
     modifier: Modifier = Modifier,
+    title: String? = null,
     leading: (@Composable RowScope.() -> Unit)? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
     background: Color = Color.Transparent,
@@ -228,6 +228,7 @@ fun PoracodeAdaptiveSplitShell(
     onDismissOverlaySidebar: () -> Unit = {},
     resizeHandle: (@Composable () -> Unit)? = null,
     wrapDetailInPane: Boolean = true,
+    applyDetailWindowInsets: Boolean = true,
     sidebar: @Composable (Modifier) -> Unit,
     detail: @Composable () -> Unit,
 ) {
@@ -246,8 +247,13 @@ fun PoracodeAdaptiveSplitShell(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
+                    .then(
+                        if (applyDetailWindowInsets) {
+                            Modifier.statusBarsPadding().navigationBarsPadding()
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(
                         start = if (dockedSidebarVisible) 0.dp else 8.dp,
                         end = 8.dp,

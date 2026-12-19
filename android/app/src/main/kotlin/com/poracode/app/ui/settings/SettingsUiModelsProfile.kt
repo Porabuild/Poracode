@@ -29,6 +29,25 @@ data class SettingsProfileDeviceRow(
     val label: String,
     val platform: String,
     val current: Boolean,
+    val id: String = "",
+)
+
+data class SettingsProfileAccountOption(
+    val key: String,
+    val label: String,
+)
+
+data class SettingsProfileDailyBucket(
+    val date: String,
+    val prompts: Long,
+    val tokens: Long,
+)
+
+data class SettingsProfileBreakdownRow(
+    val key: String,
+    val label: String,
+    val count: Long,
+    val percent: Double,
 )
 
 data class SettingsProfileProjection(
@@ -48,6 +67,11 @@ data class SettingsProfileProjection(
     val peakDayTokens: Long?,
     val tokenProviders: List<SettingsProfileTokenProviderRow>,
     val trends: SettingsProfileTrendsProjection?,
+    val availableAccounts: List<SettingsProfileAccountOption> = emptyList(),
+    val dailyActivity: List<SettingsProfileDailyBucket> = emptyList(),
+    val providerBreakdowns: List<SettingsProfileBreakdownRow> = emptyList(),
+    val modelBreakdowns: List<SettingsProfileBreakdownRow> = emptyList(),
+    val totalEstimatedCostUsd: Double? = null,
 )
 
 data class SettingsProfileProviderDeltaRow(
@@ -208,6 +232,55 @@ internal fun projectProfile(
     val totals = core?.canonical?.obj("totals")
     val insights = core?.canonical?.obj("insights")
     val tokensCanonical = tokens?.canonical
+    val tokenProviderRows = tokensCanonical?.objects("providers").orEmpty().mapNotNull { value ->
+        val providerId = value.string("provider") ?: return@mapNotNull null
+        val tokenCount = value.long("tokens") ?: return@mapNotNull null
+        SettingsProfileTokenProviderRow(
+            providerId = providerId,
+            label = value.string("label") ?: providerId,
+            tokens = tokenCount,
+            estimatedCostUsd = value.double("estimatedCostUsd"),
+        )
+    }
+    val availableAccounts = core?.canonical?.objects("availableAccounts").orEmpty().mapNotNull { value ->
+        val key = value.string("key") ?: value.string("provider") ?: return@mapNotNull null
+        val label = value.string("label") ?: key
+        SettingsProfileAccountOption(key, label)
+    }
+    val tokenByDate = tokensCanonical?.objects("daily").orEmpty().associate { day ->
+        (day.string("date").orEmpty()) to (day.long("tokens") ?: 0L)
+    }
+    val coreDaily = core?.canonical?.objects("daily").orEmpty().ifEmpty {
+        core?.canonical?.objects("activity").orEmpty()
+    }
+    val dailyActivity = if (coreDaily.isNotEmpty()) {
+        coreDaily.mapNotNull { day ->
+            val date = day.string("date") ?: return@mapNotNull null
+            val prompts = day.long("prompts") ?: day.long("count") ?: 0L
+            val dayTokens = day.long("tokens") ?: tokenByDate[date] ?: 0L
+            SettingsProfileDailyBucket(date, prompts, dayTokens)
+        }
+    } else {
+        tokenByDate.entries.sortedBy { it.key }.map { (date, tok) ->
+            SettingsProfileDailyBucket(date, 0L, tok)
+        }
+    }
+    val providerBreakdowns = core?.canonical?.objects("providers").orEmpty().mapNotNull { value ->
+        val key = value.string("key") ?: value.string("provider") ?: return@mapNotNull null
+        val label = value.string("label") ?: key
+        val count = value.long("count") ?: value.long("prompts") ?: 0L
+        val percent = value.double("percent") ?: 0.0
+        SettingsProfileBreakdownRow(key, label, count, percent)
+    }
+    val modelBreakdowns = core?.canonical?.objects("models").orEmpty().mapNotNull { value ->
+        val key = value.string("key") ?: value.string("model") ?: return@mapNotNull null
+        val label = compactModelLabel(key, value.string("label") ?: key)
+        val count = value.long("count") ?: value.long("prompts") ?: 0L
+        val percent = value.double("percent") ?: 0.0
+        SettingsProfileBreakdownRow(key, label, count, percent)
+    }
+    val costSum = tokenProviderRows.mapNotNull { it.estimatedCostUsd }.takeIf { it.isNotEmpty() }?.sum()
+    val totalEstimatedCostUsd = tokensCanonical?.double("totalEstimatedCostUsd") ?: costSum
     return SettingsProfileProjection(
         identity = SettingsIdentityDraft(
             name = identity?.string("name").orEmpty(),
@@ -221,6 +294,7 @@ internal fun projectProfile(
                 platform = value.string("platform").orEmpty(),
                 current = value.bool("isCurrent") ||
                     value.string("id") == devices?.currentDeviceId,
+                id = value.string("id").orEmpty(),
             )
         },
         totalThreads = totals?.long("totalThreads"),
@@ -235,16 +309,12 @@ internal fun projectProfile(
         tokenStatsAvailable = tokens?.available == true,
         lifetimeTokens = tokensCanonical?.long("lifetimeTokens"),
         peakDayTokens = tokensCanonical?.long("peakDayTokens"),
-        tokenProviders = tokensCanonical?.objects("providers").orEmpty().mapNotNull { value ->
-            val providerId = value.string("provider") ?: return@mapNotNull null
-            val tokenCount = value.long("tokens") ?: return@mapNotNull null
-            SettingsProfileTokenProviderRow(
-                providerId = providerId,
-                label = value.string("label") ?: providerId,
-                tokens = tokenCount,
-                estimatedCostUsd = value.double("estimatedCostUsd"),
-            )
-        },
+        tokenProviders = tokenProviderRows,
         trends = parseProfileTrends(core?.canonical?.obj("recent"), tokensCanonical?.obj("recent")),
+        availableAccounts = availableAccounts,
+        dailyActivity = dailyActivity,
+        providerBreakdowns = providerBreakdowns,
+        modelBreakdowns = modelBreakdowns,
+        totalEstimatedCostUsd = totalEstimatedCostUsd,
     )
 }

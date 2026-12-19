@@ -12,12 +12,31 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
 import com.poracode.app.R
 import com.poracode.app.model.ClientConnectionId
+import com.poracode.app.model.HOME_PROJECT_ID
 import com.poracode.app.model.ProjectIdentity
 import com.poracode.app.model.ProjectWorkspaceTarget
 import com.poracode.app.model.RemoteThread
 import com.poracode.app.session.AppSession
 import com.poracode.app.session.HostPresentation
+import com.poracode.app.storage.HomeWorkspaceHostInput
 import com.poracode.app.transport.RemoteWebSocketClient
+
+internal fun buildHomeWorkspaceInputs(state: AppSession.UiState): List<HomeWorkspaceHostInput> =
+    state.hostCatalog.hosts.mapNotNull { host ->
+        val snapshot = if (host.connectionId == state.hostCatalog.selectedConnectionId) {
+            state.snapshot ?: state.hostSnapshots[host.connectionId]
+        } else {
+            state.hostSnapshots[host.connectionId]
+        }
+        snapshot?.let {
+            HomeWorkspaceHostInput(
+                connectionId = host.connectionId,
+                workspaces = it.workspaces,
+                projects = it.projects,
+                homeThreadIds = it.threads.filter { t -> t.projectId == HOME_PROJECT_ID }.map { t -> t.id },
+            )
+        }
+    }
 
 internal data class HomeThreadConnectionStatus(val online: Boolean, val offline: Boolean)
 

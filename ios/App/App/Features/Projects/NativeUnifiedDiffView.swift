@@ -110,9 +110,15 @@ struct NativeUnifiedDiffView: View {
 
   private func lineContent(_ line: NativeUnifiedDiffLine, language: String?) -> some View {
     HStack(spacing: 6) {
-      Text(lineNumber(line))
-        .foregroundStyle(.tertiary)
-        .frame(width: 34, alignment: .trailing)
+      HStack(spacing: 4) {
+        Text(oldLineNumber(line))
+          .foregroundStyle(.tertiary)
+          .frame(width: 32, alignment: .trailing)
+        Text(newLineNumber(line))
+          .foregroundStyle(.tertiary)
+          .frame(width: 32, alignment: .trailing)
+      }
+      .monospacedDigit()
       highlightedText(line, language: language)
     }
     .fixedSize(horizontal: true, vertical: false)
@@ -174,8 +180,12 @@ struct NativeUnifiedDiffView: View {
     return String(text.dropFirst())
   }
 
-  private func lineNumber(_ line: NativeUnifiedDiffLine) -> String {
-    line.newLineNumber.map { String($0) } ?? line.oldLineNumber.map { String($0) } ?? ""
+  private func oldLineNumber(_ line: NativeUnifiedDiffLine) -> String {
+    line.oldLineNumber.map { String($0) } ?? ""
+  }
+
+  private func newLineNumber(_ line: NativeUnifiedDiffLine) -> String {
+    line.newLineNumber.map { String($0) } ?? ""
   }
 
   private func background(_ kind: NativeUnifiedDiffLineKind) -> Color {

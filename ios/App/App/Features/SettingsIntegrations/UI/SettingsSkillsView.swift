@@ -7,9 +7,35 @@ struct SettingsSkillsView: View {
     var id: Self { self }
   }
 
+  enum StatusFilter: String, CaseIterable, Identifiable {
+    case all
+    case enabled
+    case disabled
+    var id: Self { self }
+
+    var label: String {
+      switch self {
+      case .all: String(localized: "All", table: "SettingsIntegrations")
+      case .enabled: String(localized: "Enabled", table: "SettingsIntegrations")
+      case .disabled: String(localized: "Disabled", table: "SettingsIntegrations")
+      }
+    }
+
+    func matches(_ skill: SettingsSkillEntry) -> Bool {
+      switch self {
+      case .all: true
+      case .enabled: skill.enabled
+      case .disabled: !skill.enabled
+      }
+    }
+  }
+
   let controller: SettingsIntegrationsSkillsController
   let canOperate: Bool
+  var loadClient: (@MainActor () async -> RemoteAPIClient?)? = nil
   @State private var mode = Mode.installed
+  @State private var statusFilter = StatusFilter.all
+  @State private var viewingSkill: SettingsSkillEntry?
   @State private var deleteCandidate: SettingsSkillEntry?
   @State private var query = ""
   @State private var marketplace = SettingsSkillMarketplaceID.skillsSH
@@ -53,6 +79,14 @@ struct SettingsSkillsView: View {
     } message: {
       Text(SettingsIntegrationsStrings.deleteSkillMessage)
     }
+    .sheet(item: $viewingSkill) { skill in
+      SkillViewSheet(
+        skill: skill,
+        projectLocation: controller.access?.context.projectLocation,
+        loadClient: loadClient
+      )
+      .poracodeFormSheetSizing()
+    }
     .task(id: marketplaceTaskID) {
       guard mode == .marketplace else { return }
       try? await Task.sleep(for: .milliseconds(250))
@@ -64,6 +98,19 @@ struct SettingsSkillsView: View {
   @ViewBuilder
   private var installedSections: some View {
     feedback
+    if !controller.skills.isEmpty {
+      Section {
+        Picker(String(localized: "Status", table: "SettingsIntegrations"), selection: $statusFilter) {
+          ForEach(StatusFilter.allCases) { filter in
+            Text(filter.label).tag(filter)
+          }
+        }
+        .pickerStyle(.segmented)
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+        .listRowBackground(Color.clear)
+        .accessibilityIdentifier("native-e2e.skills.status-filter")
+      }
+    }
     skillSection(.global, title: SettingsIntegrationsStrings.global)
     skillSection(.project, title: SettingsIntegrationsStrings.project)
     SettingsIntegrationsLoadView(
@@ -108,6 +155,7 @@ struct SettingsSkillsView: View {
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let values = controller.skills.filter { skill in
       skill.scope == scope
+        && statusFilter.matches(skill)
         && (trimmed.isEmpty
           || skill.name.localizedCaseInsensitiveContains(trimmed)
           || skill.descriptionText.localizedCaseInsensitiveContains(trimmed))
@@ -122,11 +170,18 @@ struct SettingsSkillsView: View {
   private func skillRow(_ skill: SettingsSkillEntry) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
-        VStack(alignment: .leading, spacing: 3) {
-          Text(skill.name).font(.headline)
-          Text(skill.descriptionText).font(.subheadline).foregroundStyle(.secondary)
+        Button {
+          viewingSkill = skill
+        } label: {
+          VStack(alignment: .leading, spacing: 3) {
+            Text(skill.name).font(.headline).foregroundStyle(.primary)
+            Text(skill.descriptionText).font(.subheadline).foregroundStyle(.secondary)
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .contentShape(Rectangle())
         }
-        Spacer()
+        .buttonStyle(.plain)
+        Spacer(minLength: 8)
         Toggle(
           skill.enabled ? SettingsIntegrationsStrings.disable : SettingsIntegrationsStrings.enable,
           isOn: Binding(
@@ -163,6 +218,9 @@ struct SettingsSkillsView: View {
     }
     .padding(.vertical, 4)
     .poracodeRowActions {
+      Button(String(localized: "View SKILL.md", table: "SettingsIntegrations"), systemImage: "doc.text") {
+        viewingSkill = skill
+      }
       if skill.importState == .available {
         importMenu(skill)
       }
@@ -248,4 +306,146 @@ private struct MarketplaceTaskIdentity: Hashable {
   let sort: SettingsSkillMarketplaceSort
   let query: String
   let context: SettingsIntegrationsContext?
+}
+
+struct SkillViewSheet: View {
+  enum DisplayMode: String, CaseIterable, Identifiable {
+    case preview
+    case raw
+    var id: Self { self }
+  }
+
+  @Environment(\.dismiss) private var dismiss
+  let skill: SettingsSkillEntry
+  let projectLocation: ProjectLocation?
+  let loadClient: (@MainActor () async -> RemoteAPIClient?)?
+
+  @State private var displayMode = DisplayMode.preview
+  @State private var content: String?
+  @State private var loading = false
+  @State private var loadFailed = false
+
+  var body: some View {
+    NavigationStack {
+      VStack(spacing: 0) {
+        if content != nil {
+          Picker(String(localized: "View", table: "SettingsIntegrations"), selection: $displayMode) {
+            Text(String(localized: "Preview", table: "SettingsIntegrations")).tag(DisplayMode.preview)
+            Text(String(localized: "Raw", table: "SettingsIntegrations")).tag(DisplayMode.raw)
+          }
+          .pickerStyle(.segmented)
+          .padding(.horizontal, 16)
+          .padding(.vertical, 8)
+        }
+
+        ScrollView {
+          VStack(alignment: .leading, spacing: 14) {
+            metadataHeader
+            Divider()
+            if loading {
+              HStack(spacing: 10) {
+                ProgressView()
+                Text(SettingsUIStrings.loading)
+                  .foregroundStyle(.secondary)
+              }
+              .frame(maxWidth: .infinity)
+              .padding(.vertical, 24)
+            } else if let content {
+              if displayMode == .raw {
+                Text(content)
+                  .font(.system(.footnote, design: .monospaced))
+                  .textSelection(.enabled)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+              } else {
+                Text(renderedMarkdown(Self.stripFrontmatter(content)))
+                  .font(.body)
+                  .textSelection(.enabled)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+              }
+            } else if loadFailed {
+              ContentUnavailableView(
+                String(localized: "Unable to load SKILL.md", table: "SettingsIntegrations"),
+                systemImage: "doc.questionmark",
+                description: Text(skill.skillFilePath)
+              )
+              .padding(.vertical, 12)
+            }
+          }
+          .padding(16)
+          .poracodeReadableWidth(740)
+        }
+      }
+      .navigationTitle(skill.name)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button(SettingsUIStrings.done, systemImage: "checkmark") { dismiss() }
+        }
+      }
+      .task(id: skill.skillFilePath) {
+        await loadContent()
+      }
+    }
+    .tint(.primary)
+  }
+
+  private var metadataHeader: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      if !skill.descriptionText.isEmpty {
+        Text(skill.descriptionText)
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+      }
+      HStack(spacing: 10) {
+        Label(skill.providerLabel, systemImage: "cpu")
+        Label(skill.scopeLabel, systemImage: skill.scope == .global ? "globe" : "folder")
+      }
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      Text(skill.skillFilePath)
+        .font(.caption2.monospaced())
+        .foregroundStyle(.tertiary)
+        .textSelection(.enabled)
+    }
+  }
+
+  private func loadContent() async {
+    guard let loadClient else {
+      loadFailed = true
+      return
+    }
+    loading = true
+    loadFailed = false
+    defer { loading = false }
+    guard let api = await loadClient() else {
+      loadFailed = true
+      return
+    }
+    if let loaded = try? await HostAgentRegistryWire.readExternalFile(
+      absolutePath: skill.skillFilePath,
+      projectLocation: skill.scope == .project ? projectLocation : nil,
+      api: api
+    ) {
+      content = loaded
+    } else {
+      loadFailed = true
+    }
+  }
+
+  private func renderedMarkdown(_ body: String) -> AttributedString {
+    (try? AttributedString(
+      markdown: body,
+      options: .init(interpretedSyntax: .full)
+    )) ?? AttributedString(body)
+  }
+
+  static func stripFrontmatter(_ content: String) -> String {
+    let lines = content.components(separatedBy: .newlines)
+    guard lines.first?.trimmingCharacters(in: .whitespaces) == "---" else { return content }
+    for index in 1..<lines.count where lines[index].trimmingCharacters(in: .whitespaces) == "---" {
+      return lines[(index + 1)...].joined(separator: "\n")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    return content
+  }
 }

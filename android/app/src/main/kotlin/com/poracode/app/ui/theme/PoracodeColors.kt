@@ -77,7 +77,7 @@ data class PoracodeColors(
      * - Light: uses `surfaceTertiary` (matching Desktop `--sidebar-background`).
      */
     val paneShell: Color
-        get() = sidebarBackground ?: when {
+        get() = sidebarBackground?.takeUnless { isDark && it == surface } ?: when {
             isDark && background == Color.Black -> surface.copy(alpha = 0.50f).compositeOver(background)
             !isDark -> surfaceTertiary
             else -> background

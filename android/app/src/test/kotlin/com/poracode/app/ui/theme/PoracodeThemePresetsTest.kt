@@ -1,9 +1,14 @@
 package com.poracode.app.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -48,6 +53,44 @@ class PoracodeThemePresetsTest {
             assertTrue(preset.light.isDark.not())
             assertTrue(preset.dark.isDark)
             assertTrue(preset.label.isNotBlank())
+            assertNotNull("${preset.id}/light must emit sidebarBackground", preset.light.sidebarBackground)
+            assertNotNull("${preset.id}/dark must emit sidebarBackground", preset.dark.sidebarBackground)
+            assertNotNull("${preset.id}/light must emit sidebarRowActive", preset.light.sidebarRowActive)
+            assertNotNull("${preset.id}/dark must emit sidebarRowActive", preset.dark.sidebarRowActive)
+        }
+    }
+
+    @Test
+    fun everyPresetMeetsWcagContrastFloorsInLightAndDark() {
+        fun contrast(a: Color, b: Color): Float {
+            val l1 = a.luminance()
+            val l2 = b.luminance()
+            return (max(l1, l2) + 0.05f) / (min(l1, l2) + 0.05f)
+        }
+        PoracodeThemePresets.forEach { preset ->
+            listOf("light" to preset.light, "dark" to preset.dark).forEach { (mode, c) ->
+                assertTrue(
+                    "${preset.id}/$mode muted on surface >= 4.0",
+                    contrast(c.muted, c.surface) >= 4.0f,
+                )
+                assertTrue(
+                    "${preset.id}/$mode muted on paneCard >= 4.0",
+                    contrast(c.muted, c.paneCard) >= 4.0f,
+                )
+                assertTrue(
+                    "${preset.id}/$mode danger on surface >= 4.5",
+                    contrast(c.danger, c.surface) >= 4.5f,
+                )
+                assertTrue(
+                    "${preset.id}/$mode danger on paneCard >= 4.5",
+                    contrast(c.danger, c.paneCard) >= 4.5f,
+                )
+                val softBg = c.accentSoft.compositeOver(c.surface)
+                assertTrue(
+                    "${preset.id}/$mode accentSoftForeground >= 4.5",
+                    contrast(c.accentSoftForeground, softBg) >= 4.5f,
+                )
+            }
         }
     }
 

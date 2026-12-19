@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -276,7 +277,7 @@ internal fun NearbyHostsSection(
                     if (scanning) R.string.discover_hosts_searching else R.string.discover_hosts_empty,
                 ),
                 style = MaterialTheme.typography.bodySmall,
-                color = OnboardingMuted,
+                color = PoracodeTheme.colors.muted,
             )
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -308,14 +309,14 @@ internal fun NearbyHostsSection(
                                 Text(
                                     stringResource(R.string.discover_hosts_unverified),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = OnboardingMuted,
+                                    color = PoracodeTheme.colors.muted,
                                 )
                                 val endpoint = PoracodeServiceRecords.endpoint(host.host, host.port)
                                 if (endpoint != null) {
                                     Text(
                                         endpoint,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = OnboardingMuted,
+                                        color = PoracodeTheme.colors.muted,
                                     )
                                 }
                             }

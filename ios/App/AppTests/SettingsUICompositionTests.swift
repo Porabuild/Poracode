@@ -46,6 +46,14 @@ final class SettingsUICompositionTests: XCTestCase {
       hasDesktop: true, offersEnvironments: false).contains { $0.id.destination == .environments })
     XCTAssertTrue(NativeSettingsSearch.results("Environments", desktopOnly: true,
       hasDesktop: true, offersEnvironments: true).contains { $0.id.destination == .environments })
+    XCTAssertTrue(NativeSettingsSearch.results("Home scope", desktopOnly: false,
+      hasDesktop: false, offersEnvironments: false).contains { $0.id == .init(destination: .device(.general), field: .homeScope) })
+    XCTAssertTrue(NativeSettingsSearch.results("Collapse terminal composer", desktopOnly: false,
+      hasDesktop: false, offersEnvironments: false).contains { $0.id == .init(destination: .device(.terminal), field: .collapseTerminalComposer) })
+    XCTAssertTrue(NativeSettingsSearch.results("Show all permission modes", desktopOnly: true,
+      hasDesktop: true, offersEnvironments: false).contains { $0.id == .init(destination: .threads, field: .showAllPermissionModes) })
+    XCTAssertTrue(NativeSettingsSearch.results("Skills", desktopOnly: true,
+      hasDesktop: true, offersEnvironments: false).contains { $0.id.destination == .skills })
   }
 
   func testHomeShortcutPreferencesMatchPWADefaultsAndNormalizeStoredValues() {

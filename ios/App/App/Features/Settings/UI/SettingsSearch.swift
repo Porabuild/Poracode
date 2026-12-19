@@ -1,23 +1,24 @@
 import SwiftUI
 
 enum SettingsSearchField: Hashable, Sendable {
-  case language, contentLanguage, homeShortcuts, openGitHubPullRequests
+  case language, contentLanguage, homeShortcuts, homeScope, openGitHubPullRequests
   case appearanceMode, customTheme, theme, chatTextSize, colorfulProjectBadges, translucentSidebar
-  case terminalFont, agentTerminalTextSize, projectTerminalTextSize
+  case terminalFont, agentTerminalTextSize, projectTerminalTextSize, collapseTerminalComposer
   case microphone, dictationButton, dictationLanguage, dictationBackend
   case notificationsEnabled, notificationSound, notificationPresentation
   case notificationDone, notificationAttention, notificationError
-  case gitDefaultAction, gitMergeMethod, worktreeStorage
+  case gitDefaultCreatePR, gitDefaultAction, gitMergeMethod, worktreeStorage
+  case followUpBehavior, defaultThreadRemoval, confirmThreadDelete
   case titleGeneration, commitGeneration, conflictResolution
   case memoryEnabled, memorySync
-  case usageDisplayMode
+  case usageDisplayMode, usageShowEstimatedCost
   case showAllPermissionModes
 }
 
 enum SettingsSearchDestination: Hashable {
   case device(DeviceSettingsDestination)
   case host(SettingsScreenRoute)
-  case desktop, createPRAction, schedules, prWatches, hostUpdate, environments, plugins, search, globalMCP, integrations, diagnostics
+  case desktop, createPRAction, schedules, prWatches, hostUpdate, skills, threads, environments, plugins, search, globalMCP, integrations, diagnostics
 
   var label: (title: String, description: String?, symbol: String) {
     switch self {
@@ -29,6 +30,8 @@ enum SettingsSearchDestination: Hashable {
     case .schedules: (RemoteIntegrationsStrings.schedules, RemoteIntegrationsStrings.schedulesDescription, "calendar.badge.clock")
     case .prWatches: (RemoteIntegrationsStrings.prWatches, nil, "arrow.triangle.branch")
     case .hostUpdate: (RemoteIntegrationsStrings.update, nil, "arrow.down.circle")
+    case .skills: (SettingsIntegrationsStrings.skills, SettingsUIStrings.skillsDescription, "wand.and.stars")
+    case .threads: (SettingsUIStrings.threadsTitle, SettingsUIStrings.threadsDescription, "bubble.left.and.bubble.right")
     case .environments: (EnvironmentStrings.title, EnvironmentStrings.subtitle, "server.rack")
     case .plugins: (SettingsUIStrings.pluginsTitle, SettingsUIStrings.pluginsDescription, "puzzlepiece")
     case .search: (SettingsUIStrings.searchTitle, SettingsUIStrings.searchDescription, "magnifyingglass")
@@ -49,13 +52,14 @@ enum SettingsSearchDestination: Hashable {
   var fields: [(SettingsSearchField, String)] {
     switch self {
     case .device(.general): [(.language, SettingsUIStrings.language), (.contentLanguage, SettingsUIStrings.commitPRLanguage),
-      (.homeShortcuts, SettingsUIStrings.homeShortcuts), (.openGitHubPullRequests, SettingsUIStrings.openGitHubPullRequests)]
+      (.homeShortcuts, SettingsUIStrings.homeShortcuts), (.homeScope, SettingsUIStrings.homeScope)]
     case .device(.appearance): [(.appearanceMode, SettingsUIStrings.appearanceMode),
       (.customTheme, String(localized: "Custom theme", table: "CustomThemes")),
       (.theme, SettingsUIStrings.theme), (.chatTextSize, SettingsUIStrings.chatTextSize),
       (.colorfulProjectBadges, SettingsUIStrings.colorfulProjectBadges),
       (.translucentSidebar, SettingsUIStrings.translucentSidebar)]
-    case .device(.terminal): [(.terminalFont, TerminalStrings.fontTitle),
+    case .device(.terminal): [(.collapseTerminalComposer, SettingsUIStrings.collapseTerminalComposer),
+      (.terminalFont, TerminalStrings.fontTitle),
       (.agentTerminalTextSize, SettingsUIStrings.agentTerminalTextSize), (.projectTerminalTextSize, SettingsUIStrings.projectTerminalTextSize)]
     case .device(.audio): [(.microphone, VoiceStrings.microphone), (.dictationButton, VoiceStrings.showButton),
       (.dictationLanguage, VoiceStrings.language), (.dictationBackend, VoiceStrings.backend)]
@@ -63,14 +67,20 @@ enum SettingsSearchDestination: Hashable {
       (.notificationSound, SettingsUIStrings.notificationSound), (.notificationPresentation, SettingsUIStrings.notificationPresentation),
       (.notificationDone, SettingsUIStrings.notificationDone), (.notificationAttention, SettingsUIStrings.notificationNeedsAttention),
       (.notificationError, SettingsUIStrings.notificationError)]
-    case .device(.git): [(.gitDefaultAction, SettingsUIStrings.defaultAction), (.gitMergeMethod, SettingsUIStrings.mergeMethod)]
+    case .device(.git): [(.gitDefaultCreatePR, SettingsUIStrings.defaultCreatePRAction),
+      (.gitDefaultAction, SettingsUIStrings.defaultAction), (.gitMergeMethod, SettingsUIStrings.mergeMethod)]
+    case .threads: [(.followUpBehavior, SettingsUIStrings.followUpBehavior),
+      (.openGitHubPullRequests, SettingsUIStrings.openGitHubPullRequests),
+      (.defaultThreadRemoval, SettingsUIStrings.defaultThreadRemoval),
+      (.confirmThreadDelete, SettingsUIStrings.confirmThreadDelete),
+      (.showAllPermissionModes, SettingsUIStrings.showAllPermissionModes)]
     case .device(.worktrees), .host(.workspace): [(.worktreeStorage, SettingsUIStrings.storageMode)]
     case .device(.aiHelpers), .host(.generation): [(.titleGeneration, SettingsUIStrings.titleGeneration),
       (.commitGeneration, SettingsUIStrings.commitGeneration), (.conflictResolution, SettingsUIStrings.conflictResolution)]
     case .host(.memory): [(.memoryEnabled, SettingsUIStrings.memoryUseMemory),
       (.memorySync, SettingsUIStrings.memorySyncAcrossEnvironments)]
-    case .device(.usage), .host(.usage): [(.usageDisplayMode, SettingsUIStrings.usageDisplayMode)]
-    case .device(.models), .host(.agents): [(.showAllPermissionModes, SettingsUIStrings.showAllPermissionModes)]
+    case .device(.usage), .host(.usage): [(.usageDisplayMode, SettingsUIStrings.usageDisplayMode),
+      (.usageShowEstimatedCost, SettingsUIStrings.showEstimatedCost)]
     default: []
     }
   }
@@ -110,14 +120,15 @@ enum NativeSettingsSearch {
   static func results(_ query: String, desktopOnly: Bool, hasDesktop: Bool, offersEnvironments: Bool) -> [SettingsSearchHit] {
     let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
     guard !terms.isEmpty else { return [] }
-    let common: [SettingsSearchDestination] = [.schedules, .prWatches, .hostUpdate, .plugins, .search, .globalMCP, .integrations]
+    let common: [SettingsSearchDestination] = [.schedules, .skills, .threads, .plugins, .search, .globalMCP]
+    let activeHostRoutes: [SettingsScreenRoute] = [.profile, .usage, .generation, .memory, .agents, .workspace]
     let routes: [SettingsSearchDestination]
     if desktopOnly {
-      routes = SettingsScreenRoute.allCases.map(SettingsSearchDestination.host)
+      routes = activeHostRoutes.map(SettingsSearchDestination.host)
         + [.device(.git), .device(.crews), .device(.archived), .device(.sessionImport)] + common
     } else {
       routes = DeviceSettingsDestination.allCases.map(SettingsSearchDestination.device)
-        + [.desktop, .createPRAction, .diagnostics, .host(.memory), .host(.devices), .host(.activity), .host(.tokens)] + common
+        + [.desktop, .diagnostics, .host(.memory)] + common
     }
     let candidates = (routes + (offersEnvironments ? [.environments] : [])).flatMap { destination -> [SettingsSearchHit] in
       guard hasDesktop || !destination.requiresHost else { return [] }
@@ -204,6 +215,15 @@ struct SettingsSearchDestinationView: View {
     case .schedules: RemoteIntegrationsSessionView(session: session, initialRoute: .schedules, embeddedInNavigationStack: true)
     case .prWatches: RemoteIntegrationsSessionView(session: session, initialRoute: .prWatches, embeddedInNavigationStack: true)
     case .hostUpdate: RemoteIntegrationsSessionView(session: session, initialRoute: .update, embeddedInNavigationStack: true)
+    case .skills:
+      SettingsIntegrationsSessionView(
+        session: session,
+        initialRoute: .skills,
+        embeddedInNavigationStack: true,
+        allowsRouteSelection: false
+      )
+    case .threads:
+      ThreadsSettingsHostView(session: session)
     case .environments:
       if let connection = session.selectedConnectionId {
         EnvironmentsView(session: session, boundConnectionId: connection).id(connection)

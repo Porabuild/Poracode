@@ -58,11 +58,19 @@ data class CrewMemberSelection(
     }
 }
 
+enum class CrewTemplateKind {
+    Custom,
+    CodeReview,
+    PlanBuild,
+    Research,
+}
+
 data class SavedCrewRole(
     val label: String,
     val selection: CrewMemberSelection,
     val noEdits: Boolean = false,
     val parallel: Int = 1,
+    val brief: String = "",
 ) {
     val isValid: Boolean get() = label.trim().isNotEmpty() && selection.isValid && parallel in 1..MAX_PARALLEL
 
@@ -71,6 +79,7 @@ data class SavedCrewRole(
         put("selection", selection.toJson())
         if (noEdits) put("noEdits", true)
         if (parallel > 1) put("parallel", parallel.coerceIn(1, MAX_PARALLEL))
+        brief.trim().takeIf(String::isNotEmpty)?.let { put("brief", it) }
     }
 
     companion object {
@@ -86,6 +95,7 @@ data class SavedCrewRole(
                 selection = selection,
                 noEdits = obj.boolean("noEdits") == true,
                 parallel = obj.int("parallel")?.coerceIn(1, MAX_PARALLEL) ?: 1,
+                brief = obj.string("brief").orEmpty(),
             )
         }
     }
@@ -251,6 +261,72 @@ data class SavedCrew(
                 ),
                 updatedAt = nowMillis,
             )
+        }
+
+        fun createFromTemplate(
+            template: CrewTemplateKind,
+            agents: List<AgentStatusEntry>,
+            templateName: String,
+            defaultRoleLabel: String,
+            hiddenModels: JsonObject? = null,
+            crossagentHiddenModels: JsonObject? = null,
+            nowMillis: Long = System.currentTimeMillis(),
+        ): SavedCrew? {
+            val base = createDefault(
+                agents = agents,
+                defaultName = templateName.take(MAX_NAME_LENGTH),
+                defaultRoleLabel = defaultRoleLabel,
+                hiddenModels = hiddenModels,
+                crossagentHiddenModels = crossagentHiddenModels,
+                nowMillis = nowMillis,
+            ) ?: return null
+            val helperSelection = base.roles.first().selection
+            val roles = when (template) {
+                CrewTemplateKind.Custom -> base.roles
+                CrewTemplateKind.CodeReview -> listOf(
+                    SavedCrewRole(
+                        label = "Reviewer",
+                        selection = helperSelection,
+                        noEdits = true,
+                        brief = "Audit diffs for correctness, regressions, edge cases, and security.",
+                    ),
+                    SavedCrewRole(
+                        label = "Tester",
+                        selection = helperSelection,
+                        noEdits = true,
+                        brief = "Verify test coverage and reproduction paths.",
+                    ),
+                )
+                CrewTemplateKind.PlanBuild -> listOf(
+                    SavedCrewRole(
+                        label = "Architect",
+                        selection = helperSelection,
+                        noEdits = true,
+                        brief = "Outline minimal architecture, files, and contracts before edits.",
+                    ),
+                    SavedCrewRole(
+                        label = "Implementer",
+                        selection = helperSelection,
+                        noEdits = false,
+                        brief = "Implement the approved plan cleanly and run targeted tests.",
+                    ),
+                )
+                CrewTemplateKind.Research -> listOf(
+                    SavedCrewRole(
+                        label = "Investigator",
+                        selection = helperSelection,
+                        noEdits = true,
+                        brief = "Trace code paths, contracts, and root causes with exact file citations.",
+                    ),
+                    SavedCrewRole(
+                        label = "Verifier",
+                        selection = helperSelection,
+                        noEdits = true,
+                        brief = "Cross-check findings and validate assumptions against tests.",
+                    ),
+                )
+            }
+            return base.copy(roles = roles)
         }
 
         fun firstModelId(agent: AgentStatusEntry): String? =

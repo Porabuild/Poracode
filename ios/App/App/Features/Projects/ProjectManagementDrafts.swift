@@ -39,7 +39,7 @@ struct ProjectCreationDraft: Equatable, Sendable {
       guard ProjectValidation.isSafeCloneURL(cleanURL) else {
         throw ProjectDraftError.invalidCloneURL
       }
-      let cloneName = ProjectCloneNaming.folderName(from: cleanURL)
+      let cloneName = cleanName.isEmpty ? ProjectCloneNaming.folderName(from: cleanURL) : cleanName
       guard !cloneName.isEmpty else { throw ProjectDraftError.invalidCloneURL }
       if let error = ProjectValidation.projectNameError(cloneName) {
         throw ProjectDraftError.invalidName(error)

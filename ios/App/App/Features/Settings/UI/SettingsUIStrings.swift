@@ -56,6 +56,13 @@ enum SettingsUIStrings {
       "Choose which shortcuts appear in the sidebar footer."
     )
   }
+  static var homeScope: String { text("settings.general.homeScope", "Home scope") }
+  static var homeScopeDescription: String {
+    text(
+      "settings.general.homeScope.description",
+      "Show a projectless Home scope for OS-level agent sessions."
+    )
+  }
   static var shortcutVisibility: String { text("settings.general.homeShortcuts.visibility", "Shortcut visibility") }
   static var showAllShortcuts: String { text("settings.general.homeShortcuts.showAll", "Show all") }
   static var hideAllShortcuts: String { text("settings.general.homeShortcuts.hideAll", "Hide all") }
@@ -118,6 +125,15 @@ enum SettingsUIStrings {
   static var projectTerminalTextSize: String {
     text("settings.terminal.projectTextSize", "Project terminal text size")
   }
+  static var collapseTerminalComposer: String {
+    text("settings.terminal.collapseComposer", "Collapse terminal composer")
+  }
+  static var collapseTerminalComposerDescription: String {
+    text(
+      "settings.terminal.collapseComposer.description",
+      "Start the composer collapsed in terminal-native threads."
+    )
+  }
   static var gitTitle: String { text("settings.git.title", "Git") }
   static var gitDescription: String {
     text("settings.git.description", "Pull request defaults on the selected desktop")
@@ -130,6 +146,47 @@ enum SettingsUIStrings {
   }
   static var defaultCreatePRAction: String {
     text("settings.git.defaultCreatePRAction", "Default Create PR action")
+  }
+  static var defaultCreatePRActionDescription: String {
+    text(
+      "settings.git.defaultCreatePRAction.description",
+      "Choose whether Create PR opens a dialog to edit details first or auto-generates and creates in one click."
+    )
+  }
+  static var thisDeviceSection: String { text("settings.scope.thisDevice", "This device") }
+  static var hostSection: String { text("settings.scope.host", "Host") }
+  static var threadsTitle: String { text("settings.threads.title", "Threads") }
+  static var threadsDescription: String {
+    text("settings.threads.description", "Follow-ups, links, removal, and permission modes")
+  }
+  static var followUpBehavior: String { text("settings.threads.followUpBehavior", "Follow-up behavior") }
+  static var followUpBehaviorDescription: String {
+    text(
+      "settings.threads.followUpBehavior.description",
+      "Choose whether messages sent while an agent is working steer the current response or queue for the next one."
+    )
+  }
+  static var followUpSteer: String { text("settings.threads.followUp.steer", "Steer") }
+  static var followUpQueue: String { text("settings.threads.followUp.queue", "Queue") }
+  static var defaultThreadRemoval: String {
+    text("settings.threads.defaultRemoval", "Default thread removal")
+  }
+  static var defaultThreadRemovalDescription: String {
+    text(
+      "settings.threads.defaultRemoval.description",
+      "Action for quick thread removal in the thread list."
+    )
+  }
+  static var threadRemovalArchive: String { text("settings.threads.removal.archive", "Archive") }
+  static var threadRemovalDelete: String { text("settings.threads.removal.delete", "Delete") }
+  static var confirmThreadDelete: String {
+    text("settings.threads.confirmDelete", "Confirm before deleting threads")
+  }
+  static var confirmThreadDeleteDescription: String {
+    text(
+      "settings.threads.confirmDelete.description",
+      "Show a confirmation before permanently deleting a thread."
+    )
   }
   static var openDialog: String {
     text("settings.git.openDialog", "Open dialog")
@@ -260,6 +317,15 @@ enum SettingsUIStrings {
   static var account: String { text("settings.usage.account", "Account") }
   static var credits: String { text("settings.usage.credits", "Credits") }
   static var cost: String { text("settings.usage.cost", "Cost") }
+  static var showEstimatedCost: String {
+    text("settings.usage.showEstimatedCost", "Show estimated cost")
+  }
+  static var showEstimatedCostDescription: String {
+    text(
+      "settings.usage.showEstimatedCost.description",
+      "Display estimated spend and token usage beneath each provider card."
+    )
+  }
   static var usageDisplayMode: String {
     text("settings.usage.displayMode", "Quota display")
   }
@@ -431,6 +497,24 @@ enum SettingsUIStrings {
   static var runs: String { text("settings.profile.runs", "runs") }
   static var less: String { text("settings.profile.less", "Less") }
   static var more: String { text("settings.profile.more", "More") }
+  static var costsTitle: String { text("settings.profile.costs", "Costs") }
+  static var costsEmptyTitle: String { text("settings.profile.costs.emptyTitle", "No cost data yet") }
+  static var costsEmptyDescription: String {
+    text(
+      "settings.profile.costs.emptyDescription",
+      "Estimated spend and billing cycle summaries appear here once reported by your paired desktop."
+    )
+  }
+  static var estimatedCost: String { text("settings.profile.costs.estimated", "Estimated spend") }
+  static var observedSpend: String { text("settings.profile.costs.observed", "Reported billing") }
+  static var costByProvider: String { text("settings.profile.costs.byProvider", "By provider") }
+  static var costByAccount: String { text("settings.profile.costs.byAccount", "By account") }
+  static var todayLabel: String { text("settings.profile.today", "Today") }
+  static var tokenBreakdown: String { text("settings.profile.costs.tokenBreakdown", "Token breakdown") }
+  static var inputTokens: String { text("settings.profile.costs.inputTokens", "Input") }
+  static var outputTokens: String { text("settings.profile.costs.outputTokens", "Output") }
+  static var cacheReadTokens: String { text("settings.profile.costs.cacheReadTokens", "Cache read") }
+  static var cacheWriteTokens: String { text("settings.profile.costs.cacheWriteTokens", "Cache write") }
 
   static func tokensFrom(_ providers: String) -> String {
     String.localizedStringWithFormat(
@@ -651,6 +735,32 @@ enum SettingsUIStrings {
       "settings.acpRegistry.removeMessage",
       "This removes the installed ACP registry agent from the desktop host."
     )
+  }
+  static var acpRegistrySearchPrompt: String {
+    text("settings.acpRegistry.searchPrompt", "Search ACP registry")
+  }
+  static var acpRegistryNoMatches: String {
+    text("settings.acpRegistry.noMatches", "No matching registry agents")
+  }
+  static var memoryManageMemories: String {
+    text("settings.memory.manageMemories", "Manage memories")
+  }
+  static var memoryManageMemoriesDescription: String {
+    text(
+      "settings.memory.manageMemories.description",
+      "Inspect learned memories and sync across environments."
+    )
+  }
+  static var memoryStatusSection: String {
+    text("settings.memory.statusSection", "Memory status")
+  }
+  static var memorySavedLabel: String { text("settings.memory.savedCount", "Saved") }
+  static var memoryWaitingLabel: String { text("settings.memory.waitingCount", "Waiting") }
+  static var memorySuggestionsLabel: String {
+    text("settings.memory.suggestionsCount", "Skill suggestions")
+  }
+  static var skillsDescription: String {
+    text("settings.skills.description", "Reusable prompts and instructions across providers")
   }
   static var memorySyncing: String { text("settings.memory.syncing", "Syncing…") }
   static var memoryLearnedSection: String {

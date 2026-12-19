@@ -128,10 +128,18 @@ fun ProjectOperationFailure?.isAmbiguousSaveFailure(): Boolean =
 const val MAX_RENDERED_DIFF_LINES = 10_000
 
 private val MARKDOWN_EXTENSIONS = setOf("md", "mdx", "markdown", "mdown")
+private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "ico")
 
 /** Matches iOS/PWA: only these extensions get the Markdown preview toggle in the file editor. */
 fun isMarkdownPath(path: String): Boolean {
     val dot = path.lastIndexOf('.')
     if (dot < 0 || dot == path.length - 1) return false
     return path.substring(dot + 1).lowercase() in MARKDOWN_EXTENSIONS
+}
+
+/** Matches image extensions supported by Android BitmapFactory for inline file preview. */
+fun isImagePath(path: String): Boolean {
+    val dot = path.lastIndexOf('.')
+    if (dot < 0 || dot == path.length - 1) return false
+    return path.substring(dot + 1).lowercase() in IMAGE_EXTENSIONS
 }

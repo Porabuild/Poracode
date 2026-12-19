@@ -20,17 +20,32 @@ final class ProjectManagementDraftTests: XCTestCase {
     ).command()
     XCTAssertEqual(created, .create(parentPath: "/work", name: "New App"))
 
-    let cloned = try ProjectCreationDraft(
+    let clonedDerived = try ProjectCreationDraft(
       kind: .clone,
       path: "/work",
-      name: "Ignored custom name",
+      name: "   ",
       cloneURL: " https://example.test/repo.git "
     ).command()
     XCTAssertEqual(
-      cloned,
+      clonedDerived,
       .clone(
         parentPath: "/work",
         name: "repo",
+        source: .url("https://example.test/repo.git")
+      )
+    )
+
+    let clonedOverride = try ProjectCreationDraft(
+      kind: .clone,
+      path: "/work",
+      name: " Custom Repo ",
+      cloneURL: " https://example.test/repo.git "
+    ).command()
+    XCTAssertEqual(
+      clonedOverride,
+      .clone(
+        parentPath: "/work",
+        name: "Custom Repo",
         source: .url("https://example.test/repo.git")
       )
     )
@@ -172,11 +187,13 @@ final class ProjectManagementDraftTests: XCTestCase {
         actions: []
       ),
       worktreeLocation: ProjectWorktreeLocation(mode: .global, basePath: "/worktrees"),
+      worktreeBaseBranch: "develop",
       createdAt: "2026-08-22T00:00:00Z"
     )
 
     let draft = ProjectWorktreeSettingsDraft(project: project)
 
+    XCTAssertEqual(draft.baseBranch, "develop")
     XCTAssertEqual(draft.location, .custom)
     XCTAssertEqual(draft.basePath, "/worktrees")
     XCTAssertEqual(draft.setupScript, "pnpm install")

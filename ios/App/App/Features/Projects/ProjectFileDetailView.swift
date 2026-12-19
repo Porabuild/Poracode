@@ -1,4 +1,6 @@
+import PDFKit
 import SwiftUI
+import UIKit
 
 struct ProjectFileDetailView: View {
   @Environment(\.colorScheme) private var colorScheme
@@ -101,11 +103,15 @@ struct ProjectFileDetailView: View {
         readOnlyContent(result.content ?? "")
       }
     case .binary:
-      unavailableFile(
-        ProjectWorkspaceStrings.binaryFile,
-        description: ProjectWorkspaceStrings.binaryFileDescription,
-        systemImage: "doc.zipper"
-      )
+      if let media = binaryMediaContent(for: result) {
+        media
+      } else {
+        unavailableFile(
+          ProjectWorkspaceStrings.binaryFile,
+          description: ProjectWorkspaceStrings.binaryFileDescription,
+          systemImage: "doc.zipper"
+        )
+      }
     case .tooLarge:
       unavailableFile(
         ProjectWorkspaceStrings.largeFile,
@@ -166,6 +172,34 @@ struct ProjectFileDetailView: View {
       Text(description)
     }
   }
+
+  private func binaryMediaContent(for result: ProjectFileReadResult) -> AnyView? {
+    guard let encoded = result.contentBase64, !encoded.isEmpty,
+      let data = Data(base64Encoded: encoded, options: .ignoreUnknownCharacters),
+      !data.isEmpty
+    else { return nil }
+
+    let ext = URL(fileURLWithPath: result.path).pathExtension.lowercased()
+    if ext == "pdf", let document = PDFDocument(data: data) {
+      return AnyView(
+        ProjectPDFPreviewView(document: document)
+          .accessibilityIdentifier("native-e2e.project-file.pdf-preview")
+      )
+    }
+    if Self.imageExtensions.contains(ext) || UIImage(data: data) != nil,
+      let image = UIImage(data: data)
+    {
+      return AnyView(
+        ProjectImagePreviewView(image: image, title: selectedEntry?.name ?? result.path)
+          .accessibilityIdentifier("native-e2e.project-file.image-preview")
+      )
+    }
+    return nil
+  }
+
+  private static let imageExtensions: Set<String> = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "heic", "heif", "tif", "tiff",
+  ]
 
   @ToolbarContentBuilder
   private var editorToolbar: some ToolbarContent {
@@ -281,5 +315,67 @@ struct ProjectFileDetailView: View {
     )
     .padding(.horizontal)
     .padding(.vertical, 8)
+  }
+}
+
+private struct ProjectImagePreviewView: View {
+  let image: UIImage
+  let title: String
+  @State private var scale: CGFloat = 1
+  @State private var lastScale: CGFloat = 1
+
+  var body: some View {
+    GeometryReader { geometry in
+      ScrollView([.horizontal, .vertical]) {
+        Image(uiImage: image)
+          .resizable()
+          .scaledToFit()
+          .frame(
+            width: max(geometry.size.width - 32, 1) * scale,
+            height: max(geometry.size.height - 32, 1) * scale
+          )
+          .frame(
+            minWidth: geometry.size.width,
+            minHeight: geometry.size.height,
+            alignment: .center
+          )
+          .accessibilityLabel(title)
+      }
+      .gesture(
+        MagnifyGesture()
+          .onChanged { value in
+            scale = min(max(lastScale * value.magnification, 1), 6)
+          }
+          .onEnded { _ in
+            lastScale = scale
+          }
+      )
+      .onTapGesture(count: 2) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+          scale = scale > 1.05 ? 1 : 2.5
+          lastScale = scale
+        }
+      }
+    }
+  }
+}
+
+private struct ProjectPDFPreviewView: UIViewRepresentable {
+  let document: PDFDocument
+
+  func makeUIView(context: Context) -> PDFView {
+    let view = PDFView()
+    view.autoScales = true
+    view.displayMode = .singlePageContinuous
+    view.displayDirection = .vertical
+    view.backgroundColor = .clear
+    view.document = document
+    return view
+  }
+
+  func updateUIView(_ uiView: PDFView, context: Context) {
+    if uiView.document !== document {
+      uiView.document = document
+    }
   }
 }

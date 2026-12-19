@@ -41,13 +41,13 @@ internal fun ProjectSettingsIndex(
         ProjectIndexRow(R.string.settings_integrations_skills, PoracodeIcons.Extension) {
             onOpenSkills()
         }
-        ProjectIndexRow(R.string.settings_global_mcp_title, PoracodeIcons.SettingsEthernet) {
-            onOpenPage(ProjectSettingsPage.Mcp)
-        }
         ProjectIndexRow(R.string.settings_memory_title, PoracodeIcons.Brain) {
             onOpenPage(ProjectSettingsPage.Memory)
         }
-        ProjectIndexRow(R.string.settings_integrations_title, PoracodeIcons.Extension) {
+        ProjectIndexRow(R.string.settings_global_mcp_title, PoracodeIcons.SettingsEthernet) {
+            onOpenPage(ProjectSettingsPage.Mcp)
+        }
+        ProjectIndexRow(R.string.projects_plugins_title, PoracodeIcons.Inventory2) {
             onOpenPage(ProjectSettingsPage.Plugins)
         }
         ProjectIndexRow(R.string.projects_search, PoracodeIcons.Search) {

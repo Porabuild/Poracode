@@ -23,6 +23,18 @@ class RichChatInspectorPolicyTest {
         val tablet = RichChatInspectorCapability.resolve(widthDp = 1040f, heightDp = 800f)
         assertTrue(tablet.supportsInspector)
         assertTrue(tablet.docksInspector)
+
+        // Large accessibility fontScale (>= 1.5x) degrades from docked to modal overlay
+        // instead of removing inspector access completely.
+        val largeFontTablet = RichChatInspectorCapability.resolve(
+            widthDp = 1040f,
+            heightDp = 800f,
+            fontScale = 1.5f,
+        )
+        assertTrue(largeFontTablet.supportsInspector)
+        assertFalse(largeFontTablet.docksInspector)
+
+        assertEquals(840f, RichChatInspectorGeometry.MAX_READING_MEASURE_DP)
     }
 
     @Test
@@ -51,13 +63,13 @@ class RichChatInspectorPolicyTest {
     }
 
     @Test
-    fun findMatcherMatchesTextCaseInsensitively() {
+    fun findMatcherMatchesTextCaseInsensitivelyAndCountsAllOccurrences() {
         val items = listOf(
             RichRuntimeItem(
                 id = "m1",
                 type = "assistant_message",
                 state = RichItemState.COMPLETED,
-                streams = mapOf("assistant_text" to "Hello Poracode World"),
+                streams = mapOf("assistant_text" to "Hello Poracode World poracode"),
             ),
             RichRuntimeItem(
                 id = "m2",
@@ -68,6 +80,9 @@ class RichChatInspectorPolicyTest {
         )
         assertEquals(listOf("m1"), RichChatFindMatcher.matchingItemIds(items, "poracode"))
         assertEquals(emptyList<String>(), RichChatFindMatcher.matchingItemIds(items, "   "))
+        assertEquals(2, RichChatFindMatcher.matchingOccurrences(items, "poracode", matchCase = false).size)
+        assertEquals(1, RichChatFindMatcher.matchingOccurrences(items, "Poracode", matchCase = true).size)
+        assertEquals(0, RichChatFindMatcher.matchingOccurrences(items, "PORACODE", matchCase = true).size)
     }
 
     @Test

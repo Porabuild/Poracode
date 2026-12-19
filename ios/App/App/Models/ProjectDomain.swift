@@ -140,6 +140,7 @@ struct RemoteProject: Codable, Sendable, Identifiable, Hashable {
     var scripts: ProjectScripts? = nil
     var searchSettings: ProjectSearchSettings? = nil
     var worktreeLocation: ProjectWorktreeLocation? = nil
+    var worktreeBaseBranch: String? = nil
     var workspaceId: String?
     var disabled: Bool?
     var createdAt: String

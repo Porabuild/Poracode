@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,18 +15,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,20 +31,14 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.chat.RichPromptSegment
-import com.poracode.app.model.RemoteProject
 import com.poracode.app.ui.components.PoracodeChip
-import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeSheet
 import com.poracode.app.ui.components.PoracodeSheetAction
-import com.poracode.app.ui.components.ProviderInitialTile
 import com.poracode.app.ui.richchat.ComposerModelControl
 import com.poracode.app.ui.richchat.RichChatMentionOption
 import com.poracode.app.ui.richchat.RichChatSlashCommandOption
@@ -58,128 +46,7 @@ import com.poracode.app.ui.richchat.RichChatSlashSuggestions
 import com.poracode.app.ui.richchat.RichChatSuggestionList
 import com.poracode.app.ui.richchat.UploadedAttachment
 import com.poracode.app.ui.theme.PoracodeIcons
-import com.poracode.app.ui.theme.PoracodeMetrics
 import com.poracode.app.ui.theme.PoracodeTheme
-
-/**
- * First row: project/provider chips plus the close button. Presentation
- * (Chat/Terminal) lives in Launch settings with the other launch options, as
- * on desktop, instead of a dedicated top chip.
- */
-@Composable
-internal fun HomeQuickComposeChipRow(
-    project: RemoteProject,
-    projects: List<RemoteProject>,
-    agentOptions: List<HomeQuickComposeOption>,
-    selectedAgentKind: String?,
-    defaultAgentKind: String,
-    onProjectSelected: (String) -> Unit,
-    onAgentSelected: (String) -> Unit,
-    onDismiss: () -> Unit,
-    runtimes: List<HomeQuickComposeRuntime> = emptyList(),
-    selectedRuntime: HomeQuickComposeRuntime? = null,
-    onRuntimeSelected: (HomeQuickComposeRuntime) -> Unit = {},
-) {
-    val agentLabel = agentOptions.firstOrNull { it.id == selectedAgentKind }?.label
-        ?: defaultAgentKind
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FlowRow(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp),
-        ) {
-            HomeQuickComposeChipMenu(
-                label = stringResource(R.string.home_project),
-                value = project.name,
-                options = projects.map { HomeQuickComposeOption(it.id, it.name) },
-                selection = project.id,
-                onSelect = onProjectSelected,
-                leading = {
-                    Icon(
-                        PoracodeIcons.FolderOpen,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                        tint = PoracodeTheme.colors.muted,
-                    )
-                },
-            )
-            if (agentOptions.isNotEmpty() || defaultAgentKind.isNotBlank()) {
-                HomeQuickComposeChipMenu(
-                    label = stringResource(R.string.home_quick_compose_agent),
-                    value = agentLabel,
-                    options = agentOptions,
-                    selection = selectedAgentKind.orEmpty(),
-                    onSelect = onAgentSelected,
-                    enabled = agentOptions.isNotEmpty(),
-                    leading = { ProviderInitialTile(agentLabel) },
-                )
-            }
-            if (runtimes.isNotEmpty()) {
-                HomeQuickComposeChipMenu(
-                    label = stringResource(R.string.home_quick_compose_agent),
-                    value = selectedRuntime?.id?.uppercase().orEmpty(),
-                    options = runtimes.map { HomeQuickComposeOption(it.id, it.id.uppercase()) },
-                    selection = selectedRuntime?.id.orEmpty(),
-                    onSelect = { id -> runtimes.firstOrNull { it.id == id }?.let(onRuntimeSelected) },
-                )
-            }
-        }
-        PoracodeIconButton(
-            icon = PoracodeIcons.Close,
-            contentDescription = stringResource(R.string.cancel_pair_button),
-            onClick = onDismiss,
-            tint = PoracodeTheme.colors.muted,
-            iconSize = 16.dp,
-        )
-    }
-}
-
-@Composable
-private fun HomeQuickComposeChipMenu(
-    label: String,
-    value: String,
-    options: List<HomeQuickComposeOption>,
-    selection: String,
-    onSelect: (String) -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    leading: (@Composable () -> Unit)? = null,
-) {
-    if (options.isEmpty()) return
-    var expanded by remember { mutableStateOf(false) }
-    Box(modifier) {
-        PoracodeChip(
-            label = value,
-            onClick = { expanded = true },
-            enabled = enabled,
-            leading = leading,
-            contentDescription = "$label: $value",
-        )
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-        ) {
-            options.forEach { option ->
-                DropdownMenuItem(
-                    text = { Text(option.label) },
-                    modifier = Modifier.semantics { selected = option.id == selection },
-                    leadingIcon = if (option.id == selection) {
-                        { Icon(PoracodeIcons.Check, contentDescription = null) }
-                    } else {
-                        null
-                    },
-                    onClick = {
-                        onSelect(option.id)
-                        expanded = false
-                    },
-                )
-            }
-        }
-    }
-}
 
 /**
  * The composer card: flat prompt field, suggestion lists, queued chips, and
@@ -208,6 +75,7 @@ internal fun HomeQuickComposeInputCard(
     uploading: Boolean,
     canStart: Boolean,
     onOpenAddMenu: () -> Unit,
+    onOpenVoice: (() -> Unit)? = null,
     onStart: () -> Unit,
 ) {
     val colors = PoracodeTheme.colors
@@ -267,7 +135,7 @@ internal fun HomeQuickComposeInputCard(
             Text(
                 skill.invocation,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
+                color = colors.foreground,
             )
         }
         Row(
@@ -284,7 +152,7 @@ internal fun HomeQuickComposeInputCard(
             IconButton(
                 onClick = onOpenAddMenu,
                 enabled = canOperate && !busy,
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.minimumInteractiveComponentSize().size(36.dp),
                 colors = IconButtonDefaults.iconButtonColors(
                     containerColor = colors.default,
                     contentColor = colors.foreground,
@@ -306,10 +174,30 @@ internal fun HomeQuickComposeInputCard(
                     )
                 }
             }
+            if (onOpenVoice != null) {
+                IconButton(
+                    onClick = onOpenVoice,
+                    enabled = canOperate && !busy,
+                    modifier = Modifier.minimumInteractiveComponentSize().size(36.dp),
+                    colors = IconButtonDefaults.iconButtonColors(
+                        containerColor = colors.default,
+                        contentColor = colors.foreground,
+                        disabledContainerColor = colors.default.copy(alpha = 0.5f),
+                        disabledContentColor = colors.muted.copy(alpha = 0.5f),
+                    ),
+                ) {
+                    Icon(
+                        PoracodeIcons.Mic,
+                        contentDescription = stringResource(R.string.home_quick_compose_voice),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
             val canSend = canStart && !busy && !uploading
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .size(36.dp)
                     .clip(CircleShape)
                     .background(if (canSend) colors.accentSoft else colors.default.copy(alpha = 0.6f))
@@ -370,25 +258,40 @@ internal fun HomeQuickComposeBranchRow(
     }
 }
 
-/** "Add to composer" sheet with the existing attach and camera actions. */
+/**
+ * "Add to composer" sheet matching Desktop/iOS `+` menu: Photo/Image, File,
+ * Camera, Skills/Commands, Worktree/Branch, and Mode toggle.
+ */
 @Composable
 internal fun HomeQuickComposeAddSheet(
     showing: Boolean,
     canOperate: Boolean,
     onDismiss: () -> Unit,
+    onPhoto: () -> Unit = {},
     onAttach: () -> Unit,
     onCamera: () -> Unit,
+    showSkills: Boolean = false,
+    onOpenSkills: () -> Unit = {},
+    worktreeLabel: String? = null,
+    onOpenWorktree: (() -> Unit)? = null,
+    modeLabel: String? = null,
+    onToggleMode: (() -> Unit)? = null,
 ) {
     if (!showing) return
-    val enabled = canOperate
     PoracodeSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.rich_chat_add_to_composer),
     ) {
         PoracodeSheetAction(
+            label = stringResource(R.string.home_quick_compose_photo),
+            icon = PoracodeIcons.Image,
+            enabled = canOperate,
+            onClick = onPhoto,
+        )
+        PoracodeSheetAction(
             label = stringResource(R.string.rich_chat_file),
             icon = PoracodeIcons.AttachFile,
-            enabled = enabled,
+            enabled = canOperate,
             onClick = onAttach,
             trailing = {
                 Text(
@@ -401,8 +304,50 @@ internal fun HomeQuickComposeAddSheet(
         PoracodeSheetAction(
             label = stringResource(R.string.home_quick_compose_camera_capture),
             icon = PoracodeIcons.PhotoCamera,
-            enabled = enabled,
+            enabled = canOperate,
             onClick = onCamera,
         )
+        if (showSkills) {
+            PoracodeSheetAction(
+                label = stringResource(R.string.home_quick_compose_skills),
+                icon = PoracodeIcons.AutoAwesome,
+                enabled = canOperate,
+                onClick = onOpenSkills,
+            )
+        }
+        if (onOpenWorktree != null) {
+            PoracodeSheetAction(
+                label = stringResource(R.string.home_quick_compose_worktree_title),
+                icon = PoracodeIcons.AccountTree,
+                enabled = canOperate,
+                onClick = onOpenWorktree,
+                trailing = worktreeLabel?.let { label ->
+                    {
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = PoracodeTheme.colors.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+            )
+        }
+        if (onToggleMode != null && modeLabel != null) {
+            PoracodeSheetAction(
+                label = stringResource(R.string.home_quick_compose_mode),
+                icon = PoracodeIcons.Terminal,
+                enabled = canOperate,
+                onClick = onToggleMode,
+                trailing = {
+                    Text(
+                        modeLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = PoracodeTheme.colors.muted,
+                    )
+                },
+            )
+        }
     }
 }

@@ -1,26 +1,23 @@
 package com.poracode.app.ui.projects.workspace
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.session.projects.ProjectHostLease
 import com.poracode.app.session.projects.ProjectOperationFailure
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 
-/** Bottom clearance so pane content scrolls clear of the floating workspace bar. */
+/** Bottom clearance so compact pane content scrolls clear of the floating workspace bar. */
 internal val WorkspaceBottomBarClearance = 96.dp
 
 @Composable
@@ -36,24 +33,12 @@ internal fun ProjectWorkspaceAccessBanner(
         !access.canRead -> stringResource(R.string.workspace_read_denied)
         else -> null
     } ?: return
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-        ),
-    ) {
-        Row(
-            Modifier.padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                if (!access.online) PoracodeIcons.CloudOff else PoracodeIcons.Lock,
-                contentDescription = null,
-            )
-            Text(message, style = MaterialTheme.typography.bodySmall)
-        }
-    }
+    PoracodeStatusBanner(
+        message = message,
+        tone = if (!access.online) PoracodeBannerTone.Warning else PoracodeBannerTone.Info,
+        icon = if (!access.online) PoracodeIcons.CloudOff else PoracodeIcons.Lock,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+    )
 }
 
 @Composable
@@ -75,25 +60,15 @@ internal fun ProjectWorkspaceFailureCard(
     } else {
         workspaceFailureText(failure)
     }
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer,
-        ),
-    ) {
-        Row(
-            Modifier.padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(PoracodeIcons.WarningAmber, contentDescription = null)
-            Text(message, style = MaterialTheme.typography.bodySmall)
-        }
-    }
+    PoracodeStatusBanner(
+        message = message,
+        tone = if (mutationUncertain) PoracodeBannerTone.Warning else PoracodeBannerTone.Danger,
+        modifier = modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+    )
 }
 
 @Composable
-private fun workspaceFailureText(failure: ProjectOperationFailure): String = when (failure) {
+internal fun workspaceFailureText(failure: ProjectOperationFailure): String = when (failure) {
     ProjectOperationFailure.NoSession -> stringResource(R.string.workspace_no_session)
     ProjectOperationFailure.Offline -> stringResource(R.string.workspace_offline)
     ProjectOperationFailure.SessionNotReady -> stringResource(R.string.workspace_not_ready)
@@ -114,13 +89,22 @@ internal fun WorkspaceMetadata(
     secondary: String? = null,
     modifier: Modifier = Modifier,
 ) {
+    val colors = PoracodeTheme.colors
     Column(modifier) {
-        Text(primary, style = MaterialTheme.typography.labelLarge)
+        Text(
+            primary,
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         if (secondary != null) {
             Text(
                 secondary,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

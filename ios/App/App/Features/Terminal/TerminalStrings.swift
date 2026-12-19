@@ -29,6 +29,8 @@ enum TerminalStrings {
   static let keyDown = value("terminal.key.down", "Down arrow")
   static let keyLeft = value("terminal.key.left", "Left arrow")
   static let keyRight = value("terminal.key.right", "Right arrow")
+  static let showKeyboard = value("terminal.keyboard.show", "Show keyboard")
+  static let hideKeyboard = value("terminal.keyboard.hide", "Hide keyboard")
   static let newShellTab = value("terminal.shell.newTab", "New Shell")
   static let closeShellTab = value("terminal.shell.closeTab", "Close Shell Tab")
 

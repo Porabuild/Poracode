@@ -4,19 +4,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,10 +20,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
@@ -41,13 +33,20 @@ import com.poracode.app.model.McpSseTransport
 import com.poracode.app.model.McpStdioTransport
 import com.poracode.app.model.ProjectIdentity
 import com.poracode.app.session.projects.ProjectSessionRuntime
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.components.PoracodeStatusBanner
+import com.poracode.app.ui.components.PoracodeSwitch
+import com.poracode.app.ui.components.PoracodeTagChip
 import com.poracode.app.ui.settings.GlobalMcpSettingsController
 import com.poracode.app.ui.settings.McpScopedMutationResult
 import com.poracode.app.ui.settings.McpServerEditorSheet
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.launch
-import com.poracode.app.ui.components.PoracodeSwitch
-import androidx.compose.material3.FilledTonalButton
 
 @Composable
 internal fun ProjectMcpSection(
@@ -72,7 +71,10 @@ internal fun ProjectMcpSection(
         if (access.canManage) runtime.settings.load(identity)
     }
 
-    fun mutate(action: ((McpScopedMutationResult) -> Unit) -> Unit) {
+    fun mutate(
+        onApplied: () -> Unit = {},
+        action: ((McpScopedMutationResult) -> Unit) -> Unit,
+    ) {
         if (localBusy || commandBusy) return
         localBusy = true
         mutationFailed = false
@@ -80,9 +82,13 @@ internal fun ProjectMcpSection(
         action { result ->
             scope.launch {
                 when (result) {
-                    McpScopedMutationResult.Applied -> runtime.settings.load(identity)
+                    McpScopedMutationResult.Applied -> {
+                        onApplied()
+                        runtime.settings.load(identity)
+                    }
                     McpScopedMutationResult.Uncertain -> {
                         mutationUncertain = true
+                        onApplied()
                         runtime.settings.load(identity)
                     }
                     McpScopedMutationResult.Failed -> mutationFailed = true
@@ -93,7 +99,7 @@ internal fun ProjectMcpSection(
         }
     }
 
-    fun upsert(server: McpServer) = mutate { settled ->
+    fun upsert(server: McpServer, onApplied: () -> Unit = {}) = mutate(onApplied = onApplied) { settled ->
         mcpController.upsertProject(identity, server, settled)
     }
 
@@ -101,24 +107,32 @@ internal fun ProjectMcpSection(
         Text(
             stringResource(R.string.projects_mcp_description),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = PoracodeTheme.colors.muted,
         )
         if (!access.canManage) {
             Text(
                 stringResource(R.string.projects_manage_denied),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = PoracodeTheme.colors.muted,
             )
             return@ProjectSection
         }
         if (entry == null || (entry.loading && entry.settings == null)) {
-            ProjectMcpLoading()
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator()
+                Text(stringResource(R.string.projects_loading_integrations))
+            }
             return@ProjectSection
         }
         if (entry.failure != null && entry.settings == null) {
             ProjectFailureText(entry.failure)
-            OutlinedButton(onClick = { scope.launch { runtime.settings.load(identity) } }) {
-                Text(stringResource(R.string.retry))
-            }
+            PoracodeActionButton(
+                label = stringResource(R.string.retry),
+                variant = PoracodeButtonVariant.Outlined,
+                onClick = { scope.launch { runtime.settings.load(identity) } },
+            )
             return@ProjectSection
         }
         val servers = entry.settings?.mcpServers.orEmpty()
@@ -127,23 +141,26 @@ internal fun ProjectMcpSection(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
         ) {
-            OutlinedButton(enabled = enabled, onClick = onDiscover) {
-                Text(stringResource(R.string.settings_integrations_discover_project))
-            }
-            FilledTonalButton(
+            PoracodeActionButton(
+                label = stringResource(R.string.settings_integrations_discover_project),
+                variant = PoracodeButtonVariant.Outlined,
+                enabled = enabled,
+                onClick = onDiscover,
+            )
+            PoracodeActionButton(
+                label = stringResource(R.string.settings_global_mcp_add),
+                icon = PoracodeIcons.Add,
+                variant = PoracodeButtonVariant.Tonal,
                 enabled = enabled,
                 onClick = { adding = true },
                 modifier = Modifier.testTag("project_mcp_add"),
-            ) {
-                Icon(PoracodeIcons.Add, contentDescription = null)
-                Text(stringResource(R.string.settings_global_mcp_add))
-            }
+            )
         }
         if (entry.loading || localBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (servers.isEmpty() && !localBusy) {
             Text(
                 stringResource(R.string.projects_no_integrations),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = PoracodeTheme.colors.muted,
             )
         }
         servers.forEach { server ->
@@ -155,27 +172,21 @@ internal fun ProjectMcpSection(
                 onDelete = { deleting = server },
                 onMove = {
                     mutate { settled ->
-                        mcpController.moveProjectToGlobal(
-                            identity,
-                            server.id,
-                            settled,
-                        )
+                        mcpController.moveProjectToGlobal(identity, server.id, settled)
                     }
                 },
             )
         }
         if (mutationFailed) {
-            Text(
-                stringResource(R.string.settings_request_failed),
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
+            PoracodeStatusBanner(
+                message = stringResource(R.string.settings_request_failed),
+                tone = PoracodeBannerTone.Danger,
             )
         }
         if (mutationUncertain) {
-            Text(
-                stringResource(R.string.settings_global_mcp_uncertain),
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
+            PoracodeStatusBanner(
+                message = stringResource(R.string.settings_global_mcp_uncertain),
+                tone = PoracodeBannerTone.Warning,
             )
         }
         ProjectFailureText(entry.failure)
@@ -186,9 +197,10 @@ internal fun ProjectMcpSection(
                 existingNames = servers.mapTo(linkedSetOf()) { it.name.lowercase() },
                 onDismiss = { adding = false; editor = null },
                 onSave = { server ->
-                    upsert(server)
-                    adding = false
-                    editor = null
+                    upsert(server) {
+                        adding = false
+                        editor = null
+                    }
                 },
             )
         }
@@ -200,18 +212,16 @@ internal fun ProjectMcpSection(
                     Text(stringResource(R.string.settings_global_mcp_delete_message, server.name))
                 },
                 confirmButton = {
-                    FilledTonalButton(
+                    PoracodeActionButton(
+                        label = stringResource(R.string.settings_global_mcp_delete),
+                        variant = PoracodeButtonVariant.DangerOutlined,
                         onClick = {
                             mutate { settled ->
-                                mcpController.removeProject(
-                                    identity,
-                                    server.id,
-                                    settled,
-                                )
+                                mcpController.removeProject(identity, server.id, settled)
                             }
                             deleting = null
                         },
-                    ) { Text(stringResource(R.string.settings_global_mcp_delete)) }
+                    )
                 },
                 dismissButton = {
                     TextButton(onClick = { deleting = null }) {
@@ -224,17 +234,6 @@ internal fun ProjectMcpSection(
 }
 
 @Composable
-private fun ProjectMcpLoading() {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CircularProgressIndicator()
-        Text(stringResource(R.string.projects_loading_integrations))
-    }
-}
-
-@Composable
 private fun ProjectMcpServerCard(
     server: McpServer,
     enabled: Boolean,
@@ -243,56 +242,61 @@ private fun ProjectMcpServerCard(
     onDelete: () -> Unit,
     onMove: () -> Unit,
 ) {
-    OutlinedCard(Modifier.fillMaxWidth().testTag("project_mcp_server_${server.id}")) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .toggleable(
-                        value = server.enabled,
-                        enabled = enabled,
-                        role = Role.Switch,
-                        onValueChange = onEnabledChange,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(server.name, style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        transportLabel(server),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (server.description.isNotBlank()) {
-                        Text(
-                            server.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                PoracodeSwitch(
-                    checked = server.enabled,
+    val colors = PoracodeTheme.colors
+    PoracodeCard(
+        modifier = Modifier.testTag("project_mcp_server_${server.id}"),
+        containerColor = colors.surface,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(
+                    value = server.enabled,
                     enabled = enabled,
-                    onCheckedChange = null,
-                    modifier = Modifier.clearAndSetSemantics {},
-                )
-            }
-            HorizontalDivider()
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                IconButton(enabled = enabled, onClick = onEdit) {
-                    Icon(PoracodeIcons.Edit, stringResource(R.string.settings_global_mcp_edit))
-                }
-                IconButton(enabled = enabled, onClick = onMove) {
-                    Icon(
-                        PoracodeIcons.Public,
-                        stringResource(R.string.settings_global_mcp_move_global),
+                    role = Role.Switch,
+                    onValueChange = onEnabledChange,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(server.name, style = MaterialTheme.typography.titleSmall, color = colors.foreground)
+                PoracodeTagChip(text = transportLabel(server))
+                if (server.description.isNotBlank()) {
+                    Text(
+                        server.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.muted,
                     )
                 }
-                IconButton(enabled = enabled, onClick = onDelete) {
-                    Icon(PoracodeIcons.Delete, stringResource(R.string.settings_global_mcp_delete))
-                }
             }
+            PoracodeSwitch(
+                checked = server.enabled,
+                enabled = enabled,
+                onCheckedChange = null,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            PoracodeIconButton(
+                icon = PoracodeIcons.Edit,
+                contentDescription = stringResource(R.string.settings_global_mcp_edit),
+                enabled = enabled,
+                onClick = onEdit,
+            )
+            PoracodeIconButton(
+                icon = PoracodeIcons.Public,
+                contentDescription = stringResource(R.string.settings_global_mcp_move_global),
+                enabled = enabled,
+                onClick = onMove,
+            )
+            PoracodeIconButton(
+                icon = PoracodeIcons.Delete,
+                contentDescription = stringResource(R.string.settings_global_mcp_delete),
+                enabled = enabled,
+                tint = colors.danger,
+                onClick = onDelete,
+            )
         }
     }
 }

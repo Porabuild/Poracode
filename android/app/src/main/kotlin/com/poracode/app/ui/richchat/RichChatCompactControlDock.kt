@@ -1,6 +1,5 @@
 package com.poracode.app.ui.richchat
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,40 +7,52 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
+import com.poracode.app.chat.RichContextUsage
 import com.poracode.app.chat.RichOpenRequest
 import com.poracode.app.chat.RichPendingSteer
 import com.poracode.app.chat.RichRuntimeItem
 import com.poracode.app.model.AgentStatusEntry
 import com.poracode.app.model.ProjectLocation
+import com.poracode.app.model.RemoteGitSummary
 import com.poracode.app.model.ThreadConfig
 import com.poracode.app.protocol.BackgroundTask
 import com.poracode.app.session.richchat.RichChatSessionRuntime
 import com.poracode.app.session.richchat.RichChatThreadLease
 import com.poracode.app.session.richchat.RichCheckpointState
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.launch
 
-/** Phone-width control surface; the transcript stays primary and details move to a sheet. */
-@OptIn(ExperimentalMaterial3Api::class)
+private data class CompactChipEntry(
+    val label: String,
+    val icon: ImageVector,
+    val danger: Boolean = false,
+    val warning: Boolean = false,
+)
+
+/**
+ * Phone-width control surface: keeps urgent blocking requests and pending steer
+ * inline above the composer, while consolidating git, plan, goal, background tasks,
+ * agents, errors, context, and provider usage into ONE sleek floating horizontal chip strip.
+ */
 @Composable
 internal fun RichChatCompactControlDock(
     runtime: RichChatSessionRuntime,
@@ -60,80 +71,79 @@ internal fun RichChatCompactControlDock(
     busy: Boolean,
     onOpenAgentSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    fallbackConfig: ThreadConfig? = null,
+    gitSummary: RemoteGitSummary? = null,
+    contextUsage: RichContextUsage? = null,
+    onGitClick: () -> Unit = {},
+    threadKey: String = selection?.threadId.orEmpty(),
+    providerUsageControl: @Composable () -> Unit = {},
 ) {
-    if (
-        requests.isEmpty() && pendingSteer == null && backgroundTasks.isEmpty() &&
-        !hasCompactInfo(items, agentStatus)
-    ) {
-        return
-    }
-    var showDetails by rememberSaveable { mutableStateOf(false) }
+    val colors = PoracodeTheme.colors
+    var showDetails by rememberSaveable(selection?.threadId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val backgroundTaskStop by runtime.backgroundTasks.stop.collectAsStateWithLifecycle()
     val canResolve = selection?.host?.scopes?.contains("requests:resolve") == true
+    val statusChips = compactStatusChips(items, agentStatus, backgroundTasks)
+
     Column(
-        modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Resolve every request inline (including multi-select) so the dock never
-        // defers a decision to the details sheet just because it has >2 options.
-        RichRequestCards(
-            requests = requests,
-            resolving = false,
-            enabled = canResolve && !busy,
-            onResolve = { resolution -> scope.launch { runtime.chat.resolveRequest(resolution) } },
-        )
-        pendingSteer?.let {
-            CompactPendingSteerRow(
-                pending = it,
-                enabled = canOperate && !busy,
-                onOpenDetails = { showDetails = true },
-                onClear = { scope.launch { runtime.chat.clearSteer() } },
-            )
-        }
-        // Phone-width tasks section: the same native component as the side
-        // panel, directly in the composer control area so it needs no navigation.
-        RichBackgroundTasksCard(
-            tasks = backgroundTasks,
-            actionIds = sessionActionIds,
-            stopState = backgroundTaskStop,
-            selection = selection,
-            canOperate = canOperate,
-            busy = busy,
-            onOpenTask = onOpenBackgroundTask,
-            onStopTask = { task -> scope.launch { runtime.backgroundTasks.stop(task) } },
-        )
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            compactInfoLabels(items, agentStatus).forEach { label ->
-                com.poracode.app.ui.components.PoracodeActionButton(
-                    label = label,
-                    variant = com.poracode.app.ui.components.PoracodeButtonVariant.Tonal,
-                    onClick = { showDetails = true },
+        if (requests.isNotEmpty() || pendingSteer != null) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                RichRequestCards(
+                    requests = requests,
+                    resolving = false,
+                    enabled = canResolve && !busy,
+                    onResolve = { resolution -> scope.launch { runtime.chat.resolveRequest(resolution) } },
                 )
+                pendingSteer?.let {
+                    CompactPendingSteerRow(
+                        pending = it,
+                        enabled = canOperate && !busy,
+                        onOpenDetails = { showDetails = true },
+                        onClear = { scope.launch { runtime.chat.clearSteer() } },
+                    )
+                }
             }
-            if (projectLocation != null && selection != null) {
-                com.poracode.app.ui.components.PoracodeActionButton(
-                    label = stringResource(R.string.rich_chat_checkpoints),
-                    variant = com.poracode.app.ui.components.PoracodeButtonVariant.Outlined,
-                    onClick = { showDetails = true },
-                )
-            }
-            com.poracode.app.ui.components.PoracodeActionButton(
-                label = stringResource(R.string.rich_chat_composer_controls),
-                variant = com.poracode.app.ui.components.PoracodeButtonVariant.Tonal,
-                onClick = { showDetails = true },
-            )
         }
+        RichChatCompactInfoRow(
+            gitSummary = gitSummary,
+            contextUsage = contextUsage,
+            onGitClick = onGitClick,
+            threadKey = threadKey,
+            modifier = Modifier.padding(bottom = 4.dp),
+            providerUsageControl = providerUsageControl,
+            leadingChips = {
+                statusChips.forEach { chip ->
+                    CompactFloatingStatusChip(
+                        label = chip.label,
+                        icon = chip.icon,
+                        tint = when {
+                            chip.danger -> colors.danger
+                            chip.warning -> colors.warning
+                            else -> null
+                        },
+                        onClick = { showDetails = true },
+                    )
+                }
+                if (projectLocation != null && selection != null && checkpointState.checkpoints.isNotEmpty()) {
+                    CompactFloatingStatusChip(
+                        label = stringResource(R.string.rich_chat_checkpoints),
+                        icon = PoracodeIcons.History,
+                        onClick = { showDetails = true },
+                    )
+                }
+            },
+        )
     }
+
     if (showDetails) {
-        com.poracode.app.ui.components.PoracodeSheet(
+        PoracodeSheet(
             onDismissRequest = { showDetails = false },
             title = stringResource(R.string.rich_chat_composer_controls),
         ) {
@@ -151,11 +161,12 @@ internal fun RichChatCompactControlDock(
                     backgroundTasks = backgroundTasks,
                     sessionActionIds = sessionActionIds,
                     onOpenBackgroundTask = onOpenBackgroundTask,
-                    showBackgroundTasks = false,
+                    showBackgroundTasks = true,
                     checkpointState = checkpointState,
                     projectLocation = projectLocation,
                     selection = selection,
                     config = config,
+                    fallbackConfig = fallbackConfig,
                     canOperate = canOperate,
                     busy = busy,
                     onOpenAgentSettings = onOpenAgentSettings,
@@ -168,56 +179,77 @@ internal fun RichChatCompactControlDock(
 }
 
 @Composable
-private fun CompactPendingSteerRow(
+internal fun CompactPendingSteerRow(
     pending: RichPendingSteer,
     enabled: Boolean,
     onOpenDetails: () -> Unit,
     onClear: () -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors()) {
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 7.dp, bottom = 7.dp)) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.rich_chat_pending_steer), style = MaterialTheme.typography.labelLarge)
+    val colors = PoracodeTheme.colors
+    PoracodeCard(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    stringResource(R.string.rich_chat_pending_steer),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.foreground,
+                )
                 Text(
                     pending.prompt,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = colors.muted,
                     maxLines = 2,
                 )
             }
-            TextButton(onClick = onOpenDetails, enabled = enabled) {
-                Text(stringResource(R.string.rich_chat_edit_steer))
-            }
-            TextButton(onClick = onClear, enabled = enabled) {
-                Text(stringResource(R.string.rich_chat_clear_steer))
-            }
+            PoracodeActionButton(
+                label = stringResource(R.string.rich_chat_edit_steer),
+                variant = PoracodeButtonVariant.Tonal,
+                enabled = enabled,
+                onClick = onOpenDetails,
+            )
+            PoracodeActionButton(
+                label = stringResource(R.string.rich_chat_clear_steer),
+                variant = PoracodeButtonVariant.Outlined,
+                enabled = enabled,
+                onClick = onClear,
+            )
         }
     }
 }
 
-private fun hasCompactInfo(items: List<RichRuntimeItem>, agentStatus: AgentStatusEntry?): Boolean {
-    val delegated = RichChatRuntimeInfo.activeDelegatedAgents(items)
-    val errors = RichChatRuntimeInfo.recentErrors(items)
-    return delegated.isNotEmpty() ||
-        RichChatRuntimeInfo.authenticationRequired(agentStatus, errors) ||
-        RichChatRuntimeInfo.latestActivePlan(items) != null ||
-        RichChatRuntimeInfo.visibleRecentErrors(errors, agentStatus).isNotEmpty()
-}
-
 @Composable
-private fun compactInfoLabels(
+private fun compactStatusChips(
     items: List<RichRuntimeItem>,
     agentStatus: AgentStatusEntry?,
-): List<String> = buildList {
-    val delegated = RichChatRuntimeInfo.activeDelegatedAgents(items)
-    if (delegated.isNotEmpty()) add(stringResource(R.string.rich_chat_activity_count, delegated.size))
+    backgroundTasks: List<BackgroundTask>,
+): List<CompactChipEntry> = buildList {
     val errors = RichChatRuntimeInfo.recentErrors(items)
     if (RichChatRuntimeInfo.authenticationRequired(agentStatus, errors)) {
-        add(stringResource(R.string.rich_chat_sign_in_required))
+        add(CompactChipEntry(stringResource(R.string.rich_chat_sign_in_required), PoracodeIcons.WarningAmber, warning = true))
     }
-    val plan = RichChatRuntimeInfo.latestActivePlan(items)
-    if (plan != null) add(stringResource(R.string.rich_chat_plan))
     if (RichChatRuntimeInfo.visibleRecentErrors(errors, agentStatus).isNotEmpty()) {
-        add(stringResource(R.string.rich_chat_errors))
+        add(CompactChipEntry(stringResource(R.string.rich_chat_errors), PoracodeIcons.ErrorOutline, danger = true))
+    }
+    if (backgroundTasks.isNotEmpty()) {
+        add(
+            CompactChipEntry(
+                "${stringResource(R.string.rich_chat_background_tasks)} (${backgroundTasks.size})",
+                PoracodeIcons.Layers,
+            ),
+        )
+    }
+    val delegated = RichChatRuntimeInfo.liveDelegatedAgents(items)
+    if (delegated.isNotEmpty()) {
+        add(CompactChipEntry(stringResource(R.string.rich_chat_activity_count, delegated.size), PoracodeIcons.SmartToy))
+    }
+    if (RichChatUiLogic.latestGoal(items) != null) {
+        add(CompactChipEntry(stringResource(R.string.rich_chat_goal), PoracodeIcons.AutoAwesome))
+    }
+    if (RichChatRuntimeInfo.latestActivePlan(items) != null) {
+        add(CompactChipEntry(stringResource(R.string.rich_chat_plan), PoracodeIcons.Checklist))
     }
 }

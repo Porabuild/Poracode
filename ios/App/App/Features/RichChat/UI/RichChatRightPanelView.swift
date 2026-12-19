@@ -24,6 +24,7 @@ struct RichChatThreadInspector: View {
   var openSideChat: (() -> Void)?
   var hideSideChat: @MainActor @Sendable () -> Void = {}
   var newSideChat: () -> Void = {}
+  var openProjectFile: RichChatProjectFileOpener? = nil
 
   var body: some View {
     RichChatRightPanelView(
@@ -52,7 +53,8 @@ struct RichChatThreadInspector: View {
         crewStatuses: session.state.replay.agentStatuses.ordered,
         savedCrews: pageState.inspectorSavedCrews,
         openCrew: pageState.canConfigureComposer && pageState.canOperate ? { pageState.openCrewRoster() } : nil,
-        workflowActivity: session.workflowActivity
+        workflowActivity: session.workflowActivity,
+        openProjectFile: openProjectFile
       )
     }
   }

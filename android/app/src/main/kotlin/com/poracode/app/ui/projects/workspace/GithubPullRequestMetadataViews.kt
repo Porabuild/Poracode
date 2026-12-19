@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,15 +22,25 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeTagChip
+import com.poracode.app.ui.theme.PoracodeTheme
 import java.time.Instant
 import java.time.OffsetDateTime
 
 /** A label chip: the host color when present, a neutral surface otherwise. */
 @Composable
 internal fun PullRequestLabelChip(label: PullRequestLabelRow, modifier: Modifier = Modifier) {
-    val background = label.color?.let(::labelColor) ?: MaterialTheme.colorScheme.surfaceVariant
-    val foreground = if (label.color == null) MaterialTheme.colorScheme.onSurfaceVariant
-    else if (background.luminance() > LABEL_LIGHT_LUMINANCE) Color.Black else Color.White
+    val colors = PoracodeTheme.colors
+    val background = label.color?.let(::labelColor) ?: colors.default
+    val foreground = if (label.color == null) {
+        colors.muted
+    } else if (background.luminance() > LABEL_LIGHT_LUMINANCE) {
+        Color.Black
+    } else {
+        Color.White
+    }
     Surface(modifier, shape = RoundedCornerShape(50), color = background, contentColor = foreground) {
         Text(
             label.name,
@@ -47,7 +56,11 @@ internal fun PullRequestLabelChip(label: PullRequestLabelRow, modifier: Modifier
 @Composable
 internal fun PullRequestLabelChips(labels: List<PullRequestLabelRow>, modifier: Modifier = Modifier) {
     if (labels.isEmpty()) return
-    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(
+        modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         labels.forEach { PullRequestLabelChip(it) }
     }
 }
@@ -65,15 +78,19 @@ internal fun LazyListScope.pullRequestLabelItems(
             Text(
                 stringResource(R.string.forge_review_labels_none),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = PoracodeTheme.colors.muted,
             )
-        } else PullRequestLabelChips(labels)
+        } else {
+            PullRequestLabelChips(labels)
+        }
         if (metadata.editing.labels) {
-            OutlinedButton(
-                { open(ReviewMetadataSheet.Labels) },
-                Modifier.padding(top = 8.dp),
+            PoracodeActionButton(
+                label = stringResource(R.string.forge_review_edit_labels),
+                onClick = { open(ReviewMetadataSheet.Labels) },
+                variant = PoracodeButtonVariant.Outlined,
                 enabled = metadata.enabled,
-            ) { Text(stringResource(R.string.forge_review_edit_labels)) }
+                modifier = Modifier.padding(top = 8.dp),
+            )
         }
     }
 }
@@ -85,46 +102,62 @@ internal fun LazyListScope.requestedReviewerItems(
     open: (ReviewMetadataSheet) -> Unit,
 ) {
     if (reviewers.isEmpty() && !metadata.editing.reviewRequests) return
-    item("requested-reviewers-header") { SectionHeader(stringResource(R.string.forge_review_requested_reviewers)) }
-    if (reviewers.isEmpty()) item("requested-reviewers-none") {
-        Text(
-            stringResource(R.string.forge_review_no_requested_reviewers),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    item("requested-reviewers-header") {
+        SectionHeader(stringResource(R.string.forge_review_requested_reviewers))
+    }
+    if (reviewers.isEmpty()) {
+        item("requested-reviewers-none") {
+            Text(
+                stringResource(R.string.forge_review_no_requested_reviewers),
+                style = MaterialTheme.typography.bodyMedium,
+                color = PoracodeTheme.colors.muted,
+            )
+        }
     }
     items(reviewers.size, key = { "q${reviewers[it].id}" }) { index ->
         ReviewerLine(reviewers[index], Modifier.padding(vertical = 4.dp))
     }
-    if (metadata.editing.reviewRequests) item("requested-reviewers-edit") {
-        OutlinedButton(
-            { open(ReviewMetadataSheet.Reviewers) },
-            Modifier.padding(top = 8.dp),
-            enabled = metadata.enabled,
-        ) { Text(stringResource(R.string.forge_review_request_review)) }
+    if (metadata.editing.reviewRequests) {
+        item("requested-reviewers-edit") {
+            PoracodeActionButton(
+                label = stringResource(R.string.forge_review_request_review),
+                onClick = { open(ReviewMetadataSheet.Reviewers) },
+                variant = PoracodeButtonVariant.Outlined,
+                enabled = metadata.enabled,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
     }
 }
 
 @Composable
 internal fun ReviewerLine(reviewer: PullRequestReviewerRow, modifier: Modifier = Modifier) {
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    val colors = PoracodeTheme.colors
+    Row(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f)) {
-            Text(reviewer.displayName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (reviewer.displayName != reviewer.login) Text(
-                reviewer.login,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Text(
+                reviewer.displayName,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.foreground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (reviewer.displayName != reviewer.login) {
+                Text(
+                    reviewer.login,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
-        if (reviewer.team) Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
-            Text(
-                stringResource(R.string.forge_review_reviewer_team),
-                Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
+        if (reviewer.team) {
+            PoracodeTagChip(text = stringResource(R.string.forge_review_reviewer_team))
         }
     }
 }
@@ -134,14 +167,21 @@ internal fun LazyListScope.pullRequestTimelineItems(timeline: List<PullRequestTi
     item("timeline-header") { SectionHeader(stringResource(R.string.forge_review_timeline)) }
     items(timeline.size, key = { "e${timeline[it].id}" }) { index ->
         val event = timeline[index]
+        val colors = PoracodeTheme.colors
         Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            Text(timelineTitle(event), style = MaterialTheme.typography.bodyMedium)
-            val meta = listOfNotNull(event.actor, relativeTime(event.createdAt))
-            if (meta.isNotEmpty()) Text(
-                meta.joinToString(stringResource(R.string.forge_review_timeline_separator)),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Text(
+                timelineTitle(event),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.foreground,
             )
+            val meta = listOfNotNull(event.actor, relativeTime(event.createdAt))
+            if (meta.isNotEmpty()) {
+                Text(
+                    meta.joinToString(stringResource(R.string.forge_review_timeline_separator)),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.muted,
+                )
+            }
         }
     }
 }

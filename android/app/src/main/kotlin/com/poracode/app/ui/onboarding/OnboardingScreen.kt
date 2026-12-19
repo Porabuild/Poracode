@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,15 +12,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,10 +31,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.poracode.app.PoracodeApplication
 import com.poracode.app.R
+import com.poracode.app.model.ClientConnectionId
 import com.poracode.app.protocol.LocalNetworkAccess
 import com.poracode.app.protocol.PairingUrl
 import com.poracode.app.session.AppSession
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeSheetAction
+import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 
 /**
  * First-run pairing surface. Same information architecture as the iOS and web clients:
@@ -63,6 +70,7 @@ fun OnboardingScreen(
     localStoreInconsistent: Boolean = false,
     onConfirmPendingPair: (() -> Unit)? = null,
     onCancelPendingPair: (() -> Unit)? = null,
+    onSelectHost: ((ClientConnectionId) -> Unit)? = null,
 ) {
     // Pairing link + one-time token are secrets: must NOT use rememberSaveable
     // (must not survive process death / saved-instance state).
@@ -71,11 +79,18 @@ fun OnboardingScreen(
     // Base URL contains no credential and may survive configuration changes.
     var baseUrl by rememberSaveable { mutableStateOf("") }
     var scannerVisible by rememberSaveable { mutableStateOf(false) }
+    var hostSwitcherVisible by rememberSaveable { mutableStateOf(false) }
     var clipboardEmpty by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val resolvedSelectHost: (ClientConnectionId) -> Unit = remember(onSelectHost, context) {
+        onSelectHost ?: { id ->
+            (context.applicationContext as? PoracodeApplication)?.session?.selectHost(id)
+            Unit
+        }
+    }
+    val hasPairedHosts = state.hostCatalog.hosts.isNotEmpty()
     val repairPhase = isRepairPhase(state, protocolIncompatible, localStoreInconsistent)
-    val otherWaysSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     // Repair phases open the sheet immediately because Connect is their recovery action.
     // Ordinary first launch remains scan-first even on an emulator: scanner guidance
@@ -195,6 +210,38 @@ fun OnboardingScreen(
         }
     }
 
+    if (hostSwitcherVisible && hasPairedHosts) {
+        val colors = PoracodeTheme.colors
+        PoracodeSheet(
+            onDismissRequest = { hostSwitcherVisible = false },
+            title = stringResource(R.string.onboarding_switch_host),
+        ) {
+            state.hostCatalog.hosts.forEach { host ->
+                val isSelected = host.connectionId == state.hostCatalog.selectedConnectionId
+                PoracodeSheetAction(
+                    label = host.label,
+                    icon = PoracodeIcons.Computer,
+                    onClick = {
+                        hostSwitcherVisible = false
+                        resolvedSelectHost(host.connectionId)
+                    },
+                    trailing = if (isSelected) {
+                        {
+                            Icon(
+                                PoracodeIcons.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = colors.foreground,
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+    }
+
     Box(
         modifier = Modifier.fillMaxSize(),
     ) {
@@ -213,6 +260,20 @@ fun OnboardingScreen(
                     modifier = Modifier.widthIn(max = 560.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
+                    if (hasPairedHosts && pending == null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            PoracodeActionButton(
+                                label = stringResource(R.string.onboarding_switch_host),
+                                icon = PoracodeIcons.Computer,
+                                variant = PoracodeButtonVariant.Tonal,
+                                enabled = !state.isPairing,
+                                onClick = { hostSwitcherVisible = true },
+                            )
+                        }
+                    }
                     // BROWSABLE deep-link confirmation: sanitized host only; never the token.
                     if (pending != null) {
                         PendingPairConfirmCard(
@@ -223,7 +284,7 @@ fun OnboardingScreen(
                             onCancelPendingPair = onCancelPendingPair,
                         )
                     } else {
-                        OnboardingHero()
+                        OnboardingHero(isPairing = state.isPairing)
 
                         OnboardingRepairBanners(
                             state = state,
@@ -276,7 +337,21 @@ fun OnboardingScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
-                    OnboardingHero()
+                    if (hasPairedHosts) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            PoracodeActionButton(
+                                label = stringResource(R.string.onboarding_switch_host),
+                                icon = PoracodeIcons.Computer,
+                                variant = PoracodeButtonVariant.Tonal,
+                                enabled = !state.isPairing,
+                                onClick = { hostSwitcherVisible = true },
+                            )
+                        }
+                    }
+                    OnboardingHero(isPairing = state.isPairing)
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(12.dp),

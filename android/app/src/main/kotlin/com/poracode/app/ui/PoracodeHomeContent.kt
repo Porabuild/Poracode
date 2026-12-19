@@ -74,6 +74,7 @@ internal fun HomeDestinationScreenContent(
         onRefresh = session::refreshSnapshot,
         onAckGlobalError = session::clearGlobalError,
         onReconnect = session::reconnectSelectedHost,
+        onSelectHost = session::selectHost,
         onUnpair = session::unpair,
         onOpenThread = session::openThread,
         onCloseThread = {
@@ -113,6 +114,10 @@ internal fun HomeDestinationScreenContent(
         onOpenSettings = {
             navigation.settingsConnectionId = null
             navigation.settingsPane = SettingsRoute.DeviceIndex.name
+        },
+        onOpenReleaseNotes = {
+            navigation.settingsConnectionId = null
+            navigation.settingsPane = SettingsRoute.ReleaseNotes.name
         },
         onOpenPinnedSettings = { shortcut ->
             val targetRoute = shortcut.toSettingsRoute()

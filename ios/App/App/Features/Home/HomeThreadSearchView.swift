@@ -1,18 +1,44 @@
 import SwiftUI
 
+enum HomeThreadSearchScope: String, CaseIterable, Identifiable {
+  case all
+  case threads
+  case messages
+  case commands
+
+  var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .all: SettingsUIStrings.allShort
+    case .threads: SettingsUIStrings.totalThreads
+    case .messages: HomeStrings.messages
+    case .commands: NativeShortcutStrings.other
+    }
+  }
+}
+
 enum HomeThreadSearchPresentation {
   static let resultLimit = 50
 
   static func results(
     from items: [UnifiedThreadListItem],
     query: String,
-    limit: Int = resultLimit
+    limit: Int = resultLimit,
+    gitSummary: ((UnifiedThreadListItem) -> GitThreadSummary?)? = nil
   ) -> [UnifiedThreadListItem] {
     let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let filtered =
       normalized.isEmpty
       ? items
-      : items.filter { $0.thread.title.localizedCaseInsensitiveContains(normalized) }
+      : items.filter { item in
+        item.thread.title.localizedCaseInsensitiveContains(normalized)
+          || item.project.name.localizedCaseInsensitiveContains(normalized)
+          || item.hostName.localizedCaseInsensitiveContains(normalized)
+          || HomeDeviceName.display(item.hostName).localizedCaseInsensitiveContains(normalized)
+          || (item.thread.worktreeBranch?.localizedCaseInsensitiveContains(normalized) == true)
+          || (gitSummary?(item)?.branch.localizedCaseInsensitiveContains(normalized) == true)
+      }
     return Array(
       filtered.sorted { lhs, rhs in
         if lhs.thread.isStarred != rhs.thread.isStarred {
@@ -41,101 +67,149 @@ struct HomeThreadSearchView: View {
   var selectedConnectionID: ClientConnectionID? = nil
   var projects: [HomeProjectFilterOption] = []
   var openProject: ((HomeProjectFilterOption) -> Void)? = nil
+  var gitSummary: ((UnifiedThreadListItem) -> GitThreadSummary?)? = nil
   var hasBackgroundActivity: (UnifiedThreadListItem) -> Bool = { _ in false }
   var commands: [String]? = nil
+  var isCommandPalette: Bool = false
   var runCommand: (String) -> Void = { _ in }
   var searchRemoteMessages: ((String) async -> [RemoteConversationSearchEntry])? = nil
+  var openMessageHit: ((RemoteConversationSearchEntry) -> Void)? = nil
 
   @State private var query = ""
+  @State private var scope: HomeThreadSearchScope = .all
   @State private var searchPresented = false
   @State private var messageHits: [RemoteConversationSearchEntry] = []
 
+  private var availableScopes: [HomeThreadSearchScope] {
+    var scopes: [HomeThreadSearchScope] = [.all, .threads]
+    if searchRemoteMessages != nil { scopes.append(.messages) }
+    if !(commands ?? []).isEmpty { scopes.append(.commands) }
+    return scopes
+  }
+
+  private var visibleCommands: [String] {
+    guard scope == .all || scope == .commands else { return [] }
+    return matchingCommands
+  }
+
+  private var visibleProjects: [HomeProjectFilterOption] {
+    guard scope == .all || scope == .threads else { return [] }
+    return matchingProjects
+  }
+
+  private var visibleThreads: [UnifiedThreadListItem] {
+    guard scope == .all || scope == .threads else { return [] }
+    return results
+  }
+
+  private var visibleMessages: [RemoteConversationSearchEntry] {
+    guard scope == .all || scope == .messages else { return [] }
+    return messageHits
+  }
+
+  private var hasAnyVisibleResult: Bool {
+    !visibleThreads.isEmpty || !visibleCommands.isEmpty || !visibleProjects.isEmpty || !visibleMessages.isEmpty
+  }
+
   var body: some View {
     NavigationStack {
-      Group {
-        if results.isEmpty && matchingCommands.isEmpty && matchingProjects.isEmpty && messageHits.isEmpty {
-          if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            ContentUnavailableView(
-              HomeStrings.emptyThreadsTitle,
-              systemImage: "bubble.left.and.bubble.right",
-              description: Text(HomeStrings.emptyThreadsDescription)
-            )
+      VStack(spacing: 0) {
+        if availableScopes.count > 2 {
+          scopeBar
+          Divider().opacity(0.4)
+        }
+        Group {
+          if !hasAnyVisibleResult {
+            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+              ContentUnavailableView(
+                HomeStrings.emptyThreadsTitle,
+                systemImage: "bubble.left.and.bubble.right",
+                description: Text(HomeStrings.emptyThreadsDescription)
+              )
+            } else {
+              ContentUnavailableView.search(text: query)
+            }
           } else {
-            ContentUnavailableView.search(text: query)
-          }
-        } else {
-          List {
-            if !matchingCommands.isEmpty {
-              Section(NativeShortcutStrings.other) {
-                ForEach(matchingCommands, id: \.self) { command in
-                  Button(NativeShortcutStrings.commandTitle(command)) { runCommand(command) }
-                    .accessibilityIdentifier("native-e2e.search-command.\(command)")
+            List {
+              if !visibleCommands.isEmpty {
+                Section(NativeShortcutStrings.other) {
+                  ForEach(visibleCommands, id: \.self) { command in
+                    Button(NativeShortcutStrings.commandTitle(command)) { runCommand(command) }
+                      .accessibilityIdentifier("native-e2e.search-command.\(command)")
+                  }
                 }
               }
-            }
-            if !matchingProjects.isEmpty, let openProject {
-              Section(ProjectManagementStrings.title) {
-                ForEach(matchingProjects) { option in
-                  Button {
-                    openProject(option)
-                    dismiss()
-                  } label: {
-                    Label {
+              if !visibleProjects.isEmpty, let openProject {
+                Section(ProjectManagementStrings.title) {
+                  ForEach(visibleProjects) { option in
+                    Button {
+                      openProject(option)
+                      dismiss()
+                    } label: {
+                      Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                          Text(option.project.name)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                          Text(HomeDeviceName.display(option.host))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        }
+                      } icon: {
+                        Image(systemName: "folder")
+                          .foregroundStyle(
+                            HomeProjectBadgeColor.tint(
+                              for: option.project.id,
+                              enabled: colorfulProjectBadges,
+                              colorScheme: colorScheme
+                            )
+                          )
+                      }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("native-e2e.search-project.\(option.project.id)")
+                  }
+                }
+              }
+              ForEach(visibleThreads) { item in resultButton(item) }
+              if !visibleMessages.isEmpty {
+                Section(HomeStrings.messages) {
+                  ForEach(visibleMessages, id: \.itemID) { hit in
+                    Button {
+                      if let matched = matchingThread(for: hit) {
+                        open(matched)
+                        dismiss()
+                      } else if let openMessageHit {
+                        openMessageHit(hit)
+                        dismiss()
+                      }
+                    } label: {
                       VStack(alignment: .leading, spacing: 2) {
-                        Text(option.project.name)
-                          .font(.subheadline.weight(.medium))
+                        Text(hit.title.isEmpty ? hit.projectName : hit.title)
+                          .font(.footnote.weight(.medium))
                           .foregroundStyle(.primary)
                           .lineLimit(1)
-                        Text(HomeDeviceName.display(option.host))
+                        Text(hit.excerpt)
                           .font(.caption)
                           .foregroundStyle(.secondary)
-                          .lineLimit(1)
+                          .lineLimit(2)
                       }
-                    } icon: {
-                      Image(systemName: "folder")
-                        .foregroundStyle(
-                          HomeProjectBadgeColor.tint(
-                            for: option.project.id,
-                            enabled: colorfulProjectBadges,
-                            colorScheme: colorScheme
-                          )
-                        )
+                      .frame(maxWidth: .infinity, alignment: .leading)
+                      .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("native-e2e.search-message.\(hit.itemID)")
                   }
-                  .buttonStyle(.plain)
-                  .accessibilityIdentifier("native-e2e.search-project.\(option.project.id)")
                 }
               }
             }
-            ForEach(results) { item in resultButton(item) }
-            if !messageHits.isEmpty {
-              Section(HomeStrings.messages) {
-                ForEach(messageHits, id: \.itemID) { hit in
-                  Button {
-                    if let matched = matchingThread(for: hit) {
-                      open(matched)
-                      dismiss()
-                    }
-                  } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                      Text(hit.title.isEmpty ? hit.projectName : hit.title)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                      Text(hit.excerpt)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                    }
-                  }
-                  .buttonStyle(.plain)
-                }
-              }
-            }
+            .listStyle(.plain)
+            .poracodeReadableListMargins(700)
           }
-          .listStyle(.plain)
-          .poracodeReadableListMargins(700)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
       .navigationTitle(searchTitle)
       .navigationBarTitleDisplayMode(.inline)
@@ -147,7 +221,7 @@ struct HomeThreadSearchView: View {
       )
       .textInputAutocapitalization(.never)
       .autocorrectionDisabled()
-      .onAppear { if commands != nil { searchPresented = true } }
+      .onAppear { if isCommandPalette { searchPresented = true } }
       .task(id: query) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let searchRemoteMessages, trimmed.count >= 2 else {
@@ -170,17 +244,47 @@ struct HomeThreadSearchView: View {
     .presentationDragIndicator(.visible)
   }
 
+  private var scopeBar: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(availableScopes) { candidate in
+          let selected = scope == candidate
+          Button {
+            withAnimation(.snappy(duration: 0.16)) { scope = candidate }
+          } label: {
+            Text(candidate.title)
+              .font(.caption.weight(selected ? .semibold : .medium))
+              .foregroundStyle(selected ? Color.primary : .secondary)
+              .padding(.horizontal, 12)
+              .padding(.vertical, 6)
+              .background(
+                selected ? Color.primary.opacity(0.12) : Color.primary.opacity(0.05),
+                in: Capsule()
+              )
+          }
+          .buttonStyle(.plain)
+          .accessibilityAddTraits(selected ? .isSelected : [])
+          .accessibilityIdentifier("native-e2e.search-scope.\(candidate.rawValue)")
+        }
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 8)
+    }
+  }
+
   private var results: [UnifiedThreadListItem] {
-    HomeThreadSearchPresentation.results(from: items, query: query)
+    HomeThreadSearchPresentation.results(from: items, query: query, gitSummary: gitSummary)
   }
 
   private var searchTitle: String {
-    commands == nil ? HomeStrings.searchThreads : NativeShortcutStrings.commandTitle("palette.open")
+    isCommandPalette ? NativeShortcutStrings.commandTitle("palette.open") : HomeStrings.searchThreads
   }
 
   private var matchingCommands: [String] {
     let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    return (commands ?? []).filter {
+    guard let commands, !commands.isEmpty else { return [] }
+    if !isCommandPalette && scope == .all && search.isEmpty { return [] }
+    return commands.filter {
       search.isEmpty || NativeShortcutStrings.commandTitle($0).localizedCaseInsensitiveContains(search)
     }
   }
@@ -193,7 +297,8 @@ struct HomeThreadSearchView: View {
         .filter {
           $0.project.id != RemoteProject.homeScopeID
             && ($0.project.name.localizedCaseInsensitiveContains(search)
-              || $0.host.localizedCaseInsensitiveContains(search))
+              || $0.host.localizedCaseInsensitiveContains(search)
+              || HomeDeviceName.display($0.host).localizedCaseInsensitiveContains(search))
         }
         .prefix(8)
     )
@@ -215,6 +320,7 @@ struct HomeThreadSearchView: View {
         thread: item.thread,
         projectName: item.project.name,
         hostName: item.hostName,
+        gitSummary: gitSummary?(item),
         hasDraft: hasDraft(item),
         showsRelativeTime: true,
         showsGitBranch: item.thread.worktreePath?.isEmpty == false,
@@ -261,5 +367,4 @@ struct HomeThreadSearchView: View {
       )
     )
   }
-
 }

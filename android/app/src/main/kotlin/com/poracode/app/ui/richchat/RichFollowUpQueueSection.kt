@@ -3,15 +3,12 @@ package com.poracode.app.ui.richchat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -19,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,12 +34,19 @@ import com.poracode.app.session.richchat.removeQueuedFollowUp
 import com.poracode.app.session.richchat.reorderQueuedFollowUp
 import com.poracode.app.session.richchat.resumeFollowUps
 import com.poracode.app.session.richchat.steerQueuedFollowUp
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTextStyles
+import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import androidx.compose.material3.FilledTonalButton
 
 /**
  * Follow-up queue section docked above the composer. All mutations go through
@@ -56,120 +61,141 @@ internal fun RichFollowUpQueueSection(
     modifier: Modifier = Modifier,
 ) {
     if (queue.items.isEmpty() && !queue.paused) return
+    val colors = PoracodeTheme.colors
     val scope = rememberCoroutineScope()
+    val editFailedMessage = stringResource(R.string.rich_chat_queue_edit_failed)
     var editing by remember { mutableStateOf<RichPendingSteer?>(null) }
+    var pausedByEditor by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    Surface(tonalElevation = 2.dp, modifier = modifier.fillMaxWidth()) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+    fun dismissEditorAndResume() {
+        editing = null
+        if (pausedByEditor) {
+            pausedByEditor = false
+            scope.launch { runtime.chat.resumeFollowUps() }
+        }
+    }
+
+    PoracodeCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        title = stringResource(R.string.rich_chat_queue_title, queue.items.size),
+        trailing = {
+            if (queue.paused) {
+                PoracodeActionButton(
+                    label = stringResource(R.string.rich_chat_queue_resume),
+                    variant = PoracodeButtonVariant.Tonal,
+                    enabled = enabled,
+                    onClick = {
+                        pausedByEditor = false
+                        scope.launch { runtime.chat.resumeFollowUps() }
+                    },
+                )
+            }
+        },
+    ) {
+        errorMessage?.let { err ->
+            PoracodeStatusBanner(
+                message = err,
+                tone = PoracodeBannerTone.Danger,
+                onDismiss = { errorMessage = null },
+            )
+        }
+        queue.items.forEachIndexed { index, item ->
+            if (index > 0) HorizontalDivider(color = colors.hairlineSoft)
+            Column(
                 modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    stringResource(R.string.rich_chat_queue_title, queue.items.size),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    item.prompt,
+                    maxLines = 3,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foreground,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                if (queue.paused) {
-                    TextButton(enabled = enabled, onClick = {
-                        scope.launch { runtime.chat.resumeFollowUps() }
-                    }) {
-                        Text(stringResource(R.string.rich_chat_queue_resume))
-                    }
-                }
-            }
-            queue.items.forEachIndexed { index, item ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        item.prompt,
-                        maxLines = 2,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(
+                    PoracodeIconButton(
+                        icon = PoracodeIcons.KeyboardArrowUp,
+                        contentDescription = stringResource(R.string.rich_chat_queue_move_up),
                         enabled = enabled && index > 0,
+                        tint = colors.muted,
+                        iconSize = 16.dp,
                         onClick = { reorder(scope, runtime, queue, index, up = true) },
-                    ) {
-                        Icon(
-                            PoracodeIcons.KeyboardArrowUp,
-                            contentDescription = stringResource(R.string.rich_chat_queue_move_up),
-                        )
-                    }
-                    IconButton(
+                    )
+                    PoracodeIconButton(
+                        icon = PoracodeIcons.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.rich_chat_queue_move_down),
                         enabled = enabled && index < queue.items.lastIndex,
+                        tint = colors.muted,
+                        iconSize = 16.dp,
                         onClick = { reorder(scope, runtime, queue, index, up = false) },
-                    ) {
-                        Icon(
-                            PoracodeIcons.KeyboardArrowDown,
-                            contentDescription = stringResource(R.string.rich_chat_queue_move_down),
-                        )
-                    }
-                    IconButton(
+                    )
+                    Spacer(Modifier.weight(1f))
+                    PoracodeIconButton(
+                        icon = PoracodeIcons.Edit,
+                        contentDescription = stringResource(R.string.rich_chat_queue_edit),
                         enabled = enabled,
+                        tint = colors.muted,
+                        iconSize = 16.dp,
                         onClick = {
-                            // Desktop parity: pause delivery first and only
-                            // open the editor once the pause is confirmed —
-                            // the server rejects an expectedStagedAt edit on
-                            // an unpaused record.
                             val captured = item
+                            val wasAlreadyPaused = queue.paused
+                            errorMessage = null
                             scope.launch {
                                 if (
                                     runtime.chat.pauseFollowUps(captured.id) is
                                     RichChatOperationResult.Success
                                 ) {
+                                    pausedByEditor = !wasAlreadyPaused
                                     editing = captured
+                                } else {
+                                    errorMessage = editFailedMessage
                                 }
                             }
                         },
-                    ) {
-                        Icon(
-                            PoracodeIcons.Edit,
-                            contentDescription = stringResource(R.string.rich_chat_queue_edit),
-                        )
-                    }
-                    IconButton(
+                    )
+                    PoracodeIconButton(
+                        icon = PoracodeIcons.PlayArrow,
+                        contentDescription = stringResource(R.string.rich_chat_queue_steer_now),
                         enabled = enabled,
-                        onClick = {
-                            scope.launch { runtime.chat.removeQueuedFollowUp(item.id) }
-                        },
-                    ) {
-                        Icon(
-                            PoracodeIcons.Close,
-                            contentDescription = stringResource(R.string.rich_chat_queue_remove),
-                        )
-                    }
-                    IconButton(
-                        enabled = enabled,
+                        tint = colors.foreground,
+                        iconSize = 16.dp,
                         onClick = {
                             scope.launch { runtime.chat.steerQueuedFollowUp(item.id) }
                         },
-                    ) {
-                        Icon(
-                            PoracodeIcons.PlayArrow,
-                            contentDescription = stringResource(R.string.rich_chat_queue_steer_now),
-                        )
-                    }
+                    )
+                    PoracodeIconButton(
+                        icon = PoracodeIcons.Close,
+                        contentDescription = stringResource(R.string.rich_chat_queue_remove),
+                        enabled = enabled,
+                        tint = colors.muted,
+                        iconSize = 16.dp,
+                        onClick = {
+                            scope.launch { runtime.chat.removeQueuedFollowUp(item.id) }
+                        },
+                    )
                 }
             }
-            if (queue.paused && queue.items.isNotEmpty()) {
-                Text(
-                    stringResource(R.string.rich_chat_queue_paused),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.tertiary,
-                )
-            }
-            HorizontalDivider(Modifier.padding(top = 4.dp))
+        }
+        if (queue.paused && queue.items.isNotEmpty()) {
+            Text(
+                stringResource(R.string.rich_chat_queue_paused),
+                style = PoracodeTextStyles.rowMeta,
+                color = colors.warning,
+            )
         }
     }
 
     editing?.let { item ->
-        var draft by remember(item.id) { mutableStateOf(item.prompt) }
+        var draft by rememberSaveable(item.id) { mutableStateOf(item.prompt) }
         AlertDialog(
-            onDismissRequest = { editing = null },
+            onDismissRequest = ::dismissEditorAndResume,
             title = { Text(stringResource(R.string.rich_chat_queue_edit_title)) },
             text = {
                 PoracodeTextField(
@@ -180,40 +206,41 @@ internal fun RichFollowUpQueueSection(
                 )
             },
             dismissButton = {
-                TextButton(onClick = { editing = null }) {
+                TextButton(onClick = ::dismissEditorAndResume) {
                     Text(stringResource(R.string.rich_chat_cancel))
                 }
             },
             confirmButton = {
-                FilledTonalButton(
+                PoracodeActionButton(
+                    label = stringResource(R.string.rich_chat_queue_save),
+                    variant = PoracodeButtonVariant.PrimaryNeutral,
                     enabled = enabled && draft.isNotBlank(),
                     onClick = {
                         val captured = item
                         val trimmed = draft.trim()
+                        val shouldResume = pausedByEditor
+                        pausedByEditor = false
                         editing = null
                         scope.launch {
-                            when (
-                                runtime.chat.editQueuedFollowUp(
-                                    buildJsonObject {
-                                        put("id", captured.id)
-                                        put("expectedStagedAt", captured.stagedAtEpochMs.toLong())
-                                        put("prompt", trimmed)
-                                        // The server rebuilds the item from
-                                        // this payload alone; without the
-                                        // existing segments an edit would
-                                        // silently drop attachments/mentions.
-                                        captured.segments?.toJsonArrayOrNull()?.let {
-                                            put("segments", it)
-                                        }
-                                    },
-                                )
-                            ) {
-                                is RichChatOperationResult.Success -> Unit
-                                else -> Unit
+                            val result = runtime.chat.editQueuedFollowUp(
+                                buildJsonObject {
+                                    put("id", captured.id)
+                                    put("expectedStagedAt", captured.stagedAtEpochMs.toLong())
+                                    put("prompt", trimmed)
+                                    captured.segments?.toJsonArrayOrNull()?.let {
+                                        put("segments", it)
+                                    }
+                                },
+                            )
+                            if (result !is RichChatOperationResult.Success) {
+                                errorMessage = editFailedMessage
+                            }
+                            if (shouldResume) {
+                                runtime.chat.resumeFollowUps()
                             }
                         }
                     },
-                ) { Text(stringResource(R.string.rich_chat_queue_save)) }
+                )
             },
         )
     }

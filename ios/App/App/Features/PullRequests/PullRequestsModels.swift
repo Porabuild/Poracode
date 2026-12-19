@@ -10,6 +10,9 @@ struct PullRequestsEntry: Identifiable, Equatable, Sendable {
   var id: String { "\(repository)#\(summary.number)" }
   var projectName: String { project.name }
   var repository: String { summary.repository ?? project.name }
+  var createdAt: Date? {
+    summary.createdAt.flatMap { PullRequestsEntry.parseDate($0) }
+  }
   var updatedAt: Date? {
     summary.updatedAt.flatMap { PullRequestsEntry.parseDate($0) }
   }
@@ -241,6 +244,24 @@ enum PullRequestsGroup: String, CaseIterable, Identifiable, Sendable {
   }
 }
 
+enum PullRequestsSort: String, CaseIterable, Identifiable, Sendable {
+  case recentlyUpdated
+  case newest
+  case oldest
+  case mostCommented
+
+  var id: Self { self }
+
+  var title: String {
+    switch self {
+    case .newest: PullRequestsStrings.guideText("Newest")
+    case .oldest: PullRequestsStrings.guideText("Oldest")
+    case .recentlyUpdated: PullRequestsStrings.guideText("Recently updated")
+    case .mostCommented: PullRequestsStrings.guideText("Most commented")
+    }
+  }
+}
+
 enum PullRequestsPresentation {
   static func group(for entry: PullRequestsEntry) -> PullRequestsGroup {
     if entry.summary.reviewRequested == true {
@@ -273,12 +294,36 @@ enum PullRequestsPresentation {
     ].contains { $0.localizedCaseInsensitiveContains(value) }
   }
 
-  /// Sorted by most recent update, then repository and number for stability.
-  static func sorted(_ entries: [PullRequestsEntry]) -> [PullRequestsEntry] {
+  /// Sorted by the chosen criterion (defaulting to most recent update), then
+  /// repository and number for stability.
+  static func sorted(
+    _ entries: [PullRequestsEntry],
+    by sort: PullRequestsSort = .recentlyUpdated
+  ) -> [PullRequestsEntry] {
     entries.sorted { lhs, rhs in
-      let lhsDate = lhs.updatedAt ?? .distantPast
-      let rhsDate = rhs.updatedAt ?? .distantPast
-      if lhsDate != rhsDate { return lhsDate > rhsDate }
+      switch sort {
+      case .recentlyUpdated:
+        let lhsDate = lhs.updatedAt ?? .distantPast
+        let rhsDate = rhs.updatedAt ?? .distantPast
+        if lhsDate != rhsDate { return lhsDate > rhsDate }
+      case .newest:
+        let lhsDate = lhs.createdAt ?? lhs.updatedAt ?? .distantPast
+        let rhsDate = rhs.createdAt ?? rhs.updatedAt ?? .distantPast
+        if lhsDate != rhsDate { return lhsDate > rhsDate }
+        if lhs.summary.number != rhs.summary.number { return lhs.summary.number > rhs.summary.number }
+      case .oldest:
+        let lhsDate = lhs.createdAt ?? lhs.updatedAt ?? .distantFuture
+        let rhsDate = rhs.createdAt ?? rhs.updatedAt ?? .distantFuture
+        if lhsDate != rhsDate { return lhsDate < rhsDate }
+        if lhs.summary.number != rhs.summary.number { return lhs.summary.number < rhs.summary.number }
+      case .mostCommented:
+        let lhsComments = lhs.summary.commentCount ?? 0
+        let rhsComments = rhs.summary.commentCount ?? 0
+        if lhsComments != rhsComments { return lhsComments > rhsComments }
+        let lhsDate = lhs.updatedAt ?? .distantPast
+        let rhsDate = rhs.updatedAt ?? .distantPast
+        if lhsDate != rhsDate { return lhsDate > rhsDate }
+      }
       if lhs.repository != rhs.repository {
         return lhs.repository.localizedCaseInsensitiveCompare(rhs.repository) == .orderedAscending
       }

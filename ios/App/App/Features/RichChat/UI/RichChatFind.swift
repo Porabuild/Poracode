@@ -340,9 +340,22 @@ struct RichChatFindBar: View {
           .foregroundStyle(.secondary)
           .accessibilityIdentifier("native-e2e.chat-find-count")
       }
-      iconButton(RichChatStrings.findMatchCase, icon: "textformat") { find.query.matchesCase.toggle() }
-        .accessibilityAddTraits(find.query.matchesCase ? .isSelected : [])
-        .background(find.query.matchesCase ? Color.secondary.opacity(0.15) : .clear, in: .circle)
+      Button { find.query.matchesCase.toggle() } label: {
+        Text("Aa")
+          .font(.caption.weight(find.query.matchesCase ? .bold : .medium))
+          .foregroundStyle(find.query.matchesCase ? Color.primary : .secondary)
+          .frame(width: 30, height: 28)
+          .background(
+            find.query.matchesCase ? Color.primary.opacity(0.14) : .clear,
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+          )
+          .frame(minWidth: 44, minHeight: 44)
+          .contentShape(.rect)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(RichChatStrings.findMatchCase)
+      .accessibilityAddTraits(find.query.matchesCase ? .isSelected : [])
+      .accessibilityIdentifier("native-e2e.chat-find-match-case")
       iconButton(RichChatStrings.findPrevious, icon: "chevron.up") { find.step(-1) }
         .accessibilityIdentifier("native-e2e.chat-find-previous")
         .disabled(find.matches.isEmpty)

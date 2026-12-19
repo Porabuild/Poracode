@@ -215,6 +215,27 @@ class DeviceSettingsPreferencesTest {
         )
     }
 
+    @Test
+    fun appearanceShellTogglesDefaultPersistAndUpgradeFromOlderDocuments() {
+        val store = MemoryStore()
+        val preferences = DeviceSettingsPreferences(store)
+        assertEquals(false, preferences.state.value.colorfulProjectBadges)
+        assertEquals(true, preferences.state.value.translucentSidebar)
+
+        preferences.setColorfulProjectBadges(true)
+        preferences.setTranslucentSidebar(false)
+
+        val reloaded = DeviceSettingsPreferences(store).state.value
+        assertEquals(true, reloaded.colorfulProjectBadges)
+        assertEquals(false, reloaded.translucentSidebar)
+
+        val preUpgrade = DeviceSettingsPreferences(
+            MemoryStore("""{"version":2,"appearanceMode":"Dark"}"""),
+        ).state.value
+        assertEquals(false, preUpgrade.colorfulProjectBadges)
+        assertEquals(true, preUpgrade.translucentSidebar)
+    }
+
     private class MemoryStore(initial: String? = null) : DeviceSettingsDocumentStore {
         var value = initial
         override fun read(): String? = value

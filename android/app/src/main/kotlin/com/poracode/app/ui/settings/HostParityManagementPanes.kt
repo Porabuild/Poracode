@@ -6,27 +6,38 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.poracode.app.R
 import com.poracode.app.transport.RemoteApiClient
 import com.poracode.app.transport.settings.HostParityClients
+import com.poracode.app.ui.components.EmptyStateView
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeButtonVariant
 import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeInlineSearchField
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.launch
@@ -39,6 +50,14 @@ import kotlinx.serialization.json.contentOrNull
 internal val LocalHostApiClientProvider =
     staticCompositionLocalOf<(suspend () -> RemoteApiClient?)?> { null }
 
+internal data class AcpRegistryAgentItem(
+    val id: String,
+    val name: String,
+    val installed: Boolean,
+    val version: String? = null,
+    val description: String? = null,
+)
+
 @Composable
 internal fun AcpRegistryManagementPane(
     api: RemoteApiClient? = null,
@@ -46,22 +65,39 @@ internal fun AcpRegistryManagementPane(
 ) {
     val provider = LocalHostApiClientProvider.current
     val scope = rememberCoroutineScope()
+    val colors = PoracodeTheme.colors
     var resolvedApi by remember(api) { mutableStateOf(api) }
     var loading by remember { mutableStateOf(false) }
-    var items by remember { mutableStateOf<List<Triple<String, String, Boolean>>>(emptyList()) }
+    var busyAgentId by remember { mutableStateOf<String?>(null) }
+    var loadError by remember { mutableStateOf(false) }
+    var failedActionAgent by remember { mutableStateOf<String?>(null) }
+    var pendingRemove by remember { mutableStateOf<AcpRegistryAgentItem?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var items by remember { mutableStateOf<List<AcpRegistryAgentItem>>(emptyList()) }
 
     fun refresh() {
         scope.launch {
-            val client = resolvedApi ?: provider?.invoke()?.also { resolvedApi = it } ?: return@launch
+            val client = resolvedApi ?: provider?.invoke()?.also { resolvedApi = it }
+            if (client == null) {
+                loadError = true
+                return@launch
+            }
             loading = true
+            loadError = false
             val res = runCatching { HostParityClients.listAcpRegistry(client) }.getOrNull()
-            val rawAgents = (res?.get("result") as? JsonObject)?.get("agents") as? JsonArray
-            items = rawAgents.orEmpty().mapNotNull { el ->
-                val obj = el as? JsonObject ?: return@mapNotNull null
-                val id = (obj["id"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-                val name = (obj["name"] as? JsonPrimitive)?.contentOrNull ?: id
-                val installed = (obj["installed"] as? JsonPrimitive)?.booleanOrNull == true
-                Triple(id, name, installed)
+            if (res == null) {
+                loadError = true
+            } else {
+                val rawAgents = (res["result"] as? JsonObject)?.get("agents") as? JsonArray
+                items = rawAgents.orEmpty().mapNotNull { el ->
+                    val obj = el as? JsonObject ?: return@mapNotNull null
+                    val id = (obj["id"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                    val name = (obj["name"] as? JsonPrimitive)?.contentOrNull ?: id
+                    val installed = (obj["installed"] as? JsonPrimitive)?.booleanOrNull == true
+                    val version = (obj["version"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+                    val description = (obj["description"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+                    AcpRegistryAgentItem(id, name, installed, version, description)
+                }
             }
             loading = false
         }
@@ -69,164 +105,164 @@ internal fun AcpRegistryManagementPane(
 
     LaunchedEffect(api, provider) { refresh() }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (loading) item { CircularProgressIndicator() }
-        items(items, key = { it.first }) { (id, name, installed) ->
-            PoracodeCard {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(name, style = PoracodeTextStyles.rowTitle, modifier = Modifier.weight(1f))
-                    if (installed) {
-                        OutlinedButton(onClick = {
-                            val c = resolvedApi ?: return@OutlinedButton
-                            scope.launch { runCatching { HostParityClients.updateAcpRegistryAgent(id, c) }; refresh() }
-                        }) { Text("Update") }
-                        OutlinedButton(onClick = {
-                            val c = resolvedApi ?: return@OutlinedButton
-                            scope.launch { runCatching { HostParityClients.removeAcpRegistryAgent(id, c) }; refresh() }
-                        }) { Text("Remove") }
-                    } else {
-                        FilledTonalButton(onClick = {
-                            val c = resolvedApi ?: return@FilledTonalButton
-                            scope.launch { runCatching { HostParityClients.installAcpRegistryAgent(id, c) }; refresh() }
-                        }) { Text("Install") }
-                    }
-                }
-            }
+    val normalizedQuery = query.trim().lowercase()
+    val filteredItems = remember(items, normalizedQuery) {
+        if (normalizedQuery.isEmpty()) items
+        else items.filter { agent ->
+            agent.name.lowercase().contains(normalizedQuery) ||
+                agent.id.lowercase().contains(normalizedQuery) ||
+                agent.description.orEmpty().lowercase().contains(normalizedQuery)
         }
     }
-}
-
-@Composable
-internal fun HostPluginsManagementPane(
-    api: RemoteApiClient? = null,
-    projectId: String? = null,
-    modifier: Modifier = Modifier,
-) {
-    val provider = LocalHostApiClientProvider.current
-    val scope = rememberCoroutineScope()
-    var resolvedApi by remember(api) { mutableStateOf(api) }
-    var loading by remember { mutableStateOf(false) }
-    var plugins by remember { mutableStateOf<List<Triple<String, String, Boolean>>>(emptyList()) }
-
-    fun load() {
-        scope.launch {
-            val client = resolvedApi ?: provider?.invoke()?.also { resolvedApi = it } ?: return@launch
-            loading = true
-            val res = runCatching { HostParityClients.listPlugins(projectId, client) }.getOrNull()
-            val arr = (res?.get("result") as? JsonObject)?.get("plugins") as? JsonArray
-            plugins = arr.orEmpty().mapNotNull { el ->
-                val obj = el as? JsonObject ?: return@mapNotNull null
-                val id = (obj["id"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-                val name = (obj["name"] as? JsonPrimitive)?.contentOrNull ?: id
-                val enabled = (obj["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true
-                Triple(id, name, enabled)
-            }
-            loading = false
-        }
-    }
-
-    LaunchedEffect(api, provider, projectId) { load() }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item {
-            OutlinedButton(onClick = {
-                val c = resolvedApi ?: return@OutlinedButton
-                scope.launch { runCatching { HostParityClients.refreshPlugins(c) }; load() }
-            }) { Text("Refresh plugins") }
+        item(key = "search") {
+            PoracodeInlineSearchField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = stringResource(R.string.settings_acp_registry_search_placeholder),
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
-        if (loading) item { CircularProgressIndicator() }
-        items(plugins, key = { it.first }) { (_, name, enabled) ->
-            PoracodeCard {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(name, style = PoracodeTextStyles.rowTitle, modifier = Modifier.weight(1f))
-                    Text(
-                        if (enabled) "Enabled" else "Disabled",
-                        style = PoracodeTextStyles.rowMeta,
-                        color = PoracodeTheme.colors.muted,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun HostMemoryCatalogPane(
-    api: RemoteApiClient? = null,
-    projectId: String? = null,
-    modifier: Modifier = Modifier,
-) {
-    val provider = LocalHostApiClientProvider.current
-    val scope = rememberCoroutineScope()
-    var resolvedApi by remember(api) { mutableStateOf(api) }
-    var loading by remember { mutableStateOf(false) }
-    var syncing by remember { mutableStateOf(false) }
-    var entries by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-
-    fun load() {
-        scope.launch {
-            val client = resolvedApi ?: provider?.invoke()?.also { resolvedApi = it } ?: return@launch
-            loading = true
-            val res = runCatching { HostParityClients.fetchMemoryCatalog(projectId, client) }.getOrNull()
-            val arr = (res?.get("entries") as? JsonArray) ?: (res?.get("memories") as? JsonArray)
-            entries = arr.orEmpty().mapNotNull { el ->
-                val obj = el as? JsonObject ?: return@mapNotNull null
-                val id = (obj["id"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-                val text = (obj["summary"] as? JsonPrimitive)?.contentOrNull
-                    ?: (obj["content"] as? JsonPrimitive)?.contentOrNull
-                    ?: (obj["title"] as? JsonPrimitive)?.contentOrNull
-                    ?: id
-                id to text
-            }
-            loading = false
-        }
-    }
-
-    LaunchedEffect(api, provider, projectId) { load() }
-
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            FilledTonalButton(
-                onClick = {
-                    val c = resolvedApi ?: return@FilledTonalButton
-                    syncing = true
-                    scope.launch {
-                        runCatching { HostParityClients.runMemorySync(api = c) }
-                        syncing = false
-                        load()
-                    }
-                },
-                enabled = !syncing && resolvedApi != null,
-            ) {
-                Text(if (syncing) "Syncing…" else "Sync across environments")
-            }
-        }
-        if (loading) item { CircularProgressIndicator() }
-        if (entries.isEmpty() && !loading) {
-            item {
-                Text(
-                    "No learned memories yet.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = PoracodeTheme.colors.muted,
+        if (loadError) {
+            item(key = "load-error") {
+                PoracodeStatusBanner(
+                    message = stringResource(R.string.settings_acp_registry_load_failed),
+                    tone = PoracodeBannerTone.Danger,
+                    actionLabel = stringResource(R.string.settings_retry),
+                    onAction = ::refresh,
                 )
             }
         }
-        items(entries, key = { it.first }) { (_, summary) ->
-            PoracodeCard {
-                Text(summary, style = MaterialTheme.typography.bodySmall)
+        failedActionAgent?.let { failedName ->
+            item(key = "action-error") {
+                PoracodeStatusBanner(
+                    message = stringResource(R.string.settings_acp_registry_action_failed, failedName),
+                    tone = PoracodeBannerTone.Danger,
+                    onDismiss = { failedActionAgent = null },
+                    dismissContentDescription = stringResource(R.string.settings_dismiss),
+                )
             }
         }
+        if (loading) {
+            item(key = "loading") { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
+        }
+        if (!loading && !loadError && filteredItems.isEmpty()) {
+            item(key = "empty") {
+                EmptyStateView(
+                    title = stringResource(R.string.settings_acp_registry_title),
+                    message = stringResource(R.string.settings_acp_registry_empty),
+                )
+            }
+        }
+        items(filteredItems, key = { it.id }) { agent ->
+            val enabled = busyAgentId == null
+            PoracodeCard {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            agent.name,
+                            style = PoracodeTextStyles.rowTitle,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        agent.version?.let { ver ->
+                            Text(
+                                "v$ver",
+                                style = PoracodeTextStyles.rowMeta,
+                                color = colors.muted,
+                            )
+                        }
+                        agent.description?.let { desc ->
+                            Text(
+                                desc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.muted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (agent.installed) {
+                        PoracodeActionButton(
+                            label = stringResource(R.string.settings_acp_registry_update),
+                            variant = PoracodeButtonVariant.Tonal,
+                            enabled = enabled,
+                            onClick = {
+                                val c = resolvedApi ?: return@PoracodeActionButton
+                                busyAgentId = agent.id
+                                failedActionAgent = null
+                                scope.launch {
+                                    val ok = runCatching { HostParityClients.updateAcpRegistryAgent(agent.id, c) }.isSuccess
+                                    busyAgentId = null
+                                    if (!ok) failedActionAgent = agent.name else refresh()
+                                }
+                            },
+                        )
+                        PoracodeActionButton(
+                            label = stringResource(R.string.settings_acp_registry_remove),
+                            variant = PoracodeButtonVariant.DangerOutlined,
+                            enabled = enabled,
+                            onClick = { pendingRemove = agent },
+                        )
+                    } else {
+                        PoracodeActionButton(
+                            label = stringResource(R.string.settings_acp_registry_install),
+                            variant = PoracodeButtonVariant.PrimaryNeutral,
+                            enabled = enabled,
+                            onClick = {
+                                val c = resolvedApi ?: return@PoracodeActionButton
+                                busyAgentId = agent.id
+                                failedActionAgent = null
+                                scope.launch {
+                                    val ok = runCatching { HostParityClients.installAcpRegistryAgent(agent.id, c) }.isSuccess
+                                    busyAgentId = null
+                                    if (!ok) failedActionAgent = agent.name else refresh()
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    pendingRemove?.let { agent ->
+        AlertDialog(
+            onDismissRequest = { pendingRemove = null },
+            title = { Text(stringResource(R.string.settings_acp_registry_remove_title)) },
+            text = { Text(stringResource(R.string.settings_acp_registry_remove_message, agent.name)) },
+            confirmButton = {
+                PoracodeActionButton(
+                    label = stringResource(R.string.settings_acp_registry_remove),
+                    variant = PoracodeButtonVariant.DangerOutlined,
+                    onClick = {
+                        pendingRemove = null
+                        val c = resolvedApi ?: return@PoracodeActionButton
+                        busyAgentId = agent.id
+                        failedActionAgent = null
+                        scope.launch {
+                            val ok = runCatching { HostParityClients.removeAcpRegistryAgent(agent.id, c) }.isSuccess
+                            busyAgentId = null
+                            if (!ok) failedActionAgent = agent.name else refresh()
+                        }
+                    },
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemove = null }) {
+                    Text(stringResource(R.string.cancel_pair_button))
+                }
+            },
+        )
     }
 }

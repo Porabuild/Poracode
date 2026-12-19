@@ -25,6 +25,7 @@ struct RichChatCompactControlDock: View {
   var galleryIdentity = ""
   var openWideGit: (() -> Void)? = nil
   var editPendingSteer: ((RichPendingSteer) -> Void)? = nil
+  var openProjectFile: RichChatProjectFileOpener? = nil
 
   @Environment(\.richChatInspectorVisible) private var showsWideInspector
   @Environment(\.workflowViewerPresentation) private var workflowPresenter
@@ -37,7 +38,11 @@ struct RichChatCompactControlDock: View {
           requests: requests,
           controller: suite.requests,
           canResolve: canResolveRequests,
-          surface: .dock
+          surface: .dock,
+          conversation: suite.conversation,
+          config: config,
+          projectLocation: projectLocation,
+          openProjectFile: openProjectFile
         )
         .padding(.horizontal, 12)
       }

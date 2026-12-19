@@ -397,6 +397,8 @@ const FIELD_ORDER: FieldDef[] = [
   { name: "gitBranchTone", comment: "--git-branch-tone (light fixed / dark = --muted)" },
   { name: "floatingShadow", comment: "fixed shadow tint (not themed)" },
   { name: "scrim", comment: "fixed scrim (not themed)" },
+  { name: "sidebarBackground", comment: "--sidebar-background (authored sidebar fill)" },
+  { name: "sidebarRowActive", comment: "--sidebar-row-active (selected sidebar row)" },
 ];
 
 const SNOW = parseHex("#fcfcfc");
@@ -460,18 +462,52 @@ function mixOk(c1: Rgba, w1: number, c2: Rgba): Rgba {
   ]);
   return [clamp01(r), clamp01(g), clamp01(b), w1 * c1[3] + w2 * c2[3]];
 }
+function compositeOver(fg: Rgba, bg: Rgba): Rgba {
+  const a1 = fg[3],
+    a2 = bg[3];
+  const outA = a1 + a2 * (1 - a1);
+  if (outA <= 1e-6) return [0, 0, 0, 0];
+  return [
+    (fg[0] * a1 + bg[0] * a2 * (1 - a1)) / outA,
+    (fg[1] * a1 + bg[1] * a2 * (1 - a1)) / outA,
+    (fg[2] * a1 + bg[2] * a2 * (1 - a1)) / outA,
+    outA,
+  ];
+}
+function relativeLuminance(c: Rgba): number {
+  return 0.2126 * srgbToLinear(c[0]) + 0.7152 * srgbToLinear(c[1]) + 0.0722 * srgbToLinear(c[2]);
+}
+function contrastRatioRgba(a: Rgba, b: Rgba): number {
+  const l1 = relativeLuminance(a),
+    l2 = relativeLuminance(b);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+function liftTowardForContrast(
+  color: Rgba,
+  target: Rgba,
+  backgrounds: Rgba[],
+  minRatio: number,
+): Rgba {
+  if (backgrounds.every((bg) => contrastRatioRgba(color, bg) >= minRatio)) return color;
+  for (let step = 2; step <= 100; step += 2) {
+    const candidate = mixOk(target, step / 100, color);
+    if (backgrounds.every((bg) => contrastRatioRgba(candidate, bg) >= minRatio)) return candidate;
+  }
+  return target;
+}
 
 /** Build one PoracodeColors for a preset+mode. */
-function buildColors(presetId: string, mode: "light" | "dark"): Map<string, Rgba | boolean> {
+function buildColors(presetId: string, mode: "light" | "dark"): Map<string, Rgba | boolean | null> {
   const isDefault = presetId === "default";
+  const spec = THEME_SPECS.find((s) => s.id === presetId)!;
+  const anchor = mode === "dark" ? spec.dark : spec.light;
   // Themed vars: default -> styles.css cascade; others -> buildVariant anchors.
   const themed: Record<string, Rgba | null> = {};
   if (isDefault) {
     const v = resolveStylesCss(mode, "default");
     for (const k of Object.keys(v)) themed[k] = v[k];
   } else {
-    const spec = THEME_SPECS.find((s) => s.id === presetId)!;
-    const vars = buildVariant(mode === "dark" ? spec.dark : spec.light, mode);
+    const vars = buildVariant(anchor, mode);
     const resolved = resolveVars(vars);
     for (const k of Object.keys(resolved)) themed[k] = resolved[k];
   }
@@ -482,17 +518,24 @@ function buildColors(presetId: string, mode: "light" | "dark"): Map<string, Rgba
   };
   const fg = g("--foreground"),
     accent = g("--accent"),
-    muted = g("--muted");
+    surface = g("--surface"),
+    surfaceSecondary = g("--surface-secondary"),
+    listRow = g("--content-surface-fill");
+  const rawMuted = g("--muted");
+  // Ensure muted clears >= 4.0:1 against light paneCard (surfaceSecondary) & listRow on non-default presets.
+  const muted = isDefault
+    ? rawMuted
+    : liftTowardForContrast(rawMuted, fg, [surface, surfaceSecondary, listRow], 4.05);
   const composerSurface = g("--composer-surface");
-  const out = new Map<string, Rgba | boolean>();
+  const out = new Map<string, Rgba | boolean | null>();
   out.set("isDark", mode === "dark");
 
   // Direct managed vars.
   out.set("background", g("--background"));
   out.set("foreground", fg);
   out.set("muted", muted);
-  out.set("surface", g("--surface"));
-  out.set("surfaceSecondary", g("--surface-secondary"));
+  out.set("surface", surface);
+  out.set("surfaceSecondary", surfaceSecondary);
   out.set("surfaceTertiary", g("--surface-tertiary"));
   out.set("overlay", g("--overlay"));
   out.set("composerSurface", composerSurface);
@@ -507,22 +550,27 @@ function buildColors(presetId: string, mode: "light" | "dark"): Map<string, Rgba
   out.set("separator", g("--separator"));
 
   // Compact-layout derived surfaces.
-  out.set("listRow", g("--content-surface-fill"));
+  out.set("listRow", listRow);
   // --m-glass-surface = color-mix(--composer-surface 80%, transparent) for the
   // non-iOS compact target Android matches; dark default -> #1c1c1e override.
   if (isDefault && mode === "dark") out.set("glass", parseHex("#1c1c1e"));
   else out.set("glass", fade(composerSurface, 80));
 
   // Soft accent wash + readable accent text.
-  out.set("accentSoft", fade(accent, mode === "light" ? 15 : 12));
+  const accentSoft = fade(accent, mode === "light" ? 15 : 12);
+  out.set("accentSoft", accentSoft);
   // accentSoftForeground has no exact CSS source: --color-accent-soft-foreground
   // is `color-mix(accent 65%, foreground)` (#444e91/#aeb7f5) but the hand-tuned
   // Android values are deeper/lighter. `default` keeps the tuned literals; other
-  // presets derive an accent-tinted equivalent via accent ~74% + foreground.
+  // presets derive an accent-tinted equivalent and lift toward fg to clear 4.5:1.
   if (isDefault) {
     out.set("accentSoftForeground", mode === "light" ? parseHex("#4A54A6") : parseHex("#A5AEF4"));
   } else {
-    out.set("accentSoftForeground", mixOk(accent, 0.74, fg));
+    const softBg = compositeOver(accentSoft, surface);
+    out.set(
+      "accentSoftForeground",
+      liftTowardForContrast(mixOk(accent, 0.74, fg), fg, [softBg, surface], 4.55),
+    );
   }
 
   // Interaction washes derived from --foreground.
@@ -533,10 +581,23 @@ function buildColors(presetId: string, mode: "light" | "dark"): Map<string, Rgba
   // --git-branch-tone: light -> fixed .light literal; dark -> var(--muted).
   out.set("gitBranchTone", mode === "light" ? parseHex("#3E5FAD") : muted);
 
-  // Status/semantic tones + floating chrome are fixed per-mode constants shared
-  // by every preset (presets do not theme them).
+  // Status/semantic tones + floating chrome. Default keeps exact hand-tuned literals;
+  // non-default dark presets with mid-tone surfaces (Nord, Dracula, Everforest, etc.)
+  // gently lift danger toward white so destructive labels clear >= 4.5:1 WCAG AA.
   const fx = FIXED[mode];
-  for (const k of FIXED_FIELDS) out.set(k, fx[k]);
+  for (const k of FIXED_FIELDS) {
+    if (!isDefault && mode === "dark" && k === "danger") {
+      out.set(k, liftTowardForContrast(fx.danger, [1, 1, 1, 1], [surface, listRow], 4.55));
+    } else {
+      out.set(k, fx[k]);
+    }
+  }
+
+  // Authored sidebar surface & active row fills from THEME_SPECS / buildVariant.
+  const sidebarBg = themed["--sidebar-background"] ?? parseHex(anchor.sidebar ?? anchor.surface);
+  out.set("sidebarBackground", sidebarBg);
+  const sidebarRowActive = themed["--sidebar-row-active"] ?? null;
+  out.set("sidebarRowActive", sidebarRowActive);
   return out;
 }
 
@@ -544,21 +605,21 @@ function buildColors(presetId: string, mode: "light" | "dark"): Map<string, Rgba
 // Kotlin emission
 // ---------------------------------------------------------------------------
 
-function colorLiteral(v: Rgba | boolean): string {
+function colorLiteral(v: Rgba | boolean | null): string {
+  if (v === null) return "null";
   if (typeof v === "boolean") return v ? "true" : "false";
   return `Color(${hexToArgbLong(v)})`;
 }
 
 function requirePaletteToken(
-  palette: Map<string, Rgba | boolean>,
+  palette: Map<string, Rgba | boolean | null>,
   name: string,
   themeId: string,
-): Rgba | boolean {
-  const value = palette.get(name);
-  if (value === undefined) {
+): Rgba | boolean | null {
+  if (!palette.has(name)) {
     throw new Error(`Missing color token "${name}" for theme "${themeId}"`);
   }
-  return value;
+  return palette.get(name) ?? null;
 }
 
 function emit(): string {

@@ -1,13 +1,14 @@
 package com.poracode.app.ui.settings
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -15,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -25,9 +27,10 @@ import com.poracode.app.model.RemoteEnvironmentCreateRequest
 import com.poracode.app.model.RemoteEnvironmentProjection
 import com.poracode.app.model.RemoteEnvironmentUpdatePatch
 import com.poracode.app.session.environments.EnvironmentManagementController.PendingTrust
-import com.poracode.app.ui.components.PoracodeTextField
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
 import com.poracode.app.ui.components.PoracodeSwitch
-import androidx.compose.material3.FilledTonalButton
+import com.poracode.app.ui.components.PoracodeTextField
 
 @Composable
 internal fun TrustAcceptDialog(
@@ -48,12 +51,12 @@ internal fun TrustAcceptDialog(
             )
         },
         confirmButton = {
-            FilledTonalButton(
+            PoracodeActionButton(
+                label = stringResource(R.string.environments_trust_accept),
                 onClick = onAccept,
+                variant = PoracodeButtonVariant.Tonal,
                 modifier = Modifier.testTag("environment_trust_accept"),
-            ) {
-                Text(stringResource(R.string.environments_trust_accept))
-            }
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
@@ -76,9 +79,12 @@ internal fun EnvironmentConfirmDialog(
         title = { Text(title) },
         text = { Text(message) },
         confirmButton = {
-            FilledTonalButton(onClick = onConfirm, modifier = Modifier.testTag("environment_confirm")) {
-                Text(confirmLabel)
-            }
+            PoracodeActionButton(
+                label = confirmLabel,
+                onClick = onConfirm,
+                variant = PoracodeButtonVariant.Tonal,
+                modifier = Modifier.testTag("environment_confirm"),
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
@@ -113,13 +119,13 @@ internal fun AdoptLegacyDialog(
             }
         },
         confirmButton = {
-            FilledTonalButton(
+            PoracodeActionButton(
+                label = stringResource(R.string.environments_adopt_confirm),
                 onClick = { onConfirm(value.trim()) },
+                variant = PoracodeButtonVariant.Tonal,
                 enabled = value.isNotBlank(),
                 modifier = Modifier.testTag("environment_adopt_confirm"),
-            ) {
-                Text(stringResource(R.string.environments_adopt_confirm))
-            }
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
@@ -153,7 +159,7 @@ internal fun EnvironmentEditorDialog(
         mutableStateOf(editing?.environment?.desiredEnabled ?: true)
     }
     val portValue = port.trim().takeIf(String::isNotEmpty)?.toIntOrNull()
-    val portInvalid = port.isNotBlank() && portValue == null
+    val portInvalid = port.isNotBlank() && (portValue == null || portValue !in 1..65_535)
     val valid = label.isNotBlank() && targetValue.isNotBlank() && !portInvalid
 
     AlertDialog(
@@ -170,7 +176,7 @@ internal fun EnvironmentEditorDialog(
             )
         },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 PoracodeTextField(
                     value = label,
                     onValueChange = { label = it },
@@ -200,6 +206,14 @@ internal fun EnvironmentEditorDialog(
                         .padding(top = 8.dp)
                         .testTag("environment_field_port"),
                 )
+                if (portInvalid) {
+                    Text(
+                        stringResource(R.string.environments_invalid_port),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
                 PoracodeTextField(
                     value = credentialRef,
                     onValueChange = {
@@ -219,9 +233,9 @@ internal fun EnvironmentEditorDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp),
                 )
-                androidx.compose.foundation.layout.Row(
+                Row(
                     Modifier.fillMaxWidth().padding(top = 8.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         stringResource(R.string.environments_field_enabled),
@@ -236,7 +250,14 @@ internal fun EnvironmentEditorDialog(
             }
         },
         confirmButton = {
-            FilledTonalButton(
+            PoracodeActionButton(
+                label = stringResource(
+                    if (editing == null) {
+                        R.string.environments_create_action
+                    } else {
+                        R.string.environments_save
+                    },
+                ),
                 onClick = {
                     if (editing == null) {
                         onCreate(
@@ -263,19 +284,10 @@ internal fun EnvironmentEditorDialog(
                         )
                     }
                 },
+                variant = PoracodeButtonVariant.Tonal,
                 enabled = valid,
                 modifier = Modifier.testTag("environment_editor_confirm"),
-            ) {
-                Text(
-                    stringResource(
-                        if (editing == null) {
-                            R.string.environments_create_action
-                        } else {
-                            R.string.environments_save
-                        },
-                    ),
-                )
-            }
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {

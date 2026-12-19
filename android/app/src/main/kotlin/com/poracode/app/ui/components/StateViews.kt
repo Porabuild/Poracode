@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -16,12 +15,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.poracode.app.R
 import com.poracode.app.ui.theme.PoracodeIcons
-import androidx.compose.material3.FilledTonalButton
 
 /** Wordmark-only in-app continuation of the platform launch screen. */
 @Composable
@@ -93,9 +93,9 @@ fun EmptyStateView(
 @Composable
 fun ErrorStateView(
     message: String,
+    modifier: Modifier = Modifier,
     onRetry: (() -> Unit)? = null,
     retryLabel: String? = null,
-    modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier
@@ -120,12 +120,11 @@ fun ErrorStateView(
         )
         if (onRetry != null) {
             Spacer(Modifier.height(16.dp))
-            FilledTonalButton(onClick = onRetry) {
-                Text(
-                    retryLabel
-                        ?: androidx.compose.ui.res.stringResource(com.poracode.app.R.string.retry),
-                )
-            }
+            PoracodeActionButton(
+                label = retryLabel ?: stringResource(R.string.retry),
+                onClick = onRetry,
+                variant = PoracodeButtonVariant.Tonal,
+            )
         }
     }
 }
@@ -134,22 +133,21 @@ fun ErrorStateView(
 fun OfflineBanner(
     message: String,
     modifier: Modifier = Modifier,
+    onReconnect: (() -> Unit)? = null,
+    reconnectLabel: String? = null,
 ) {
-    Column(
+    PoracodeStatusBanner(
+        message = message,
         modifier = modifier
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .semantics { contentDescription = message },
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(
-            PoracodeIcons.CloudOff,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            message,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+        tone = PoracodeBannerTone.Warning,
+        icon = PoracodeIcons.CloudOff,
+        actionLabel = if (onReconnect != null) {
+            reconnectLabel ?: stringResource(R.string.retry)
+        } else {
+            null
+        },
+        onAction = onReconnect,
+    )
 }

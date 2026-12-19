@@ -17,6 +17,9 @@ internal data class PullRequestRow(
     val deletions: Long = 0L,
     val checksStatus: String? = null,
     val reviewRequested: Boolean = false,
+    val isDraft: Boolean = false,
+    val reviewDecision: String? = null,
+    val updatedAt: String? = null,
 )
 
 internal data class WorkflowRow(val id: Long, val name: String)
@@ -78,6 +81,10 @@ internal fun JsonElement?.pullRequestRows(): List<PullRequestRow> =
             deletions = row.long("deletions") ?: 0L,
             checksStatus = pr.stringOrNull("checksStatus"),
             reviewRequested = row.boolean("reviewRequested"),
+            isDraft = pr.boolean("isDraft") || row.boolean("isDraft") ||
+                pr.string("state").equals("draft", ignoreCase = true),
+            reviewDecision = pr.stringOrNull("reviewDecision") ?: row.stringOrNull("reviewDecision"),
+            updatedAt = pr.stringOrNull("updatedAt") ?: row.stringOrNull("updatedAt"),
         )
     }
 

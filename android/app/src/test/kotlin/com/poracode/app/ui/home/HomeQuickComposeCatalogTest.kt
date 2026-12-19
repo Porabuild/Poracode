@@ -63,7 +63,11 @@ class HomeQuickComposeCatalogTest {
                 """"sdk":{"installed":true,"authState":"missing"""",
             ))
         assertEquals(listOf("cli", "acp"), homeQuickComposeRuntimes(personal).map { it.id })
-        assertEquals("grok:work", canonicalHomeQuickComposeKind("cursor:work"))
+        val aliased = status(
+            """{"kind":"modern:work","label":"Modern Work","installed":true,"authState":"authenticated","legacyKinds":["legacy"]}""",
+        )
+        assertEquals("modern:work", canonicalHomeQuickComposeKind("legacy:work", listOf(aliased)))
+        assertEquals("unknown:work", canonicalHomeQuickComposeKind("unknown:work", listOf(aliased)))
     }
 
     @Test

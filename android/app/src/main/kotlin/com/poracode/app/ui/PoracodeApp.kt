@@ -122,6 +122,8 @@ fun PoracodeApp(
         terminalFontFamily = terminalFontFamily,
         themeId = deviceSettingsState.themeId,
         customThemes = customThemeState.themes,
+        colorfulProjectBadges = deviceSettingsState.colorfulProjectBadges,
+        translucentSidebar = deviceSettingsState.translucentSidebar,
     ) {
         Surface(modifier = Modifier.fillMaxSize()) {
             when (rootPresentation) {
@@ -259,13 +261,15 @@ fun PoracodeApp(
                                     settingsInformation.entries[it.key]?.settings?.settings
                                         ?.get("hiddenModels") as? kotlinx.serialization.json.JsonObject
                                 }
+                                val hostApiClientProvider: suspend () -> com.poracode.app.transport.RemoteApiClient? =
+                                    androidx.compose.runtime.remember(settings) {
+                                        { settings.createBoundApiClient() }
+                                    }
                                 androidx.compose.runtime.CompositionLocalProvider(
                                     com.poracode.app.ui.crews.LocalSavedCrews provides savedCrews,
                                     com.poracode.app.ui.components.LocalShowAllPermissionModes provides showAllPermissionModes,
                                     com.poracode.app.ui.components.LocalUserHiddenModels provides userHiddenModels,
-                                    com.poracode.app.ui.settings.LocalHostApiClientProvider provides {
-                                        settings.createBoundApiClient()
-                                    },
+                                    com.poracode.app.ui.settings.LocalHostApiClientProvider provides hostApiClientProvider,
                                 ) {
                                 HomeDestinationScreenContent(
                                 navigation = navigation,

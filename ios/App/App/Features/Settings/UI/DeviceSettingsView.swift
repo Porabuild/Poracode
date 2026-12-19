@@ -22,8 +22,6 @@ struct DeviceSettingsView: View {
   @State private var settingsQuery = ""
   @State private var selectedItem: DeviceSettingsSplitItem? = .destination(.general)
   @State private var selectedSearchField: SettingsSearchField?
-  @AppStorage(GitHubPullRequestCreationMode.storageKey) private var createPRMode =
-    GitHubPullRequestCreationMode.dialog.rawValue
 
   private static let deviceLocalDestinations: [DeviceSettingsDestination] = [
     .workspaces, .general, .shortcuts, .appearance, .audio, .notifications, .terminal,
@@ -93,7 +91,7 @@ struct DeviceSettingsView: View {
         query: settingsQuery,
         onSelect: split ? { selectSearchHit($0) } : nil
       ) {
-        createPRPicker
+        EmptyView()
       }
     } else {
       sections(split: split)
@@ -106,7 +104,6 @@ struct DeviceSettingsView: View {
       ForEach(Self.deviceLocalDestinations, id: \.self) { destination in
         deviceRow(destination, split: split)
       }
-      createPRPicker
     } header: {
       Text(SettingsUIStrings.personalSection)
     } footer: {
@@ -230,17 +227,9 @@ struct DeviceSettingsView: View {
     case .device(let page): selectedItem = .destination(page)
     case .desktop: selectedItem = .desktop
     case .diagnostics: selectedItem = .diagnostics
-    case .createPRAction: break
+    case .createPRAction: selectedItem = .destination(.git)
     default: selectedItem = .search(hit.id.destination)
     }
-  }
-
-  private var createPRPicker: some View {
-    Picker(SettingsUIStrings.defaultCreatePRAction, selection: $createPRMode) {
-      Text(SettingsUIStrings.openDialog).tag(GitHubPullRequestCreationMode.dialog.rawValue)
-      Text(SettingsUIStrings.autoGenerate).tag(GitHubPullRequestCreationMode.auto.rawValue)
-    }
-    .accessibilityIdentifier("native-e2e.settings.git.create-pr-mode")
   }
 
   private func externalLink(

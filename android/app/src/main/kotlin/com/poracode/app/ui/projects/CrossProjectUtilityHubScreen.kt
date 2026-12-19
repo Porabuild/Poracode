@@ -1,6 +1,5 @@
 package com.poracode.app.ui.projects
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,81 +14,205 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.poracode.app.PoracodeApplication
 import com.poracode.app.R
+import com.poracode.app.model.ClientConnectionId
+import com.poracode.app.model.ProjectIdentity
+import com.poracode.app.model.ProjectLocation
+import com.poracode.app.model.ProjectWorkspaceTarget
 import com.poracode.app.model.RemoteGitPrSummary
+import com.poracode.app.model.RemoteJson
 import com.poracode.app.model.RemoteProject
-import com.poracode.app.ui.components.EmptyStateView
-import com.poracode.app.ui.components.PoracodeCard
-import com.poracode.app.ui.components.PoracodeChip
+import com.poracode.app.transport.settings.HostParityClients
+import com.poracode.app.ui.components.PoracodeCenteredDetail
+import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeInlineSearchField
-import com.poracode.app.ui.components.PoracodeSegmentedControl
+import com.poracode.app.ui.components.PoracodeTagChip
 import com.poracode.app.ui.components.PoracodeTopAppBar
 import com.poracode.app.ui.components.rememberPredictiveBackModifier
+import com.poracode.app.ui.home.HomeProjectFilterOption
 import com.poracode.app.ui.home.HomeProjectUtility
 import com.poracode.app.ui.home.supports
 import com.poracode.app.ui.home.utilityLabel
+import com.poracode.app.ui.projects.workspace.ProjectGithubSection
+import com.poracode.app.ui.projects.workspace.ProjectWorkspaceScreen
+import com.poracode.app.ui.projects.workspace.ProjectWorkspaceSection
+import com.poracode.app.ui.projects.workspace.pullRequestRows
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
-
-internal data class CrossProjectPrRow(
-    val project: RemoteProject,
-    val branch: String,
-    val pr: RemoteGitPrSummary,
-)
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 
 @Composable
 internal fun HomeUtilityOverlay(
     utility: HomeProjectUtility,
     state: com.poracode.app.session.AppSession.UiState,
-    projectOptions: List<com.poracode.app.ui.home.HomeProjectFilterOption>,
+    projectOptions: List<HomeProjectFilterOption>,
     onDismiss: () -> Unit,
-    onOpenProjectUtility: (com.poracode.app.model.ClientConnectionId, String, HomeProjectUtility) -> Unit,
+    onOpenProjectUtility: (ClientConnectionId, String, HomeProjectUtility) -> Unit,
+    onOpenPullRequest: ((ClientConnectionId, String, Long) -> Unit)? = null,
 ) {
+    val app = LocalContext.current.applicationContext as? PoracodeApplication
+    val selectedConnId = state.hostCatalog.selectedConnectionId
     val matchingProjects = projectOptions.filter {
-        it.connectionId == state.hostCatalog.selectedConnectionId &&
-            utility.supports(it.project)
+        it.connectionId == selectedConnId && utility.supports(it.project)
     }
     if (utility == HomeProjectUtility.PullRequests ||
         utility == HomeProjectUtility.GithubActions ||
         utility == HomeProjectUtility.Notes
     ) {
-        val prRows = matchingProjects.flatMap { opt ->
-            state.hostReplay.gitSummaryByTarget.entries
-                .filter { (key, summary) -> key.projectId == opt.project.id && summary.pr != null }
-                .mapNotNull { (_, summary) ->
-                    summary.pr?.let { pr ->
-                        CrossProjectPrRow(
-                            project = opt.project,
-                            branch = summary.branch.orEmpty().ifBlank { "HEAD" },
-                            pr = pr,
-                        )
-                    }
-                }
+        val connKey = selectedConnId?.value.orEmpty()
+        var refreshEpoch by remember { mutableIntStateOf(0) }
+        var refreshing by remember { mutableStateOf(false) }
+        var livePrRows by remember(connKey, utility) { mutableStateOf<List<CrossProjectPrRow>>(emptyList()) }
+        var directPrTarget by remember(connKey, utility) {
+            mutableStateOf<Pair<RemoteProject, Long>?>(null)
         }
-        androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+
+        LaunchedEffect(connKey, utility, matchingProjects.map { it.project.id }, refreshEpoch) {
+            if (utility != HomeProjectUtility.PullRequests || matchingProjects.isEmpty()) return@LaunchedEffect
+            val api = app?.settings?.createBoundApiClient() ?: return@LaunchedEffect
+            refreshing = true
+            val fetched = coroutineScope {
+                matchingProjects.take(12).map { opt ->
+                    async {
+                        runCatching {
+                            val locEl = RemoteJson.encodeToJsonElement(
+                                ProjectLocation.serializer(),
+                                opt.project.location,
+                            )
+                            val raw = HostParityClients.callProcedure(
+                                "ghListPullRequests",
+                                buildJsonObject { put("projectLocation", locEl) },
+                                api,
+                            )
+                            val payload = raw["result"] ?: raw
+                            payload.pullRequestRows().map { prRow ->
+                                CrossProjectPrRow(
+                                    connectionId = connKey,
+                                    project = opt.project,
+                                    branch = prRow.branch.ifBlank { "HEAD" },
+                                    pr = RemoteGitPrSummary(
+                                        number = prRow.number.toInt(),
+                                        state = prRow.state.uppercase(),
+                                        title = prRow.title,
+                                        url = "",
+                                        isDraft = prRow.isDraft,
+                                        checksStatus = prRow.checksStatus,
+                                    ),
+                                    author = prRow.author,
+                                    additions = prRow.additions,
+                                    deletions = prRow.deletions,
+                                    reviewRequested = prRow.reviewRequested,
+                                    reviewDecision = prRow.reviewDecision,
+                                    updatedAt = prRow.updatedAt,
+                                )
+                            }
+                        }.getOrDefault(emptyList())
+                    }
+                }.awaitAll().flatten()
+            }
+            if (fetched.isNotEmpty() || refreshEpoch > 0) livePrRows = fetched
+            refreshing = false
+        }
+
+        val cachedPrRows = remember(matchingProjects, state.hostReplay.gitSummaryByTarget, connKey) {
+            matchingProjects.flatMap { opt ->
+                state.hostReplay.gitSummaryByTarget.entries
+                    .filter { (key, summary) -> key.projectId == opt.project.id && summary.pr != null }
+                    .mapNotNull { (_, summary) ->
+                        summary.pr?.let { pr ->
+                            CrossProjectPrRow(
+                                connectionId = connKey,
+                                project = opt.project,
+                                branch = summary.branch.orEmpty().ifBlank { "HEAD" },
+                                pr = pr,
+                            )
+                        }
+                    }
+            }
+        }
+        val prRows = remember(livePrRows, cachedPrRows) {
+            (livePrRows + cachedPrRows).distinctBy { it.uniqueKey }
+        }
+
+        val activeDirectPr = directPrTarget
+        if (activeDirectPr != null && app != null && selectedConnId != null) {
+            val lease by app.projects.hostLease.collectAsStateWithLifecycle()
+            val guideWriters by app.projects.guideWriters.collectAsStateWithLifecycle()
+            val (prProject, prNumber) = activeDirectPr
+            Surface(Modifier.fillMaxSize()) {
+                ProjectWorkspaceScreen(
+                    controller = app.projects.workspace,
+                    gateway = app.projects.workspaceGateway,
+                    gitController = app.projects.gitOperations,
+                    githubController = app.projects.githubOperations,
+                    lease = lease,
+                    target = ProjectWorkspaceTarget(
+                        ProjectIdentity(selectedConnId, prProject.id),
+                        prProject.location,
+                    ),
+                    projectName = prProject.name,
+                    guideWriters = guideWriters,
+                    initialSection = ProjectWorkspaceSection.Github,
+                    initialGithubSection = ProjectGithubSection.PullRequests,
+                    initialPullRequestNumber = prNumber,
+                    onBack = { directPrTarget = null },
+                )
+            }
+            return
+        }
+
+        Surface(Modifier.fillMaxSize()) {
             CrossProjectUtilityHubScreen(
                 utility = utility,
                 projects = matchingProjects.map { it.project },
                 pullRequests = prRows,
+                refreshing = refreshing,
+                onRefresh = if (utility == HomeProjectUtility.PullRequests) {
+                    { refreshEpoch += 1 }
+                } else {
+                    null
+                },
                 onOpenProjectUtility = { selectedProj, targetUtility ->
-                    val connId = state.hostCatalog.selectedConnectionId
                     onDismiss()
-                    if (connId != null) {
-                        onOpenProjectUtility(connId, selectedProj.id, targetUtility)
+                    if (selectedConnId != null) {
+                        onOpenProjectUtility(selectedConnId, selectedProj.id, targetUtility)
+                    }
+                },
+                onOpenPullRequest = { selectedProj, prNumber ->
+                    val explicit = onOpenPullRequest
+                    if (explicit != null && selectedConnId != null) {
+                        onDismiss()
+                        explicit(selectedConnId, selectedProj.id, prNumber)
+                    } else if (app != null && selectedConnId != null) {
+                        directPrTarget = selectedProj to prNumber
+                    } else {
+                        onDismiss()
+                        if (selectedConnId != null) {
+                            onOpenProjectUtility(selectedConnId, selectedProj.id, utility)
+                        }
                     }
                 },
                 onBack = onDismiss,
@@ -109,8 +232,7 @@ internal fun HomeUtilityOverlay(
 }
 
 /**
- * Unified cross-project hub for Pull Requests, GitHub Actions, and Notes from Home,
- * mirroring PWA `MobileUtilityPage` and iOS `PullRequestsPageView` / `GitHubActionsProjectsView` / `ProjectNotesPageView`.
+ * Unified cross-project hub for Pull Requests, GitHub Actions, and Notes from Home.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -120,29 +242,21 @@ internal fun CrossProjectUtilityHubScreen(
     pullRequests: List<CrossProjectPrRow>,
     onOpenProjectUtility: (RemoteProject, HomeProjectUtility) -> Unit,
     onBack: () -> Unit,
+    onOpenPullRequest: ((RemoteProject, Long) -> Unit)? = null,
+    refreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
 ) {
     val colors = PoracodeTheme.colors
     var query by rememberSaveable(utility.name) { mutableStateOf("") }
-    var filterIndex by rememberSaveable(utility.name) { mutableStateOf(0) }
+    var categoryName by rememberSaveable(utility.name) { mutableStateOf(CrossProjectPrCategory.All.name) }
+    val category = CrossProjectPrCategory.entries.firstOrNull { it.name == categoryName }
+        ?: CrossProjectPrCategory.All
     var selectedProjectId by rememberSaveable(utility.name) { mutableStateOf<String?>(null) }
     val backModifier = rememberPredictiveBackModifier(enabled = true, onBack = onBack)
 
-    val filteredPrs = remember(pullRequests, query, filterIndex, selectedProjectId) {
-        val needle = query.trim().lowercase()
-        pullRequests.filter { row ->
-            if (selectedProjectId != null && row.project.id != selectedProjectId) return@filter false
-            val stateMatches = when (filterIndex) {
-                1 -> !row.pr.isDraft && row.pr.state.equals("OPEN", ignoreCase = true)
-                2 -> row.pr.isDraft
-                else -> true
-            }
-            if (!stateMatches) return@filter false
-            if (needle.isEmpty()) true
-            else listOf(row.project.name, row.branch, row.pr.title, "#${row.pr.number}")
-                .any { it.lowercase().contains(needle) }
-        }
+    val filteredPrs = remember(pullRequests, query, category, selectedProjectId) {
+        filterCrossProjectPrRows(pullRequests, category, selectedProjectId, query)
     }
-
     val filteredProjects = remember(projects, query) {
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) projects
@@ -159,163 +273,104 @@ internal fun CrossProjectUtilityHubScreen(
                         Icon(PoracodeIcons.ArrowBack, stringResource(R.string.back))
                     }
                 },
+                actions = {
+                    if (onRefresh != null) {
+                        PoracodeIconButton(
+                            icon = PoracodeIcons.Refresh,
+                            contentDescription = stringResource(R.string.github_refresh),
+                            enabled = !refreshing,
+                            onClick = onRefresh,
+                        )
+                    }
+                },
             )
         },
     ) { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        PoracodeCenteredDetail(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            maxWidth = 720.dp,
         ) {
-            PoracodeInlineSearchField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = stringResource(R.string.hub_search_placeholder),
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            )
-            if (utility == HomeProjectUtility.PullRequests) {
-                PoracodeSegmentedControl(
-                    options = listOf(
-                        stringResource(R.string.hub_filter_all),
-                        stringResource(R.string.hub_filter_open),
-                        stringResource(R.string.hub_filter_draft),
-                    ),
-                    selectedIndex = filterIndex,
-                    onSelect = { filterIndex = it },
-                    modifier = Modifier.fillMaxWidth(),
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                PoracodeInlineSearchField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = stringResource(R.string.hub_search_placeholder),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 )
-                if (projects.size > 1) {
+                if (utility == HomeProjectUtility.PullRequests) {
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        PoracodeChip(
-                            text = stringResource(R.string.home_all_projects),
-                            selected = selectedProjectId == null,
-                            onClick = { selectedProjectId = null },
-                        )
-                        projects.forEach { project ->
-                            PoracodeChip(
-                                text = project.name,
-                                selected = selectedProjectId == project.id,
-                                onClick = {
-                                    selectedProjectId = if (selectedProjectId == project.id) null else project.id
-                                },
+                        CrossProjectPrCategory.entries.forEach { candidate ->
+                            PoracodeTagChip(
+                                text = stringResource(candidate.labelRes()),
+                                selected = category == candidate,
+                                onClick = { categoryName = candidate.name },
                             )
                         }
                     }
-                }
-                if (filteredPrs.isNotEmpty()) {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(filteredPrs, key = { "${it.project.id}:${it.pr.number}" }) { row ->
-                            PoracodeCard(modifier = Modifier.clickable { onOpenProjectUtility(row.project, utility) }) {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            "#${row.pr.number} ${row.pr.title}",
-                                            style = PoracodeTextStyles.rowTitle,
-                                            color = colors.foreground,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            "${row.project.name} · ${row.branch}",
-                                            style = PoracodeTextStyles.rowDescription,
-                                            color = colors.muted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Icon(
-                                        PoracodeIcons.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = colors.muted,
-                                    )
-                                }
+                    if (projects.size > 1) {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            PoracodeTagChip(
+                                text = stringResource(R.string.home_all_projects),
+                                selected = selectedProjectId == null,
+                                onClick = { selectedProjectId = null },
+                            )
+                            projects.forEach { project ->
+                                PoracodeTagChip(
+                                    text = project.name,
+                                    selected = selectedProjectId == project.id,
+                                    onClick = {
+                                        selectedProjectId = if (selectedProjectId == project.id) null else project.id
+                                    },
+                                )
                             }
                         }
                     }
+                    if (filteredPrs.isNotEmpty()) {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(filteredPrs, key = { it.uniqueKey }) { row ->
+                                CrossProjectPrListRow(
+                                    row = row,
+                                    onClick = {
+                                        val openPr = onOpenPullRequest
+                                        if (openPr != null) openPr(row.project, row.pr.number.toLong())
+                                        else onOpenProjectUtility(row.project, utility)
+                                    },
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            stringResource(R.string.hub_select_project_hint),
+                            style = PoracodeTextStyles.rowDescription,
+                            color = colors.muted,
+                        )
+                        HubProjectList(
+                            projects = filteredProjects,
+                            utility = utility,
+                            onOpen = { onOpenProjectUtility(it, utility) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 } else {
-                    Text(
-                        stringResource(R.string.hub_select_project_hint),
-                        style = PoracodeTextStyles.rowDescription,
-                        color = colors.muted,
-                    )
                     HubProjectList(
                         projects = filteredProjects,
                         utility = utility,
                         onOpen = { onOpenProjectUtility(it, utility) },
                         modifier = Modifier.weight(1f),
-                    )
-                }
-            } else {
-                HubProjectList(
-                    projects = filteredProjects,
-                    utility = utility,
-                    onOpen = { onOpenProjectUtility(it, utility) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HubProjectList(
-    projects: List<RemoteProject>,
-    utility: HomeProjectUtility,
-    onOpen: (RemoteProject) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = PoracodeTheme.colors
-    if (projects.isEmpty()) {
-        EmptyStateView(
-            stringResource(R.string.projects_empty_title),
-            stringResource(R.string.projects_empty_message),
-            modifier = modifier,
-        )
-        return
-    }
-    LazyColumn(
-        modifier = modifier,
-        contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(projects, key = { it.id }) { project ->
-            PoracodeCard(modifier = Modifier.clickable { onOpen(project) }) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            project.name,
-                            style = PoracodeTextStyles.rowTitle,
-                            color = colors.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            utilityLabel(utility),
-                            style = PoracodeTextStyles.rowDescription,
-                            color = colors.muted,
-                        )
-                    }
-                    Icon(
-                        PoracodeIcons.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = colors.muted,
                     )
                 }
             }

@@ -1,5 +1,6 @@
 package com.poracode.app.ui.home
 
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.RowScope
@@ -12,8 +13,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -21,20 +25,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.isMetaPressed
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
+import com.poracode.app.model.AgentStatusEntry
 import com.poracode.app.model.ClientConnectionId
-import com.poracode.app.model.HOME_PROJECT_ID
+import com.poracode.app.model.ProjectLocation
 import com.poracode.app.model.RemoteThread
+import com.poracode.app.model.threads.ThreadPresentationMode
 import com.poracode.app.push.PushUiState
 import com.poracode.app.push.RemoteUserNotificationBanner
 import com.poracode.app.session.AppSession
@@ -46,28 +47,26 @@ import com.poracode.app.session.richchat.RichChatSessionRuntime
 import com.poracode.app.session.threads.ThreadSessionRuntime
 import com.poracode.app.storage.DeviceSettingsPreferences
 import com.poracode.app.storage.HomeShortcut
-import com.poracode.app.storage.HomeWorkspaceHostInput
 import com.poracode.app.storage.HomeWorkspacePreferences
 import com.poracode.app.storage.PinnedSettingsShortcut
-import com.poracode.app.ui.GitSummaryResolver
-import com.poracode.app.ui.components.rememberPredictiveBackModifier
 import com.poracode.app.ui.richchat.LocalChatLinkOpener
 import com.poracode.app.ui.richchat.RichChatComposerDraftStore
-import com.poracode.app.ui.richchat.RichChatThreadScreen
 import com.poracode.app.ui.settings.SettingsUiComposition
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun HomeScreen(
     state: AppSession.UiState,
-    userHiddenModels: kotlinx.serialization.json.JsonObject?,
+    userHiddenModels: JsonObject?,
     onRefreshModelVisibility: () -> Unit,
     threads: List<HostPresentation.UnifiedThreadItem>,
     onRefresh: () -> Unit,
     onAckGlobalError: (String) -> Unit,
     onReconnect: (ClientConnectionId) -> Unit,
+    onSelectHost: (ClientConnectionId) -> Unit = {},
     onUnpair: () -> Unit,
     onOpenThread: (String) -> Unit,
     onCloseThread: () -> Unit,
@@ -104,7 +103,8 @@ internal fun HomeScreen(
     notificationBanner: RemoteUserNotificationBanner?,
     onOpenNotification: (Long) -> Unit,
     onDismissNotification: (Long) -> Unit,
-    providerUsageControl: @Composable (RemoteThread?, com.poracode.app.model.AgentStatusEntry?, com.poracode.app.model.ProjectLocation?) -> Unit = { _, _, _ -> },
+    onOpenReleaseNotes: () -> Unit = {},
+    providerUsageControl: @Composable (RemoteThread?, AgentStatusEntry?, ProjectLocation?) -> Unit = { _, _, _ -> },
 ) {
     val deviceState by deviceSettings.state.collectAsStateWithLifecycle()
     val workspaceState by workspaces.state.collectAsStateWithLifecycle()
@@ -112,40 +112,66 @@ internal fun HomeScreen(
     val draftKeys = remember(draftsMap) { draftsMap.keys }
     val density = LocalDensity.current
     val adaptiveInfo = currentWindowAdaptiveInfoV2()
+    val uiState = rememberHomeUiState()
 
-    // Import host workspaces into device-local workspace preferences when snapshots update.
     val workspaceInputs = remember(
-        state.hostCatalog.hosts,
-        state.hostCatalog.selectedConnectionId,
-        state.snapshot,
-        state.hostSnapshots,
-    ) {
-        state.hostCatalog.hosts.mapNotNull { host ->
-            val snapshot = if (host.connectionId == state.hostCatalog.selectedConnectionId) {
-                state.snapshot ?: state.hostSnapshots[host.connectionId]
-            } else {
-                state.hostSnapshots[host.connectionId]
-            }
-            snapshot?.let {
-                HomeWorkspaceHostInput(
-                    connectionId = host.connectionId,
-                    workspaces = it.workspaces,
-                    projects = it.projects,
-                    homeThreadIds = it.threads.filter { t -> t.projectId == HOME_PROJECT_ID }.map { t -> t.id },
-                )
-            }
-        }
-    }
+        state.hostCatalog.hosts, state.hostCatalog.selectedConnectionId, state.snapshot, state.hostSnapshots,
+    ) { buildHomeWorkspaceInputs(state) }
     LaunchedEffect(workspaceInputs) {
         if (workspaceInputs.isNotEmpty()) workspaces.importHosts(workspaceInputs)
+    }
+
+    val allProjectOptions = remember(
+        state.hostCatalog.hosts, state.hostCatalog.selectedConnectionId, state.snapshot, state.hostSnapshots, excludedProjectIds,
+    ) {
+        HomeProjectFilterPresentation.options(
+            state.hostCatalog.hosts, state.hostCatalog.selectedConnectionId,
+            state.snapshot, state.hostSnapshots, excludedProjectIds,
+        )
+    }
+    val unavailableProjectOptions = remember(
+        state.hostCatalog.hosts, state.hostCatalog.selectedConnectionId, state.snapshot, state.hostSnapshots, excludedProjectIds,
+    ) {
+        HomeProjectFilterPresentation.unavailableOptions(
+            state.hostCatalog.hosts, state.hostCatalog.selectedConnectionId,
+            state.snapshot, state.hostSnapshots, excludedProjectIds,
+        )
+    }
+    LaunchedEffect(allProjectOptions, threads) {
+        HomeWorkspaceFilingCatalog.update(allProjectOptions, threads)
+    }
+    val projectOptions = remember(allProjectOptions, workspaceState, uiState.showAllWorkspaces) {
+        if (uiState.showAllWorkspaces) {
+            allProjectOptions
+        } else {
+            allProjectOptions.filter { workspaceState.includesProject(it.project.id, it.connectionId) }
+        }
+    }
+    LaunchedEffect(projectOptions.map(HomeProjectFilterOption::id)) {
+        uiState.selectedProjects = uiState.selectedProjects.intersect(
+            projectOptions.mapTo(mutableSetOf()) { it.id },
+        )
+    }
+    val workspaceThreads = remember(threads, workspaceState, uiState.showAllWorkspaces) {
+        if (uiState.showAllWorkspaces) {
+            threads
+        } else {
+            threads.filter { workspaceState.includes(it) }
+        }
+    }
+    val threadScope = remember(workspaceThreads, uiState.searchText, uiState.selectedProjects) {
+        HomeThreadListScope.from(workspaceThreads, uiState.searchText, uiState.selectedProjects)
+    }
+    val canStartThread = state.canSessionOperate && projectOptions.any {
+        it.connectionId == state.hostCatalog.selectedConnectionId
     }
 
     var isDockedSidebarVisible by rememberSaveable { mutableStateOf(true) }
     var isOverlaySidebarVisible by rememberSaveable { mutableStateOf(false) }
     var isInspectorOpen by rememberSaveable { mutableStateOf(false) }
-    var findToggleSeq by rememberSaveable { mutableStateOf(0) }
-    var splitComposeOpen by rememberSaveable { mutableStateOf(false) }
-    var splitComposeProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    var findToggleSeq by rememberSaveable { mutableIntStateOf(0) }
+    var usesOverlaySidebar by remember { mutableStateOf(false) }
+    val rootFocusRequester = remember { FocusRequester() }
 
     val homeScope = rememberCoroutineScope()
     var moveInFlight by remember { mutableStateOf(false) }
@@ -157,13 +183,9 @@ internal fun HomeScreen(
             moveInFlight = true
             homeScope.launch {
                 val moved = moveHomeThreadToWorktree(
-                    thread = item.thread,
-                    project = item.project,
-                    target = target,
-                    bringChanges = bringChanges,
-                    richChat = richChat,
-                    threadRuntime = threadRuntime,
-                    projectRuntime = projectRuntime,
+                    thread = item.thread, project = item.project, target = target,
+                    bringChanges = bringChanges, richChat = richChat,
+                    threadRuntime = threadRuntime, projectRuntime = projectRuntime,
                     onOpenThread = onOpenThread,
                 )
                 moveInFlight = false
@@ -173,9 +195,9 @@ internal fun HomeScreen(
     }
     val handoffAgents = openProjectLocation(state)?.let { location ->
         val mode = if (openThread(state)?.presentationMode == "terminal") {
-            com.poracode.app.model.threads.ThreadPresentationMode.Terminal
+            ThreadPresentationMode.Terminal
         } else {
-            com.poracode.app.model.threads.ThreadPresentationMode.Gui
+            ThreadPresentationMode.Gui
         }
         homeQuickComposeAgents(location, state.hostReplay, mode)
     }.orEmpty()
@@ -198,209 +220,231 @@ internal fun HomeScreen(
         )
     }
 
+    val threadActionCallbacks = remember(
+        state,
+        workspaceState,
+        excludedProjectIds,
+        settingsComposition,
+    ) {
+        buildHomeThreadActionCallbacks(
+            state = state,
+            workspaceState = workspaceState,
+            workspaces = workspaces,
+            excludedProjectIds = excludedProjectIds,
+            scope = homeScope,
+            richChat = richChat,
+            threadRuntime = threadRuntime,
+            projectRuntime = projectRuntime,
+            settingsComposition = settingsComposition,
+            onSelectHost = onSelectHost,
+            onRefresh = onRefresh,
+            onOpenThread = onOpenThread,
+            onCloseThread = onCloseThread,
+            onOpenProjectUtility = onOpenProjectUtility,
+            onNewThreadInWorktree = { projId, wtPath ->
+                uiState.openQuickCompose(projectId = projId, worktreePath = wtPath)
+            },
+            onMoveFailed = { moveFailed = true },
+        )
+    }
+    val inlineSearchApiProvider: suspend () -> com.poracode.app.transport.RemoteApiClient? =
+        remember(settingsComposition) { { settingsComposition.createBoundApiClient() } }
+
     val failurePopupHostState = rememberHomeFailurePopups(state.globalError, state.connectionError, onAckGlobalError)
     val chatLinkOpener = rememberChatLinkOpener(
-        state = state,
-        enabled = deviceState.openGithubPullRequestsInPoracode,
-        workspace = workspaceState,
-        projectRuntime = projectRuntime,
-        excludedProjectIds = excludedProjectIds,
-        onOpenPullRequestReview = onOpenPullRequestReview,
+        state = state, enabled = deviceState.openGithubPullRequestsInPoracode,
+        workspace = workspaceState, projectRuntime = projectRuntime,
+        excludedProjectIds = excludedProjectIds, onOpenPullRequestReview = onOpenPullRequestReview,
     )
-    androidx.compose.runtime.CompositionLocalProvider(
-        LocalChatLinkOpener provides chatLinkOpener,
-    ) {
-    BoxWithConstraints(
-        Modifier
-            .fillMaxSize()
-            .then(
-                homeKeyboardShortcutsModifier(
-                    hasOpenThread = state.openThreadId != null,
-                    canOperate = state.canSessionOperate,
-                    onToggleSidebar = {
-                        isDockedSidebarVisible = !isDockedSidebarVisible
-                        isOverlaySidebarVisible = !isOverlaySidebarVisible
-                    },
-                    onToggleInspector = { isInspectorOpen = !isInspectorOpen },
-                    onNewThread = { splitComposeProjectId = null; splitComposeOpen = true },
-                    onToggleFind = { findToggleSeq += 1 },
-                    onOpenSettings = onOpenSettings,
-                    onEscape = {
-                        when {
-                            splitComposeOpen -> { splitComposeOpen = false; true }
-                            isOverlaySidebarVisible -> { isOverlaySidebarVisible = false; true }
-                            isInspectorOpen -> { isInspectorOpen = false; true }
-                            else -> false
-                        }
-                    },
+    CompositionLocalProvider(LocalChatLinkOpener provides chatLinkOpener) {
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .focusRequester(rootFocusRequester)
+                .focusable()
+                .then(
+                    homeKeyboardShortcutsModifier(
+                        hasOpenThread = state.openThreadId != null,
+                        canOperate = canStartThread,
+                        onToggleSidebar = {
+                            if (usesOverlaySidebar) {
+                                isOverlaySidebarVisible = !isOverlaySidebarVisible
+                            } else {
+                                isDockedSidebarVisible = !isDockedSidebarVisible
+                            }
+                        },
+                        onToggleInspector = { isInspectorOpen = !isInspectorOpen },
+                        onNewThread = { uiState.openQuickCompose(null) },
+                        onToggleFind = { findToggleSeq += 1 },
+                        onOpenSettings = onOpenSettings,
+                        onEscape = {
+                            when {
+                                uiState.showQuickCompose -> { uiState.dismissQuickCompose(); true }
+                                uiState.showFullTextSearch -> { uiState.showFullTextSearch = false; true }
+                                uiState.searchVisible -> { uiState.closeSearch(); true }
+                                isOverlaySidebarVisible -> { isOverlaySidebarVisible = false; true }
+                                isInspectorOpen -> { isInspectorOpen = false; true }
+                                else -> false
+                            }
+                        },
+                    ),
                 ),
-            ),
-    ) {
-        val imeVisible = WindowInsets.isImeVisible
-        val widthBucket = maxWidth.value.toInt() / 4
-        var rememberedUnobstructedHeightDp by remember(widthBucket) { mutableStateOf(maxHeight.value) }
-        if (!imeVisible && maxHeight.value > rememberedUnobstructedHeightDp) {
-            rememberedUnobstructedHeightDp = maxHeight.value
-        }
-        var lastMode by remember { mutableStateOf<HomeLayoutMode?>(null) }
-        val foldingHinge = remember(adaptiveInfo.windowPosture, density) {
-            adaptiveInfo.windowPosture.hingeList.firstOrNull { it.isSeparating }?.let { hinge ->
-                FoldingHinge(
-                    leftDp = with(density) { hinge.bounds.left.toDp().value },
-                    widthDp = with(density) { hinge.bounds.width.toDp().value },
-                    topDp = with(density) { hinge.bounds.top.toDp().value },
-                    heightDp = with(density) { hinge.bounds.height.toDp().value },
-                    isVertical = hinge.isVertical,
-                    isSeparating = hinge.isSeparating,
+        ) {
+            val imeVisible = WindowInsets.isImeVisible
+            val widthBucket = maxWidth.value.toInt() / 4
+            var rememberedUnobstructedHeightDp by remember(widthBucket) { mutableFloatStateOf(maxHeight.value) }
+            if (!imeVisible && maxHeight.value > rememberedUnobstructedHeightDp) {
+                rememberedUnobstructedHeightDp = maxHeight.value
+            }
+            var lastMode by remember { mutableStateOf<HomeLayoutMode?>(null) }
+            val foldingHinge = remember(adaptiveInfo.windowPosture, density) {
+                adaptiveInfo.windowPosture.hingeList.firstOrNull { it.isSeparating }?.let { hinge ->
+                    FoldingHinge(
+                        leftDp = with(density) { hinge.bounds.left.toDp().value },
+                        widthDp = with(density) { hinge.bounds.width.toDp().value },
+                        topDp = with(density) { hinge.bounds.top.toDp().value },
+                        heightDp = with(density) { hinge.bounds.height.toDp().value },
+                        isVertical = hinge.isVertical,
+                        isSeparating = hinge.isSeparating,
+                    )
+                }
+            }
+            val layout = remember(
+                maxWidth, maxHeight, imeVisible, rememberedUnobstructedHeightDp,
+                deviceState.sidebarWidthDp, density.fontScale, foldingHinge,
+            ) {
+                HomeAdaptiveLayoutPolicy.resolve(
+                    widthDp = maxWidth.value, heightDp = maxHeight.value,
+                    preferredSidebarWidthDp = deviceState.sidebarWidthDp.takeIf { it > 0 }?.toFloat(),
+                    fontScale = density.fontScale, hinge = foldingHinge,
+                    unobstructedHeightDp = if (imeVisible) rememberedUnobstructedHeightDp else maxHeight.value,
+                    retainingMode = if (imeVisible) lastMode else null,
                 )
             }
-        }
-        val layout = remember(
-            maxWidth,
-            maxHeight,
-            imeVisible,
-            rememberedUnobstructedHeightDp,
-            deviceState.sidebarWidthDp,
-            density.fontScale,
-            foldingHinge,
-        ) {
-            HomeAdaptiveLayoutPolicy.resolve(
-                widthDp = maxWidth.value,
-                heightDp = maxHeight.value,
-                preferredSidebarWidthDp = deviceState.sidebarWidthDp.takeIf { it > 0 }?.toFloat(),
-                fontScale = density.fontScale,
-                hinge = foldingHinge,
-                unobstructedHeightDp = if (imeVisible) rememberedUnobstructedHeightDp else maxHeight.value,
-                retainingMode = if (imeVisible) lastMode else null,
-            )
-        }
-        lastMode = layout.mode
-        LaunchedEffect(layout.sidebarPresentation) {
-            isOverlaySidebarVisible = false
-        }
+            lastMode = layout.mode
+            usesOverlaySidebar = layout.usesOverlaySidebar
+            LaunchedEffect(layout.sidebarPresentation) { isOverlaySidebarVisible = false }
 
-        val backModifier = rememberPredictiveBackModifier(
-            enabled = !layout.isSplit && state.openThreadId != null,
-            onBack = onCloseThread,
-        )
-        val openItem = findOpenHomeThread(state, threads, selectedPresentedThreadId)
-        val (openHostOnline, openHostOffline) = homeThreadConnectionStatus(state, openItem?.connectionId)
-
-        val threadDetail: @Composable (
-            showBack: Boolean,
-            inSplitShell: Boolean,
-            leadingControls: (@Composable RowScope.() -> Unit)?,
-            Modifier,
-        ) -> Unit = { showBack, inSplitShell, leadingControls, detailModifier ->
-            RichChatThreadScreen(
-                providerUsageControl = providerUsageControl,
-                userHiddenModels = userHiddenModels,
-                runtime = richChat,
-                forksSupported = 1 in state.liveThreadForkVersions,
-                onOpenThread = onOpenThread,
-                onMoveToWorktree = moveOpenThreadToWorktree,
-                handoffAgents = handoffAgents,
-                onOpenWorkspaceGit = {
-                    openProjectTarget(state)?.let { target ->
-                        onOpenProjectUtility(
-                            target.identity.connectionId,
-                            target.identity.projectId,
-                            HomeProjectUtility.Workspace,
-                        )
-                    }
-                },
-                onOpenProjectUtility = { utility ->
-                    openProjectTarget(state)?.let { target ->
-                        onOpenProjectUtility(
-                            target.identity.connectionId,
-                            target.identity.projectId,
-                            utility,
-                        )
-                    }
-                },
-                threadLifecycleController = threadRuntime.controller,
-                thread = openThread(state),
-                catalogThread = state.openCatalogThread(),
-                agentStatus = openAgentStatus(state),
-                projectLocation = openProjectLocation(state),
-                mentionThreads = state.snapshot?.threads.orEmpty(),
-                workspaceController = projectRuntime.workspace,
-                workspaceTarget = openProjectTarget(state),
-                canOperate = state.canSessionOperate,
-                onBack = onCloseThread,
-                onOpenAgentSettings = onOpenAgentSettings,
-                showBack = showBack,
-                gitSummary = openThread(state)?.let {
-                    GitSummaryResolver.forThread(
-                        it,
-                        state.hostReplay.gitSummariesByThread,
-                        state.hostReplay.gitSummaryByTarget,
+            val openItem = findOpenHomeThread(state, threads, selectedPresentedThreadId)
+            val (openHostOnline, openHostOffline) = homeThreadConnectionStatus(state, openItem?.connectionId)
+            val threadDetail: @Composable (Boolean, Boolean, (@Composable RowScope.() -> Unit)?, Modifier) -> Unit =
+                { showBack, inSplitShell, leadingControls, detailModifier ->
+                    HomeDetailThreadSlot(
+                        state = state, userHiddenModels = userHiddenModels,
+                        openItem = openItem, openHostOnline = openHostOnline, openHostOffline = openHostOffline,
+                        selectedPresentedThreadId = selectedPresentedThreadId, handoffAgents = handoffAgents,
+                        richChat = richChat, threadRuntime = threadRuntime, projectRuntime = projectRuntime,
+                        browserMirror = browserMirror, ports = ports, draftStore = draftStore,
+                        openExternalUrl = openExternalUrl, onReconnect = onReconnect,
+                        onOpenThread = onOpenThread, onCloseThread = onCloseThread,
+                        onMoveToWorktree = moveOpenThreadToWorktree, onOpenAgentSettings = onOpenAgentSettings,
+                        onOpenBrowserMirror = onOpenBrowserMirror, onManagePorts = onManagePorts,
+                        onOpenProjectUtility = onOpenProjectUtility, terminalTextSizeSp = terminalTextSizeSp,
+                        layout = layout, findToggleSeq = findToggleSeq,
+                        inspectorOpen = isInspectorOpen, onToggleInspector = { isInspectorOpen = !isInspectorOpen },
+                        onCloseInspector = { isInspectorOpen = false },
+                        preferredInspectorWidthDp = deviceState.inspectorWidthDp,
+                        onCommitInspectorWidthDp = deviceSettings::setInspectorWidthDp,
+                        onResetInspectorWidth = { deviceSettings.setInspectorWidthDp(0) },
+                        showBack = showBack, inSplitShell = inSplitShell,
+                        leadingControls = leadingControls, providerUsageControl = providerUsageControl,
+                        modifier = detailModifier,
                     )
-                },
-                terminalTextSizeSp = terminalTextSizeSp,
-                projectName = openItem?.project?.name,
-                hostName = openItem?.hostName,
-                hostOnline = openHostOnline,
-                hostOffline = openHostOffline,
-                onReconnect = { openItem?.connectionId?.let(onReconnect) },
-                project = openItem?.project,
-                projectRuntime = projectRuntime,
-                browserMirror = browserMirror,
-                ports = ports,
-                openExternalUrl = openExternalUrl,
-                onOpenBrowserMirror = onOpenBrowserMirror,
-                onManagePorts = onManagePorts,
-                draftStore = draftStore,
-                draftKey = selectedPresentedThreadId ?: state.openThreadId,
-                leadingToolbarControls = leadingControls,
-                inSplitShell = inSplitShell,
-                tabletopTopHeightDp = layout.tabletopTopHeightDp,
-                tabletopHingeHeightDp = layout.tabletopHingeHeightDp,
-                findToggleSeq = findToggleSeq,
-                inspectorOpen = isInspectorOpen,
-                onToggleInspector = { isInspectorOpen = !isInspectorOpen },
-                onCloseInspector = { isInspectorOpen = false },
-                preferredInspectorWidthDp = deviceState.inspectorWidthDp,
-                onCommitInspectorWidthDp = deviceSettings::setInspectorWidthDp,
-                onResetInspectorWidth = { deviceSettings.setInspectorWidthDp(0) },
-                modifier = detailModifier,
-            )
-        }
+                }
 
-        if (layout.isSplit) {
-            val sidebarVisible = if (layout.usesOverlaySidebar) {
-                isOverlaySidebarVisible
+            if (layout.isSplit) {
+                val sidebarVisible = if (layout.usesOverlaySidebar) isOverlaySidebarVisible else isDockedSidebarVisible
+                HomeSplitShell(
+                    layout = layout,
+                    uiState = uiState,
+                    state = state,
+                    workspaceState = workspaceState,
+                    projectOptions = projectOptions,
+                    scope = threadScope,
+                    canStartThread = canStartThread,
+                    onSelectWorkspace = { id ->
+                        uiState.showAllWorkspaces = false
+                        workspaces.selectWorkspace(id)
+                    },
+                    selectedPresentedThreadId = selectedPresentedThreadId,
+                    draftKeys = draftKeys,
+                    isSidebarVisible = sidebarVisible,
+                    onSetSidebarVisible = { visible ->
+                        if (layout.usesOverlaySidebar) isOverlaySidebarVisible = visible else isDockedSidebarVisible = visible
+                    },
+                    onCommitSidebarWidthDp = deviceSettings::setSidebarWidthDp,
+                    onResetSidebarWidth = { deviceSettings.setSidebarWidthDp(0) },
+                    onRefresh = onRefresh,
+                    onManageHosts = onManageHosts,
+                    onOpenThread = onOpenThread,
+                    threadRuntime = threadRuntime,
+                    settingsComposition = settingsComposition,
+                    onManageProjects = onManageProjects,
+                    onOpenSchedules = onOpenSchedules,
+                    onOpenUsage = onOpenUsage,
+                    onOpenPinnedSettings = onOpenPinnedSettings,
+                    onOpenProjectUtility = onOpenProjectUtility,
+                    visibleShortcuts = visibleShortcuts,
+                    pinnedSettingsShortcuts = pinnedSettingsShortcuts,
+                    usageDisplayMode = deviceState.usageDisplayMode,
+                    actionCallbacks = threadActionCallbacks,
+                ) { leadingControls ->
+                    threadDetail(false, true, leadingControls, Modifier.fillMaxSize())
+                }
+            } else if (state.openThreadId != null) {
+                threadDetail(true, false, null, Modifier.fillMaxSize())
             } else {
-                isDockedSidebarVisible
+                ThreadListPane(
+                    uiState = uiState,
+                    state = state,
+                    projectOptions = projectOptions,
+                    scope = threadScope,
+                    canStartThread = canStartThread,
+                    selectedThreadId = null,
+                    onRefresh = onRefresh,
+                    onManageHosts = onManageHosts,
+                    onOpenThread = onOpenThread,
+                    onOpenProjectUtility = onOpenProjectUtility,
+                    threadRuntime = threadRuntime,
+                    apiClientProvider = inlineSearchApiProvider,
+                    draftKeys = draftKeys,
+                    actionCallbacks = threadActionCallbacks,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
-            HomeSplitShell(
-                layout = layout,
+
+            HomeSharedOverlays(
+                uiState = uiState,
+                isSplit = layout.isSplit,
                 state = state,
                 userHiddenModels = userHiddenModels,
                 onRefreshModelVisibility = onRefreshModelVisibility,
                 workspaceState = workspaceState,
-                onSelectWorkspace = workspaces::selectWorkspace,
-                onManageWorkspaces = onManageWorkspaces,
-                threads = threads,
-                selectedPresentedThreadId = selectedPresentedThreadId,
-                draftKeys = draftKeys,
-                isSidebarVisible = sidebarVisible,
-                onSetSidebarVisible = { visible ->
-                    if (layout.usesOverlaySidebar) {
-                        isOverlaySidebarVisible = visible
+                onSelectWorkspace = { id ->
+                    if (id == null) {
+                        uiState.showAllWorkspaces = true
                     } else {
-                        isDockedSidebarVisible = visible
+                        uiState.showAllWorkspaces = false
+                        workspaces.selectWorkspace(id)
                     }
                 },
-                onCommitSidebarWidthDp = deviceSettings::setSidebarWidthDp,
-                onResetSidebarWidth = { deviceSettings.setSidebarWidthDp(0) },
-                onRefresh = onRefresh,
-                onUnpair = onUnpair,
-                onOpenThread = onOpenThread,
+                projectOptions = projectOptions,
+                unavailableProjectOptions = unavailableProjectOptions,
+                workspaceThreads = workspaceThreads,
+                doneCount = threadScope.done.size,
+                excludedProjectIds = excludedProjectIds,
+                onStopSyncingProject = { option ->
+                    projectRuntime.syncPreferences.setSynced(option.connectionId, option.project.id, false)
+                },
                 richChat = richChat,
                 threadRuntime = threadRuntime,
                 projectRuntime = projectRuntime,
                 settingsComposition = settingsComposition,
+                pushState = pushState,
+                onPushAction = onPushAction,
+                visibleShortcuts = visibleShortcuts,
+                pinnedSettingsShortcuts = pinnedSettingsShortcuts,
+                onOpenThread = onOpenThread,
                 onManageHosts = onManageHosts,
                 onManageProjects = onManageProjects,
                 onManagePorts = onManagePorts,
@@ -411,80 +455,19 @@ internal fun HomeScreen(
                 onOpenSettings = onOpenSettings,
                 onOpenPinnedSettings = onOpenPinnedSettings,
                 onOpenProjectUtility = onOpenProjectUtility,
-                excludedProjectIds = excludedProjectIds,
-                pushState = pushState,
-                onPushAction = onPushAction,
-                visibleShortcuts = visibleShortcuts,
-                pinnedSettingsShortcuts = pinnedSettingsShortcuts,
-                showQuickCompose = splitComposeOpen,
-                quickComposeProjectId = splitComposeProjectId,
-                usageDisplayMode = deviceState.usageDisplayMode,
-                onOpenQuickCompose = { projectId ->
-                    splitComposeProjectId = projectId
-                    splitComposeOpen = true
-                },
-                onDismissQuickCompose = {
-                    splitComposeOpen = false
-                    splitComposeProjectId = null
-                },
-            ) { leadingControls ->
-                threadDetail(false, true, leadingControls, Modifier.fillMaxSize())
-            }
-        } else {
-            val compactThreads = remember(threads, workspaceState) {
-                threads.filter { workspaceState.includes(it) }
-            }
-            if (state.openThreadId != null) {
-                threadDetail(true, false, null, Modifier.fillMaxSize().then(backModifier))
-            } else {
-                ThreadListPane(
-                    userHiddenModels = userHiddenModels,
-                    onRefreshModelVisibility = onRefreshModelVisibility,
-                    state = state,
-                    threads = compactThreads,
-                    selectedThreadId = null,
-                    onRefresh = onRefresh,
-                    onUnpair = onUnpair,
-                    onOpenThread = onOpenThread,
-                    onManageHosts = onManageHosts,
-                    onManageProjects = onManageProjects,
-                    onManagePorts = onManagePorts,
-                    onOpenBrowserMirror = onOpenBrowserMirror,
-                    onOpenSchedules = onOpenSchedules,
-                    onOpenProfile = onOpenProfile,
-                    onOpenUsage = onOpenUsage,
-                    onOpenSettings = onOpenSettings,
-                    onOpenProjectUtility = onOpenProjectUtility,
-                    excludedProjectIds = excludedProjectIds,
-                    threadRuntime = threadRuntime,
-                    richChatRuntime = richChat,
-                    projectRuntime = projectRuntime,
-                    pushState = pushState,
-                    onPushAction = onPushAction,
-                    visibleShortcuts = visibleShortcuts,
-                    pinnedSettingsShortcuts = pinnedSettingsShortcuts,
-                    onOpenPinnedSettings = onOpenPinnedSettings,
-                    workspaces = workspaceState.workspaces,
-                    activeWorkspaceId = workspaceState.resolvedActiveId(),
-                    onSelectWorkspace = workspaces::selectWorkspace,
-                    onManageWorkspaces = onManageWorkspaces,
-                    draftKeys = draftKeys,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
+                onOpenPullRequestReview = onOpenPullRequestReview,
+            )
 
-        if (!layout.isSplit && state.openThreadId == null) {
-            HomeFailurePopups(failurePopupHostState, Modifier.align(Alignment.BottomCenter))
+            if (!layout.isSplit && state.openThreadId == null) {
+                HomeFailurePopups(failurePopupHostState, Modifier.align(Alignment.BottomCenter))
+            }
+            HomeTopOverlays(
+                notificationBanner = notificationBanner,
+                onOpenNotification = onOpenNotification,
+                onDismissNotification = onDismissNotification,
+                failurePopupHostState = failurePopupHostState.takeIf { layout.isSplit },
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
         }
-
-        HomeTopOverlays(
-            notificationBanner = notificationBanner,
-            onOpenNotification = onOpenNotification,
-            onDismissNotification = onDismissNotification,
-            failurePopupHostState = failurePopupHostState.takeIf { layout.isSplit },
-            modifier = Modifier.align(Alignment.TopCenter),
-        )
-    }
     }
 }

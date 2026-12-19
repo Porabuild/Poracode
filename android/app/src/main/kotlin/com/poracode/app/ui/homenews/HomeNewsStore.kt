@@ -1,6 +1,7 @@
 package com.poracode.app.ui.homenews
 
 import android.content.Context
+import androidx.core.content.edit
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -20,8 +21,8 @@ data class HomeNewsState(
 )
 
 /**
- * Bounded cached public feed store for Poracode's `news.json` with persistent dismissed IDs
- * (mirroring iOS `HomeNewsFeedStore.swift` & `HomeNewsMemory.swift`).
+ * Bounded cached public feed store for Poracode's `news.json` with persistent dismissed IDs.
+ * Disk reads and network refreshes run off the main thread on [ioDispatcher].
  */
 class HomeNewsStore(
     private val cacheFile: File? = null,
@@ -36,13 +37,12 @@ class HomeNewsStore(
     )
     val state: StateFlow<HomeNewsState> = mutableState.asStateFlow()
 
-    init {
-        loadCache()
-    }
+    @Volatile
+    private var cacheLoaded = false
 
     fun dismiss(id: String) {
         val nextDismissed = mutableState.value.dismissedIds + id
-        dismissedPrefs?.edit()?.putStringSet(KEY_DISMISSED, nextDismissed)?.apply()
+        dismissedPrefs?.edit { putStringSet(KEY_DISMISSED, nextDismissed) }
         mutableState.update { current ->
             current.copy(
                 dismissedIds = nextDismissed,
@@ -51,21 +51,24 @@ class HomeNewsStore(
         }
     }
 
+    suspend fun loadCacheIfNeeded(localeTag: String = Locale.getDefault().toLanguageTag()) {
+        if (cacheLoaded) return
+        cacheLoaded = true
+        val raw = withContext(ioDispatcher) {
+            runCatching { cacheFile?.takeIf { it.isFile }?.readText() }.getOrNull()
+        } ?: return
+        val doc = runCatching { HomeNewsParser.parse(raw, localeTag) }.getOrNull() ?: return
+        applyDocument(doc, fromRemote = false)
+    }
+
     suspend fun refresh(localeTag: String = Locale.getDefault().toLanguageTag()) {
+        loadCacheIfNeeded(localeTag)
         val raw = runCatching { withContext(ioDispatcher) { fetcher() } }.getOrNull() ?: return
         val doc = runCatching { HomeNewsParser.parse(raw, localeTag) }.getOrNull() ?: return
         withContext(ioDispatcher) {
             runCatching { cacheFile?.writeText(raw) }
         }
         applyDocument(doc, fromRemote = true)
-    }
-
-    private fun loadCache() {
-        val raw = runCatching { cacheFile?.takeIf { it.isFile }?.readText() }.getOrNull() ?: return
-        val doc = runCatching {
-            HomeNewsParser.parse(raw, Locale.getDefault().toLanguageTag())
-        }.getOrNull() ?: return
-        applyDocument(doc, fromRemote = false)
     }
 
     private fun applyDocument(doc: HomeNewsFeedDocument, fromRemote: Boolean) {
@@ -87,6 +90,13 @@ class HomeNewsStore(
         const val CACHE_FILE_NAME = "poracode_home_news_v1.json"
         private const val PREFS_NAME = "poracode_home_news_prefs"
         private const val KEY_DISMISSED = "dismissed_ids"
+
+        @Volatile
+        private var sharedInstance: HomeNewsStore? = null
+
+        fun shared(context: Context): HomeNewsStore = sharedInstance ?: synchronized(this) {
+            sharedInstance ?: create(context.applicationContext).also { sharedInstance = it }
+        }
 
         fun create(context: Context): HomeNewsStore = HomeNewsStore(
             cacheFile = File(context.cacheDir, CACHE_FILE_NAME),

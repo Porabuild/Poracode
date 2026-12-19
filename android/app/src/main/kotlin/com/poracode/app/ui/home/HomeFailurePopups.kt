@@ -57,7 +57,7 @@ internal fun HomeFailurePopups(
     aboveDock: Boolean = true,
 ) {
     val dockClearance = if (aboveDock) {
-        Modifier.imePadding().navigationBarsPadding().padding(bottom = HomeFloatingDockClearance)
+        Modifier.navigationBarsPadding().imePadding().padding(bottom = HomeFloatingDockClearance)
     } else {
         Modifier
     }

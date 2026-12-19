@@ -64,6 +64,14 @@ struct ProjectEditView: View {
           }
 
           NavigationLink {
+            HostMemoryCatalogView(projectId: currentProject.id) {
+              await session.currentBoundAPIClient()
+            }
+          } label: {
+            Label(ProjectSettingsStrings.memory, systemImage: "brain")
+          }
+
+          NavigationLink {
             ProjectMCPSettingsView(
               session: session,
               project: currentProject,
@@ -75,14 +83,6 @@ struct ProjectEditView: View {
             Label(ProjectSettingsStrings.mcpServers, systemImage: "server.rack")
           }
           .accessibilityIdentifier("native-e2e.settings.project-mcp")
-
-          NavigationLink {
-            HostMemoryCatalogView(projectId: currentProject.id) {
-              await session.currentBoundAPIClient()
-            }
-          } label: {
-            Label(ProjectSettingsStrings.memory, systemImage: "brain")
-          }
 
           NavigationLink {
             HostPluginsManagementView(projectId: currentProject.id) {

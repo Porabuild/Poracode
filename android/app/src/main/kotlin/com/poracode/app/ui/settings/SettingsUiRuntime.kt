@@ -197,9 +197,24 @@ class SettingsUiController internal constructor(
             }
             SettingsPane.Usage -> scope.launch { information.loadProviderUsage() }
             SettingsPane.Profile -> scope.launch { refreshProfile() }
-            SettingsPane.Workspace -> scope.launch { information.loadSettings() }
+            SettingsPane.Git,
+            SettingsPane.Workspace,
+            SettingsPane.Threads,
+            SettingsPane.Search,
+            -> scope.launch { information.loadSettings() }
             // The host-owned environment pane owns its own bound-host controller.
             SettingsPane.Environments -> Unit
+        }
+    }
+
+    fun refreshProfileWithQuery(request: ProfileStatsRequest) {
+        scope.launch {
+            supervisorScope {
+                val core = async { information.loadProfileCoreStats(request) }
+                val tokens = async { information.loadProfileTokenStats(request) }
+                core.await()
+                tokens.await()
+            }
         }
     }
 

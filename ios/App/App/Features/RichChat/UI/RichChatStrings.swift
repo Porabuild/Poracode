@@ -92,6 +92,16 @@ enum RichChatStrings {
   static let webSearch = value("rich_chat_web_search", "Web search")
   static let image = value("rich_chat_image", "Image")
   static let media = value("rich_chat_media", "Media")
+  static let artifacts = value("rich_chat_artifacts", "Artifacts")
+  static func showMoreFiles(_ count: Int) -> String {
+    String(format: value("rich_chat_show_more_files", "Show %lld more"), locale: .current, Int64(count))
+  }
+  static let showFewer = value("rich_chat_show_fewer", "Show fewer")
+  static let reviewPlan = value("rich_chat_review_plan", "Review plan")
+  static let openPlan = value("rich_chat_open_plan", "Open plan")
+  static let requestRevision = value("rich_chat_request_revision", "Request revision")
+  static let planOverallFeedback = value("rich_chat_plan_overall_feedback", "Overall feedback")
+  static let planAddNote = value("rich_chat_plan_add_note", "Add note")
   static let plugins = value("rich_chat_plugins", "Plugins")
   /// The full-bypass permission mode (the agent never asks).
   static let trustedPermission = value("rich_chat_permission_trusted", "Trusted")
@@ -283,13 +293,25 @@ enum RichChatStrings {
   static let contextUsageUnknown = value(
     "rich_chat_context_unknown", "Occupancy not reported"
   )
+  static let contextNotReported = value(
+    "rich_chat_context_not_reported", "Provider has not reported token usage."
+  )
   private static let contextPercentFormat = value("rich_chat_context_percent", "%@ used")
+  private static let contextLimitFormat = value("rich_chat_context_limit", "%@ limit")
   private static let contextTokensFormat = value(
     "rich_chat_context_tokens", "%1$@ of %2$@ tokens"
   )
 
   static func contextPercent(_ percent: Int) -> String {
     String(format: contextPercentFormat, percent.formatted(.percent))
+  }
+
+  static func contextUsed(_ value: String) -> String {
+    String(format: contextPercentFormat, locale: .current, value)
+  }
+
+  static func contextLimit(_ value: String) -> String {
+    String(format: contextLimitFormat, locale: .current, value)
   }
 
   static func contextTokens(used: Int64, maxTokens: Int64) -> String {

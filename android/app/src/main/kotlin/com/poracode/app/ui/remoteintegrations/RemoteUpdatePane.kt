@@ -2,14 +2,14 @@ package com.poracode.app.ui.remoteintegrations
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -24,8 +24,10 @@ import com.poracode.app.R
 import com.poracode.app.model.remoteintegrations.HostUpdateStatus
 import com.poracode.app.session.remoteintegrations.IntegrationSlot
 import com.poracode.app.session.remoteintegrations.RemoteIntegrationsState
-import androidx.compose.material3.FilledTonalButton
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun RemoteUpdatePane(
     state: RemoteIntegrationsState,
@@ -37,7 +39,7 @@ internal fun RemoteUpdatePane(
     val loading = IntegrationSlot.Update in state.loading
     LazyColumn(
         modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
@@ -52,19 +54,24 @@ internal fun RemoteUpdatePane(
                         ),
                     )
                     UpdateStatusView(update.status)
-                    Row(
+                    FlowRow(
                         Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedButton(
-                            onClick = composition::checkUpdate,
+                        PoracodeActionButton(
+                            label = stringResource(R.string.remote_integrations_check_update),
+                            variant = PoracodeButtonVariant.Outlined,
                             enabled = access.canManageProjects && !loading,
-                        ) { Text(stringResource(R.string.remote_integrations_check_update)) }
+                            onClick = composition::checkUpdate,
+                        )
                         if (update.status is HostUpdateStatus.Downloaded) {
-                            FilledTonalButton(
-                                onClick = { confirmInstall = true },
+                            PoracodeActionButton(
+                                label = stringResource(R.string.remote_integrations_install_update),
+                                variant = PoracodeButtonVariant.Tonal,
                                 enabled = access.canManageProjects && !loading,
-                            ) { Text(stringResource(R.string.remote_integrations_install_update)) }
+                                onClick = { confirmInstall = true },
+                            )
                         }
                     }
                 }
@@ -81,10 +88,14 @@ internal fun RemoteUpdatePane(
             title = { Text(stringResource(R.string.remote_integrations_install_confirm_title)) },
             text = { Text(stringResource(R.string.remote_integrations_install_confirm_message)) },
             confirmButton = {
-                FilledTonalButton(onClick = {
-                    confirmInstall = false
-                    composition.installUpdate()
-                }) { Text(stringResource(R.string.remote_integrations_install)) }
+                PoracodeActionButton(
+                    label = stringResource(R.string.remote_integrations_install),
+                    variant = PoracodeButtonVariant.Tonal,
+                    onClick = {
+                        confirmInstall = false
+                        composition.installUpdate()
+                    },
+                )
             },
             dismissButton = {
                 TextButton(onClick = { confirmInstall = false }) {

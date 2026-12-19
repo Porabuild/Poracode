@@ -67,5 +67,43 @@ class RuntimeContextUsageLogicTest {
         assertEquals(RuntimeTokenCount("24.8", RuntimeTokenUnit.Million), count(24_767_000))
     }
 
+    @Test
+    fun displayBreakdownFiltersSingleSynthesizedUsedRowButKeepsRealCategories() {
+        val synthesized = RuntimeContextUsageLogic.summarize(
+            RichContextUsage(usedTokens = 128, maxTokens = 200_000),
+        )!!
+        assertEquals(emptyList<RuntimeContextBreakdownRow>(), displayContextBreakdown(synthesized))
+
+        val namedSingleUsed = RuntimeContextUsageLogic.summarize(
+            RichContextUsage(
+                usedTokens = 128,
+                maxTokens = 200_000,
+                breakdown = listOf(RichContextBreakdown("total", "Used", 128)),
+            ),
+        )!!
+        assertEquals(emptyList<RuntimeContextBreakdownRow>(), displayContextBreakdown(namedSingleUsed))
+
+        val realNamedSingle = RuntimeContextUsageLogic.summarize(
+            RichContextUsage(
+                usedTokens = 240,
+                maxTokens = 1_000,
+                breakdown = listOf(RichContextBreakdown("system", "System prompts", 240)),
+            ),
+        )!!
+        assertEquals(listOf("system"), displayContextBreakdown(realNamedSingle).map { it.id })
+
+        val multiPart = RuntimeContextUsageLogic.summarize(
+            RichContextUsage(
+                usedTokens = 500,
+                maxTokens = 1_000,
+                breakdown = listOf(
+                    RichContextBreakdown("system", "System", 200),
+                    RichContextBreakdown("messages", "Messages", 300),
+                ),
+            ),
+        )!!
+        assertEquals(listOf("system", "messages"), displayContextBreakdown(multiPart).map { it.id })
+    }
+
     private fun count(value: Long) = RuntimeContextUsageLogic.compactTokenCount(value)
 }

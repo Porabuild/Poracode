@@ -1,12 +1,9 @@
 package com.poracode.app.ui.projects
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -18,7 +15,11 @@ import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.session.projects.ProjectHostLease
 import com.poracode.app.session.projects.ProjectOperationFailure
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 
 @Composable
 internal fun ProjectAccessBanner(lease: ProjectHostLease?, access: ProjectUiAccess) {
@@ -29,24 +30,12 @@ internal fun ProjectAccessBanner(lease: ProjectHostLease?, access: ProjectUiAcce
         !access.canManage -> stringResource(R.string.projects_manage_denied)
         else -> null
     } ?: return
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-        ),
-    ) {
-        Row(
-            Modifier.padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                if (!access.online) PoracodeIcons.CloudOff else PoracodeIcons.Lock,
-                contentDescription = null,
-            )
-            Text(message, style = MaterialTheme.typography.bodySmall)
-        }
-    }
+    PoracodeStatusBanner(
+        message = message,
+        tone = if (!access.online) PoracodeBannerTone.Warning else PoracodeBannerTone.Info,
+        icon = if (!access.online) PoracodeIcons.CloudOff else PoracodeIcons.Lock,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
 }
 
 @Composable
@@ -55,10 +44,9 @@ internal fun ProjectFailureText(
     modifier: Modifier = Modifier,
 ) {
     if (failure == null) return
-    Text(
-        projectFailureMessage(failure),
-        color = MaterialTheme.colorScheme.error,
-        style = MaterialTheme.typography.bodySmall,
+    PoracodeStatusBanner(
+        message = projectFailureMessage(failure),
+        tone = PoracodeBannerTone.Danger,
         modifier = modifier,
     )
 }
@@ -67,21 +55,19 @@ internal fun ProjectFailureText(
 internal fun ProjectSection(
     title: String,
     modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    Card(modifier.fillMaxWidth()) {
-        Column(
-            Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            content()
-        }
-    }
+    PoracodeCard(
+        modifier = modifier,
+        title = title,
+        verticalSpacing = 12.dp,
+        content = content,
+    )
 }
 
 @Composable
 internal fun SavingStatus(pending: Boolean, saving: Boolean, failed: Boolean) {
+    val colors = PoracodeTheme.colors
     val text = when {
         failed -> stringResource(R.string.projects_save_failed)
         saving -> stringResource(R.string.projects_saving)
@@ -92,21 +78,19 @@ internal fun SavingStatus(pending: Boolean, saving: Boolean, failed: Boolean) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (pending || saving) Icon(PoracodeIcons.Sync, contentDescription = null)
+        if (pending || saving) {
+            Icon(PoracodeIcons.Sync, contentDescription = null, tint = colors.muted)
+        }
         Text(
             text,
             style = MaterialTheme.typography.labelMedium,
-            color = if (failed) {
-                MaterialTheme.colorScheme.error
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
+            color = if (failed) colors.danger else colors.muted,
         )
     }
 }
 
 @Composable
-private fun projectFailureMessage(failure: ProjectOperationFailure): String = when (failure) {
+internal fun projectFailureMessage(failure: ProjectOperationFailure): String = when (failure) {
     ProjectOperationFailure.NoSession -> stringResource(R.string.projects_no_session)
     ProjectOperationFailure.Offline -> stringResource(R.string.projects_offline)
     ProjectOperationFailure.SessionNotReady ->

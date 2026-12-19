@@ -2,7 +2,6 @@ package com.poracode.app.ui.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -105,19 +103,10 @@ fun PoracodeNavRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Box(
-                Modifier
-                    .size(28.dp)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp),
-                    tint = colors.foreground.copy(alpha = 0.8f),
-                )
-            }
+            PoracodeIconTile(
+                icon = icon,
+                tint = colors.foreground.copy(alpha = 0.8f),
+            )
         }
         Column(Modifier.weight(1f)) {
             Text(
@@ -216,56 +205,75 @@ fun PoracodeSegmentedControl(
 ) {
     val colors = PoracodeTheme.colors
     val haptics = LocalHapticFeedback.current
-    Row(
-        modifier = modifier
-            .height(36.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(containerColor ?: colors.default)
-            .padding(2.dp)
-            .semantics { selectableGroup() },
+    Box(
+        modifier = modifier.heightIn(min = PoracodeMetrics.tapTarget),
+        contentAlignment = Alignment.Center,
     ) {
-        options.forEachIndexed { index, option ->
-            val selected = index == selectedIndex
-            val interaction = remember { MutableInteractionSource() }
-            val pressed by interaction.collectIsPressedAsState()
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .scale(rememberPressScale(interaction))
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        when {
-                            selected -> colors.segment
-                            pressed -> colors.rowActive
-                            else -> Color.Transparent
-                        },
-                    )
-                    .combinedClickable(
-                        interactionSource = interaction,
-                        indication = null,
-                        enabled = enabled,
-                        role = Role.RadioButton,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                            onSelect(index)
-                        },
-                    )
-                    .semantics { this.selected = selected }
-                    .then(
-                        segmentTestTags?.getOrNull(index)
-                            ?.let { Modifier.testTag(it) }
-                            ?: Modifier,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    option,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (selected) colors.foreground else colors.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(containerColor ?: colors.default),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = PoracodeMetrics.tapTarget)
+                .semantics { selectableGroup() },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            options.forEachIndexed { index, option ->
+                val selected = index == selectedIndex
+                val interaction = remember { MutableInteractionSource() }
+                val pressed by interaction.collectIsPressedAsState()
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = PoracodeMetrics.tapTarget)
+                        .combinedClickable(
+                            interactionSource = interaction,
+                            indication = null,
+                            enabled = enabled,
+                            role = Role.RadioButton,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                onSelect(index)
+                            },
+                        )
+                        .semantics { this.selected = selected }
+                        .then(
+                            segmentTestTags?.getOrNull(index)
+                                ?.let { Modifier.testTag(it) }
+                                ?: Modifier,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp)
+                            .height(32.dp)
+                            .scale(rememberPressScale(interaction))
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                when {
+                                    selected -> colors.segment
+                                    pressed -> colors.rowActive
+                                    else -> Color.Transparent
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            option,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) colors.foreground else colors.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }

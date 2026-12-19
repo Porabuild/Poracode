@@ -1,21 +1,35 @@
 package com.poracode.app.ui.settings
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.BuildConfig
 import com.poracode.app.R
+import com.poracode.app.storage.ContentLanguage
 import com.poracode.app.storage.DeviceSettingsPreferences
 import com.poracode.app.storage.DeviceSettingsState
 import com.poracode.app.storage.TerminalFontChoice
+import com.poracode.app.ui.theme.PoracodeRadius
+import com.poracode.app.ui.theme.PoracodeTheme
 
 @Composable
 internal fun DeviceGeneralPane(
@@ -24,12 +38,23 @@ internal fun DeviceGeneralPane(
 ) {
     val locale = LocalConfiguration.current.locales[0]
     val language = locale.getDisplayName(locale)
+    val extrasStore = rememberSettingsLocalExtrasStore()
+    val extras by extrasStore.state.collectAsStateWithLifecycle()
+    val contentLanguageOptions = ContentLanguage.entries.map { entry ->
+        val label = if (entry == ContentLanguage.MatchApp) {
+            stringResource(R.string.settings_content_language_match_app)
+        } else {
+            entry.displayName(locale)
+        }
+        entry.name to label
+    }
+
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item {
+        item(key = "general-info") {
             SettingsCard {
                 SettingsValueRow(stringResource(R.string.settings_app_language), language)
                 SettingsValueRow(
@@ -43,7 +68,49 @@ internal fun DeviceGeneralPane(
                 )
             }
         }
-        item {
+        item(key = "general-commit-language") {
+            SettingsSection(stringResource(R.string.settings_general_commit_pr_language)) {
+                Text(
+                    stringResource(R.string.settings_content_language_description),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SettingsDropdownRow(
+                    label = stringResource(R.string.settings_general_commit_pr_language),
+                    value = state.contentLanguage.name,
+                    options = contentLanguageOptions,
+                    enabled = true,
+                    onSelect = { selectedName ->
+                        ContentLanguage.entries.firstOrNull { it.name == selectedName }
+                            ?.let(preferences::setContentLanguage)
+                    },
+                )
+            }
+        }
+        item(key = "general-home-news") {
+            SettingsCard {
+                SettingsSwitchRow(
+                    label = stringResource(R.string.settings_general_home_scope),
+                    checked = extras.homeScopeEnabled,
+                    onChange = extrasStore::setHomeScopeEnabled,
+                    description = stringResource(R.string.settings_general_home_scope_description),
+                )
+                SettingsSwitchRow(
+                    label = stringResource(R.string.settings_general_news_line),
+                    checked = extras.newsLineEnabled,
+                    onChange = extrasStore::setNewsLineEnabled,
+                    description = stringResource(R.string.settings_general_news_line_description),
+                )
+                SettingsSwitchRow(
+                    label = stringResource(R.string.settings_general_activity_highlights),
+                    checked = extras.activityHighlightsEnabled,
+                    onChange = extrasStore::setActivityHighlightsEnabled,
+                    enabled = extras.newsLineEnabled,
+                    description = stringResource(R.string.settings_general_activity_highlights_description),
+                )
+            }
+        }
+        item(key = "general-shortcuts") {
             HomeShortcutSettingsSection(state, preferences)
         }
     }
@@ -54,12 +121,26 @@ internal fun DeviceTerminalPane(
     state: DeviceSettingsState,
     preferences: DeviceSettingsPreferences,
 ) {
+    val extrasStore = rememberSettingsLocalExtrasStore()
+    val extras by extrasStore.state.collectAsStateWithLifecycle()
+    val colors = PoracodeTheme.colors
+
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item {
+        item(key = "terminal-behavior") {
+            SettingsCard {
+                SettingsSwitchRow(
+                    label = stringResource(R.string.settings_terminal_collapse_composer),
+                    checked = extras.collapseTerminalComposer,
+                    onChange = extrasStore::setCollapseTerminalComposer,
+                    description = stringResource(R.string.settings_terminal_collapse_composer_description),
+                )
+            }
+        }
+        item(key = "terminal-sizes") {
             SettingsCard {
                 SettingsStepperRow(
                     stringResource(R.string.settings_agent_terminal_size),
@@ -73,7 +154,7 @@ internal fun DeviceTerminalPane(
                 )
             }
         }
-        item {
+        item(key = "terminal-font") {
             SettingsSection(stringResource(R.string.settings_terminal_font)) {
                 SettingsChoiceRow(
                     label = stringResource(R.string.settings_terminal_font_system),
@@ -85,36 +166,28 @@ internal fun DeviceTerminalPane(
                     selected = state.terminalFont == TerminalFontChoice.GeistMono,
                     onClick = { preferences.setTerminalFont(TerminalFontChoice.GeistMono) },
                 )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        stringResource(R.string.settings_terminal_font_preview),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted,
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(PoracodeRadius.contentSurface))
+                            .background(colors.background)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = "Aa Bb 0123456789",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = state.agentTerminalTextSizeSp.sp,
+                            color = colors.foreground,
+                        )
+                    }
+                }
             }
         }
     }
 }
-
-@Composable
-internal fun settingsRouteTitle(route: SettingsRoute): String = stringResource(
-    when (route) {
-        SettingsRoute.DeviceIndex -> R.string.settings_title
-        SettingsRoute.General -> R.string.settings_device_general
-        SettingsRoute.Appearance -> R.string.settings_device_appearance
-        SettingsRoute.Notifications -> R.string.settings_device_notifications
-        SettingsRoute.Audio -> R.string.settings_device_audio
-        SettingsRoute.Terminal -> R.string.settings_device_terminal
-        SettingsRoute.Git -> R.string.settings_device_git
-        SettingsRoute.KeyboardShortcuts -> R.string.settings_keyboard_shortcuts
-        SettingsRoute.ReleaseNotes -> R.string.changelog_title
-        SettingsRoute.Diagnostics -> R.string.diagnostics_title
-        SettingsRoute.DesktopIndex -> R.string.hosts_desktop_settings
-        SettingsRoute.Host -> R.string.settings_host_title
-        SettingsRoute.Agents -> R.string.settings_agents_title
-        SettingsRoute.Crews -> R.string.crews_title
-        SettingsRoute.SessionImport -> R.string.session_import_title
-        SettingsRoute.Usage -> R.string.settings_usage_title
-        SettingsRoute.Profile -> R.string.settings_profile_title
-        SettingsRoute.Preferences -> R.string.settings_generation_title
-        SettingsRoute.Memory -> R.string.settings_memory_title
-        SettingsRoute.Workspace -> R.string.settings_workspace_defaults
-        SettingsRoute.Environments -> R.string.environments_settings_title
-        SettingsRoute.GlobalMcp -> R.string.settings_global_mcp_title
-        SettingsRoute.ArchivedThreads -> R.string.archived_threads_title
-    },
-)

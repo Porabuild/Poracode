@@ -30,7 +30,6 @@ struct SettingsAgentsView: View {
       }
       agentAvailabilitySection
       modelVisibilitySection
-      permissionModesSection
       if !installedAgents.isEmpty {
         ProviderOrderSettingsSection(session: session, composition: composition, statuses: controller.agentStatuses)
       }
@@ -139,29 +138,6 @@ struct SettingsAgentsView: View {
         disabledAgents = authoritative.disabledAgents
       }
     }
-  }
-
-  /// Host-owned composer preference; older hosts omit it and the row hides,
-  /// as on desktop.
-  @ViewBuilder private var permissionModesSection: some View {
-    if let showAll = composition.document.document?.showAllPermissionModes {
-      Section {
-        Toggle(SettingsUIStrings.showAllPermissionModes, isOn: Binding(
-          get: { showAll }, set: { setShowAllPermissionModes($0) }))
-          .poracodeSwitchStyle()
-          .accessibilityIdentifier("native-e2e.settings.permission-modes.show-all")
-          .settingsSearchAnchor(.showAllPermissionModes)
-      } header: { Text(HomeStrings.permissions) }
-        footer: { Text(SettingsUIStrings.showAllPermissionModesDescription) }
-        .disabled(composition.isMutating || composition.gate(.sessionOperate) != nil)
-    }
-  }
-
-  private func setShowAllPermissionModes(_ value: Bool) {
-    guard let lease = composition.document.lease, lease.connectionID == connectionID,
-      composition.document.document != nil, !composition.isMutating,
-      composition.gate(.sessionOperate) == nil else { return }
-    Task { await composition.writeSettings(SettingsPatch(values: [.showAllPermissionModes: .bool(value)]), lease: lease) }
   }
 
   @ViewBuilder private var modelVisibilitySection: some View {

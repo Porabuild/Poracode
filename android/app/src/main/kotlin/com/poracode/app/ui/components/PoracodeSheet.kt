@@ -2,7 +2,6 @@ package com.poracode.app.ui.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -23,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -46,7 +46,7 @@ import com.poracode.app.ui.theme.PoracodeTheme
 
 /**
  * Compact drawer (`m-sheet`): the PWA's surface-colored bottom sheet with a
- * hairline edge, a slim grabber, and a small semibold heading.
+ * clean tonal surface fill, a slim grabber, and a small semibold heading.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,7 +62,7 @@ fun PoracodeSheet(
     val shape = RoundedCornerShape(topStart = PoracodeRadius.sheet, topEnd = PoracodeRadius.sheet)
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        modifier = modifier.border(1.dp, colors.hairline, shape),
+        modifier = modifier,
         sheetState = sheetState,
         shape = shape,
         containerColor = colors.surface,
@@ -70,6 +70,11 @@ fun PoracodeSheet(
         tonalElevation = 0.dp,
         scrimColor = colors.scrim,
         dragHandle = { PoracodeSheetGrabber() },
+        properties = ModalBottomSheetProperties(
+            isAppearanceLightStatusBars = !colors.isDark,
+            isAppearanceLightNavigationBars = !colors.isDark,
+            shouldDismissOnBackPress = true,
+        ),
     ) {
         if (title != null) {
             Text(
@@ -158,7 +163,7 @@ fun PoracodeSheetAction(
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(PoracodeRadius.small))
             .background(if (pressed) colors.rowActive else Color.Transparent)
             .combinedClickable(

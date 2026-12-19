@@ -2,10 +2,7 @@ package com.poracode.app.ui.richchat
 
 import android.net.Uri
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
 import com.poracode.app.chat.RichFollowUpQueue
 import com.poracode.app.chat.RichPromptSegment
 import com.poracode.app.chat.RichRuntimeItem
@@ -66,7 +63,8 @@ internal fun RichChatThreadComposerSection(
     resumePlan: RichChatResumePlan?,
     onResume: () -> Unit,
 ) {
-    Column(Modifier.imePadding().navigationBarsPadding()) {
+    // Navigation-bar and IME padding are applied once by RichChatThreadSurface's bottom dock.
+    Column {
         followUpQueue?.let { queue ->
             RichFollowUpQueueSection(
                 runtime = runtime,

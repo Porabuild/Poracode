@@ -18,7 +18,7 @@ object RichChatInspectorGeometry {
     const val MAXIMUM_PANEL_WIDTH_DP = 400f
     const val MINIMUM_CHAT_WIDTH_DP = 440f
     const val MINIMUM_HEIGHT_DP = 480f
-    const val MAX_READING_MEASURE_DP = 860f
+    const val MAX_READING_MEASURE_DP = 840f
 
     fun defaultWidthDp(availableWidthDp: Float): Float =
         max(MINIMUM_PANEL_WIDTH_DP, min(380f, floor(availableWidthDp * 0.36f)))
@@ -40,10 +40,13 @@ data class RichChatInspectorCapability(
             heightDp: Float,
             fontScale: Float = 1f,
         ): RichChatInspectorCapability {
-            val supports = fontScale < 1.5f &&
-                widthDp >= RichChatInspectorGeometry.MINIMUM_OVERLAY_WIDTH_DP &&
+            val supports = widthDp >= RichChatInspectorGeometry.MINIMUM_OVERLAY_WIDTH_DP &&
                 heightDp >= RichChatInspectorGeometry.MINIMUM_HEIGHT_DP
-            val docks = supports && widthDp >= RichChatInspectorGeometry.MINIMUM_DOCKED_WIDTH_DP
+            // At large accessibility font scales (>= 1.5x), degrade from docked side-by-side
+            // to a modal overlay sheet so the inspector remains accessible without cramping chat.
+            val docks = fontScale < 1.5f &&
+                supports &&
+                widthDp >= RichChatInspectorGeometry.MINIMUM_DOCKED_WIDTH_DP
             return RichChatInspectorCapability(
                 supportsInspector = supports,
                 docksInspector = docks,

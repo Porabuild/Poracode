@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -15,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -22,8 +22,10 @@ import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.model.ThreadConfig
 import com.poracode.app.model.threads.ThreadPresentationMode
-import com.poracode.app.ui.components.PoracodeChoiceOption
 import com.poracode.app.ui.components.PermissionModeSection
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeChoiceOption
 import com.poracode.app.ui.components.PoracodeChoiceSection
 import com.poracode.app.ui.components.PoracodeOptionList
 import com.poracode.app.ui.components.PoracodeSectionLabel
@@ -32,9 +34,12 @@ import com.poracode.app.ui.components.PoracodeSheetDivider
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.components.PoracodeToggleRow
 import com.poracode.app.ui.components.modelFamilySelectorLabel
+import com.poracode.app.ui.crews.LocalSavedCrews
+import com.poracode.app.ui.crews.SavedCrewPickerSheet
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
-import androidx.compose.material3.FilledTonalButton
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @Composable
 internal fun homeQuickComposePresentationOptions(
@@ -58,19 +63,17 @@ internal fun HomeQuickComposeControlsSheet(
     availableModes: List<ThreadPresentationMode> = emptyList(),
     selectedMode: ThreadPresentationMode = ThreadPresentationMode.Gui,
     onModeSelected: (String) -> Unit = {},
+    availableMcpServers: List<Pair<String, Boolean>> = emptyList(),
 ) {
     var draft by remember(configuration, catalog) {
         mutableStateOf(catalog.normalize(configuration))
     }
-    var modelQuery by remember { mutableStateOf("") }
-    var showCrewPicker by remember { mutableStateOf(false) }
-    val savedCrews = com.poracode.app.ui.crews.LocalSavedCrews.current
-    val currentCrewId = (draft.crew as? kotlinx.serialization.json.JsonObject)
-        ?.get("crewId")
-        ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
-    val currentCrewName = (draft.crew as? kotlinx.serialization.json.JsonObject)
-        ?.get("name")
-        ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+    var modelQuery by rememberSaveable { mutableStateOf("") }
+    var showCrewPicker by rememberSaveable { mutableStateOf(false) }
+    val savedCrews = LocalSavedCrews.current
+    val crewJson = draft.crew as? JsonObject
+    val currentCrewId = (crewJson?.get("crewId") as? JsonPrimitive)?.content
+    val currentCrewName = (crewJson?.get("name") as? JsonPrimitive)?.content
     val colors = PoracodeTheme.colors
     PoracodeSheet(
         onDismissRequest = onDismiss,
@@ -93,16 +96,14 @@ internal fun HomeQuickComposeControlsSheet(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    androidx.compose.material3.OutlinedButton(
-                        onClick = { showCrewPicker = true },
+                    PoracodeActionButton(
+                        label = currentCrewName?.takeIf(String::isNotBlank)
+                            ?: stringResource(R.string.crews_title),
+                        variant = PoracodeButtonVariant.Outlined,
                         enabled = enabled,
+                        onClick = { showCrewPicker = true },
                         modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            currentCrewName?.takeIf(String::isNotBlank)
-                                ?: stringResource(R.string.crews_title),
-                        )
-                    }
+                    )
                     if (draft.crew != null) {
                         TextButton(
                             onClick = { draft = draft.copy(crew = null) },
@@ -114,7 +115,7 @@ internal fun HomeQuickComposeControlsSheet(
                 }
             }
             if (showCrewPicker) {
-                com.poracode.app.ui.crews.SavedCrewPickerSheet(
+                SavedCrewPickerSheet(
                     crews = savedCrews,
                     selectedCrewId = currentCrewId,
                     onSelect = { crew ->
@@ -151,9 +152,7 @@ internal fun HomeQuickComposeControlsSheet(
                 PoracodeTextField(
                     value = modelQuery,
                     onValueChange = { modelQuery = it },
-                    placeholder = {
-                        Text(stringResource(R.string.rich_chat_search_models))
-                    },
+                    placeholder = { Text(stringResource(R.string.rich_chat_search_models)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -161,9 +160,7 @@ internal fun HomeQuickComposeControlsSheet(
             val visibleModels = if (modelQuery.isBlank()) {
                 modelOptions
             } else {
-                modelOptions.filter {
-                    it.label.contains(modelQuery, ignoreCase = true)
-                }
+                modelOptions.filter { it.label.contains(modelQuery, ignoreCase = true) }
             }
             PoracodeOptionList(
                 options = visibleModels,
@@ -186,9 +183,7 @@ internal fun HomeQuickComposeControlsSheet(
             if (efforts.size > 1) {
                 PoracodeChoiceSection(
                     label = stringResource(R.string.rich_chat_effort),
-                    options = efforts.map {
-                        PoracodeChoiceOption(it.id, it.label, it.modelDescription)
-                    },
+                    options = efforts.map { PoracodeChoiceOption(it.id, it.label, it.modelDescription) },
                     selectedId = catalog.displayEffort(draft) ?: efforts.first().id,
                     onSelect = { draft = catalog.applyEffort(draft, it) },
                 )
@@ -197,9 +192,7 @@ internal fun HomeQuickComposeControlsSheet(
             if (contexts.size > 1) {
                 PoracodeChoiceSection(
                     label = stringResource(R.string.rich_chat_context),
-                    options = contexts.map {
-                        PoracodeChoiceOption(it.id, it.label, it.modelDescription)
-                    },
+                    options = contexts.map { PoracodeChoiceOption(it.id, it.label, it.modelDescription) },
                     selectedId = draft.contextSize ?: contexts.first().id,
                     onSelect = { draft = draft.copy(contextSize = it) },
                 )
@@ -225,9 +218,7 @@ internal fun HomeQuickComposeControlsSheet(
             if (catalog.modes.size > 1) {
                 PoracodeChoiceSection(
                     label = stringResource(R.string.rich_chat_mode),
-                    options = catalog.modes.map {
-                        PoracodeChoiceOption(it.id, it.label, it.modelDescription)
-                    },
+                    options = catalog.modes.map { PoracodeChoiceOption(it.id, it.label, it.modelDescription) },
                     selectedId = draft.mode ?: catalog.modes.first().id,
                     onSelect = { draft = draft.copy(mode = it) },
                 )
@@ -242,8 +233,6 @@ internal fun HomeQuickComposeControlsSheet(
             )
 
             PoracodeSheetDivider()
-            // First-party plugins, then custom-server overrides, as in the
-            // thread composer controls and the PWA.
             PoracodeSectionLabel(stringResource(R.string.rich_chat_plugins))
             PoracodeToggleRow(
                 label = stringResource(R.string.rich_chat_browser_mcp),
@@ -264,7 +253,17 @@ internal fun HomeQuickComposeControlsSheet(
 
             PoracodeSectionLabel(stringResource(R.string.rich_chat_mcp_servers))
             val mcpOverrides = draft.mcpServerOverrides.orEmpty()
-            if (mcpOverrides.isEmpty()) {
+            val mergedMcpEntries = remember(availableMcpServers, mcpOverrides) {
+                val base = linkedMapOf<String, Boolean>()
+                availableMcpServers.forEach { (serverId, defaultEnabled) ->
+                    base[serverId] = mcpOverrides[serverId] ?: defaultEnabled
+                }
+                mcpOverrides.forEach { (serverId, enabledOverride) ->
+                    if (serverId !in base) base[serverId] = enabledOverride
+                }
+                base.entries.sortedBy { it.key.lowercase() }
+            }
+            if (mergedMcpEntries.isEmpty()) {
                 Text(
                     stringResource(R.string.settings_integrations_no_mcp_servers),
                     style = PoracodeTextStyles.rowDescription,
@@ -272,14 +271,12 @@ internal fun HomeQuickComposeControlsSheet(
                     modifier = Modifier.padding(start = 4.dp),
                 )
             } else {
-                mcpOverrides.entries.sortedBy { it.key }.forEach { (serverId, serverEnabled) ->
+                mergedMcpEntries.forEach { (serverId, serverEnabled) ->
                     PoracodeToggleRow(
                         label = serverId,
                         checked = serverEnabled,
                     ) { next ->
-                        draft = draft.copy(
-                            mcpServerOverrides = mcpOverrides + (serverId to next),
-                        )
+                        draft = draft.copy(mcpServerOverrides = mcpOverrides + (serverId to next))
                     }
                 }
             }
@@ -296,13 +293,13 @@ internal fun HomeQuickComposeControlsSheet(
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
-                FilledTonalButton(
-                    onClick = { onSave(catalog.normalize(draft)) },
+                PoracodeActionButton(
+                    label = stringResource(R.string.rich_chat_save),
+                    variant = PoracodeButtonVariant.PrimaryNeutral,
                     enabled = enabled,
+                    onClick = { onSave(catalog.normalize(draft)) },
                     modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.rich_chat_save))
-                }
+                )
             }
         }
     }

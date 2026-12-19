@@ -14,10 +14,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.res.stringResource
+import com.poracode.app.R
+import com.poracode.app.ui.components.PoracodeTonalIconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -136,15 +137,17 @@ internal fun RichChatInlineVideoCard(
                 }
             }
             if (loading) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.muted)
             } else if (localFile == null && actions != null) {
-                FilledTonalButton(
+                PoracodeTonalIconButton(
+                    icon = PoracodeIcons.PlayArrow,
+                    contentDescription = ref.fileName,
                     onClick = {
                         val access = try {
                             com.poracode.app.chat.RichChatFilePolicy.resolve(ref.path, actions.location)
                         } catch (_: Exception) {
                             failed = true
-                            return@FilledTonalButton
+                            return@PoracodeTonalIconButton
                         }
                         loading = true
                         failed = false
@@ -162,11 +165,11 @@ internal fun RichChatInlineVideoCard(
                             loading = false
                         }
                     },
-                ) {
-                    Icon(PoracodeIcons.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
+                )
             } else if (localFile != null) {
-                FilledTonalButton(
+                PoracodeTonalIconButton(
+                    icon = PoracodeIcons.Close,
+                    contentDescription = stringResource(R.string.thread_lifecycle_close),
                     onClick = {
                         val toDelete = downloaded
                         downloaded = null
@@ -174,9 +177,7 @@ internal fun RichChatInlineVideoCard(
                             withContext(Dispatchers.IO) { toDelete?.directory?.deleteRecursively() }
                         }
                     },
-                ) {
-                    Icon(PoracodeIcons.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
+                )
             }
         }
     }

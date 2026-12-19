@@ -1,10 +1,13 @@
 package com.poracode.app.ui.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,14 +18,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +63,8 @@ internal fun SettingsUsageDisplayCard(
     onSetDisplayMode: (UsageDisplayMode) -> Unit,
 ) {
     val colors = PoracodeTheme.colors
+    val extrasStore = rememberSettingsLocalExtrasStore()
+    val extras by extrasStore.state.collectAsStateWithLifecycle()
     val modes = listOf(UsageDisplayMode.Used, UsageDisplayMode.Remaining)
     SettingsSection(title = stringResource(R.string.settings_usage_display_mode)) {
         Text(
@@ -72,14 +81,21 @@ internal fun SettingsUsageDisplayCard(
             onSelect = { onSetDisplayMode(modes[it]) },
             modifier = Modifier.fillMaxWidth(),
         )
+        SettingsSwitchRow(
+            label = stringResource(R.string.settings_usage_show_cost),
+            checked = extras.showEstimatedUsageCost,
+            onChange = extrasStore::setShowEstimatedUsageCost,
+            description = stringResource(R.string.settings_usage_show_cost_description),
+        )
     }
 }
 
 /**
- * One usage card per provider: provider glyph + display name with the plan as
- * secondary header text, a refresh action, then one severity-metered row per
- * window. Mirrors the iOS `SettingsUsageWindowMeter` presentation.
+ * One collapsible usage card per provider: provider glyph + display name with the plan as
+ * secondary header text, stale/error indicator, refresh action, and chevron. Collapsed shows
+ * compact `WindowChips`; expanded shows severity-metered rows, credits, and estimated cost.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsUsageCard(
     usage: SettingsProviderUsageRow,
@@ -88,6 +104,11 @@ internal fun SettingsUsageCard(
     onRefresh: () -> Unit,
 ) {
     val colors = PoracodeTheme.colors
+    val extrasStore = rememberSettingsLocalExtrasStore()
+    val extras by extrasStore.state.collectAsStateWithLifecycle()
+    var expanded by rememberSaveable(usage.providerId) { mutableStateOf(true) }
+    val showStaleWarning = usage.hasError || (usage.status != "ok" && usage.meters.isNotEmpty())
+
     Column(
         Modifier
             .fillMaxWidth()
@@ -97,6 +118,9 @@ internal fun SettingsUsageCard(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -119,21 +143,96 @@ internal fun SettingsUsageCard(
                     )
                 }
             }
+            if (showStaleWarning) {
+                Icon(
+                    PoracodeIcons.WarningAmber,
+                    contentDescription = stringResource(R.string.settings_usage_stale_warning),
+                    tint = colors.warning,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
             PoracodeIconButton(
                 icon = PoracodeIcons.Refresh,
                 contentDescription = stringResource(R.string.settings_refresh),
                 onClick = onRefresh,
                 iconSize = 18.dp,
             )
-        }
-        if (usage.status == "ok" && usage.meters.isNotEmpty()) {
-            usage.meters.forEach { SettingsUsageMeterRow(it, nowMillis, displayMode) }
-        } else {
-            Text(
-                localizedUsageStatus(usage.status),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.muted,
+            Icon(
+                if (expanded) PoracodeIcons.ExpandLess else PoracodeIcons.ExpandMore,
+                contentDescription = null,
+                tint = colors.muted,
+                modifier = Modifier.size(18.dp),
             )
+        }
+        if (showStaleWarning && expanded) {
+            Text(
+                stringResource(R.string.settings_usage_stale_warning),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.warning,
+            )
+        }
+        if (!expanded) {
+            if (usage.meters.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    usage.meters.forEach { meter ->
+                        val dotColor = usageToneColor(SettingsUsagePresentation.tone(meter.usedPercent))
+                        val pct = SettingsUsagePresentation.windowValue(meter, displayMode)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.background)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
+                            Text(
+                                "${meter.label} $pct",
+                                style = PoracodeTextStyles.monoSummary,
+                                color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            if (usage.status == "ok" && usage.meters.isNotEmpty()) {
+                usage.meters.forEach { SettingsUsageMeterRow(it, nowMillis, displayMode) }
+            } else if (usage.meters.isNotEmpty()) {
+                usage.meters.forEach { SettingsUsageMeterRow(it, nowMillis, displayMode) }
+            } else {
+                Text(
+                    localizedUsageStatus(usage.status),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                )
+            }
+            usage.creditsRemaining?.let { remaining ->
+                val formatted = usage.creditsLimit?.let { limit ->
+                    "${formatUsd(remaining)} / ${formatUsd(limit)}"
+                } ?: formatUsd(remaining)
+                SettingsValueRow(stringResource(R.string.settings_usage_credits_label), formatted)
+            }
+            if (extras.showEstimatedUsageCost) {
+                usage.estimatedCostUsd?.let { cost ->
+                    Text(
+                        stringResource(R.string.settings_usage_cost_estimate, formatUsd(cost)),
+                        style = PoracodeTextStyles.monoSummary,
+                        color = colors.muted,
+                    )
+                }
+            }
         }
     }
 }
@@ -169,7 +268,7 @@ internal fun SettingsUsageMeterRow(
             )
             Text(trailing, style = PoracodeTextStyles.monoSummary, maxLines = 1)
         }
-        UsageMeterBar(window.usedPercent, projection, displayMode)
+        UsageMeterBar(window.usedPercent, projection, displayMode = displayMode)
         pace?.let { SettingsUsagePaceNote(it) }
     }
 }
@@ -179,8 +278,8 @@ internal fun SettingsUsageMeterRow(
 private fun UsageMeterBar(
     usedPercent: Double,
     projection: SettingsUsageProjection?,
-    displayMode: UsageDisplayMode = UsageDisplayMode.Used,
     modifier: Modifier = Modifier,
+    displayMode: UsageDisplayMode = UsageDisplayMode.Used,
 ) {
     val colors = PoracodeTheme.colors
     val finite = usedPercent.isFinite()

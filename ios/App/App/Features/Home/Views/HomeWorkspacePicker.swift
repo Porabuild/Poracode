@@ -3,35 +3,74 @@ import SwiftUI
 struct HomeWorkspacePicker: View {
   let workspaces: [HomeWorkspace]
   @Binding var selection: String
-  let manage: () -> Void
+  var manage: (() -> Void)? = nil
+
+  private var isAllSelected: Bool {
+    selection == HomeWorkspacePreferences.allWorkspacesID
+  }
+
+  private var activeWorkspace: HomeWorkspace? {
+    guard !isAllSelected else { return nil }
+    return workspaces.first(where: { $0.id == selection }) ?? workspaces.first
+  }
 
   var body: some View {
-    if workspaces.count > 1, let active = workspaces.first(where: { $0.id == selection }) ?? workspaces.first {
-      Menu {
-        ForEach(workspaces) { workspace in
-          Button { selection = workspace.id } label: {
-            Label(workspace.name, systemImage: workspace.id == active.id ? "checkmark" : workspace.systemImage)
-          }
-        }
-        Divider()
-        Button(HomeStrings.manageWorkspaces, systemImage: "square.stack.3d.up", action: manage)
+    if workspaces.count == 2 {
+      Button {
+        let next = activeWorkspace?.id == workspaces[0].id ? workspaces[1] : workspaces[0]
+        selection = next.id
       } label: {
-        HStack(spacing: 8) {
-          Image(systemName: active.systemImage).foregroundStyle(.secondary)
-          Text(active.name).font(.footnote.weight(.medium)).lineLimit(1)
-          Spacer(minLength: 4)
-          Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 44)
-        .contentShape(Capsule())
-        .poracodeGlassBackground(in: Capsule(), interactive: true)
+        pillLabel(
+          title: activeWorkspace?.name ?? HomeStrings.unfiled,
+          systemImage: activeWorkspace?.systemImage ?? "square.grid.2x2",
+          trailingImage: "arrow.left.arrow.right"
+        )
       }
       .buttonStyle(.plain)
       .tint(.secondary)
       .accessibilityLabel(HomeStrings.switchWorkspace)
-      .accessibilityValue(active.name)
+      .accessibilityValue(activeWorkspace?.name ?? HomeStrings.unfiled)
+      .accessibilityIdentifier("native-e2e.sidebar.workspaces")
+    } else if workspaces.count > 2 {
+      Menu {
+        Button { selection = HomeWorkspacePreferences.allWorkspacesID } label: {
+          Label(HomeStrings.unfiled, systemImage: isAllSelected ? "checkmark" : "square.grid.2x2")
+        }
+        ForEach(workspaces) { workspace in
+          Button { selection = workspace.id } label: {
+            Label(
+              workspace.name,
+              systemImage: workspace.id == activeWorkspace?.id ? "checkmark" : workspace.systemImage
+            )
+          }
+        }
+      } label: {
+        pillLabel(
+          title: activeWorkspace?.name ?? HomeStrings.unfiled,
+          systemImage: activeWorkspace?.systemImage ?? "square.grid.2x2",
+          trailingImage: "chevron.up.chevron.down"
+        )
+      }
+      .buttonStyle(.plain)
+      .tint(.secondary)
+      .accessibilityLabel(HomeStrings.switchWorkspace)
+      .accessibilityValue(activeWorkspace?.name ?? HomeStrings.unfiled)
       .accessibilityIdentifier("native-e2e.sidebar.workspaces")
     }
+  }
+
+  private func pillLabel(title: String, systemImage: String, trailingImage: String) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: systemImage).foregroundStyle(.secondary)
+      Text(title).font(.footnote.weight(.medium)).lineLimit(1)
+      Spacer(minLength: 4)
+      Image(systemName: trailingImage)
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(.secondary)
+    }
+    .padding(.horizontal, 12)
+    .frame(minHeight: 44)
+    .contentShape(Capsule())
+    .poracodeGlassBackground(in: Capsule(), interactive: true)
   }
 }

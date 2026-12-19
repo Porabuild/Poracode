@@ -1,22 +1,21 @@
 package com.poracode.app.ui.settingsintegrations
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,11 +42,19 @@ import com.poracode.app.protocol.settingsintegrations.SkillOwner
 import com.poracode.app.protocol.settingsintegrations.SkillScope
 import com.poracode.app.session.settingsintegrations.SettingsIntegrationsSlot
 import com.poracode.app.session.settingsintegrations.SettingsIntegrationsState
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeSwitch
+import com.poracode.app.ui.components.PoracodeTagChip
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
-import com.poracode.app.ui.components.PoracodeSwitch
-import androidx.compose.material3.FilledTonalButton
+import com.poracode.app.ui.theme.PoracodeTheme
 
+private enum class SkillStatusFilter { All, Enabled, Disabled }
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SkillsSettingsPane(
     state: SettingsIntegrationsState,
@@ -58,46 +65,88 @@ internal fun SkillsSettingsPane(
     modifier: Modifier = Modifier,
 ) {
     var owner by remember(projectOwner) { mutableStateOf(projectOwner ?: globalOwner) }
+    var statusFilter by remember { mutableStateOf(SkillStatusFilter.All) }
     var query by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf(MarketplaceSort.Rank) }
     var pendingDelete by remember { mutableStateOf<SkillEntry?>(null) }
+    var viewingSkill by remember { mutableStateOf<SkillEntry?>(null) }
     val skills = state.skills?.skills.orEmpty()
+    val filteredSkills = remember(skills, statusFilter) {
+        when (statusFilter) {
+            SkillStatusFilter.All -> skills
+            SkillStatusFilter.Enabled -> skills.filter { it.enabled }
+            SkillStatusFilter.Disabled -> skills.filterNot { it.enabled }
+        }
+    }
     LazyColumn(
-        modifier.padding(horizontal = 16.dp),
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 12.dp),
+            FlowRow(
+                Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                FilterChip(
+                PoracodeTagChip(
+                    text = stringResource(R.string.settings_integrations_global),
                     selected = owner.isGlobal,
                     onClick = { owner = globalOwner; callbacks.onRefreshSkills(globalOwner) },
-                    label = { Text(stringResource(R.string.settings_integrations_global)) },
                 )
-                if (projectOwner != null) FilterChip(
+                if (projectOwner != null) PoracodeTagChip(
+                    text = stringResource(R.string.settings_integrations_project),
                     selected = !owner.isGlobal,
                     onClick = { owner = projectOwner; callbacks.onRefreshSkills(projectOwner) },
-                    label = { Text(stringResource(R.string.settings_integrations_project)) },
                 )
-                OutlinedButton(
+                PoracodeActionButton(
+                    label = stringResource(R.string.settings_integrations_refresh),
+                    icon = PoracodeIcons.Refresh,
+                    variant = PoracodeButtonVariant.Outlined,
                     enabled = access.canRead && access.online,
                     onClick = { callbacks.onRefreshSkills(owner) },
-                ) { Text(stringResource(R.string.settings_integrations_refresh)) }
+                )
             }
         }
         if (SettingsIntegrationsSlot.Skills in state.loading) {
             item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         }
+        state.failures[SettingsIntegrationsSlot.Skills]?.let { failure ->
+            item { SettingsIntegrationsFailureBanner(failure) }
+        }
         item { SectionTitle(stringResource(R.string.settings_integrations_installed_skills)) }
-        if (skills.isEmpty()) {
+        item(key = "skill-status-filter") {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PoracodeTagChip(
+                    text = stringResource(R.string.settings_skills_filter_all),
+                    selected = statusFilter == SkillStatusFilter.All,
+                    onClick = { statusFilter = SkillStatusFilter.All },
+                )
+                PoracodeTagChip(
+                    text = stringResource(R.string.settings_skills_filter_enabled),
+                    selected = statusFilter == SkillStatusFilter.Enabled,
+                    onClick = { statusFilter = SkillStatusFilter.Enabled },
+                )
+                PoracodeTagChip(
+                    text = stringResource(R.string.settings_skills_filter_disabled),
+                    selected = statusFilter == SkillStatusFilter.Disabled,
+                    onClick = { statusFilter = SkillStatusFilter.Disabled },
+                )
+            }
+        }
+        if (filteredSkills.isEmpty()) {
             item { EmptyCard(stringResource(R.string.settings_integrations_no_skills)) }
         }
-        items(skills, key = { it.absolutePath }) { skill ->
+        items(filteredSkills, key = { it.absolutePath }) { skill ->
             SkillCard(
                 skill = skill,
                 canOperate = access.canOperate && access.online,
+                onView = { viewingSkill = skill },
                 onEnabled = { callbacks.onSetSkillEnabled(owner, skill, it) },
                 onDelete = { pendingDelete = skill },
                 onImport = skill.sourcePath?.let { source ->
@@ -125,28 +174,38 @@ internal fun SkillsSettingsPane(
             )
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 MarketplaceSort.entries.forEach { option ->
-                    FilterChip(
+                    PoracodeTagChip(
+                        text = sortLabel(option),
                         selected = sort == option,
                         onClick = { sort = option },
-                        label = { Text(sortLabel(option)) },
                     )
                 }
             }
         }
         item {
-            FilledTonalButton(
+            PoracodeActionButton(
+                label = stringResource(R.string.settings_integrations_search),
+                icon = PoracodeIcons.Search,
+                variant = PoracodeButtonVariant.Tonal,
                 enabled = access.canRead && access.online,
                 onClick = {
                     callbacks.onMarketplaceSearch(
                         MarketplaceRequest(SkillMarketplace.SkillsSh, query, sort),
                     )
                 },
-            ) { Text(stringResource(R.string.settings_integrations_search)) }
+            )
         }
         if (SettingsIntegrationsSlot.Marketplace in state.loading) {
             item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        }
+        state.failures[SettingsIntegrationsSlot.Marketplace]?.let { failure ->
+            item { SettingsIntegrationsFailureBanner(failure) }
         }
         items(state.marketplace?.skills.orEmpty(), key = { it.id }) { skill ->
             MarketplaceCard(skill, access.canOperate && access.online) {
@@ -161,16 +220,51 @@ internal fun SkillsSettingsPane(
             }
         }
     }
+    viewingSkill?.let { skill ->
+        val colors = PoracodeTheme.colors
+        PoracodeSheet(
+            onDismissRequest = { viewingSkill = null },
+            title = skill.name,
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    if (skill.scope == SkillScope.Project) stringResource(R.string.settings_integrations_project)
+                    else stringResource(R.string.settings_integrations_global),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.muted,
+                )
+                if (skill.description.isNotBlank()) {
+                    Text(
+                        skill.description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.foreground,
+                    )
+                }
+                Text(
+                    "${stringResource(R.string.settings_skills_path_label)}: ${skill.absolutePath}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                )
+            }
+        }
+    }
     pendingDelete?.let { skill ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text(stringResource(R.string.settings_integrations_delete_title)) },
             text = { Text(stringResource(R.string.settings_integrations_delete_message, skill.name)) },
             confirmButton = {
-                TextButton(onClick = {
-                    pendingDelete = null
-                    callbacks.onDeleteSkill(owner, skill)
-                }) { Text(stringResource(R.string.settings_integrations_delete)) }
+                PoracodeActionButton(
+                    label = stringResource(R.string.settings_integrations_delete),
+                    variant = PoracodeButtonVariant.DangerOutlined,
+                    onClick = {
+                        pendingDelete = null
+                        callbacks.onDeleteSkill(owner, skill)
+                    },
+                )
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) {
@@ -185,11 +279,12 @@ internal fun SkillsSettingsPane(
 private fun SkillCard(
     skill: SkillEntry,
     canOperate: Boolean,
+    onView: () -> Unit,
     onEnabled: (Boolean) -> Unit,
     onDelete: () -> Unit,
     onImport: (() -> Unit)?,
 ) {
-    com.poracode.app.ui.components.PoracodeCard {
+    PoracodeCard(modifier = Modifier.clickable(onClick = onView)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(skill.name, style = MaterialTheme.typography.titleMedium)
@@ -197,6 +292,7 @@ private fun SkillCard(
                     if (skill.scope == SkillScope.Project) stringResource(R.string.settings_integrations_project)
                     else stringResource(R.string.settings_integrations_global),
                     style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             PoracodeSwitch(
@@ -214,9 +310,9 @@ private fun SkillCard(
             color = MaterialTheme.colorScheme.error,
         )
         if (onImport != null && skill.importState == "available") {
-            com.poracode.app.ui.components.PoracodeActionButton(
+            PoracodeActionButton(
                 label = stringResource(R.string.settings_integrations_import),
-                variant = com.poracode.app.ui.components.PoracodeButtonVariant.Outlined,
+                variant = PoracodeButtonVariant.Outlined,
                 enabled = canOperate,
                 onClick = onImport,
             )
@@ -226,13 +322,17 @@ private fun SkillCard(
 
 @Composable
 private fun MarketplaceCard(skill: MarketplaceSkill, enabled: Boolean, onInstall: () -> Unit) {
-    com.poracode.app.ui.components.PoracodeCard(title = skill.name) {
+    PoracodeCard(title = skill.name) {
         skill.description?.let { Text(it) }
         val grade = skill.securityGrade
-        if (grade != null) Text(stringResource(R.string.settings_integrations_security_grade, grade))
-        com.poracode.app.ui.components.PoracodeActionButton(
+        if (grade != null) Text(
+            stringResource(R.string.settings_integrations_security_grade, grade),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        PoracodeActionButton(
             label = stringResource(R.string.settings_integrations_install),
-            variant = com.poracode.app.ui.components.PoracodeButtonVariant.Tonal,
+            variant = PoracodeButtonVariant.Tonal,
             enabled = enabled,
             onClick = onInstall,
         )
@@ -247,14 +347,16 @@ internal fun SectionTitle(value: String) = Text(
 )
 
 @Composable
-internal fun EmptyCard(value: String) = com.poracode.app.ui.components.PoracodeCard {
+internal fun EmptyCard(value: String) = PoracodeCard {
     Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
-private fun sortLabel(sort: MarketplaceSort) = stringResource(when (sort) {
-    MarketplaceSort.Rank -> R.string.settings_integrations_sort_rank
-    MarketplaceSort.Stars -> R.string.settings_integrations_sort_stars
-    MarketplaceSort.Recent -> R.string.settings_integrations_sort_recent
-    MarketplaceSort.Votes -> R.string.settings_integrations_sort_votes
-})
+private fun sortLabel(sort: MarketplaceSort) = stringResource(
+    when (sort) {
+        MarketplaceSort.Rank -> R.string.settings_integrations_sort_rank
+        MarketplaceSort.Stars -> R.string.settings_integrations_sort_stars
+        MarketplaceSort.Recent -> R.string.settings_integrations_sort_recent
+        MarketplaceSort.Votes -> R.string.settings_integrations_sort_votes
+    },
+)

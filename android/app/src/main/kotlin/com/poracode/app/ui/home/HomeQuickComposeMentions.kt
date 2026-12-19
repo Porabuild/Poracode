@@ -1,10 +1,8 @@
 package com.poracode.app.ui.home
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.material3.Icon
-import androidx.compose.material3.InputChip
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -12,7 +10,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.chat.RichPromptSegment
@@ -24,6 +21,7 @@ import com.poracode.app.model.RemoteProject
 import com.poracode.app.model.RemoteThread
 import com.poracode.app.session.projects.ProjectOperationResult
 import com.poracode.app.session.projects.ProjectSessionRuntime
+import com.poracode.app.ui.components.PoracodeTagChip
 import com.poracode.app.ui.richchat.RichChatMentionCatalog
 import com.poracode.app.ui.richchat.RichChatMentionOption
 import com.poracode.app.ui.theme.PoracodeIcons
@@ -52,7 +50,7 @@ internal fun rememberHomeQuickComposeMentionSuggestions(
         "chrome" to stringResource(R.string.rich_chat_chrome_mcp),
         "computer-use" to stringResource(R.string.rich_chat_computer_use),
     )
-    var workspaceFiles by remember { mutableStateOf(emptyList<ProjectFileEntry>()) }
+    var workspaceFiles by remember(project?.id) { mutableStateOf(emptyList<ProjectFileEntry>()) }
     LaunchedEffect(RichChatMentionCatalog.trailingMentionQuery(prompt), project?.id, connectionId) {
         val query = RichChatMentionCatalog.trailingMentionQuery(prompt) ?: return@LaunchedEffect
         val target = project?.let { current ->
@@ -78,28 +76,28 @@ internal fun rememberHomeQuickComposeMentionSuggestions(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HomeQuickComposeMentionChips(
     segments: List<RichPromptSegment>,
     onRemove: (RichPromptSegment) -> Unit,
 ) {
     if (segments.isEmpty()) return
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         segments.forEach { segment ->
             RichChatMentionCatalog.segmentLabel(segment)?.let { label ->
-                InputChip(
+                PoracodeTagChip(
+                    text = label,
+                    trailingIcon = PoracodeIcons.Close,
                     selected = true,
+                    contentDescription = stringResource(
+                        R.string.rich_chat_remove_context,
+                        label,
+                    ),
                     onClick = { onRemove(segment) },
-                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    trailingIcon = {
-                        Icon(
-                            PoracodeIcons.Close,
-                            contentDescription = stringResource(
-                                R.string.rich_chat_remove_context,
-                                label,
-                            ),
-                        )
-                    },
                 )
             }
         }

@@ -1,13 +1,6 @@
 package com.poracode.app.ui.richchat
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -21,13 +14,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,9 +30,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.poracode.app.R
 import com.poracode.app.chat.RichContextUsage
 import com.poracode.app.model.RemoteGitSummary
@@ -49,7 +47,6 @@ import com.poracode.app.ui.components.PoracodeHazeHost
 import com.poracode.app.ui.components.PoracodeModalSideOverlay
 import com.poracode.app.ui.components.PoracodePaneContainer
 import com.poracode.app.ui.components.PoracodePanelResizeHandle
-import com.poracode.app.ui.theme.PoracodeRadius
 import com.poracode.app.ui.theme.PoracodeTheme
 
 internal data class RichChatThreadLayout(
@@ -62,10 +59,13 @@ internal data class RichChatThreadLayout(
 /**
  * Adaptive conversation surface:
  * - Phone portrait (`!inSplitShell`): full-bleed canvas with status-bar top bar and
- *   floating Haze composer clearing the gesture pill and IME.
- * - Foldable / Tablet (`inSplitShell`): Chat Pane (`16dp` rounded full-height container)
- *   owns its own top bar, and when the Inspector is docked, BOTH panes extend full-height
- *   at the exact same top & bottom edges with a divider-free drag-pill gutter between them.
+ *   composer clearing the gesture nav bar and IME exactly once.
+ * - Foldable Medium (`overlaysInspector`): edge-to-edge trailing modal side-sheet
+ *   flush to the right screen edge with full-screen scrim and system-bar insets.
+ * - Tablet / Expanded (`docksInspector`): Chat Pane and Inspector side by side with a
+ *   resizable divider handle and 840dp capped reading measure.
+ * - Foldable Tabletop (`tabletopTopHeightDp > 0`): transcript/terminal output above the
+ *   horizontal hinge crease and composer or terminal controls below.
  */
 @Composable
 internal fun RichChatThreadSurface(
@@ -84,6 +84,10 @@ internal fun RichChatThreadSurface(
     tabletopTopHeightDp: Float = 0f,
     tabletopHingeHeightDp: Float = 0f,
     inspectorOpen: Boolean = false,
+    inspectorShowsInfo: Boolean = true,
+    urgentControls: (@Composable () -> Unit)? = null,
+    tabletopBottomControls: (@Composable () -> Unit)? = null,
+    threadKey: String = "",
     onCloseInspector: () -> Unit = {},
     preferredInspectorWidthDp: Int = 0,
     onCommitInspectorWidthDp: (Int) -> Unit = {},
@@ -91,7 +95,6 @@ internal fun RichChatThreadSurface(
     inspectorContent: (@Composable (panelWidthDp: Float) -> Unit)? = null,
     content: @Composable (PaddingValues, RichChatThreadLayout) -> Unit,
 ) {
-    val colors = PoracodeTheme.colors
     val density = LocalDensity.current
     var dragInspectorWidthDp by remember { mutableStateOf<Float?>(null) }
 
@@ -104,8 +107,6 @@ internal fun RichChatThreadSurface(
             heightDp = maxHeight.value,
             fontScale = density.fontScale,
         )
-        // Disable inspector docking/overlay while in Tabletop posture so inspector tabs
-        // never straddle the horizontal hinge crease.
         val showsInspector = !isTabletopSplit && capability.supportsInspector && inspectorOpen && inspectorContent != null
         val docksInspector = showsInspector && capability.docksInspector
         val overlaysInspector = showsInspector && !capability.docksInspector
@@ -124,8 +125,6 @@ internal fun RichChatThreadSurface(
         val chatPaneBody: @Composable () -> Unit = {
             PoracodeHazeHost { backdrop ->
                 if (isTabletopSplit) {
-                    // Tabletop foldable posture: transcript unconditionally above the horizontal
-                    // hinge, unobstructed crease gutter, composer/controls & snackbar below.
                     Column(Modifier.fillMaxSize().background(containerColor)) {
                         Column(
                             modifier = Modifier
@@ -164,8 +163,8 @@ internal fun RichChatThreadSurface(
                                 .imePadding(),
                             contentAlignment = Alignment.BottomCenter,
                         ) {
-                            if (floating) {
-                                Column(
+                            when {
+                                floating -> Column(
                                     modifier = Modifier
                                         .widthIn(max = RichChatInspectorGeometry.MAX_READING_MEASURE_DP.dp)
                                         .fillMaxWidth()
@@ -180,20 +179,22 @@ internal fun RichChatThreadSurface(
                                     ) {
                                         auxiliaryControls()
                                     }
-                                    RichChatCompactInfoRow(
-                                        gitSummary,
-                                        contextUsage,
-                                        onOpenWorkspaceGit,
-                                        modifier = Modifier.padding(bottom = 4.dp),
-                                        providerUsageControl = providerUsageControl,
-                                    )
                                     bottomBar()
+                                }
+                                tabletopBottomControls != null -> Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onSizeChanged {
+                                            footerHeight = with(density) { it.height.toDp() }
+                                        },
+                                ) {
+                                    tabletopBottomControls()
                                 }
                             }
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = if (floating) footerHeight else 0.dp),
+                                    .padding(bottom = if (floating || tabletopBottomControls != null) footerHeight else 0.dp),
                             ) {
                                 snackbarHost()
                             }
@@ -247,13 +248,16 @@ internal fun RichChatThreadSurface(
                                             ) {
                                                 auxiliaryControls()
                                             }
-                                            RichChatCompactInfoRow(
-                                                gitSummary,
-                                                contextUsage,
-                                                onOpenWorkspaceGit,
-                                                modifier = Modifier.padding(bottom = 4.dp),
-                                                providerUsageControl = providerUsageControl,
-                                            )
+                                        } else if (!inspectorShowsInfo && urgentControls != null) {
+                                            // Keep blocking approvals, open questions, and pending steer
+                                            // reachable even while the inspector shows Files/Git/Terminal/etc.
+                                            Box(
+                                                Modifier
+                                                    .weight(1f, fill = false)
+                                                    .verticalScroll(rememberScrollState()),
+                                            ) {
+                                                urgentControls()
+                                            }
                                         }
                                         bottomBar()
                                     }
@@ -318,13 +322,46 @@ internal fun RichChatThreadSurface(
                 }
             }
 
-            PoracodeModalSideOverlay(
-                visible = overlaysInspector,
-                side = ModalOverlaySide.Trailing,
-                widthDp = resolvedInspectorWidth.dp,
-                onDismiss = onCloseInspector,
-            ) {
-                inspectorContent?.invoke(resolvedInspectorWidth)
+            if (overlaysInspector && inspectorContent != null) {
+                val colors = PoracodeTheme.colors
+                // Edge-to-edge dialog keeps the Foldable Medium trailing side sheet flush to
+                // the physical right screen edge without the split shell's 8dp pane gutter.
+                Dialog(
+                    onDismissRequest = onCloseInspector,
+                    properties = DialogProperties(
+                        usePlatformDefaultWidth = false,
+                        decorFitsSystemWindows = false,
+                    ),
+                ) {
+                    val dialogView = LocalView.current
+                    val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+                    SideEffect {
+                        if (dialogWindow != null) {
+                            dialogWindow.setDimAmount(0f)
+                            dialogWindow.setBackgroundDrawableResource(android.R.color.transparent)
+                            dialogWindow.isNavigationBarContrastEnforced = false
+                            WindowCompat.getInsetsController(dialogWindow, dialogView).apply {
+                                isAppearanceLightStatusBars = !colors.isDark
+                                isAppearanceLightNavigationBars = !colors.isDark
+                            }
+                        }
+                    }
+                    PoracodeModalSideOverlay(
+                        visible = true,
+                        side = ModalOverlaySide.Trailing,
+                        widthDp = resolvedInspectorWidth.dp,
+                        onDismiss = onCloseInspector,
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .statusBarsPadding()
+                                .navigationBarsPadding(),
+                        ) {
+                            inspectorContent.invoke(resolvedInspectorWidth)
+                        }
+                    }
+                }
             }
         }
     }

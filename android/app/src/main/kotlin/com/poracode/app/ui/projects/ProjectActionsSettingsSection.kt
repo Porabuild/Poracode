@@ -1,24 +1,20 @@
 package com.poracode.app.ui.projects
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,11 +31,18 @@ import com.poracode.app.model.UpdateProject
 import com.poracode.app.session.projects.ProjectCommandOutcome
 import com.poracode.app.session.projects.ProjectOperationFailure
 import com.poracode.app.session.projects.ProjectSessionRuntime
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeBannerTone
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.components.PoracodeSheet
+import com.poracode.app.ui.components.PoracodeSheetAction
+import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 import java.util.UUID
 import kotlinx.coroutines.launch
-import androidx.compose.material3.FilledTonalButton
 
 internal val PROJECT_ACTION_ICON_TOKENS = listOf(
     "play", "terminal", "rocket", "hammer", "wrench", "cog", "zap", "bug",
@@ -56,10 +59,11 @@ internal fun ProjectActionsSettingsSection(
     commandBusy: Boolean,
 ) {
     val original = project.scripts?.actions.orEmpty()
+    val idKey = "${identity.connectionId.value}:${identity.projectId}"
     var actions by remember(identity, original) { mutableStateOf(original) }
-    var newName by remember(identity) { mutableStateOf("") }
-    var newCommand by remember(identity) { mutableStateOf("") }
-    var newIcon by remember(identity) { mutableStateOf("play") }
+    var newName by rememberSaveable(idKey) { mutableStateOf("") }
+    var newCommand by rememberSaveable(idKey) { mutableStateOf("") }
+    var newIcon by rememberSaveable(idKey) { mutableStateOf("play") }
     var localBusy by remember(identity) { mutableStateOf(false) }
     var failure by remember(identity) { mutableStateOf<ProjectOperationFailure?>(null) }
     val scope = rememberCoroutineScope()
@@ -71,7 +75,7 @@ internal fun ProjectActionsSettingsSection(
         Text(
             stringResource(R.string.projects_actions_description),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = PoracodeTheme.colors.muted,
         )
         actions.forEachIndexed { index, action ->
             Column(
@@ -84,12 +88,13 @@ internal fun ProjectActionsSettingsSection(
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.titleSmall,
                     )
-                    IconButton(
-                        onClick = { actions = actions.toMutableList().also { it.removeAt(index) } },
+                    PoracodeIconButton(
+                        icon = PoracodeIcons.Delete,
+                        contentDescription = stringResource(R.string.projects_delete_action),
                         enabled = enabled,
-                    ) {
-                        Icon(PoracodeIcons.Delete, stringResource(R.string.projects_delete_action))
-                    }
+                        tint = PoracodeTheme.colors.danger,
+                        onClick = { actions = actions.toMutableList().also { it.removeAt(index) } },
+                    )
                 }
                 PoracodeTextField(
                     value = action.name,
@@ -97,6 +102,7 @@ internal fun ProjectActionsSettingsSection(
                         actions = actions.updated(index, action.copy(name = value))
                     },
                     label = { Text(stringResource(R.string.projects_action_name)) },
+                    isError = action.name.isBlank(),
                     singleLine = true,
                     enabled = enabled,
                     modifier = Modifier.fillMaxWidth(),
@@ -107,12 +113,13 @@ internal fun ProjectActionsSettingsSection(
                         actions = actions.updated(index, action.copy(command = value))
                     },
                     label = { Text(stringResource(R.string.projects_action_command)) },
+                    isError = action.command.isBlank(),
                     minLines = 2,
                     maxLines = 5,
                     enabled = enabled,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                ProjectActionIconMenu(
+                ProjectActionIconPicker(
                     value = action.icon ?: "play",
                     enabled = enabled,
                     onChange = { value ->
@@ -144,8 +151,12 @@ internal fun ProjectActionsSettingsSection(
             enabled = enabled,
             modifier = Modifier.fillMaxWidth(),
         )
-        ProjectActionIconMenu(newIcon, enabled) { newIcon = it }
-        OutlinedButton(
+        ProjectActionIconPicker(newIcon, enabled) { newIcon = it }
+        PoracodeActionButton(
+            label = stringResource(R.string.projects_add_action),
+            icon = PoracodeIcons.Add,
+            variant = PoracodeButtonVariant.Outlined,
+            enabled = enabled && newName.isNotBlank() && newCommand.isNotBlank(),
             onClick = {
                 actions = actions + ProjectAction(
                     id = UUID.randomUUID().toString().lowercase(),
@@ -157,13 +168,18 @@ internal fun ProjectActionsSettingsSection(
                 newCommand = ""
                 newIcon = "play"
             },
-            enabled = enabled && newName.isNotBlank() && newCommand.isNotBlank(),
-        ) {
-            Icon(PoracodeIcons.Add, contentDescription = null)
-            Text(stringResource(R.string.projects_add_action))
+        )
+        if (!valid) {
+            PoracodeStatusBanner(
+                message = stringResource(R.string.projects_action_invalid_hint),
+                tone = PoracodeBannerTone.Warning,
+            )
         }
         ProjectFailureText(failure)
-        FilledTonalButton(
+        PoracodeActionButton(
+            label = stringResource(R.string.rich_chat_save),
+            variant = PoracodeButtonVariant.PrimaryNeutral,
+            enabled = enabled && valid && normalizedActions != original,
             onClick = {
                 localBusy = true
                 failure = null
@@ -184,32 +200,45 @@ internal fun ProjectActionsSettingsSection(
                     localBusy = false
                 }
             },
-            enabled = enabled && valid && normalizedActions != original,
-        ) { Text(stringResource(R.string.rich_chat_save)) }
+        )
     }
 }
 
 @Composable
-private fun ProjectActionIconMenu(
+private fun ProjectActionIconPicker(
     value: String,
     enabled: Boolean,
     onChange: (String) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        TextButton(onClick = { expanded = true }, enabled = enabled) {
-            Text(stringResource(R.string.projects_action_icon_value, value))
-            Icon(PoracodeIcons.ExpandMore, contentDescription = null)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            PROJECT_ACTION_ICON_TOKENS.forEach { token ->
-                DropdownMenuItem(
-                    text = { Text(token) },
-                    onClick = {
-                        expanded = false
-                        onChange(token)
-                    },
-                )
+    var open by remember { mutableStateOf(false) }
+    PoracodeActionButton(
+        label = stringResource(R.string.projects_action_icon_value, value),
+        icon = PoracodeIcons.ExpandMore,
+        variant = PoracodeButtonVariant.Outlined,
+        enabled = enabled,
+        onClick = { open = true },
+    )
+    if (open) {
+        PoracodeSheet(
+            onDismissRequest = { open = false },
+            title = stringResource(R.string.workspace_select_icon),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                PROJECT_ACTION_ICON_TOKENS.forEach { token ->
+                    PoracodeSheetAction(
+                        label = token,
+                        selected = token == value,
+                        onClick = {
+                            open = false
+                            onChange(token)
+                        },
+                    )
+                }
             }
         }
     }

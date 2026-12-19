@@ -1,52 +1,48 @@
 package com.poracode.app.ui.projects.workspace
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.model.ProjectFileEntry
 import com.poracode.app.model.ProjectFileEntryType
-import com.poracode.app.session.projects.ProjectWorkspaceEntry
 import com.poracode.app.session.projects.ProjectEntryMutation
+import com.poracode.app.session.projects.ProjectWorkspaceEntry
+import com.poracode.app.ui.components.PoracodeIconButton
+import com.poracode.app.ui.components.PoracodeListRow
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
+import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.delay
 
-/** Debounce delay before a typed query auto-searches, matching the PWA/iOS live-search feel. */
 private const val SEARCH_DEBOUNCE_MS = 250L
 
 @Composable
@@ -66,17 +62,16 @@ internal fun ProjectFileBrowserPane(
     onOpenDirectory: (String) -> Unit,
     onOpenFile: (String) -> Unit,
     onMutation: (ProjectEntryMutation) -> Unit,
+    bottomClearance: Dp = WorkspaceBottomBarClearance,
     modifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
-    val loadingDescription = stringResource(R.string.workspace_loading_files)
+    val colors = PoracodeTheme.colors
+    var actionTarget by remember { mutableStateOf<ProjectFileEntry?>(null) }
     val submitSearch = {
         focusManager.clearFocus()
         onSearch()
     }
-    // Live search: debounce so every keystroke doesn't trigger a request, but never require an
-    // explicit submit. Keyed on searchText, so Compose cancels the pending delay on the next
-    // keystroke and on leaving this pane (tab switch/back) unmounts it entirely.
     LaunchedEffect(searchText) {
         if (searchText.isBlank()) {
             if (showingSearch) onClearSearch()
@@ -89,33 +84,21 @@ internal fun ProjectFileBrowserPane(
         PoracodeTextField(
             value = searchText,
             onValueChange = onSearchTextChange,
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             enabled = canSearch,
             singleLine = true,
-            label = { Text(stringResource(R.string.workspace_search_files)) },
+            placeholder = { Text(stringResource(R.string.workspace_search_files)) },
             leadingIcon = { Icon(PoracodeIcons.Search, contentDescription = null) },
-            trailingIcon = {
-                Row {
-                    if (showingSearch || searchText.isNotEmpty()) {
-                        IconButton(onClick = onClearSearch) {
-                            Icon(
-                                PoracodeIcons.Clear,
-                                contentDescription = stringResource(
-                                    R.string.workspace_clear_search,
-                                ),
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = submitSearch,
-                        enabled = canSearch && searchText.isNotBlank(),
-                    ) {
-                        Icon(
-                            PoracodeIcons.Search,
-                            contentDescription = stringResource(R.string.workspace_search_action),
-                        )
-                    }
+            trailingIcon = if (showingSearch || searchText.isNotEmpty()) {
+                {
+                    PoracodeIconButton(
+                        icon = PoracodeIcons.Clear,
+                        contentDescription = stringResource(R.string.workspace_clear_search),
+                        onClick = onClearSearch,
+                    )
                 }
+            } else {
+                null
             },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
@@ -141,49 +124,56 @@ internal fun ProjectFileBrowserPane(
                     result?.entries?.size ?: 0,
                     result?.totalIndexed ?: 0,
                 ),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        HorizontalDivider()
-        if (entry.loadingTree || entry.searching) {
-            LinearProgressIndicator(
-                Modifier.fillMaxWidth().semantics {
-                    contentDescription = loadingDescription
-                },
+                color = colors.muted,
             )
         }
         val entries = if (showingSearch) entry.searchResult?.entries else entry.tree?.entries
         if (entries.isNullOrEmpty() && !(entry.loadingTree || entry.searching)) {
             Text(
                 stringResource(
-                    if (showingSearch) {
-                        R.string.workspace_no_search_results
-                    } else {
-                        R.string.workspace_empty_folder
-                    },
+                    if (showingSearch) R.string.workspace_no_search_results
+                    else R.string.workspace_empty_folder,
                 ),
                 modifier = Modifier.padding(24.dp),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.muted,
             )
         } else {
             LazyColumn(
                 Modifier.fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                    bottom = WorkspaceBottomBarClearance,
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = 4.dp,
+                    bottom = bottomClearance,
                 ),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(entries.orEmpty(), key = { "${it.type}:${it.path}" }) { file ->
                     ProjectFileRow(
-                        file, rootPath, canBrowse, canOpenFile, canMutate && !mutating,
-                        onOpenDirectory, onOpenFile, onMutation,
+                        file = file,
+                        selected = entry.openFile?.path == file.path,
+                        canBrowse = canBrowse,
+                        canOpenFile = canOpenFile,
+                        onOpenDirectory = onOpenDirectory,
+                        onOpenFile = onOpenFile,
+                        onLongPress = { actionTarget = file },
                     )
-                    HorizontalDivider(Modifier.padding(start = 52.dp))
                 }
             }
         }
+    }
+    actionTarget?.let { targetEntry ->
+        ProjectFileRowActions(
+            expanded = true,
+            onDismiss = { actionTarget = null },
+            entry = targetEntry,
+            rootPath = rootPath,
+            enabled = canMutate && !mutating,
+            onMutation = onMutation,
+        )
     }
 }
 
@@ -194,89 +184,71 @@ private fun DirectoryBreadcrumb(
     onUp: (String) -> Unit,
     actions: @Composable () -> Unit,
 ) {
+    val colors = PoracodeTheme.colors
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = { onUp(projectParentPath(path)) }, enabled = enabled && path.isNotEmpty()) {
-            Icon(
-                PoracodeIcons.ArrowUpward,
-                contentDescription = stringResource(R.string.workspace_up_folder),
-            )
-        }
+        PoracodeIconButton(
+            icon = PoracodeIcons.ArrowUpward,
+            contentDescription = stringResource(R.string.workspace_up_folder),
+            enabled = enabled && path.isNotEmpty(),
+            onClick = { onUp(projectParentPath(path)) },
+        )
         Text(
             path.ifEmpty { stringResource(R.string.workspace_root_folder) },
             modifier = Modifier.weight(1f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.labelLarge,
+            color = colors.foreground,
         )
         actions()
     }
 }
 
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
 private fun ProjectFileRow(
     file: ProjectFileEntry,
-    rootPath: String,
+    selected: Boolean,
     canBrowse: Boolean,
     canOpenFile: Boolean,
-    canMutate: Boolean,
     onOpenDirectory: (String) -> Unit,
     onOpenFile: (String) -> Unit,
-    onMutation: (ProjectEntryMutation) -> Unit,
+    onLongPress: () -> Unit,
 ) {
+    val colors = PoracodeTheme.colors
     val directory = file.type == ProjectFileEntryType.Directory
     val enabled = if (directory) canBrowse else canOpenFile
     val description = stringResource(
-        if (directory) {
-            R.string.workspace_open_folder_description
-        } else {
-            R.string.workspace_open_file_description
-        },
+        if (directory) R.string.workspace_open_folder_description
+        else R.string.workspace_open_file_description,
         file.name,
     )
-    var rowMenuExpanded by remember(file.path) { mutableStateOf(false) }
     val actionsLabel = stringResource(R.string.workspace_file_actions, file.name)
-    Surface(
+    PoracodeListRow(
+        onClick = { if (directory) onOpenDirectory(file.path) else onOpenFile(file.path) },
+        onLongClick = onLongPress,
+        onClickLabel = description,
+        onLongClickLabel = actionsLabel,
+        selected = selected,
+        enabled = enabled,
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .combinedClickable(
-                enabled = enabled,
-                onClickLabel = actionsLabel,
-                onLongClickLabel = actionsLabel,
-                onClick = {
-                    if (directory) onOpenDirectory(file.path) else onOpenFile(file.path)
-                },
-                onLongClick = { rowMenuExpanded = true },
-            )
-            .semantics {
-                role = Role.Button
-                contentDescription = description
-            },
+            .semantics { contentDescription = description },
     ) {
-        Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                if (directory) PoracodeIcons.Folder else PoracodeIcons.Description,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            WorkspaceMetadata(file.name, file.path, Modifier.weight(1f))
-            ProjectFileRowActions(
-                expanded = rowMenuExpanded,
-                onDismiss = { rowMenuExpanded = false },
-                entry = file,
-                rootPath = rootPath,
-                enabled = canMutate,
-                onMutation = onMutation,
-            )
-            Icon(PoracodeIcons.KeyboardArrowRight, contentDescription = null)
-        }
+        Icon(
+            if (directory) PoracodeIcons.Folder else PoracodeIcons.Description,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = colors.muted,
+        )
+        WorkspaceMetadata(file.name, file.path, Modifier.weight(1f))
+        Icon(
+            PoracodeIcons.KeyboardArrowRight,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = colors.muted,
+        )
     }
 }

@@ -1,11 +1,21 @@
 package com.poracode.app.ui.projects.workspace
 
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.poracode.app.R
+import com.poracode.app.model.AgentStatusEntry
+import com.poracode.app.model.GitStatusResult
+import com.poracode.app.model.ProjectWorkspaceTarget
+import com.poracode.app.model.RemoteGitPrSummary
+import com.poracode.app.session.projects.GithubOperationsController
+import com.poracode.app.ui.components.PoracodeSheet
 
 /**
  * Confirmation and follow-up dialog/sheet cluster for [ProjectWorkspaceScreen]: the unsaved-draft
@@ -95,4 +105,59 @@ internal fun ProjectWorkspaceWorktreeOverlay(
         onRemove = onRemove,
         onDismiss = onDismiss,
     )
+}
+
+@Composable
+internal fun ProjectWorkspaceReviewDetailsOverlay(
+    visible: Boolean,
+    projectName: String,
+    status: GitStatusResult?,
+    pullRequest: RemoteGitPrSummary?,
+    sourceBranch: String?,
+    onDismiss: () -> Unit,
+) {
+    if (!visible) return
+    PoracodeSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.review_details_title),
+    ) {
+        ProjectReviewDetailsPane(
+            projectName = projectName,
+            status = status,
+            pullRequest = pullRequest,
+            sourceBranch = sourceBranch,
+            modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
+        )
+    }
+}
+
+@Composable
+internal fun ProjectWorkspaceCreatePrOverlay(
+    visible: Boolean,
+    target: ProjectWorkspaceTarget,
+    controller: GithubOperationsController,
+    enabled: Boolean,
+    currentBranch: String,
+    sourceBranch: String?,
+    guideWriters: List<AgentStatusEntry>,
+    onCreated: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (!visible) return
+    PoracodeSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.github_create_pr),
+        skipPartiallyExpanded = true,
+    ) {
+        GithubCreatePullRequest(
+            target = target,
+            controller = controller,
+            enabled = enabled,
+            initialTitle = defaultPrTitleFromBranch(currentBranch),
+            initialBranch = currentBranch,
+            initialBase = sourceBranch ?: "main",
+            guideWriters = guideWriters,
+            onCreated = onCreated,
+        )
+    }
 }

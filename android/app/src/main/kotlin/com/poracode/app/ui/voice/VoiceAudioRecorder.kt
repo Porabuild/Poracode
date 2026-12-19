@@ -55,6 +55,7 @@ class VoiceAudioRecorder {
             recorder.startRecording()
             while (recording && isActive && totalSamples < maxSamples) {
                 val read = recorder.read(chunk, 0, chunk.size)
+                if (read < 0) break
                 if (read > 0) {
                     val buf = ByteBuffer.allocate(read * 2).order(ByteOrder.LITTLE_ENDIAN)
                     for (i in 0 until read) buf.putShort(chunk[i])

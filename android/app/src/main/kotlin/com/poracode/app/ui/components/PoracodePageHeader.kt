@@ -48,13 +48,14 @@ import com.poracode.app.ui.theme.PoracodeTheme
 fun PoracodeHomeHeader(
     title: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    containerColor: Color = PoracodeTheme.colors.background,
     leading: @Composable RowScope.() -> Unit = {},
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     Box(
         modifier
             .fillMaxWidth()
-            .background(PoracodeTheme.colors.background)
+            .background(containerColor)
             .statusBarsPadding()
             .height(PoracodeMetrics.headerHeight)
             .padding(horizontal = PoracodeMetrics.pageInline),
@@ -147,6 +148,8 @@ fun PoracodePageHeader(
 fun PoracodeTopAppBar(
     title: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    containerColor: Color = PoracodeTheme.colors.background,
+    applyStatusBarsPadding: Boolean = true,
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
 ) {
@@ -154,8 +157,8 @@ fun PoracodeTopAppBar(
     Row(
         modifier
             .fillMaxWidth()
-            .background(colors.background)
-            .statusBarsPadding()
+            .background(containerColor)
+            .then(if (applyStatusBarsPadding) Modifier.statusBarsPadding() else Modifier)
             .height(PoracodeMetrics.headerHeight)
             .padding(start = 2.dp, end = PoracodeMetrics.pageInline - 4.dp),
         verticalAlignment = Alignment.CenterVertically,

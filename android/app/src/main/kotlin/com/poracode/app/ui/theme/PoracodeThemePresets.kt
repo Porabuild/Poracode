@@ -56,6 +56,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF3E5FAD), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x140F172A), // fixed shadow tint (not themed)
             scrim = Color(0x52000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFFECECEF), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0x1C18181B), // --sidebar-row-active (selected sidebar row)
         ),
         dark = PoracodeColors(
             isDark = true, // color scheme
@@ -94,6 +96,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF9A9FA5), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x59000000), // fixed shadow tint (not themed)
             scrim = Color(0x99000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFF0E0E14), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0xFF1B1B20), // --sidebar-row-active (selected sidebar row)
         ),
     ),
     preset("poracode-legacy", "Poracode Legacy",
@@ -134,6 +138,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF3E5FAD), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x140F172A), // fixed shadow tint (not themed)
             scrim = Color(0x52000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFFECECEF), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0x1C18181B), // --sidebar-row-active (selected sidebar row)
         ),
         dark = PoracodeColors(
             isDark = true, // color scheme
@@ -156,7 +162,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             successForeground = Color(0xFF18181B), // --success-foreground (fixed)
             warning = Color(0xFFF7B750), // --warning (fixed per mode)
             warningForeground = Color(0xFF18181B), // --warning-foreground (fixed)
-            danger = Color(0xFFED4A4A), // --danger (fixed per mode)
+            danger = Color(0xFFF15C59), // --danger (fixed per mode)
             dangerForeground = Color(0xFFFCFCFC), // --danger-foreground (fixed)
             fieldBackground = Color(0x11FCFCFC), // --field-background
             fieldPlaceholder = Color(0xFFA6A6A7), // --field-placeholder
@@ -172,6 +178,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF8D8D8E), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x59000000), // fixed shadow tint (not themed)
             scrim = Color(0x99000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFF1A1A1C), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0xFF272729), // --sidebar-row-active (selected sidebar row)
         ),
     ),
     preset("catppuccin", "Catppuccin",
@@ -212,6 +220,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF3E5FAD), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x140F172A), // fixed shadow tint (not themed)
             scrim = Color(0x52000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFFE6E9EF), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0x1C3D3F54), // --sidebar-row-active (selected sidebar row)
         ),
         dark = PoracodeColors(
             isDark = true, // color scheme
@@ -234,7 +244,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             successForeground = Color(0xFF18181B), // --success-foreground (fixed)
             warning = Color(0xFFF7B750), // --warning (fixed per mode)
             warningForeground = Color(0xFF18181B), // --warning-foreground (fixed)
-            danger = Color(0xFFED4A4A), // --danger (fixed per mode)
+            danger = Color(0xFFF5716B), // --danger (fixed per mode)
             dangerForeground = Color(0xFFFCFCFC), // --danger-foreground (fixed)
             fieldBackground = Color(0x11D2DAF5), // --field-background
             fieldPlaceholder = Color(0xFFAAB0C8), // --field-placeholder
@@ -250,6 +260,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF9398AF), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x59000000), // fixed shadow tint (not themed)
             scrim = Color(0x99000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFF181825), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0xFF2F3042), // --sidebar-row-active (selected sidebar row)
         ),
     ),
     preset("github", "GitHub",
@@ -290,6 +302,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF3E5FAD), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x140F172A), // fixed shadow tint (not themed)
             scrim = Color(0x52000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFFF6F8FA), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0x1C1F2328), // --sidebar-row-active (selected sidebar row)
         ),
         dark = PoracodeColors(
             isDark = true, // color scheme
@@ -312,7 +326,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             successForeground = Color(0xFF18181B), // --success-foreground (fixed)
             warning = Color(0xFFF7B750), // --warning (fixed per mode)
             warningForeground = Color(0xFF18181B), // --warning-foreground (fixed)
-            danger = Color(0xFFED4A4A), // --danger (fixed per mode)
+            danger = Color(0xFFF15C59), // --danger (fixed per mode)
             dangerForeground = Color(0xFFFCFCFC), // --danger-foreground (fixed)
             fieldBackground = Color(0x11E6EDF3), // --field-background
             fieldPlaceholder = Color(0xFF9DA3A9), // --field-placeholder
@@ -328,6 +342,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF878C92), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x59000000), // fixed shadow tint (not themed)
             scrim = Color(0x99000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFF0D1117), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0xFF20262D), // --sidebar-row-active (selected sidebar row)
         ),
     ),
     preset("one", "One",
@@ -347,7 +363,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             accent = Color(0xFF4078F2), // --accent
             accentForeground = Color(0xFFFFFFFF), // --accent-foreground
             accentSoft = Color(0x264078F2), // fade(--accent) soft wash (mode-tuned alpha)
-            accentSoftForeground = Color(0xFF3F69C2), // --color-accent-soft-foreground
+            accentSoftForeground = Color(0xFF3F66B9), // --color-accent-soft-foreground
             success = Color(0xFF006C1A), // --success (fixed per mode)
             successForeground = Color(0xFFFCFCFC), // --success-foreground (fixed)
             warning = Color(0xFF8E5500), // --warning (fixed per mode)
@@ -368,12 +384,14 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF3E5FAD), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x140F172A), // fixed shadow tint (not themed)
             scrim = Color(0x52000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFFEAEAEB), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0x1C383A42), // --sidebar-row-active (selected sidebar row)
         ),
         dark = PoracodeColors(
             isDark = true, // color scheme
             background = Color(0xFF282C34), // --background
             foreground = Color(0xFFDEE0E6), // --foreground
-            muted = Color(0xFF93969D), // --muted
+            muted = Color(0xFF9C9FA5), // --muted
             surface = Color(0xFF2C313A), // --surface
             surfaceSecondary = Color(0xFF383D46), // --surface-secondary
             surfaceTertiary = Color(0xFF434851), // --surface-tertiary
@@ -390,7 +408,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             successForeground = Color(0xFF18181B), // --success-foreground (fixed)
             warning = Color(0xFFF7B750), // --warning (fixed per mode)
             warningForeground = Color(0xFF18181B), // --warning-foreground (fixed)
-            danger = Color(0xFFED4A4A), // --danger (fixed per mode)
+            danger = Color(0xFFF5716B), // --danger (fixed per mode)
             dangerForeground = Color(0xFFFCFCFC), // --danger-foreground (fixed)
             fieldBackground = Color(0x11DEE0E6), // --field-background
             fieldPlaceholder = Color(0xFFB2B4BB), // --field-placeholder
@@ -403,9 +421,11 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             rowActive = Color(0x33DEE0E6), // --row-active = color-mix(--foreground 11%/20%, transparent)
             finishedTone = Color(0xFF96C5FF), // --finished-tone (fixed per mode)
             prMerged = Color(0xFFA287FE), // --pr-merged (fixed per mode)
-            gitBranchTone = Color(0xFF93969D), // --git-branch-tone (light fixed / dark = --muted)
+            gitBranchTone = Color(0xFF9C9FA5), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x59000000), // fixed shadow tint (not themed)
             scrim = Color(0x99000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFF21252B), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0xFF363A41), // --sidebar-row-active (selected sidebar row)
         ),
     ),
     preset("dracula", "Dracula",
@@ -446,6 +466,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF3E5FAD), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x140F172A), // fixed shadow tint (not themed)
             scrim = Color(0x52000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFFF3EEDD), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0x1C1F1F1F), // --sidebar-row-active (selected sidebar row)
         ),
         dark = PoracodeColors(
             isDark = true, // color scheme
@@ -468,7 +490,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             successForeground = Color(0xFF18181B), // --success-foreground (fixed)
             warning = Color(0xFFF7B750), // --warning (fixed per mode)
             warningForeground = Color(0xFF18181B), // --warning-foreground (fixed)
-            danger = Color(0xFFED4A4A), // --danger (fixed per mode)
+            danger = Color(0xFFFB8F87), // --danger (fixed per mode)
             dangerForeground = Color(0xFFFCFCFC), // --danger-foreground (fixed)
             fieldBackground = Color(0x11F8F8F2), // --field-background
             fieldPlaceholder = Color(0xFFC6C6C4), // --field-placeholder
@@ -484,6 +506,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFFABACAC), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x59000000), // fixed shadow tint (not themed)
             scrim = Color(0x99000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFF21222C), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0xFF3D404C), // --sidebar-row-active (selected sidebar row)
         ),
     ),
     preset("nord", "Nord",
@@ -524,12 +548,14 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF3E5FAD), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x140F172A), // fixed shadow tint (not themed)
             scrim = Color(0x52000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFFE5E9F0), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0x1C2E3440), // --sidebar-row-active (selected sidebar row)
         ),
         dark = PoracodeColors(
             isDark = true, // color scheme
             background = Color(0xFF2E3440), // --background
             foreground = Color(0xFFEFF2F6), // --foreground
-            muted = Color(0xFFA6AAB1), // --muted
+            muted = Color(0xFFB3B7BD), // --muted
             surface = Color(0xFF3B4252), // --surface
             surfaceSecondary = Color(0xFF484F5E), // --surface-secondary
             surfaceTertiary = Color(0xFF535A69), // --surface-tertiary
@@ -546,7 +572,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             successForeground = Color(0xFF18181B), // --success-foreground (fixed)
             warning = Color(0xFFF7B750), // --warning (fixed per mode)
             warningForeground = Color(0xFF18181B), // --warning-foreground (fixed)
-            danger = Color(0xFFED4A4A), // --danger (fixed per mode)
+            danger = Color(0xFFFB928B), // --danger (fixed per mode)
             dangerForeground = Color(0xFFFCFCFC), // --danger-foreground (fixed)
             fieldBackground = Color(0x11EFF2F6), // --field-background
             fieldPlaceholder = Color(0xFFCBCED4), // --field-placeholder
@@ -559,9 +585,11 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             rowActive = Color(0x33EFF2F6), // --row-active = color-mix(--foreground 11%/20%, transparent)
             finishedTone = Color(0xFF96C5FF), // --finished-tone (fixed per mode)
             prMerged = Color(0xFFA287FE), // --pr-merged (fixed per mode)
-            gitBranchTone = Color(0xFFA6AAB1), // --git-branch-tone (light fixed / dark = --muted)
+            gitBranchTone = Color(0xFFB3B7BD), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x59000000), // fixed shadow tint (not themed)
             scrim = Color(0x99000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFF2B303B), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0xFF3C424E), // --sidebar-row-active (selected sidebar row)
         ),
     ),
     preset("tokyo-night", "Tokyo Night",
@@ -581,7 +609,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             accent = Color(0xFF2E7DE9), // --accent
             accentForeground = Color(0xFFFFFFFF), // --accent-foreground
             accentSoft = Color(0x262E7DE9), // fade(--accent) soft wash (mode-tuned alpha)
-            accentSoftForeground = Color(0xFF336ABF), // --color-accent-soft-foreground
+            accentSoftForeground = Color(0xFF3368BA), // --color-accent-soft-foreground
             success = Color(0xFF006C1A), // --success (fixed per mode)
             successForeground = Color(0xFFFCFCFC), // --success-foreground (fixed)
             warning = Color(0xFF8E5500), // --warning (fixed per mode)
@@ -602,6 +630,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF3E5FAD), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x140F172A), // fixed shadow tint (not themed)
             scrim = Color(0x52000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFFD6D8DF), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0x1C303651), // --sidebar-row-active (selected sidebar row)
         ),
         dark = PoracodeColors(
             isDark = true, // color scheme
@@ -624,7 +654,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             successForeground = Color(0xFF18181B), // --success-foreground (fixed)
             warning = Color(0xFFF7B750), // --warning (fixed per mode)
             warningForeground = Color(0xFF18181B), // --warning-foreground (fixed)
-            danger = Color(0xFFED4A4A), // --danger (fixed per mode)
+            danger = Color(0xFFF36964), // --danger (fixed per mode)
             dangerForeground = Color(0xFFFCFCFC), // --danger-foreground (fixed)
             fieldBackground = Color(0x11CDD5F7), // --field-background
             fieldPlaceholder = Color(0xFFA2A8C4), // --field-placeholder
@@ -640,6 +670,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF8D92AC), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x59000000), // fixed shadow tint (not themed)
             scrim = Color(0x99000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFF16161E), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0xFF272C3E), // --sidebar-row-active (selected sidebar row)
         ),
     ),
     preset("gruvbox", "Gruvbox",
@@ -659,7 +691,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             accent = Color(0xFFD65D0E), // --accent
             accentForeground = Color(0xFFFBF1C7), // --accent-foreground
             accentSoft = Color(0x26D65D0E), // fade(--accent) soft wash (mode-tuned alpha)
-            accentSoftForeground = Color(0xFFAC5528), // --color-accent-soft-foreground
+            accentSoftForeground = Color(0xFF95502E), // --color-accent-soft-foreground
             success = Color(0xFF006C1A), // --success (fixed per mode)
             successForeground = Color(0xFFFCFCFC), // --success-foreground (fixed)
             warning = Color(0xFF8E5500), // --warning (fixed per mode)
@@ -680,12 +712,14 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF3E5FAD), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x140F172A), // fixed shadow tint (not themed)
             scrim = Color(0x52000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFFEBDBB2), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0x1C3C3836), // --sidebar-row-active (selected sidebar row)
         ),
         dark = PoracodeColors(
             isDark = true, // color scheme
             background = Color(0xFF282828), // --background
             foreground = Color(0xFFF0E5C7), // --foreground
-            muted = Color(0xFF9C9684), // --muted
+            muted = Color(0xFFA69F8C), // --muted
             surface = Color(0xFF32302F), // --surface
             surfaceSecondary = Color(0xFF3F3D3A), // --surface-secondary
             surfaceTertiary = Color(0xFF4B4843), // --surface-tertiary
@@ -702,7 +736,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             successForeground = Color(0xFF18181B), // --success-foreground (fixed)
             warning = Color(0xFFF7B750), // --warning (fixed per mode)
             warningForeground = Color(0xFF18181B), // --warning-foreground (fixed)
-            danger = Color(0xFFED4A4A), // --danger (fixed per mode)
+            danger = Color(0xFFF5716B), // --danger (fixed per mode)
             dangerForeground = Color(0xFFFCFCFC), // --danger-foreground (fixed)
             fieldBackground = Color(0x11F0E5C7), // --field-background
             fieldPlaceholder = Color(0xFFBEB59F), // --field-placeholder
@@ -715,9 +749,11 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             rowActive = Color(0x33F0E5C7), // --row-active = color-mix(--foreground 11%/20%, transparent)
             finishedTone = Color(0xFF96C5FF), // --finished-tone (fixed per mode)
             prMerged = Color(0xFFA287FE), // --pr-merged (fixed per mode)
-            gitBranchTone = Color(0xFF9C9684), // --git-branch-tone (light fixed / dark = --muted)
+            gitBranchTone = Color(0xFFA69F8C), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x59000000), // fixed shadow tint (not themed)
             scrim = Color(0x99000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFF1D2021), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0xFF373634), // --sidebar-row-active (selected sidebar row)
         ),
     ),
     preset("solarized", "Solarized",
@@ -725,7 +761,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             isDark = false, // color scheme
             background = Color(0xFFFDF6E3), // --background
             foreground = Color(0xFF2E3C41), // --foreground
-            muted = Color(0xFF626A69), // --muted
+            muted = Color(0xFF5F6767), // --muted
             surface = Color(0xFFEEE8D5), // --surface
             surfaceSecondary = Color(0xFFDDD9C8), // --surface-secondary
             surfaceTertiary = Color(0xFFCECCBD), // --surface-tertiary
@@ -737,7 +773,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             accent = Color(0xFF268BD2), // --accent
             accentForeground = Color(0xFFFDF6E3), // --accent-foreground
             accentSoft = Color(0x26268BD2), // fade(--accent) soft wash (mode-tuned alpha)
-            accentSoftForeground = Color(0xFF2E76AA), // --color-accent-soft-foreground
+            accentSoftForeground = Color(0xFF316285), // --color-accent-soft-foreground
             success = Color(0xFF006C1A), // --success (fixed per mode)
             successForeground = Color(0xFFFCFCFC), // --success-foreground (fixed)
             warning = Color(0xFF8E5500), // --warning (fixed per mode)
@@ -758,12 +794,14 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF3E5FAD), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x140F172A), // fixed shadow tint (not themed)
             scrim = Color(0x52000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFFEEE8D5), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0x1C2E3C41), // --sidebar-row-active (selected sidebar row)
         ),
         dark = PoracodeColors(
             isDark = true, // color scheme
             background = Color(0xFF002B36), // --background
             foreground = Color(0xFFE3E8E8), // --foreground
-            muted = Color(0xFF84999D), // --muted
+            muted = Color(0xFF91A4A7), // --muted
             surface = Color(0xFF073642), // --surface
             surfaceSecondary = Color(0xFF1B434E), // --surface-secondary
             surfaceTertiary = Color(0xFF2A4E59), // --surface-tertiary
@@ -775,12 +813,12 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             accent = Color(0xFF268BD2), // --accent
             accentForeground = Color(0xFF002B36), // --accent-foreground
             accentSoft = Color(0x1F268BD2), // fade(--accent) soft wash (mode-tuned alpha)
-            accentSoftForeground = Color(0xFF62A4D9), // --color-accent-soft-foreground
+            accentSoftForeground = Color(0xFF72ACDC), // --color-accent-soft-foreground
             success = Color(0xFF17C964), // --success (fixed per mode)
             successForeground = Color(0xFF18181B), // --success-foreground (fixed)
             warning = Color(0xFFF7B750), // --warning (fixed per mode)
             warningForeground = Color(0xFF18181B), // --warning-foreground (fixed)
-            danger = Color(0xFFED4A4A), // --danger (fixed per mode)
+            danger = Color(0xFFF5716B), // --danger (fixed per mode)
             dangerForeground = Color(0xFFFCFCFC), // --danger-foreground (fixed)
             fieldBackground = Color(0x11E3E8E8), // --field-background
             fieldPlaceholder = Color(0xFFA8B6BA), // --field-placeholder
@@ -793,9 +831,11 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             rowActive = Color(0x33E3E8E8), // --row-active = color-mix(--foreground 11%/20%, transparent)
             finishedTone = Color(0xFF96C5FF), // --finished-tone (fixed per mode)
             prMerged = Color(0xFFA287FE), // --pr-merged (fixed per mode)
-            gitBranchTone = Color(0xFF84999D), // --git-branch-tone (light fixed / dark = --muted)
+            gitBranchTone = Color(0xFF91A4A7), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x59000000), // fixed shadow tint (not themed)
             scrim = Color(0x99000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFF002028), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0xFF113943), // --sidebar-row-active (selected sidebar row)
         ),
     ),
     preset("rose-pine", "Rosé Pine",
@@ -815,7 +855,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             accent = Color(0xFF907AA9), // --accent
             accentForeground = Color(0xFFFFFFFF), // --accent-foreground
             accentSoft = Color(0x26907AA9), // fade(--accent) soft wash (mode-tuned alpha)
-            accentSoftForeground = Color(0xFF7B6A94), // --color-accent-soft-foreground
+            accentSoftForeground = Color(0xFF6F6189), // --color-accent-soft-foreground
             success = Color(0xFF006C1A), // --success (fixed per mode)
             successForeground = Color(0xFFFCFCFC), // --success-foreground (fixed)
             warning = Color(0xFF8E5500), // --warning (fixed per mode)
@@ -836,6 +876,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF3E5FAD), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x140F172A), // fixed shadow tint (not themed)
             scrim = Color(0x52000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFFF2E9E1), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0x1C423E5C), // --sidebar-row-active (selected sidebar row)
         ),
         dark = PoracodeColors(
             isDark = true, // color scheme
@@ -858,7 +900,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             successForeground = Color(0xFF18181B), // --success-foreground (fixed)
             warning = Color(0xFFF7B750), // --warning (fixed per mode)
             warningForeground = Color(0xFF18181B), // --warning-foreground (fixed)
-            danger = Color(0xFFED4A4A), // --danger (fixed per mode)
+            danger = Color(0xFFF6756E), // --danger (fixed per mode)
             dangerForeground = Color(0xFFFCFCFC), // --danger-foreground (fixed)
             fieldBackground = Color(0x11E0DEF4), // --field-background
             fieldPlaceholder = Color(0xFFB2B0C6), // --field-placeholder
@@ -874,6 +916,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF9A98AE), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x59000000), // fixed shadow tint (not themed)
             scrim = Color(0x99000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFF1F1D2E), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0xFF323046), // --sidebar-row-active (selected sidebar row)
         ),
     ),
     preset("everforest", "Everforest",
@@ -881,7 +925,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             isDark = false, // color scheme
             background = Color(0xFFFDF6E3), // --background
             foreground = Color(0xFF374147), // --foreground
-            muted = Color(0xFF686E6E), // --muted
+            muted = Color(0xFF656B6C), // --muted
             surface = Color(0xFFF4F0D9), // --surface
             surfaceSecondary = Color(0xFFE3E1CC), // --surface-secondary
             surfaceTertiary = Color(0xFFD5D3C2), // --surface-tertiary
@@ -893,7 +937,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             accent = Color(0xFF677700), // --accent
             accentForeground = Color(0xFFFFFFFF), // --accent-foreground
             accentSoft = Color(0x26677700), // fade(--accent) soft wash (mode-tuned alpha)
-            accentSoftForeground = Color(0xFF5A6928), // --color-accent-soft-foreground
+            accentSoftForeground = Color(0xFF57662D), // --color-accent-soft-foreground
             success = Color(0xFF006C1A), // --success (fixed per mode)
             successForeground = Color(0xFFFCFCFC), // --success-foreground (fixed)
             warning = Color(0xFF8E5500), // --warning (fixed per mode)
@@ -914,12 +958,14 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF3E5FAD), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x140F172A), // fixed shadow tint (not themed)
             scrim = Color(0x52000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFFEFEBD4), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0x1C374147), // --sidebar-row-active (selected sidebar row)
         ),
         dark = PoracodeColors(
             isDark = true, // color scheme
             background = Color(0xFF2D353B), // --background
             foreground = Color(0xFFEEE8DD), // --foreground
-            muted = Color(0xFFA5A49F), // --muted
+            muted = Color(0xFFB0AFA9), // --muted
             surface = Color(0xFF343F44), // --surface
             surfaceSecondary = Color(0xFF414B4F), // --surface-secondary
             surfaceTertiary = Color(0xFF4D5659), // --surface-tertiary
@@ -936,7 +982,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             successForeground = Color(0xFF18181B), // --success-foreground (fixed)
             warning = Color(0xFFF7B750), // --warning (fixed per mode)
             warningForeground = Color(0xFF18181B), // --warning-foreground (fixed)
-            danger = Color(0xFFED4A4A), // --danger (fixed per mode)
+            danger = Color(0xFFF98780), // --danger (fixed per mode)
             dangerForeground = Color(0xFFFCFCFC), // --danger-foreground (fixed)
             fieldBackground = Color(0x11EEE8DD), // --field-background
             fieldPlaceholder = Color(0xFFC8C5BD), // --field-placeholder
@@ -949,9 +995,11 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             rowActive = Color(0x33EEE8DD), // --row-active = color-mix(--foreground 11%/20%, transparent)
             finishedTone = Color(0xFF96C5FF), // --finished-tone (fixed per mode)
             prMerged = Color(0xFFA287FE), // --pr-merged (fixed per mode)
-            gitBranchTone = Color(0xFFA5A49F), // --git-branch-tone (light fixed / dark = --muted)
+            gitBranchTone = Color(0xFFB0AFA9), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x59000000), // fixed shadow tint (not themed)
             scrim = Color(0x99000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFF272E33), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0xFF3B4247), // --sidebar-row-active (selected sidebar row)
         ),
     ),
     preset("monokai", "Monokai",
@@ -992,6 +1040,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFF3E5FAD), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x140F172A), // fixed shadow tint (not themed)
             scrim = Color(0x52000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFFF1F1EA), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0x1C2C2B29), // --sidebar-row-active (selected sidebar row)
         ),
         dark = PoracodeColors(
             isDark = true, // color scheme
@@ -1014,7 +1064,7 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             successForeground = Color(0xFF18181B), // --success-foreground (fixed)
             warning = Color(0xFFF7B750), // --warning (fixed per mode)
             warningForeground = Color(0xFF18181B), // --warning-foreground (fixed)
-            danger = Color(0xFFED4A4A), // --danger (fixed per mode)
+            danger = Color(0xFFF88079), // --danger (fixed per mode)
             dangerForeground = Color(0xFFFCFCFC), // --danger-foreground (fixed)
             fieldBackground = Color(0x11F8F8F2), // --field-background
             fieldPlaceholder = Color(0xFFBCBCB6), // --field-placeholder
@@ -1030,6 +1080,8 @@ internal val PoracodeThemePresets: List<PoracodeThemePreset> = listOf(
             gitBranchTone = Color(0xFFA2A39D), // --git-branch-tone (light fixed / dark = --muted)
             floatingShadow = Color(0x59000000), // fixed shadow tint (not themed)
             scrim = Color(0x99000000), // fixed scrim (not themed)
+            sidebarBackground = Color(0xFF1D1E19), // --sidebar-background (authored sidebar fill)
+            sidebarRowActive = Color(0xFF383933), // --sidebar-row-active (selected sidebar row)
         ),
     ),
 )

@@ -14,6 +14,7 @@ struct RichTerminalView: View {
 
   @State private var input = ""
   @State private var inputFocused = false
+  @State private var requestedFocus: Bool? = nil
   @State private var viewportSize: TerminalViewportSize?
   @State private var resizeTask: Task<Void, Never>?
   @State private var showsCloseConfirmation = false
@@ -172,7 +173,11 @@ struct RichTerminalView: View {
           font: font,
           isDisabled: availability != .operable,
           accessibilityLabel: TerminalStrings.input,
-          onFocusChanged: { inputFocused = $0 },
+          requestedFocus: requestedFocus,
+          onFocusChanged: { focused in
+            inputFocused = focused
+            if requestedFocus == focused { requestedFocus = nil }
+          },
           onSubmit: sendCommand
         )
         .overlay(alignment: .topLeading) {
@@ -204,7 +209,9 @@ struct RichTerminalView: View {
       }
       TerminalKeyAccessory(
         isEnabled: canOperate && isLive && controller.state.operation == nil,
-        send: sendControl
+        send: sendControl,
+        isKeyboardVisible: inputFocused,
+        onToggleKeyboard: { requestedFocus = !inputFocused }
       )
     }
     .padding(.horizontal, 12)

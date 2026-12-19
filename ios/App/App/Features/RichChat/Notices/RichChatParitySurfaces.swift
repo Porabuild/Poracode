@@ -144,6 +144,70 @@ struct RichChatPromptJumpTarget: Equatable, Sendable {
   let nonce: UUID
 }
 
+struct RichChatStickyPrompt: Equatable, Sendable {
+  let rowID: String
+  let text: String
+  let index: Int
+  let total: Int
+
+  /// Resolves the most recent user prompt that has scrolled above the top of
+  /// the visible timeline entries. Returns `nil` when at the top or before
+  /// passing any prompt.
+  static func resolve(
+    entries: [RichTimelineEntry],
+    visibleEntryIDs: Set<String>
+  ) -> Self? {
+    let prompts = RichChatPromptIndexEntry.extract(from: entries)
+    guard !prompts.isEmpty, !visibleEntryIDs.isEmpty else { return nil }
+    var entryIndices: [String: Int] = [:]
+    entryIndices.reserveCapacity(entries.count)
+    for (offset, entry) in entries.enumerated() {
+      entryIndices[entry.stableID] = offset
+    }
+    guard let firstVisible = visibleEntryIDs.compactMap({ entryIndices[$0] }).min() else {
+      return nil
+    }
+    guard let passed = prompts.last(where: {
+      guard let promptIndex = entryIndices[$0.id] else { return false }
+      return promptIndex < firstVisible
+    }) else {
+      return nil
+    }
+    return Self(rowID: passed.id, text: passed.text, index: passed.index, total: prompts.count)
+  }
+}
+
+struct RichChatStickyPromptHeaderButton: View {
+  let prompt: RichChatStickyPrompt
+  let onJump: () -> Void
+
+  var body: some View {
+    Button(action: onJump) {
+      HStack(spacing: 6) {
+        Text(prompt.text)
+          .font(.subheadline.weight(.medium))
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+          .truncationMode(.tail)
+        HStack(spacing: 2) {
+          Image(systemName: "arrow.up")
+            .font(.caption2.weight(.semibold))
+          Text("\(prompt.index + 1)/\(prompt.total)")
+            .font(.caption2.monospacedDigit())
+        }
+        .foregroundStyle(.secondary)
+        .fixedSize()
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .frame(minHeight: 36)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("\(prompt.text), \(prompt.index + 1) / \(prompt.total)")
+    .accessibilityIdentifier("native-e2e.sticky-prompt-header")
+  }
+}
+
 struct RichChatPromptIndexEntry: Identifiable, Equatable, Sendable {
   let id: String
   let text: String
