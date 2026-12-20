@@ -604,3 +604,15 @@ void test("legacy sessions remain readable for explicit teardown and cannot clai
     await rm(root, { recursive: true, force: true });
   }
 });
+
+void test("integration artifacts default to the managed directory and respect explicit overrides", async () => {
+  const { integrationOutputDirectory } = await import("./poracode-debug-session.mjs");
+  const root = join(tmpdir(), "managed-smoke");
+  const outDir = join(root, "artifacts");
+  const session = { root, outDir };
+  assert.equal(integrationOutputDirectory(session), outDir);
+  const override = join(tmpdir(), "custom-report");
+  assert.equal(integrationOutputDirectory(session, override), override);
+  assert.notEqual(integrationOutputDirectory({ root, outDir: override }), override);
+  assert.match(integrationOutputDirectory(null), /integration-\d+$/);
+});

@@ -3,7 +3,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -15,7 +14,11 @@ import {
 } from "./smoke-scenarios.mjs";
 import { finalizeManualOutcomes, recordManualGate } from "./smoke-gate-outcomes.mjs";
 import { inspectCdpWindowTargets } from "./poracode-cdp-target.mjs";
-import { readDebugSession, resolveDebugConnection } from "./poracode-debug-session.mjs";
+import {
+  integrationOutputDirectory,
+  readDebugSession,
+  resolveDebugConnection,
+} from "./poracode-debug-session.mjs";
 import { mockLiveVoiceGate } from "./smoke-live-voice.mjs";
 import { runEverythingSearchScenario } from "./smoke-everything-search.mjs";
 import { findActiveDialogCloseButton, runSettingsScenario } from "./smoke-settings.mjs";
@@ -38,13 +41,7 @@ let port;
 let appUrl;
 let sessionFile;
 const timeoutMs = Number(args.timeoutMs ?? 12_000);
-const outDir = resolve(
-  String(
-    args.outDir ??
-      process.env.PORACODE_SMOKE_OUT_DIR ??
-      join(homedir(), ".poracode-smoke", `integration-${Date.now()}`),
-  ),
-);
+let outDir;
 
 try {
   if (command === "audit") {
@@ -68,6 +65,10 @@ try {
     appUrl = connection.appUrl;
     sessionFile = connection.sessionFile;
     const sessionManifest = sessionFile ? await readDebugSession(sessionFile) : null;
+    outDir = integrationOutputDirectory(
+      sessionManifest,
+      args.outDir ?? process.env.PORACODE_SMOKE_OUT_DIR,
+    );
     await runSmoke(buildPlan(scope), {
       runtime: connection.runtime ?? null,
       timings: sessionManifest?.timings ?? null,
