@@ -66,6 +66,11 @@ const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const GIT_HELPER_BINARY_NAME: &str = "poracode-git-helper";
 const GIT_HELPER_PROTOCOL_VERSION: u32 = 6;
+// FSEvents delivers batches. Keep a short fixed coalescing window for
+// related paths without adding another full delivery interval on macOS.
+#[cfg(target_os = "macos")]
+const WATCHER_DEBOUNCE: Duration = Duration::from_millis(80);
+#[cfg(not(target_os = "macos"))]
 const WATCHER_DEBOUNCE: Duration = Duration::from_millis(150);
 const WATCHER_EVENT_QUEUE_CAPACITY: usize = 2048;
 const HELPER_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -8571,13 +8576,37 @@ struct ProjectTreeEntry {
     has_children: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+// Keep one allocation per indexed path. Only the small result page needs
+// the file name and type serialized separately.
+#[derive(Debug, Clone)]
 struct FileEntry {
     path: String,
-    name: String,
-    #[serde(rename = "type")]
-    entry_type: String,
+    name_start: usize,
+    ordinal: u32,
+    is_dir: bool,
+}
+
+impl FileEntry {
+    fn new(path: String, is_dir: bool) -> Self {
+        let name_start = path.rfind('/').map_or(0, |i| i + 1);
+        Self {
+            path,
+            name_start,
+            ordinal: 0,
+            is_dir,
+        }
+    }
+}
+
+impl Serialize for FileEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut entry = serializer.serialize_struct("FileEntry", 3)?;
+        entry.serialize_field("path", &self.path)?;
+        entry.serialize_field("name", &self.path[self.name_start..])?;
+        entry.serialize_field("type", if self.is_dir { "directory" } else { "file" })?;
+        entry.end()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -8670,6 +8699,26 @@ fn collect_search_directories(path: &str, directories: &mut HashSet<String>) {
     }
 }
 
+const MAX_FILE_SEARCH_RESULTS: usize = 200;
+
+// Keep case-equivalent paths in Git order even after partitioning the index.
+#[derive(Eq, PartialEq)]
+struct NaturalPath<'a>(&'a str, usize);
+
+impl Ord for NaturalPath<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        natural_cmp_ignore_case(self.0, other.0)
+            .then_with(|| self.1.cmp(&other.1))
+            .then_with(|| self.0.cmp(other.0))
+    }
+}
+
+impl PartialOrd for NaturalPath<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 fn rank_file_entries<'a>(
     entries: &'a [FileEntry],
     query: &str,
@@ -8685,9 +8734,9 @@ fn rank_file_entries<'a>(
             folded.clear();
             folded.push_str(path);
             folded.make_ascii_lowercase();
-            &folded[path.len() - entry.name.len()..]
+            &folded[entry.name_start..]
         } else {
-            &entry.name.to_lowercase()
+            &path[entry.name_start..].to_lowercase()
         };
         let rank = if name.starts_with(&query) {
             0
@@ -8704,14 +8753,19 @@ fn rank_file_entries<'a>(
             }
             2
         };
-        // The index is already in natural path order. Keep only the best
-        // matches, with JavaScript string length as the preceding tie-break.
+        // Compare paths only for ties after JavaScript string length.
         let len = if ascii {
             path.len()
         } else {
             path.encode_utf16().count()
         };
-        let key = (rank, entry.entry_type != "file", len, index);
+        let key = (
+            rank,
+            entry.is_dir,
+            len,
+            NaturalPath(&entry.path, entry.ordinal as usize),
+            index,
+        );
         if best.len() < limit {
             best.push(key);
         } else if let Some(mut worst) = best.peek_mut()
@@ -8722,7 +8776,7 @@ fn rank_file_entries<'a>(
     }
     best.into_sorted_vec()
         .into_iter()
-        .map(|(_, _, _, i)| &entries[i])
+        .map(|(_, _, _, _, i)| &entries[i])
         .collect()
 }
 
@@ -8739,28 +8793,17 @@ fn select_ranked<T>(
 }
 
 fn natural_cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
-    let mut ia = a.chars().peekable();
-    let mut ib = b.chars().peekable();
-    while let (Some(&ca), Some(&cb)) = (ia.peek(), ib.peek()) {
+    // Compare digit runs in place. Sorting a project otherwise allocates two
+    // strings per numeric component for every pair of entries compared.
+    fn digits(input: &str) -> (&str, &str) {
+        let len = input.bytes().take_while(u8::is_ascii_digit).count();
+        input.split_at(len)
+    }
+    let (mut a, mut b) = (a, b);
+    while let (Some(&ca), Some(&cb)) = (a.as_bytes().first(), b.as_bytes().first()) {
         if ca.is_ascii_digit() && cb.is_ascii_digit() {
-            let mut na = String::new();
-            while let Some(&c) = ia.peek() {
-                if c.is_ascii_digit() {
-                    na.push(c);
-                    ia.next();
-                } else {
-                    break;
-                }
-            }
-            let mut nb = String::new();
-            while let Some(&c) = ib.peek() {
-                if c.is_ascii_digit() {
-                    nb.push(c);
-                    ib.next();
-                } else {
-                    break;
-                }
-            }
+            let (na, rest_a) = digits(a);
+            let (nb, rest_b) = digits(b);
             let trimmed_a = na.trim_start_matches('0');
             let trimmed_b = nb.trim_start_matches('0');
             let ord = trimmed_a
@@ -8768,21 +8811,28 @@ fn natural_cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
                 .cmp(&trimmed_b.len())
                 .then_with(|| trimmed_a.cmp(trimmed_b))
                 .then_with(|| nb.len().cmp(&na.len()));
-            if ord != std::cmp::Ordering::Equal {
+            if !ord.is_eq() {
                 return ord;
             }
-            continue;
+            (a, b) = (rest_a, rest_b);
+        } else if ca.is_ascii() && cb.is_ascii() {
+            let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
+            if !ord.is_eq() {
+                return ord;
+            }
+            (a, b) = (&a[1..], &b[1..]);
+        } else {
+            let (Some(ca), Some(cb)) = (a.chars().next(), b.chars().next()) else {
+                break;
+            };
+            let ord = ca.to_lowercase().next().cmp(&cb.to_lowercase().next());
+            if !ord.is_eq() {
+                return ord;
+            }
+            (a, b) = (&a[ca.len_utf8()..], &b[cb.len_utf8()..]);
         }
-        let la = ca.to_lowercase().next().unwrap_or(ca);
-        let lb = cb.to_lowercase().next().unwrap_or(cb);
-        let ord = la.cmp(&lb);
-        if ord != std::cmp::Ordering::Equal {
-            return ord;
-        }
-        ia.next();
-        ib.next();
     }
-    ia.peek().is_some().cmp(&ib.peek().is_some())
+    a.len().cmp(&b.len())
 }
 
 fn sort_project_tree_entries(entries: &mut [ProjectTreeEntry]) {
@@ -9738,22 +9788,22 @@ impl GitWorkspaceService {
                 continue;
             }
             collect_search_directories(fp, &mut dir_set);
-            let name = fp.rsplit('/').next().unwrap_or(fp).to_owned();
-            entries.push(FileEntry {
-                path: fp.to_owned(),
-                name,
-                entry_type: "file".to_owned(),
-            });
+            entries.push(FileEntry::new(fp.to_owned(), false));
         }
-        for dp in dir_set {
-            let name = dp.rsplit('/').next().unwrap_or(&dp).to_owned();
-            entries.push(FileEntry {
-                path: dp,
-                name,
-                entry_type: "directory".to_owned(),
-            });
+        entries.extend(dir_set.into_iter().map(|path| FileEntry::new(path, true)));
+        // Only empty queries use a sorted prefix. No caller can request
+        // more than this page, so skip sorting the rest of the index.
+        for (i, entry) in entries.iter_mut().enumerate() {
+            entry.ordinal = i as u32;
         }
-        entries.sort_by(|a, b| natural_cmp_ignore_case(&a.path, &b.path));
+        let compare = |a: &FileEntry, b: &FileEntry| {
+            natural_cmp_ignore_case(&a.path, &b.path).then_with(|| a.ordinal.cmp(&b.ordinal))
+        };
+        let keep = entries.len().min(MAX_FILE_SEARCH_RESULTS);
+        if keep < entries.len() {
+            entries.select_nth_unstable_by(keep, compare);
+        }
+        entries[..keep].sort_unstable_by(compare);
         entries
     }
 
@@ -9764,7 +9814,7 @@ impl GitWorkspaceService {
             .get("limit")
             .and_then(Value::as_u64)
             .unwrap_or(50)
-            .clamp(1, 200) as usize;
+            .clamp(1, MAX_FILE_SEARCH_RESULTS as u64) as usize;
         let (use_ignore_files, exclude_patterns) = parse_search_config(payload);
         let cache_key = format!(
             "{}|{use_ignore_files}|{}",
@@ -10474,14 +10524,41 @@ mod tests {
     }
 
     #[test]
+    fn compact_search_entries_preserve_file_and_directory_wire_shape() {
+        for (path, name, is_dir, kind) in [
+            ("src/é/🦀.rs", "🦀.rs", false, "file"),
+            ("src/é", "é", true, "directory"),
+            ("README", "README", false, "file"),
+        ] {
+            assert_eq!(
+                json!(FileEntry::new(path.into(), is_dir)),
+                json!({"path":path,"name":name,"type":kind})
+            );
+        }
+    }
+
+    #[test]
+    fn natural_path_order_preserves_numeric_runs_and_unicode_boundaries() {
+        use std::cmp::Ordering::{Equal, Less};
+        for (a, b, expected) in [
+            ("src/A2", "SRC/a2", Equal),
+            ("src/A02", "src/a2", Less),
+            ("00", "0", Less),
+            ("a99999999999999999999", "a100000000000000000000", Less),
+            ("x2/É10", "X2/é11", Less),
+            ("K1", "K1", Equal),
+            ("🦀0", "🦀0x", Less),
+        ] {
+            assert_eq!(natural_cmp_ignore_case(a, b), expected);
+            assert_eq!(natural_cmp_ignore_case(b, a), expected.reverse());
+        }
+    }
+
+    #[test]
     fn bounded_file_ranking_preserves_categories_and_natural_order() {
-        let entries: Vec<_> = ["a/x", "bx", "X", "x/other", "x2", "x3", "x10", "xÉ/a"]
+        let entries: Vec<_> = ["a/x", "bx", "X", "x/other", "x3", "x2", "x10", "xÉ/a"]
             .into_iter()
-            .map(|path| FileEntry {
-                path: path.into(),
-                name: path.rsplit('/').next().unwrap().into(),
-                entry_type: if path == "X" { "directory" } else { "file" }.into(),
-            })
+            .map(|path| FileEntry::new(path.into(), path == "X"))
             .collect();
         let expected = ["x2", "x3", "a/x", "x10", "X", "bx", "xÉ/a", "x/other"];
         for limit in 1..=entries.len() {
@@ -10497,14 +10574,29 @@ mod tests {
     }
 
     #[test]
+    fn empty_search_orders_the_entire_page_without_losing_later_matches() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        for i in 0..=MAX_FILE_SEARCH_RESULTS {
+            fs::write(repo.join(format!("file{i}")), "").unwrap();
+        }
+        let (svc, _) = make_service(tmp.path());
+        let loc: ProjectLocation = serde_json::from_value(posix_loc(&repo)).unwrap();
+        let entries = svc.build_file_search_index(&loc, true, &[]);
+        for (i, entry) in entries.iter().take(MAX_FILE_SEARCH_RESULTS).enumerate() {
+            assert_eq!(entry.path, format!("file{i}"));
+        }
+        let last = format!("file{MAX_FILE_SEARCH_RESULTS}");
+        assert_eq!(rank_file_entries(&entries, &last, 1)[0].path, last);
+        svc.clean_shutdown();
+    }
+
+    #[test]
     fn search_snapshots_share_storage_and_survive_invalidation() {
         let mut cache = SearchIndexCache::new(Duration::from_secs(60));
-        let snapshot: Arc<[FileEntry]> = vec![FileEntry {
-            path: "src/a.rs".to_owned(),
-            name: "a.rs".to_owned(),
-            entry_type: "file".to_owned(),
-        }]
-        .into();
+        let snapshot: Arc<[FileEntry]> = vec![FileEntry::new("src/a.rs".into(), false)].into();
         cache.insert("project|files".to_owned(), Arc::clone(&snapshot));
         let Some(hit) = cache.get("project|files") else {
             panic!("missing cached snapshot");
@@ -10533,11 +10625,7 @@ mod tests {
     #[ignore = "opt-in synthetic 100k-entry snapshot acquisition benchmark"]
     fn benchmark_search_snapshot_acquisition() {
         let entries: Vec<FileEntry> = (0..100_000)
-            .map(|index| FileEntry {
-                path: format!("src/group{}/file{index}.rs", index / 100),
-                name: format!("file{index}.rs"),
-                entry_type: "file".to_owned(),
-            })
+            .map(|index| FileEntry::new(format!("src/group{}/file{index}.rs", index / 100), false))
             .collect();
         let snapshot: Arc<[FileEntry]> = entries.clone().into();
         let start = Instant::now();

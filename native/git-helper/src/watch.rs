@@ -16,13 +16,13 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Trailing debounce matching the retired TS worker
-/// (`PROJECT_WATCH_DEBOUNCE_MS = 300` in `projectWatcherFilters.ts`): the
-/// timer is armed on the FIRST event for a scope and RESET by each later
-/// event, then fires once at last-event + 300ms. Measured touch→changed is
-/// therefore ~310ms when a single write produces one fs event; a write
-/// storm extends it only until events go quiet for 300ms.
+// macOS already batches writes in FSEvents. Allow one more delivery window
+// to coalesce a burst before refreshing status. Other backends emit raw events.
+#[cfg(target_os = "macos")]
+const DEBOUNCE: Duration = Duration::from_millis(180);
+#[cfg(not(target_os = "macos"))]
 const DEBOUNCE: Duration = Duration::from_millis(300);
+const MAX_DEBOUNCE: Duration = Duration::from_secs(1);
 const MAX_LINE_BYTES: u64 = 64 * 1024;
 const MAX_WATCH_ID: u64 = (1_u64 << 53) - 1;
 
@@ -115,10 +115,24 @@ struct Subscription {
     git_dirs: Vec<PathBuf>,
     paths: HashSet<PathBuf>,
     // Exactly two possible deadlines per subscription, regardless of event volume.
-    pending: HashMap<Scope, Instant>,
+    pending: HashMap<Scope, Pending>,
     // None means pathless/overflowed: preserve the conservative status refresh.
     status_paths: Option<HashSet<String>>,
     config_fingerprint: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct Pending {
+    started: Instant,
+    deadline: Instant,
+}
+
+fn schedule(pending: &mut HashMap<Scope, Pending>, scope: Scope, now: Instant) {
+    let entry = pending.entry(scope).or_insert(Pending {
+        started: now,
+        deadline: now + DEBOUNCE,
+    });
+    entry.deadline = (now + DEBOUNCE).min(entry.started + MAX_DEBOUNCE);
 }
 
 struct WatchService {
@@ -228,12 +242,12 @@ impl WatchService {
         }
         // Cover the brief registration transition for scopes whose covering
         // root changed, using the same bounded debounce as filesystem events.
-        let deadline = Instant::now() + DEBOUNCE;
+        let now = Instant::now();
         for subscription in self.subscriptions.values_mut() {
             if removed.iter().any(|path| {
                 path.starts_with(&subscription.root) || subscription.root.starts_with(path)
             }) {
-                subscription.pending.insert(Scope::Worktree, deadline);
+                schedule(&mut subscription.pending, Scope::Worktree, now);
                 subscription.status_paths = None;
             }
             if subscription.git_dirs.iter().any(|git| {
@@ -241,7 +255,7 @@ impl WatchService {
                     .iter()
                     .any(|path| git.starts_with(path) || path.starts_with(git))
             }) {
-                subscription.pending.insert(Scope::Git, deadline);
+                schedule(&mut subscription.pending, Scope::Git, now);
             }
         }
         Ok(())
@@ -404,10 +418,10 @@ impl WatchService {
                 }
             }
         }
-        let deadline = Instant::now() + DEBOUNCE;
+        let now = Instant::now();
         for (id, scope) in changes {
             if let Some(subscription) = self.subscriptions.get_mut(&id) {
-                subscription.pending.insert(scope, deadline);
+                schedule(&mut subscription.pending, scope, now);
             }
         }
         Ok(())
@@ -416,9 +430,8 @@ impl WatchService {
     fn deadline(&self) -> Option<Instant> {
         self.subscriptions
             .values()
-            .flat_map(|sub| sub.pending.values())
+            .flat_map(|sub| sub.pending.values().map(|pending| pending.deadline))
             .min()
-            .copied()
     }
 
     fn flush_due(&mut self) -> io::Result<()> {
@@ -428,7 +441,7 @@ impl WatchService {
             let due: Vec<_> = subscription
                 .pending
                 .iter()
-                .filter(|(_, time)| **time <= now)
+                .filter(|(_, pending)| pending.deadline <= now)
                 .map(|(scope, _)| *scope)
                 .collect();
             for scope in due {
@@ -584,6 +597,25 @@ pub fn run() -> ExitCode {
 mod tests {
     use super::*;
     use notify::event::{AccessKind, AccessMode, Flag};
+
+    #[test]
+    fn sustained_events_cannot_starve_a_scope() {
+        let start = Instant::now();
+        let mut pending = HashMap::new();
+        schedule(&mut pending, Scope::Worktree, start);
+        for n in 1..=9 {
+            let elapsed = Duration::from_millis(n * 100);
+            schedule(&mut pending, Scope::Worktree, start + elapsed);
+            assert_eq!(
+                pending[&Scope::Worktree].deadline,
+                start + (elapsed + DEBOUNCE).min(MAX_DEBOUNCE)
+            );
+        }
+        let later = start + Duration::from_millis(950);
+        schedule(&mut pending, Scope::Git, later);
+        assert_eq!(pending[&Scope::Worktree].deadline, start + MAX_DEBOUNCE);
+        assert_eq!(pending[&Scope::Git].deadline, later + DEBOUNCE);
+    }
 
     #[test]
     fn event_overflow_is_bounded_nonblocking_and_retains_watcher_failures() {
