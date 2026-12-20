@@ -5957,6 +5957,23 @@ fn muse_session_env(mode: MuseMode) -> BTreeMap<String, String> {
     ])
 }
 
+fn muse_interrupt_frame(session_id: &str, turn_id: Option<&str>) -> Value {
+    let mut params = json!({
+        "commandId": poracode_supervisor::muse_client::mint_command_id(),
+        "sessionId": session_id,
+        "retract": false
+    });
+    if let Some(turn_id) = turn_id {
+        params["turnId"] = json!(turn_id);
+    }
+    json!({
+        "jsonrpc": "2.0",
+        "id": format!("poracode-interrupt-{}", Uuid::new_v4()),
+        "method": "turn/interrupt",
+        "params": params
+    })
+}
+
 fn open_muse_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
@@ -6336,7 +6353,7 @@ fn open_muse_session(
             .ok_or_else(|| "Muse has no active turn to steer".to_owned())?;
         let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
         let mut params = json!({
-            "commandId": format!("cmd-{}", Uuid::new_v4()),
+            "commandId": poracode_supervisor::muse_client::mint_command_id(),
             "sessionId": sid,
             "expectedTurnId": expected_turn_id,
             "input": [{ "type": "text", "text": prompt }],
@@ -6354,6 +6371,7 @@ fn open_muse_session(
         send_oob_steer_line(writer, &muse_oob_waiters, &steer_id, &line)
     });
 
+    let interrupt_muse_turn = Arc::clone(&active_muse_turn_id);
     Ok(Arc::new(StdioSessionHandle {
         codex_turns: None,
         provider_id: config.provider_id.clone(),
@@ -6368,18 +6386,8 @@ fn open_muse_session(
             let Some(sid) = session_id else {
                 return Err("no active Muse session id".to_owned());
             };
-            let id = format!("poracode-interrupt-{}", Uuid::new_v4());
-            let line = json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": "turn/interrupt",
-                "params": {
-                    "commandId": format!("cmd-{}", Uuid::new_v4()),
-                    "sessionId": sid,
-                    "retract": false
-                }
-            })
-            .to_string();
+            let turn = lock_unpoisoned(&interrupt_muse_turn).clone();
+            let line = muse_interrupt_frame(sid, turn.as_deref()).to_string();
             writer.write_line(&line)
         }),
         steer_fn: Some(steer_fn),
@@ -9501,6 +9509,24 @@ fn open_sidecar_session(
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
+    #[test]
+    fn muse_interrupt_targets_native_turn_with_uuid_v7_command() {
+        use super::*;
+        let frame = muse_interrupt_frame("session", Some("native-turn"));
+        assert_eq!(frame["method"], "turn/interrupt");
+        assert_eq!(frame["params"]["sessionId"], "session");
+        assert_eq!(frame["params"]["turnId"], "native-turn");
+        assert_eq!(frame["params"]["retract"], false);
+        let command = Uuid::parse_str(frame["params"]["commandId"].as_str().expect("command id"))
+            .expect("UUID");
+        assert_eq!(command.get_version_num(), 7);
+        assert!(
+            muse_interrupt_frame("session", None)["params"]
+                .get("turnId")
+                .is_none()
+        );
+    }
+
     #[test]
     fn opencode_v2_permission_and_form_payloads_match_renderer_contract() {
         use super::*;
