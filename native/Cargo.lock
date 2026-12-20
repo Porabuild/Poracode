@@ -2285,6 +2285,7 @@ name = "poracode-execd"
 version = "0.5.0"
 dependencies = [
  "base64",
+ "crossbeam-channel",
  "libc",
  "poracode-framing",
  "poracode-terminal",

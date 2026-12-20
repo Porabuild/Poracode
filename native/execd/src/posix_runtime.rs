@@ -1290,17 +1290,15 @@ struct Replay {
     end: u64,
 }
 
-enum ConnectionWriter {
-    Legacy(mpsc::Sender<Vec<u8>>),
-    Bounded(mpsc::SyncSender<Vec<u8>>),
-}
+struct ConnectionWriter(crossbeam_channel::Sender<Vec<u8>>);
 
 impl ConnectionWriter {
     fn send(&self, bytes: Vec<u8>) -> Result<(), ()> {
-        match self {
-            Self::Legacy(sender) => sender.send(bytes).map_err(|_| ()),
-            Self::Bounded(sender) => sender.try_send(bytes).map_err(|_| ()),
-        }
+        // A brief PTY burst can fill the queue before the writer is scheduled.
+        // Bound the wait so a stalled owner cannot prevent custody checks.
+        self.0
+            .send_timeout(bytes, Duration::from_millis(100))
+            .map_err(|_| ())
     }
 }
 
@@ -3338,11 +3336,9 @@ fn connection_thread(
     }
     let (writer_tx, writer_rx) =
         if provisioning.protocol_version == crate::protocol::INVENTORY_PROTOCOL_VERSION {
-            let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
-            (ConnectionWriter::Bounded(tx), rx)
+            crossbeam_channel::bounded::<Vec<u8>>(16)
         } else {
-            let (tx, rx) = mpsc::channel::<Vec<u8>>();
-            (ConnectionWriter::Legacy(tx), rx)
+            crossbeam_channel::unbounded::<Vec<u8>>()
         };
     let written = Arc::new(AtomicU64::new(0));
     let sent = Arc::new(AtomicU64::new(0));
@@ -3372,7 +3368,7 @@ fn connection_thread(
             shutdown,
             authority: connect.authority,
             incarnation: connect.incarnation,
-            writer: writer_tx,
+            writer: ConnectionWriter(writer_tx),
             written,
             sent,
             writer_done,
@@ -4430,14 +4426,29 @@ mod tests {
     }
 
     #[test]
+    fn bounded_writer_waits_for_capacity_and_rejects_a_stalled_peer() {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let writer = ConnectionWriter(tx);
+        writer.send(vec![1]).unwrap();
+        thread::scope(|scope| {
+            let pending = scope.spawn(|| writer.send(vec![2]));
+            thread::sleep(Duration::from_millis(10));
+            assert_eq!(rx.recv().unwrap(), vec![1]);
+            pending.join().unwrap().unwrap();
+        });
+        assert!(writer.send(vec![3]).is_err());
+        assert_eq!(rx.recv().unwrap(), vec![2]);
+    }
+
+    #[test]
     fn dropping_connection_unblocks_stale_reader() {
         let (stream, mut peer) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let (writer, _receiver) = mpsc::channel();
+        let (writer, _receiver) = crossbeam_channel::unbounded();
         let connection = Connection {
             id: 1,
             shutdown: stream,
-            writer: ConnectionWriter::Legacy(writer),
+            writer: ConnectionWriter(writer),
             written: Arc::new(AtomicU64::new(0)),
             sent: Arc::new(AtomicU64::new(0)),
             writer_done: Arc::new(AtomicBool::new(false)),
