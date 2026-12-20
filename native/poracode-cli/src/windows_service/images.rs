@@ -735,10 +735,11 @@ mod tests {
     #[test]
     fn records_are_bounded_and_reject_hardlinks() {
         let directory = tempfile::tempdir().unwrap();
-        let path = ordinary(directory.path()).join("record");
+        let directory_path = canonical(directory.path()).unwrap();
+        let path = directory_path.join("record");
         fs::write(&path, b"record").unwrap();
         assert_eq!(read_record(&path).unwrap(), b"record");
-        let alias = ordinary(directory.path()).join("alias");
+        let alias = directory_path.join("alias");
         fs::hard_link(&path, &alias).unwrap();
         assert!(read_record(&path).is_err());
         assert!(read_record(&alias).is_err());

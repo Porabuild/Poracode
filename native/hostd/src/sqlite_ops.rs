@@ -128,6 +128,9 @@ pub fn backup_database(database: &Path, destination: &Path, custody: bool) -> Re
         .busy_timeout(BUSY_TIMEOUT)
         .map_err(|error| error.to_string())?;
 
+    // Resolve /var without following the snapshot directory or the database itself.
+    #[cfg(target_os = "macos")]
+    let destination = &lease_path(destination, true).map_err(|error| error.to_string())?;
     ensure_no_snapshot_sidecars(destination)?;
     create_private_destination(destination)?;
     let mut cleanup = CleanupOnError {

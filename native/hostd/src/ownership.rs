@@ -1270,15 +1270,22 @@ mod tests {
     #[test]
     fn native_root_alias_reopens_the_same_namespace_only() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("demo.host-v1");
+        #[cfg(unix)]
+        let canonical_dir = dir.path().canonicalize().unwrap();
+        #[cfg(not(unix))]
+        let canonical_dir = dir.path();
+        let root = canonical_dir.join("demo.host-v1");
         std::fs::create_dir(&root).unwrap();
         ensure_host_root_manifest(&root, root.to_str()).unwrap();
         let path = root.join(HOST_ROOT_MANIFEST_FILE);
         let mut record: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(record["profileNamespace"], json!(dir.path().join("demo")));
+        assert_eq!(
+            record["profileNamespace"],
+            json!(canonical_dir.join("demo"))
+        );
         ensure_host_root_manifest(&root, None).unwrap();
-        let alias = dir.path().join("child");
+        let alias = canonical_dir.join("child");
         std::fs::create_dir(&alias).unwrap();
         ensure_host_root_manifest(&alias.join("../demo.host-v1"), None).unwrap();
         record["profileNamespace"] = json!(root);
