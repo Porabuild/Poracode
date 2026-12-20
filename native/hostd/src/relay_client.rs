@@ -803,15 +803,28 @@ impl RelayHostClient {
         if self.pump.is_none() {
             return;
         }
-        let stream = self.writer.try_lock();
-        self.shutdown.store(true, Ordering::SeqCst);
-        self.wake.notify();
-        if let Ok(mut stream) = stream {
+        // A peer can receive the final response before its writer releases the lock.
+        // Keep the pump alive until Close is sent, but interrupt a stuck write.
+        if let Ok(mut stream) = self.writer.try_lock() {
+            self.shutdown.store(true, Ordering::SeqCst);
+            self.wake.notify();
             let _ = write_masked_frame(
                 &mut *stream,
                 OP_CLOSE,
                 &close_payload(CLOSE_NORMAL, "client closed"),
             );
+        } else {
+            thread::scope(|scope| {
+                let (done, finished) = std::sync::mpsc::channel();
+                let writer = &self.writer;
+                scope.spawn(move || {
+                    send_close(writer, CLOSE_NORMAL, "client closed");
+                    let _ = done.send(());
+                });
+                let _ = finished.recv_timeout(Duration::from_millis(100));
+                self.shutdown.store(true, Ordering::SeqCst);
+                self.wake.notify();
+            });
         }
         let _ = self.socket.shutdown(Shutdown::Both);
         if let Some(pump) = self.pump.take() {
@@ -2652,7 +2665,17 @@ mod tests {
         );
         drop(requests);
 
+        // Model the response writer still owning its lock when the peer signals.
+        let writer = Arc::clone(&client.writer);
+        let (held, acquired) = mpsc::channel();
+        let response = thread::spawn(move || {
+            let _guard = lock(&writer);
+            held.send(()).expect("writer held");
+            thread::sleep(Duration::from_millis(10));
+        });
+        acquired.recv().expect("writer acquired");
         client.close();
+        response.join().expect("writer released");
         assert!(!client.is_running());
         relay.join();
     }

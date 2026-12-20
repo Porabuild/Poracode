@@ -101,7 +101,7 @@ function runSelectedJobs(selected, os, sha, peers) {
         delete env.GIT_CONFIG_COUNT;
       }
       for (const [k, v] of Object.entries(step.env))
-        env[k] = v.replaceAll("@WORKSPACE@", process.cwd());
+        env[k] = v === "@RUNNER_TEMP@" ? dir : v.replaceAll("@WORKSPACE@", process.cwd());
       for (const line of readFileSync(envFile, "utf8").split(/\r?\n/u)) {
         const match = /^(IOS_SIMULATOR_ID|IOS_DESTINATION)=(.+)$/u.exec(line);
         if (match) env[match[1]] = match[2];

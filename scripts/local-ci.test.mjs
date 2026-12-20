@@ -29,6 +29,11 @@ void test("PR plan carries workflow commands, all six shards, and platform condi
   assert.equal(shard.env.PORACODE_TEST_LANE, "core");
   const windows = jobs.filter((job) => job.os === "Windows");
   assert.equal(windows.length, 4);
+  const hostTests = windows
+    .flatMap((job) => job.steps)
+    .find((step) => step.name === "Test host services");
+  assert.equal(hostTests.env.TEMP, "@RUNNER_TEMP@");
+  assert.equal(hostTests.env.TMP, "@RUNNER_TEMP@");
   const commands = windows.flatMap((job) => job.steps.map((step) => step.cmd)).join("\n");
   assert.match(commands, /poracode-pty-job-owner/u);
   assert.doesNotMatch(commands, /xvfb|cargo deny|sudo/u);
@@ -177,10 +182,14 @@ void test("local CI acquires a shared slot before emulating CI and releases it a
     delete process.env.PORACODE_HEAVY_GATE_PEERS;
     writeFileSync(
       "probe.mjs",
-      `import fs from 'node:fs'; fs.writeFileSync("out", [process.env.CI,process.env.PORACODE_HEAVY_GATE_PEERS].join("/"))`,
+      `import fs from 'node:fs'; if(process.env.TEMP !== process.env.RUNNER_TEMP) process.exit(1); fs.writeFileSync("out", [process.env.CI,process.env.PORACODE_HEAVY_GATE_PEERS].join("/"))`,
     );
     const jobs = [
-      { id: "probe", os, steps: [{ name: "probe", cmd: "node probe.mjs", cwd: ".", env: {} }] },
+      {
+        id: "probe",
+        os,
+        steps: [{ name: "probe", cmd: "node probe.mjs", cwd: ".", env: { TEMP: "@RUNNER_TEMP@" } }],
+      },
     ];
     await runJobs(jobs, [], null, locks);
     assert.equal(readFileSync("out", "utf8"), "true/2");
