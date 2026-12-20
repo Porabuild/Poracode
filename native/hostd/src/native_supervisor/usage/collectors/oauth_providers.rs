@@ -780,6 +780,16 @@ fn resolve_copilot_token(ctx: &CollectorContext) -> Option<String> {
     None
 }
 
+#[test]
+fn free_copilot_sku_takes_precedence_over_individual_account_type() {
+    let free = json!({"copilot_plan":"individual","access_type_sku":"free_limited_copilot"});
+    assert_eq!(parse_copilot_usage(&free, 0)["plan"], "Copilot Free");
+    assert_eq!(
+        parse_copilot_usage(&json!({"copilot_plan":"individual"}), 0)["plan"],
+        "Copilot Pro"
+    );
+}
+
 fn copilot_plan_label(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim();
     if trimmed.is_empty() {
@@ -796,7 +806,6 @@ fn copilot_plan_label(raw: Option<&str>) -> Option<String> {
 }
 
 pub fn parse_copilot_usage(body: &Value, now_ms: u64) -> Value {
-    let plan = copilot_plan_label(body["copilot_plan"].as_str());
     let plan_kind = body["copilot_plan"]
         .as_str()
         .map(|s| s.trim().to_ascii_lowercase())
@@ -805,6 +814,13 @@ pub fn parse_copilot_usage(body: &Value, now_ms: u64) -> Value {
         .as_str()
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
+    // GitHub also calls free personal accounts "individual". The SKU
+    // distinguishes those from paid personal plans.
+    let plan = if sku_kind == "free_limited_copilot" {
+        copilot_plan_label(Some("free"))
+    } else {
+        copilot_plan_label(body["copilot_plan"].as_str())
+    };
     let mut windows = Vec::new();
     let paid_reset = to_epoch_ms(&body["quota_reset_date"]);
     let premium = body.pointer("/quota_snapshots/premium_interactions");

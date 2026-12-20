@@ -313,7 +313,7 @@ fn unique_copilot_models(models: Vec<Value>) -> impl Iterator<Item = Value> {
 
 pub fn probe_copilot(
     bin: Option<&Path>,
-    _version: Option<&str>,
+    version: Option<&str>,
     instance_env: Option<&BTreeMap<String, String>>,
 ) -> ProviderStatusOverlay {
     let env = instance_env.cloned().unwrap_or_default();
@@ -377,8 +377,16 @@ pub fn probe_copilot(
         };
         if let Some(acp) = probe_acp_capabilities(exe, &opts) {
             if !acp.models.is_empty() {
+                let fusion = version
+                    .and_then(crate::native_supervisor::detection::binary::parse_semver_triplet)
+                    .is_some_and(|v| v >= (1, 0, 125));
                 caps.models = unique_copilot_models(acp.models)
                     .map(|mut m| {
+                        // The CLI calls this route Copilot Fusion while ACP
+                        // still requires the stable auto ID.
+                        if fusion && m["id"] == "auto" && m["label"] == "Auto" {
+                            m["label"] = json!("Copilot Fusion (Auto)");
+                        }
                         if let Some(id) = m["id"].as_str()
                             && let Some(meta) = acp.model_metadata.get(id)
                             && let Some(rate) = read_copilot_usage_rate(meta)
