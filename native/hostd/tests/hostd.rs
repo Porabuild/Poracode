@@ -93,14 +93,17 @@ fn spawn_hostd_with_env(root: &Path, extra: &[&str], env: &[(&str, &str)]) -> Ru
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .expect("spawn hostd");
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().expect("hostd stdout");
-    let ready_line = line_reader(stdout)
-        .recv_timeout(Duration::from_secs(45))
-        .expect("ready line");
+    let ready = line_reader(stdout).recv_timeout(Duration::from_secs(45));
+    if ready.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let ready_line = ready.expect("ready line");
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_eq!(ready["type"], "ready", "{ready}");
     let port = ready["port"].as_u64().expect("ready port");

@@ -306,7 +306,9 @@ export function prepareExecd({
       throw new Error("Execd inputs changed during preparation; rerun.");
     return previous;
   }
-  return withTemporaryCargoTarget(sourceRoot, "execd-build-", (buildDirectory) => {
+  return withTemporaryCargoTarget(sourceRoot, "execd-build-", (temporaryDirectory) => {
+    // Resolve Windows short names before comparing compiler output custody.
+    const buildDirectory = realpathSync.native(temporaryDirectory);
     const built = {};
     for (const { target, triple } of rebuild) {
       try {
