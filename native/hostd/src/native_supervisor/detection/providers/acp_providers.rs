@@ -88,31 +88,70 @@ pub fn humanize_gemini_model_id(id: &str) -> String {
     humanize_model_id(stripped)
 }
 
-fn evaluate_gemini_auth(extra: &BTreeMap<String, String>) -> (String, Option<Value>) {
-    let config_dir = extra
-        .get("GEMINI_CLI_HOME")
-        .or_else(|| extra.get("GEMINI_HOME"))
-        .map(std::path::PathBuf::from)
-        .or_else(|| user_home_dir().map(|h| h.join(".gemini")));
+fn gemini_config_dir(
+    cli_home: Option<&str>,
+    legacy_home: Option<&str>,
+    home: Option<&Path>,
+) -> Option<std::path::PathBuf> {
+    let nonempty = |value: &str| !value.trim().is_empty();
+    cli_home
+        .filter(|v| nonempty(v))
+        .map(|v| Path::new(v.trim()).join(".gemini"))
+        .or_else(|| {
+            legacy_home
+                .filter(|v| nonempty(v))
+                .map(|v| Path::new(v.trim()).to_path_buf())
+        })
+        .or_else(|| home.map(|h| h.join(".gemini")))
+}
+
+fn gemini_cloud_auth_state(
+    adc: bool,
+    vertex: bool,
+    selected: Option<&str>,
+    base_url: bool,
+) -> &'static str {
+    if adc && (vertex || matches!(selected, Some("vertex-ai" | "cloud-shell"))) {
+        "authenticated"
+    } else if base_url {
+        "unknown"
+    } else {
+        "missing"
+    }
+}
+
+fn evaluate_gemini_auth(extra: &BTreeMap<String, String>) -> (String, Option<Value>, bool) {
+    let env_value = |key: &str| extra.get(key).cloned().or_else(|| env::var(key).ok());
+    let cli_home = env_value("GEMINI_CLI_HOME");
+    let legacy_home = env_value("GEMINI_HOME");
+    let home = user_home_dir();
+    let config_dir =
+        gemini_config_dir(cli_home.as_deref(), legacy_home.as_deref(), home.as_deref());
     let api_key = any_env_nonempty(&["GEMINI_API_KEY", "GOOGLE_API_KEY"], extra);
-    let google_creds = extra
-        .get("GOOGLE_APPLICATION_CREDENTIALS")
-        .cloned()
-        .or_else(|| env::var("GOOGLE_APPLICATION_CREDENTIALS").ok());
-    let service_acct = google_creds
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
-    let creds_env = google_creds
+    let service_acct = env_value("GOOGLE_APPLICATION_CREDENTIALS")
         .as_deref()
         .map(str::trim)
-        .is_some_and(|s| !s.is_empty() && Path::new(s).is_file());
+        .is_some_and(|s| {
+            !s.is_empty() && fs::metadata(s).is_ok_and(|m| m.is_file() && m.len() > 0)
+        });
     let vertex = any_env_nonempty(&["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"], extra);
     let base_url = any_env_nonempty(&["GOOGLE_GEMINI_BASE_URL"], extra);
+    let cloud_config = env_value("CLOUDSDK_CONFIG")
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".config/gcloud")));
+    let adc_present = cloud_config.is_some_and(|dir| {
+        fs::metadata(dir.join("application_default_credentials.json"))
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+    });
 
     let mut oauth_present = false;
+    let mut file_keychain_present = false;
     let mut active_email = None;
     let mut selected_type = None;
     if let Some(dir) = config_dir {
+        file_keychain_present = fs::metadata(dir.join("gemini-credentials.json"))
+            .is_ok_and(|m| m.is_file() && m.len() > 0);
         if let Ok(raw) = fs::read_to_string(dir.join("oauth_creds.json"))
             && let Ok(val) = serde_json::from_str::<Value>(&raw)
         {
@@ -143,19 +182,30 @@ fn evaluate_gemini_auth(extra: &BTreeMap<String, String>) -> (String, Option<Val
         }
     }
 
-    let authed = api_key
-        || (service_acct && creds_env)
-        || vertex
-        || base_url
+    let api_key_configured =
+        api_key || (file_keychain_present && selected_type.as_deref() == Some("gemini-api-key"));
+    let authed = api_key_configured
+        || service_acct
         || oauth_present
-        || (selected_type.as_deref() == Some("oauth-personal") && active_email.is_some());
+        || file_keychain_present
+        || active_email.is_some();
+    let cloud_state =
+        gemini_cloud_auth_state(adc_present, vertex, selected_type.as_deref(), base_url);
     let auth_state = if authed {
         "authenticated".to_owned()
     } else {
-        "missing".to_owned()
+        cloud_state.to_owned()
     };
     let meta = active_email.map(|e| json!({ "authenticatedAs": e }));
-    (auth_state, meta)
+    (auth_state, meta, api_key_configured)
+}
+
+fn reconcile_gemini_auth<'a>(local: &'a str, acp: &str, api_key_configured: bool) -> &'a str {
+    if acp == "missing" && !api_key_configured {
+        "missing"
+    } else {
+        local
+    }
 }
 
 pub fn probe_gemini(
@@ -164,7 +214,7 @@ pub fn probe_gemini(
     instance_env: Option<&BTreeMap<String, String>>,
 ) -> ProviderStatusOverlay {
     let env = instance_env.cloned().unwrap_or_default();
-    let (mut auth_state, provider_metadata) = evaluate_gemini_auth(&env);
+    let (mut auth_state, provider_metadata, api_key_configured) = evaluate_gemini_auth(&env);
 
     let mut caps = ProbedCapabilities {
         models: Vec::new(),
@@ -225,10 +275,9 @@ pub fn probe_gemini(
             if acp.model_context_sizes.is_some() {
                 caps.model_context_sizes = acp.model_context_sizes;
             }
-            if let Some(ast) = acp.auth_state
-                && (auth_state != "authenticated" || ast == "authenticated")
-            {
-                auth_state = ast;
+            if let Some(ast) = acp.auth_state {
+                auth_state =
+                    reconcile_gemini_auth(&auth_state, &ast, api_key_configured).to_owned();
             }
         }
     }
@@ -1375,6 +1424,29 @@ fn format_deepseek_model_label(id: &str, raw_label: &str) -> String {
     }
 }
 
+fn deepseek_has_credentials(raw: &str) -> bool {
+    let Ok(data) = serde_saphyr::from_str::<Value>(raw) else {
+        return false;
+    };
+    if data["version"] != 1 {
+        return false;
+    }
+    let nonempty = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
+    let account = &data["records"]["deepseek-account-platform/default"];
+    data["refs"]
+        .as_object()
+        .is_some_and(|refs| refs.values().any(nonempty))
+        || (account["kind"] == "grant" && nonempty(&account["payload"]["token"]))
+}
+
+fn deepseek_env_has_key(raw: &str) -> bool {
+    dotenvy::from_read_iter(raw.as_bytes())
+        .flatten()
+        .filter(|(name, _)| name == "DEEPSEEK_API_KEY")
+        .last()
+        .is_some_and(|(_, key)| !key.trim().is_empty())
+}
+
 pub fn probe_deepseek(
     bin: Option<&Path>,
     _version: Option<&str>,
@@ -1383,13 +1455,15 @@ pub fn probe_deepseek(
     let env = instance_env.cloned().unwrap_or_default();
     let dsh_home = env
         .get("DSH_HOME")
+        .cloned()
+        .or_else(|| env::var("DSH_HOME").ok())
+        .filter(|s| !s.trim().is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| user_home_dir().map(|h| h.join(".dsh")));
 
     let file_authed = dsh_home.as_ref().is_some_and(|h| {
-        fs::read_to_string(h.join(".credentials.yaml"))
-            .is_ok_and(|y| y.contains("token:") || y.contains("refs:"))
-            || fs::read_to_string(h.join(".env")).is_ok_and(|e| e.contains("DEEPSEEK_API_KEY="))
+        fs::read_to_string(h.join(".credentials.yaml")).is_ok_and(|y| deepseek_has_credentials(&y))
+            || fs::read_to_string(h.join(".env")).is_ok_and(|e| deepseek_env_has_key(&e))
     });
     let auth_state = if any_env_nonempty(&["DEEPSEEK_API_KEY"], &env) || file_authed {
         "authenticated".to_owned()
@@ -1758,6 +1832,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gemini_config_home_uses_cli_root_and_legacy_directory() {
+        let home = Path::new("home");
+        assert_eq!(
+            gemini_config_dir(Some("cli"), Some("legacy"), Some(home)),
+            Some(Path::new("cli").join(".gemini"))
+        );
+        assert_eq!(
+            gemini_config_dir(Some("  "), Some(" legacy "), Some(home)),
+            Some(Path::new("legacy").to_path_buf())
+        );
+        assert_eq!(
+            gemini_config_dir(None, None, Some(home)),
+            Some(home.join(".gemini"))
+        );
+    }
+
+    #[test]
+    fn gemini_cloud_configuration_requires_adc() {
+        assert_eq!(gemini_cloud_auth_state(false, true, None, false), "missing");
+        assert_eq!(gemini_cloud_auth_state(false, false, None, true), "unknown");
+        assert_eq!(
+            gemini_cloud_auth_state(true, true, None, false),
+            "authenticated"
+        );
+        assert_eq!(
+            gemini_cloud_auth_state(true, false, Some("vertex-ai"), false),
+            "authenticated"
+        );
+        assert_eq!(gemini_cloud_auth_state(true, false, None, false), "missing");
+    }
+
+    #[test]
+    fn deepseek_requires_a_valid_key_reference_or_default_account_grant() {
+        for invalid in [
+            "version: 1\nrefs: {}",
+            "version: 1\nrefs: [broken",
+            "version: 1\nrefs: {key: 123}",
+            "version: 2\nrefs: {key: future}",
+            "version: 1\nrecords:\n  deepseek-account-platform/device:\n    kind: grant\n    payload: {token: device}",
+        ] {
+            assert!(!deepseek_has_credentials(invalid));
+        }
+        assert!(deepseek_has_credentials(
+            "version: 1\nrefs: {CUSTOM: fixture}"
+        ));
+        assert!(deepseek_has_credentials(
+            "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload: {token: fixture}"
+        ));
+        assert!(!deepseek_env_has_key("# DEEPSEEK_API_KEY=fixture"));
+        assert!(!deepseek_env_has_key("DEEPSEEK_API_KEY=''"));
+        assert!(deepseek_env_has_key("export DEEPSEEK_API_KEY='fixture'"));
+    }
+
+    #[test]
     fn factory_thought_levels_preserve_empty_array_and_shorten_rate() {
         let empty = json!({ "factory": { "supportedReasoningEfforts": [] } });
         assert_eq!(extract_factory_thought_levels(&empty), Some((vec![], None)));
@@ -1839,6 +1967,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn gemini_explicit_auth_required_overrides_stale_oauth_evidence() {
+        assert_eq!(
+            reconcile_gemini_auth("authenticated", "missing", false),
+            "missing"
+        );
+        assert_eq!(
+            reconcile_gemini_auth("authenticated", "missing", true),
+            "authenticated"
+        );
+        assert_eq!(
+            reconcile_gemini_auth("missing", "authenticated", false),
+            "missing"
+        );
+    }
     #[test]
     fn qwen_qoder_copilot_and_acp_generic_match_node_defaults_and_auth() {
         let qwen_uninstalled = probe_qwen(None, None, None);

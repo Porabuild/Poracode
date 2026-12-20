@@ -642,23 +642,69 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         cwd: &str,
         mcp_servers: &[McpServer],
     ) -> Result<String, AcpClientError> {
+        self.session_new_outcome(cwd, mcp_servers)
+            .map(|outcome| outcome.session_id)
+    }
+
+    /// Open a session and retain its advertised configuration.
+    pub fn session_new_outcome(
+        &mut self,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+    ) -> Result<SessionOpenOutcome, AcpClientError> {
         if cwd.is_empty() {
             return Err(AcpClientError::InvalidMessage(
                 "session cwd must not be empty".to_owned(),
             ));
         }
-        let params = json!({
-            "cwd": cwd,
-            "mcpServers": mcp_servers
-        });
-        let result = self.request("session/new", params)?;
-        let response: NewSessionResponse = serde_json::from_value(result).map_err(|error| {
-            AcpClientError::InvalidMessage(format!("invalid ACP session/new response: {error}"))
-        })?;
-        if response.session_id.is_empty() {
-            return Err(AcpClientError::EmptySessionId);
-        }
-        Ok(response.session_id)
+        let result = self.request(
+            "session/new",
+            json!({
+                "cwd": cwd,
+                "mcpServers": mcp_servers
+            }),
+        )?;
+        let response: NewSessionResponse =
+            serde_json::from_value(result.clone()).map_err(|error| {
+                AcpClientError::InvalidMessage(format!("invalid ACP session/new response: {error}"))
+            })?;
+        ensure_session_id(&response.session_id)?;
+        Ok(SessionOpenOutcome {
+            session_id: response.session_id,
+            modes: result.get("modes").cloned(),
+            config_options: result.get("configOptions").cloned(),
+            raw: result,
+        })
+    }
+
+    /// Set an advertised session configuration option.
+    pub fn session_set_config_option(
+        &mut self,
+        session_id: &str,
+        config_id: &str,
+        value: &str,
+    ) -> Result<Value, AcpClientError> {
+        ensure_session_id(session_id)?;
+        self.request(
+            "session/set_config_option",
+            json!({
+                "sessionId": session_id, "configId": config_id, "value": value
+            }),
+        )
+    }
+
+    /// Set the model for agents using the legacy ACP model method.
+    pub fn session_set_model(
+        &mut self,
+        session_id: &str,
+        model: &str,
+    ) -> Result<(), AcpClientError> {
+        ensure_session_id(session_id)?;
+        self.request(
+            "session/set_model",
+            json!({ "sessionId": session_id, "modelId": model }),
+        )?;
+        Ok(())
     }
 
     /// Load an existing ACP session (`session/load`), dispatching replay
@@ -808,13 +854,36 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         on_update: &mut dyn FnMut(&SessionUpdate),
         handler: &mut dyn AcpClientHandler,
     ) -> Result<PromptResponse, AcpClientError> {
+        self.session_prompt_with_handler_on_sent(
+            session_id,
+            content,
+            on_update,
+            handler,
+            &mut || {},
+        )
+    }
+
+    /// Release dispatch ownership after the prompt has been written, before waiting for its response.
+    pub fn session_prompt_with_handler_on_sent(
+        &mut self,
+        session_id: &str,
+        content: &[ContentBlock],
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+        on_sent: &mut dyn FnMut(),
+    ) -> Result<PromptResponse, AcpClientError> {
         ensure_session_id(session_id)?;
         let params = json!({
             "sessionId": session_id,
             "prompt": content
         });
-        let result =
-            self.request_streaming_with_handler("session/prompt", params, on_update, handler)?;
+        let result = self.request_streaming_with_handler_on_sent(
+            "session/prompt",
+            params,
+            on_update,
+            handler,
+            on_sent,
+        )?;
         serde_json::from_value(result).map_err(|error| {
             AcpClientError::InvalidMessage(format!("invalid ACP session/prompt response: {error}"))
         })
@@ -842,6 +911,17 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         on_update: &mut dyn FnMut(&SessionUpdate),
         handler: &mut dyn AcpClientHandler,
     ) -> Result<Value, AcpClientError> {
+        self.request_streaming_with_handler_on_sent(method, params, on_update, handler, &mut || {})
+    }
+
+    fn request_streaming_with_handler_on_sent(
+        &mut self,
+        method: &str,
+        params: Value,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+        on_sent: &mut dyn FnMut(),
+    ) -> Result<Value, AcpClientError> {
         let id = self.next_id;
         self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
             AcpClientError::InvalidMessage("JSON-RPC request id overflow".to_owned())
@@ -852,6 +932,7 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             "method": method,
             "params": params
         }))?;
+        on_sent();
 
         loop {
             let message = self.read_message()?;
@@ -1660,6 +1741,35 @@ mod tests {
     }
 
     #[test]
+    fn session_options_are_retained_and_selection_requests_use_wire_values() {
+        let options = json!([{"id":"model","type":"select","category":"model","currentValue":"a"}]);
+        let mut client = scripted(&[
+            json!({"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":options}}),
+            json!({"jsonrpc":"2.0","id":2,"result":{"configOptions":[]}}),
+            json!({"jsonrpc":"2.0","id":3,"result":{}}),
+        ]);
+        let opened = client.session_new_outcome("/work", &[]).expect("open");
+        assert_eq!(opened.config_options, Some(options));
+        client
+            .session_set_config_option("s", "model", "b")
+            .expect("select");
+        client
+            .session_set_model("s", "legacy")
+            .expect("legacy select");
+        let requests = written_messages(client.writer());
+        assert_eq!(requests[1]["method"], "session/set_config_option");
+        assert_eq!(
+            requests[1]["params"],
+            json!({"sessionId":"s","configId":"model","value":"b"})
+        );
+        assert_eq!(requests[2]["method"], "session/set_model");
+        assert_eq!(
+            requests[2]["params"],
+            json!({"sessionId":"s","modelId":"legacy"})
+        );
+    }
+
+    #[test]
     fn session_new_returns_the_session_id_and_sends_cwd_and_mcp_servers() {
         let mut client = scripted(&[json!({
             "jsonrpc": "2.0",
@@ -2042,6 +2152,53 @@ mod tests {
                     .contains(method)
             );
         }
+    }
+
+    #[test]
+    fn prompt_dispatch_callback_runs_before_response_read() {
+        use std::cell::Cell;
+        use std::io::{BufRead, Read};
+        use std::rc::Rc;
+
+        struct CheckedReader {
+            dispatched: Rc<Cell<bool>>,
+            data: std::io::Cursor<Vec<u8>>,
+        }
+        impl Read for CheckedReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                assert!(self.dispatched.get());
+                self.data.read(buf)
+            }
+        }
+        impl BufRead for CheckedReader {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                assert!(self.dispatched.get());
+                self.data.fill_buf()
+            }
+            fn consume(&mut self, amount: usize) {
+                self.data.consume(amount);
+            }
+        }
+
+        let dispatched = Rc::new(Cell::new(false));
+        let reader = CheckedReader {
+            dispatched: Rc::clone(&dispatched),
+            data: std::io::Cursor::new(
+                b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"stopReason\":\"cancelled\"}}\n"
+                    .to_vec(),
+            ),
+        };
+        let mut client = AcpClient::new(reader, Vec::<u8>::new());
+        let mut handler = NoopHandler;
+        let result = client.session_prompt_with_handler_on_sent(
+            "session-1",
+            &[ContentBlock::text("hello")],
+            &mut |_| {},
+            &mut handler,
+            &mut || dispatched.set(true),
+        );
+        assert!(result.is_ok());
+        assert!(dispatched.get());
     }
 
     #[test]

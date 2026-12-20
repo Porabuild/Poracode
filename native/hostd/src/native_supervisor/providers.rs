@@ -26,14 +26,13 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use poracode_supervisor::acp_client::{
-    AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, ClientInfo, ContentBlock,
-    EnvVariable, HttpHeader, InitializeResponse, McpServer, PromptResponse, RpcError,
-    SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
+    AcpClient, AcpClientCapabilities, AcpClientHandler, ClientInfo, ContentBlock, EnvVariable,
+    HttpHeader, InitializeResponse, McpServer, PromptResponse, RpcError, SessionOpenOutcome,
+    SessionUpdate, SessionUpdateKind,
 };
 use poracode_supervisor::acp_manifest::AcpProviderManifest;
 use poracode_supervisor::antigravity_client::{
-    ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV, AntigravityClient, AntigravityClientError,
-    AntigravityLaunchConfig,
+    ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV, AntigravityClient, AntigravityLaunchConfig,
 };
 use poracode_supervisor::claude_stream_client::{
     CLAUDE_STREAM_PROTOCOL_ARGS, ClaudeContentBlock, ClaudeControlHandler,
@@ -48,7 +47,7 @@ use poracode_supervisor::devin_client::{
     DevinClient, DevinEvent, DevinStartSession, DevinToolCallPhase, DevinTurnStatus,
 };
 use poracode_supervisor::dispatcher::{ProviderRuntimeDispatcher, RuntimeLane, RuntimeLaunchPlan};
-use poracode_supervisor::grok_client::{GrokClient, GrokClientError, GrokLaunchConfig};
+use poracode_supervisor::grok_client::{GrokClient, GrokLaunchConfig};
 use poracode_supervisor::muse_client::{
     MUSE_CONTRIBUTOR_MODE_ENV, MuseApprovalMode, MuseClient, MuseClientError, MuseDeltaStream,
     MuseEvent, MuseItemPhase, MuseMode, MuseResumeSession, MuseStartSession, MuseToolStatus,
@@ -2071,6 +2070,32 @@ enum AcpBackend<R, W> {
     Grok(GrokClient<R, W>),
 }
 
+fn acp_select_value(options: Option<&Value>, desired: &str) -> Option<String> {
+    for option in options?.as_array()? {
+        if let Some(value) = option.get("value").and_then(Value::as_str) {
+            let base = value.split('[').next().unwrap_or(value);
+            let base = if base.ends_with(')') {
+                base.rsplit_once('(').map_or(base, |(prefix, _)| prefix)
+            } else {
+                base
+            };
+            let name = option.get("name").and_then(Value::as_str);
+            if value.eq_ignore_ascii_case(desired)
+                || base.eq_ignore_ascii_case(desired)
+                || name.is_some_and(|name| name.eq_ignore_ascii_case(desired))
+                || (base == "default" && desired.eq_ignore_ascii_case("auto"))
+                || (value == "extra-high" && desired == "xhigh")
+                || (value == "xhigh" && desired == "extra-high")
+            {
+                return Some(value.to_owned());
+            }
+        } else if let Some(value) = acp_select_value(option.get("options"), desired) {
+            return Some(value);
+        }
+    }
+    None
+}
+
 impl<R: Read, W: Write> AcpBackend<R, W> {
     fn initialize_with_capabilities(
         &mut self,
@@ -2101,7 +2126,7 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         mcp_servers: &[McpServer],
         resume_session_id: Option<&str>,
         handler: &mut dyn AcpClientHandler,
-    ) -> Result<String, String> {
+    ) -> Result<SessionOpenOutcome, String> {
         if let Some(sid) = resume_session_id {
             let mut ignore = |_: &SessionUpdate| {};
             if init
@@ -2120,8 +2145,8 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                         .resume_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
                         .map_err(|e| e.to_string()),
                 };
-                if let Ok(SessionOpenOutcome { session_id, .. }) = outcome {
-                    return Ok(session_id);
+                if let Ok(outcome) = outcome {
+                    return Ok(outcome);
                 }
             }
             if init.agent_capabilities.load_session {
@@ -2136,16 +2161,85 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                         .load_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
                         .map_err(|e| e.to_string()),
                 };
-                if let Ok(SessionOpenOutcome { session_id, .. }) = outcome {
-                    return Ok(session_id);
+                if let Ok(outcome) = outcome {
+                    return Ok(outcome);
                 }
             }
         }
-        match self {
-            Self::Generic(c) => c.session_new(cwd, mcp_servers).map_err(|e| e.to_string()),
-            Self::Antigravity(c) => c.start_session(cwd, mcp_servers).map_err(|e| e.to_string()),
-            Self::Grok(c) => c.start_session(cwd, mcp_servers).map_err(|e| e.to_string()),
+        let client = match self {
+            Self::Generic(c) => c,
+            Self::Antigravity(c) => c.acp_mut(),
+            Self::Grok(c) => c.acp_mut(),
+        };
+        client
+            .session_new_outcome(cwd, mcp_servers)
+            .map_err(|e| e.to_string())
+    }
+
+    fn sync_selection(
+        &mut self,
+        session_id: &str,
+        options: &mut Option<Value>,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), String> {
+        let client = match self {
+            Self::Generic(c) => c,
+            Self::Antigravity(c) => c.acp_mut(),
+            Self::Grok(c) => c.acp_mut(),
+        };
+        for (is_model, desired) in [(true, model), (false, effort)] {
+            let Some(desired) =
+                desired.filter(|value| !value.is_empty() && (is_model || *value != "default"))
+            else {
+                continue;
+            };
+            let option = options
+                .as_ref()
+                .and_then(Value::as_array)
+                .and_then(|items| {
+                    items.iter().find(|item| {
+                        let category = item.get("category").and_then(Value::as_str);
+                        let id = item.get("id").and_then(Value::as_str);
+                        item.get("type").and_then(Value::as_str) == Some("select")
+                            && if is_model {
+                                category == Some("model")
+                                    && id != Some("reasoning_effort")
+                                    && id != Some("thought_level")
+                            } else {
+                                category == Some("thought_level")
+                                    || matches!(id, Some("thought_level" | "reasoning_effort"))
+                            }
+                    })
+                });
+            let Some(option) = option else {
+                if is_model {
+                    client
+                        .session_set_model(session_id, desired)
+                        .map_err(|e| e.to_string())?;
+                }
+                continue;
+            };
+            let Some(id) = option.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let value = acp_select_value(option.get("options"), desired).ok_or_else(|| {
+                format!(
+                    "ACP did not advertise the requested {}: {desired}",
+                    if is_model { "model" } else { "effort" }
+                )
+            })?;
+            if option.get("currentValue").and_then(Value::as_str) == Some(value.as_str()) {
+                continue;
+            }
+            let response = client
+                .session_set_config_option(session_id, id, &value)
+                .map_err(|e| e.to_string())?;
+            if let Some(updated) = response.get("configOptions").filter(|v| v.is_array()) {
+                *options = Some(updated.clone());
+            }
         }
+        Ok(())
     }
 
     fn send_prompt_with_handler(
@@ -2154,37 +2248,22 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         prompt: &str,
         on_update: &mut dyn FnMut(&SessionUpdate),
         handler: &mut dyn AcpClientHandler,
-    ) -> Result<(PromptResponse, bool), String> {
-        match self {
-            Self::Generic(c) => c
-                .session_prompt_with_handler(
-                    session_id,
-                    &[ContentBlock::text(prompt)],
-                    on_update,
-                    handler,
-                )
-                .map(|r| (r, false))
-                .map_err(|e| (matches!(e, AcpClientError::Closed), e.to_string())),
-            Self::Antigravity(c) => c
-                .send_prompt_with_handler(session_id, prompt, on_update, handler)
-                .map(|r| (r, false))
-                .map_err(|e| {
-                    (
-                        matches!(e, AntigravityClientError::Acp(AcpClientError::Closed)),
-                        e.to_string(),
-                    )
-                }),
-            Self::Grok(c) => c
-                .send_prompt_with_handler(session_id, prompt, on_update, handler)
-                .map(|r| (r, false))
-                .map_err(|e| {
-                    (
-                        matches!(e, GrokClientError::Acp(AcpClientError::Closed)),
-                        e.to_string(),
-                    )
-                }),
-        }
-        .map_err(|(_closed, msg)| msg)
+        on_sent: &mut dyn FnMut(),
+    ) -> Result<PromptResponse, String> {
+        let client = match self {
+            Self::Generic(client) => client,
+            Self::Antigravity(client) => client.acp_mut(),
+            Self::Grok(client) => client.acp_mut(),
+        };
+        client
+            .session_prompt_with_handler_on_sent(
+                session_id,
+                &[ContentBlock::text(prompt)],
+                on_update,
+                handler,
+                on_sent,
+            )
+            .map_err(|error| error.to_string())
     }
 
     fn oob_waiters(&self) -> Option<OobResponseWaiters> {
@@ -2215,6 +2294,7 @@ enum WorkerCommand {
         prompt: String,
         segments: Option<Value>,
         settings: Option<Box<CodexPromptSettings>>,
+        turn_config: Option<Box<Value>>,
         claude_mcp: Option<Value>,
     },
     Rollback {
@@ -3119,6 +3199,27 @@ struct PendingCodexTurn {
     remote_id: Option<String>,
 }
 
+#[derive(Default)]
+struct AcpDispatch {
+    queued: BTreeSet<String>,
+    running: Option<String>,
+}
+
+impl AcpDispatch {
+    fn begin(&mut self, turn_id: &str) -> bool {
+        let Some(id) = self.queued.take(turn_id) else {
+            return false;
+        };
+        self.running = Some(id);
+        true
+    }
+
+    fn cancel(&mut self, turn_id: &str) -> bool {
+        self.queued.remove(turn_id);
+        self.running.as_deref() == Some(turn_id)
+    }
+}
+
 struct StdioSessionHandle {
     codex_turns: Option<Arc<Mutex<BTreeMap<String, PendingCodexTurn>>>>,
     provider_id: String,
@@ -3138,6 +3239,7 @@ struct StdioSessionHandle {
     voice: Option<Arc<CodexVoice>>,
     active_turn_id: Mutex<Option<String>>,
     cancel_requested: Arc<AtomicBool>,
+    acp_dispatch: Option<Arc<Mutex<AcpDispatch>>>,
     closed: AtomicBool,
     exited_emitted: Arc<AtomicBool>,
     sink: Arc<dyn ProviderEventSink>,
@@ -3159,6 +3261,7 @@ impl StdioSessionHandle {
         if turn_id.trim().is_empty() || prompt.trim().is_empty() {
             return Err("turn_id and prompt must not be empty".to_owned());
         }
+        let mut dispatch = self.acp_dispatch.as_deref().map(lock_unpoisoned);
         self.cancel_requested.store(false, Ordering::Release);
         *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
         let tx = lock_unpoisoned(&self.tx)
@@ -3168,8 +3271,31 @@ impl StdioSessionHandle {
         let settings = config
             .filter(|_| self.lane == RuntimeLane::CodexJsonRpc)
             .map(|config| Box::new(CodexPromptSettings::new(config)));
+        let turn_config = config
+            .filter(|_| {
+                self.acp_dispatch.is_some()
+                    || matches!(self.lane, RuntimeLane::DevinAcp | RuntimeLane::MuseMsp)
+            })
+            .and_then(Value::as_object)
+            .map(|config| {
+                Box::new(Value::Object(
+                    [
+                        "model",
+                        "effort",
+                        "reasoningEffort",
+                        "approvalPolicy",
+                        "mode",
+                    ]
+                    .into_iter()
+                    .filter_map(|key| config.get(key).map(|value| (key.to_owned(), value.clone())))
+                    .collect(),
+                ))
+            });
         if let Some(turns) = &self.codex_turns {
             lock_unpoisoned(turns).insert(turn_id.to_owned(), PendingCodexTurn::default());
+        }
+        if let Some(state) = dispatch.as_mut() {
+            state.queued.insert(turn_id.to_owned());
         }
         tx.send(WorkerCommand::Prompt {
             turn_id: turn_id.to_owned(),
@@ -3178,9 +3304,13 @@ impl StdioSessionHandle {
                 .filter(|_| self.lane == RuntimeLane::CodexJsonRpc)
                 .cloned(),
             settings,
+            turn_config,
             claude_mcp,
         })
         .map_err(|_| {
+            if let Some(state) = dispatch.as_mut() {
+                state.queued.remove(turn_id);
+            }
             if let Some(turns) = &self.codex_turns {
                 lock_unpoisoned(turns).remove(turn_id);
             }
@@ -3367,11 +3497,18 @@ impl ProviderSessionHandle for StdioSessionHandle {
     }
 
     fn interrupt(&self, turn_id: Option<&str>) -> Result<(), String> {
-        self.cancel_requested.store(true, Ordering::Release);
+        let mut dispatch = self.acp_dispatch.as_deref().map(lock_unpoisoned);
         let session_id = lock_unpoisoned(&self.session_id).clone();
         let active_turn = turn_id
             .map(str::to_owned)
             .or_else(|| lock_unpoisoned(&self.active_turn_id).clone());
+        // ACP cancellation targets the entire session. Never send it for a queued or stale turn.
+        if let Some(state) = dispatch.as_mut()
+            && !active_turn.as_deref().is_some_and(|id| state.cancel(id))
+        {
+            return Ok(());
+        }
+        self.cancel_requested.store(true, Ordering::Release);
         if self.codex_turns.is_none() {
             self.broker.cancel_all();
         }
@@ -3569,7 +3706,7 @@ fn open_acp_session(
         })
         .cloned()
         .collect();
-    let acp_session_id = backend
+    let opened = backend
         .open_or_resume_session(
             &init,
             &config.cwd,
@@ -3580,6 +3717,22 @@ fn open_acp_session(
         .inspect_err(|_| {
             let _ = writer_for_handle.close();
         })?;
+
+    let acp_session_id = opened.session_id;
+    let mut acp_options = opened.config_options;
+    let initial_model = config.model.clone();
+    let initial_effort = config.reasoning_effort.clone();
+    let launch_model = lane == RuntimeLane::GrokAcp;
+    let mut selected_model = if launch_model {
+        initial_model.clone()
+    } else {
+        None
+    };
+    let mut selected_effort = if launch_model {
+        initial_effort.clone()
+    } else {
+        None
+    };
 
     let acp_oob_waiters = backend.oob_waiters();
     let supports_steering = manifest.is_some_and(|m| m.supports_steering);
@@ -3595,25 +3748,96 @@ fn open_acp_session(
     let worker_sid = acp_session_id.clone();
     let worker_exited = Arc::clone(&exited_emitted);
     let worker_terminals = Arc::clone(&terminals);
+    let dispatch_gate = Arc::new(Mutex::new(AcpDispatch::default()));
+    let worker_gate = Arc::clone(&dispatch_gate);
     let worker = thread::Builder::new()
         .name(format!("provider-acp-{}", config.thread_id))
         .spawn(move || {
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
-                        turn_id, prompt, ..
+                        turn_id,
+                        prompt,
+                        turn_config,
+                        ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        let model = turn_config
+                            .as_deref()
+                            .and_then(|value| value.get("model"))
+                            .and_then(Value::as_str)
+                            .or(initial_model.as_deref());
+                        let effort = turn_config
+                            .as_deref()
+                            .and_then(|value| {
+                                value.get("effort").or_else(|| value.get("reasoningEffort"))
+                            })
+                            .and_then(Value::as_str)
+                            .or(initial_effort.as_deref());
+                        if selected_model.as_deref() != model
+                            || selected_effort.as_deref() != effort
+                        {
+                            if !lock_unpoisoned(&worker_gate).queued.contains(&turn_id) {
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "cancelled",
+                                );
+                                continue;
+                            }
+                            if let Err(error) = backend.sync_selection(
+                                &worker_sid,
+                                &mut acp_options,
+                                model.filter(|_| selected_model.as_deref() != model),
+                                effort.filter(|_| {
+                                    selected_effort.as_deref() != effort
+                                        || selected_model.as_deref() != model
+                                }),
+                            ) {
+                                // The model may already have changed before the effort failed.
+                                selected_model = None;
+                                selected_effort = None;
+                                if !lock_unpoisoned(&worker_gate).queued.remove(&turn_id) {
+                                    mapper.emit_turn_completed(
+                                        worker_sink.as_ref(),
+                                        &turn_id,
+                                        "cancelled",
+                                    );
+                                    continue;
+                                }
+                                mapper.emit_error(worker_sink.as_ref(), &error);
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "failed",
+                                );
+                                continue;
+                            }
+                            selected_model = model.map(str::to_owned);
+                            selected_effort = effort.map(str::to_owned);
+                        }
+                        let mut gate = lock_unpoisoned(&worker_gate);
+                        if !gate.begin(&turn_id) {
+                            drop(gate);
+                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
+                            continue;
+                        }
+                        let mut dispatch = Some(gate);
+                        let mut on_sent = || drop(dispatch.take());
                         let mut on_update = |update: &SessionUpdate| {
                             map_acp_session_update(update, &mut mapper, worker_sink.as_ref());
                         };
-                        match backend.send_prompt_with_handler(
+                        let result = backend.send_prompt_with_handler(
                             &worker_sid,
                             &prompt,
                             &mut on_update,
                             &mut handler,
-                        ) {
-                            Ok((resp, _)) => {
+                            &mut on_sent,
+                        );
+                        drop(dispatch);
+                        lock_unpoisoned(&worker_gate).running = None;
+                        match result {
+                            Ok(resp) => {
                                 let state = acp_stop_reason_to_turn_state(&resp.stop_reason);
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
                             }
@@ -3704,6 +3928,7 @@ fn open_acp_session(
         voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
+        acp_dispatch: Some(dispatch_gate),
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -3714,6 +3939,84 @@ fn open_acp_session(
 // ---------------------------------------------------------------------------
 // DevinAcp lane
 // ---------------------------------------------------------------------------
+
+fn devin_option_has_value(options: &Value, value: &str) -> bool {
+    options.as_array().is_some_and(|options| {
+        options.iter().any(|option| {
+            option["value"].as_str() == Some(value)
+                || devin_option_has_value(&option["options"], value)
+        })
+    })
+}
+
+fn devin_config_selection<'a>(
+    options: &'a Value,
+    value: &str,
+    effort: bool,
+) -> Result<&'a str, String> {
+    let option = options.as_array().and_then(|options| {
+        options.iter().find(|option| {
+            let id = option["id"].as_str().unwrap_or("");
+            let category = option["category"].as_str().unwrap_or("");
+            let is_effort =
+                category == "thought_level" || matches!(id, "thought_level" | "reasoning_effort");
+            option["type"] == "select"
+                && if effort {
+                    is_effort && devin_option_has_value(&option["options"], value)
+                } else {
+                    !is_effort
+                        && (category == "model" || matches!(id, "model" | "devin_version"))
+                        && devin_option_has_value(&option["options"], value)
+                }
+        })
+    });
+    option
+        .and_then(|option| option["id"].as_str())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "Devin session does not advertise the requested {}: {value}",
+                if effort { "effort" } else { "model" }
+            )
+        })
+}
+
+fn configure_devin_session<R: Read, W: Write>(
+    client: &mut DevinClient<R, W>,
+    session_id: &str,
+    options: &mut Value,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(), String> {
+    for (value, effort) in [
+        (model.filter(|v| !v.is_empty()), false),
+        (effort.filter(|v| !v.is_empty() && *v != "default"), true),
+    ] {
+        let Some(value) = value else { continue };
+        let id = devin_config_selection(options, value, effort)?.to_owned();
+        let already_set = options.as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry["id"] == id && entry["currentValue"] == value)
+        });
+        if already_set {
+            continue;
+        }
+        let response = client
+            .set_config_option(session_id, &id, value)
+            .map_err(|err| err.to_string())?;
+        *options = response["configOptions"].clone();
+        let confirmed = options.as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry["id"] == id && entry["currentValue"] == value)
+        });
+        if !confirmed {
+            return Err(format!("Devin did not confirm configuration {id}"));
+        }
+    }
+    Ok(())
+}
 
 fn open_devin_session(
     execd: &Arc<ExecdClient>,
@@ -3808,6 +4111,19 @@ fn open_devin_session(
         err.to_string()
     })?;
 
+    let mut devin_options = session.raw["configOptions"].clone();
+    let configure = configure_devin_session(
+        &mut client,
+        &session.session_id,
+        &mut devin_options,
+        config.model.as_deref(),
+        config.reasoning_effort.as_deref(),
+    );
+    if let Err(err) = configure {
+        let _ = writer_for_handle.close();
+        return Err(err);
+    }
+
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     mapper.emit_session_started(sink.as_ref());
 
@@ -3824,9 +4140,25 @@ fn open_devin_session(
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
-                        turn_id, prompt, ..
+                        turn_id,
+                        prompt,
+                        turn_config,
+                        ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        if let Some(turn_config) = turn_config
+                            && let Err(err) = configure_devin_session(
+                                &mut client,
+                                &worker_sid,
+                                &mut devin_options,
+                                turn_config["model"].as_str(),
+                                turn_config["effort"].as_str(),
+                            )
+                        {
+                            mapper.emit_error(worker_sink.as_ref(), &err);
+                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "failed");
+                            continue;
+                        }
                         let mut saw_error = false;
                         let mut on_event = |event: &DevinEvent| match event {
                             DevinEvent::TextDelta { text, .. } => {
@@ -3944,6 +4276,7 @@ fn open_devin_session(
         voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested: Arc::new(AtomicBool::new(false)),
+        acp_dispatch: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -5448,6 +5781,7 @@ fn open_codex_session(
         voice: config.extra["codexLocalProfile"].is_null().then_some(voice),
         active_turn_id: Mutex::new(None),
         cancel_requested,
+        acp_dispatch: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -5662,7 +5996,8 @@ fn open_muse_session(
     let worker_exited = Arc::clone(&exited_emitted);
     let worker_cancel = Arc::clone(&cancel_requested);
     let worker_muse_turn = Arc::clone(&active_muse_turn_id);
-    let effort = config.reasoning_effort.clone();
+    let effort = Arc::new(Mutex::new(config.reasoning_effort.clone()));
+    let worker_effort = Arc::clone(&effort);
     let goal_tracking = Arc::new(AtomicBool::new(false));
     let worker_goal_tracking = Arc::clone(&goal_tracking);
     let pipe_core = Arc::clone(&writer_for_handle.core);
@@ -5679,19 +6014,39 @@ fn open_muse_session(
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
-                        turn_id, prompt, ..
+                        turn_id,
+                        prompt,
+                        turn_config,
+                        ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        if let Some(turn_config) = turn_config {
+                            if let Some(model) =
+                                turn_config["model"].as_str().filter(|v| !v.is_empty())
+                                && let Err(err) = client.set_model(&worker_sid, model)
+                            {
+                                mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "failed",
+                                );
+                                continue;
+                            }
+                            *lock_unpoisoned(&worker_effort) =
+                                turn_config["effort"].as_str().map(str::to_owned);
+                        }
                         let mut on_event = |event: &MuseEvent| {
                             if let MuseEvent::TurnStarted { turn_id: m_tid, .. } = event {
                                 *lock_unpoisoned(&worker_muse_turn) = Some(m_tid.clone());
                             }
                             map_muse_event(event, &mut mapper, worker_sink.as_ref());
                         };
+                        let turn_effort = lock_unpoisoned(&worker_effort).clone();
                         match client.send_prompt_with_effort(
                             &worker_sid,
                             &prompt,
-                            effort.as_deref(),
+                            turn_effort.as_deref(),
                             &mut on_event,
                         ) {
                             Ok(completion) => {
@@ -5901,7 +6256,7 @@ fn open_muse_session(
     });
 
     let steer_muse_turn = Arc::clone(&active_muse_turn_id);
-    let muse_steer_effort = config.reasoning_effort.clone();
+    let muse_steer_effort = effort;
     let steer_fn: SteerSessionFn = Box::new(move |writer, session_id, _, prompt, _, _| {
         let Some(sid) = session_id else {
             return Err("no active Muse session id".to_owned());
@@ -5916,7 +6271,7 @@ fn open_muse_session(
             "expectedTurnId": expected_turn_id,
             "input": [{ "type": "text", "text": prompt }],
         });
-        if let Some(eff) = &muse_steer_effort {
+        if let Some(eff) = &*lock_unpoisoned(&muse_steer_effort) {
             params["reasoningEffort"] = json!(eff);
         }
         let line = json!({
@@ -5965,6 +6320,7 @@ fn open_muse_session(
         voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
+        acp_dispatch: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -6301,6 +6657,7 @@ fn open_pi_session(
         voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
+        acp_dispatch: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -6594,6 +6951,7 @@ fn open_claude_stream_session(
         voice: None,
         active_turn_id: Mutex::new(None),
         cancel_requested,
+        acp_dispatch: None,
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
@@ -6622,6 +6980,54 @@ struct OpenCodePendingRequest {
     kind: OpenCodePendingRequestKind,
     raw_id: String,
     session_id: String,
+}
+
+fn cancel_opencode_pending_requests(
+    requests: &Mutex<HashMap<String, OpenCodePendingRequest>>,
+    sink: &dyn ProviderEventSink,
+    thread_id: &str,
+    ids: Vec<String>,
+) {
+    for id in ids {
+        if lock_unpoisoned(requests).remove(&id).is_some() {
+            sink.on_runtime_event(json!({
+                "type": "request.resolved",
+                "threadId": thread_id,
+                "requestId": id,
+                "outcome": "cancelled",
+            }));
+        }
+    }
+}
+
+fn resolve_opencode_request(
+    requests: &Mutex<HashMap<String, OpenCodePendingRequest>>,
+    sink: &dyn ProviderEventSink,
+    thread_id: &str,
+    id: &str,
+) {
+    if lock_unpoisoned(requests).remove(id).is_some() {
+        sink.on_runtime_event(json!({
+            "type": "request.resolved",
+            "threadId": thread_id,
+            "requestId": id,
+        }));
+    }
+}
+
+fn finish_opencode_turn(
+    active: &mut Option<String>,
+    slot: &Mutex<Option<String>>,
+    expected: Option<&str>,
+) -> Option<String> {
+    let mut slot = lock_unpoisoned(slot);
+    let turn = active.as_deref().or(expected)?;
+    if expected.is_some_and(|id| id != turn) || slot.as_deref() != Some(turn) {
+        return None;
+    }
+    let finished = slot.take();
+    *active = None;
+    finished
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -7231,15 +7637,52 @@ struct OpenCodeSessionHandle {
     goal_admitting: AtomicBool,
     goal_workers: Arc<AtomicUsize>,
     client: Arc<OpenCodeClient>,
+    initial_model: Option<String>,
+    initial_effort: Option<String>,
+    applied_model: Mutex<Option<(String, String, Option<String>)>>,
     mcp: Mutex<opencode_mcp::OpenCodeMcp>,
     pipe_writer: ExecdPipeWriter,
     active_turn_id: Arc<Mutex<Option<String>>>,
+    interrupted_turns: Arc<Mutex<VecDeque<String>>>,
     pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>>,
     sse_thread: Mutex<Option<JoinHandle<()>>>,
     stdout_thread: Mutex<Option<JoinHandle<()>>>,
     closed: AtomicBool,
     exited_emitted: Arc<AtomicBool>,
     sink: Arc<dyn ProviderEventSink>,
+}
+
+impl OpenCodeSessionHandle {
+    fn sync_model(&self, config: Option<&Value>) -> Result<(), String> {
+        let model = config
+            .and_then(|value| value.get("model"))
+            .and_then(Value::as_str)
+            .or(self.initial_model.as_deref());
+        let effort = match config {
+            Some(value) => value.get("effort").and_then(Value::as_str),
+            None => self.initial_effort.as_deref(),
+        };
+        let Some((provider, id)) = model.and_then(|model| model.split_once('/')) else {
+            return Ok(());
+        };
+        if provider.is_empty() || id.is_empty() {
+            return Ok(());
+        }
+        let variant = effort.filter(|value| !value.is_empty());
+        let key = (
+            provider.to_owned(),
+            id.to_owned(),
+            variant.map(str::to_owned),
+        );
+        let mut applied = lock_unpoisoned(&self.applied_model);
+        if applied.as_ref() != Some(&key) {
+            self.client
+                .switch_model(&self.opencode_session_id, provider, id, variant)
+                .map_err(|err| err.to_string())?;
+            *applied = Some(key);
+        }
+        Ok(())
+    }
 }
 
 impl ProviderSessionHandle for OpenCodeSessionHandle {
@@ -7262,7 +7705,23 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
                 config.get("approvalPolicy").and_then(Value::as_str),
             )?;
         }
-        self.send_prompt(turn_id, prompt)
+        self.start_turn(turn_id, prompt, Some(config))
+    }
+
+    fn start_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+    ) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("OpenCode session is closed".to_owned());
+        }
+        self.sync_model(config)?;
+        *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
+        self.client
+            .send_prompt(&self.opencode_session_id, prompt)
+            .map_err(|err| err.to_string())
     }
 
     fn control_goal(&self, action: &str, objective: Option<&str>) -> Option<Result<(), String>> {
@@ -7369,13 +7828,7 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
     }
 
     fn send_prompt(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err("OpenCode session is closed".to_owned());
-        }
-        *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
-        self.client
-            .send_prompt(&self.opencode_session_id, prompt)
-            .map_err(|err| err.to_string())
+        self.start_turn(turn_id, prompt, None)
     }
 
     fn steer_turn(
@@ -7391,14 +7844,38 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             return Err("prompt must not be empty".to_owned());
         }
         self.client
-            .send_prompt_async(&self.opencode_session_id, prompt)
+            .steer_prompt(&self.opencode_session_id, prompt)
             .map_err(|err| err.to_string())
     }
 
     fn cancel(&self) -> Result<(), String> {
-        self.client
-            .interrupt_session(&self.opencode_session_id)
-            .map_err(|err| err.to_string())
+        let turn = lock_unpoisoned(&self.active_turn_id).clone();
+        let ids = lock_unpoisoned(&self.pending_requests)
+            .keys()
+            .cloned()
+            .collect();
+        if let Some(turn) = &turn {
+            let mut interrupted = lock_unpoisoned(&self.interrupted_turns);
+            if !interrupted.contains(turn) {
+                interrupted.push_back(turn.clone());
+                if interrupted.len() > 16 {
+                    interrupted.pop_front();
+                }
+            }
+        }
+        if let Err(err) = self.client.interrupt_session(&self.opencode_session_id) {
+            if let Some(turn) = turn {
+                lock_unpoisoned(&self.interrupted_turns).retain(|id| id != &turn);
+            }
+            return Err(err.to_string());
+        }
+        cancel_opencode_pending_requests(
+            &self.pending_requests,
+            self.sink.as_ref(),
+            &self.thread_id,
+            ids,
+        );
+        Ok(())
     }
 
     fn respond_server_request(&self, request_id: &str, response: Value) -> Result<(), String> {
@@ -7693,6 +8170,7 @@ fn open_opencode_session(
         }
     }
     let active_turn_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let interrupted_turns = Arc::new(Mutex::new(VecDeque::<String>::new()));
     let pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let exited_emitted = Arc::new(AtomicBool::new(false));
@@ -7704,6 +8182,7 @@ fn open_opencode_session(
     let sse_thread_id = config.thread_id.clone();
     let sse_sid = opencode_session_id.clone();
     let sse_turn_slot = Arc::clone(&active_turn_id);
+    let sse_interrupted_turns = Arc::clone(&interrupted_turns);
     let sse_requests = Arc::clone(&pending_requests);
     let sse_exited = Arc::clone(&exited_emitted);
 
@@ -7868,11 +8347,12 @@ fn open_opencode_session(
                         }
                     }
                     "session.execution.succeeded" | "session.idle" => {
-                        let tid = active_turn
-                            .take()
-                            .or_else(|| lock_unpoisoned(&sse_turn_slot).take())
-                            .unwrap_or_else(|| format!("opencode-{}", Uuid::new_v4()));
-                        mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "completed");
+                        if let Some(tid) =
+                            finish_opencode_turn(&mut active_turn, &sse_turn_slot, None)
+                        {
+                            lock_unpoisoned(&sse_interrupted_turns).retain(|id| id != &tid);
+                            mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "completed");
+                        }
                     }
                     "session.execution.failed" => {
                         if let Some(msg) = data
@@ -7882,18 +8362,24 @@ fn open_opencode_session(
                         {
                             mapper.emit_error(sse_sink.as_ref(), msg);
                         }
-                        let tid = active_turn
-                            .take()
-                            .or_else(|| lock_unpoisoned(&sse_turn_slot).take())
-                            .unwrap_or_else(|| format!("opencode-{}", Uuid::new_v4()));
-                        mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "failed");
+                        if let Some(tid) =
+                            finish_opencode_turn(&mut active_turn, &sse_turn_slot, None)
+                        {
+                            lock_unpoisoned(&sse_interrupted_turns).retain(|id| id != &tid);
+                            mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "failed");
+                        }
                     }
                     "session.execution.interrupted" => {
-                        let tid = active_turn
-                            .take()
-                            .or_else(|| lock_unpoisoned(&sse_turn_slot).take())
-                            .unwrap_or_else(|| format!("opencode-{}", Uuid::new_v4()));
-                        mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "interrupted");
+                        let expected = lock_unpoisoned(&sse_interrupted_turns).pop_front();
+                        if let Some(expected) = expected
+                            && let Some(tid) = finish_opencode_turn(
+                                &mut active_turn,
+                                &sse_turn_slot,
+                                Some(&expected),
+                            )
+                        {
+                            mapper.emit_turn_completed(sse_sink.as_ref(), &tid, "interrupted");
+                        }
                     }
                     "permission.asked" => {
                         if let Some(raw_id) = data.get("id").and_then(Value::as_str) {
@@ -7927,12 +8413,12 @@ fn open_opencode_session(
                             .and_then(Value::as_str)
                         {
                             let req_id = format!("opencode-perm:{raw_id}");
-                            lock_unpoisoned(&sse_requests).remove(&req_id);
-                            sse_sink.on_runtime_event(json!({
-                                "type": "request.resolved",
-                                "threadId": sse_thread_id,
-                                "requestId": req_id,
-                            }));
+                            resolve_opencode_request(
+                                &sse_requests,
+                                sse_sink.as_ref(),
+                                &sse_thread_id,
+                                &req_id,
+                            );
                         }
                     }
                     "question.asked" => {
@@ -7967,12 +8453,12 @@ fn open_opencode_session(
                             .and_then(Value::as_str)
                         {
                             let req_id = format!("opencode-question:{raw_id}");
-                            lock_unpoisoned(&sse_requests).remove(&req_id);
-                            sse_sink.on_runtime_event(json!({
-                                "type": "request.resolved",
-                                "threadId": sse_thread_id,
-                                "requestId": req_id,
-                            }));
+                            resolve_opencode_request(
+                                &sse_requests,
+                                sse_sink.as_ref(),
+                                &sse_thread_id,
+                                &req_id,
+                            );
                         }
                     }
                     _ => {}
@@ -8004,9 +8490,13 @@ fn open_opencode_session(
         goal_admitting: AtomicBool::new(false),
         goal_workers: Arc::new(AtomicUsize::new(0)),
         client,
+        initial_model: config.model.clone(),
+        initial_effort: config.reasoning_effort.clone(),
+        applied_model: Mutex::new(None),
         mcp: Mutex::new(mcp),
         pipe_writer: writer,
         active_turn_id,
+        interrupted_turns,
         pending_requests,
         sse_thread: Mutex::new(Some(sse_thread)),
         stdout_thread: Mutex::new(Some(stdout_thread)),
@@ -8727,6 +9217,122 @@ fn open_sidecar_session(
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
+    #[test]
+    fn acp_select_resolves_grouped_wire_values() {
+        use super::{acp_select_value, json};
+        let options =
+            json!([{"name":"Group","options":[{"name":"High","value":"high[provider=x]"}]}]);
+        assert_eq!(
+            acp_select_value(Some(&options), "high").as_deref(),
+            Some("high[provider=x]")
+        );
+        assert_eq!(
+            acp_select_value(Some(&options), "HIGH").as_deref(),
+            Some("high[provider=x]")
+        );
+        assert_eq!(acp_select_value(Some(&options), "missing"), None);
+        let aliases =
+            json!([{"value":"default"},{"value":"model(provider)"},{"value":"extra-high"}]);
+        assert_eq!(
+            acp_select_value(Some(&aliases), "auto").as_deref(),
+            Some("default")
+        );
+        assert_eq!(
+            acp_select_value(Some(&aliases), "model").as_deref(),
+            Some("model(provider)")
+        );
+        assert_eq!(
+            acp_select_value(Some(&aliases), "xhigh").as_deref(),
+            Some("extra-high")
+        );
+    }
+
+    #[test]
+    fn devin_selection_requires_advertised_model_and_effort() {
+        use super::*;
+        let options = json!([
+            {"id":"model","type":"select","category":"model","options":[{"group":"family","options":[{"value":"swe-2"}]}]},
+            {"id":"thought_level","type":"select","category":"thought_level","options":[{"value":"low"}]}
+        ]);
+        assert_eq!(
+            devin_config_selection(&options, "swe-2", false).ok(),
+            Some("model")
+        );
+        assert_eq!(
+            devin_config_selection(&options, "low", true).ok(),
+            Some("thought_level")
+        );
+        assert!(devin_config_selection(&options, "high", true).is_err());
+        assert!(devin_config_selection(&options, "other", false).is_err());
+    }
+
+    #[test]
+    fn acp_cancel_cannot_dispatch_a_stopped_prompt_or_interrupt_its_successor() {
+        let mut dispatch = super::AcpDispatch::default();
+        dispatch.queued.insert("first".into());
+        assert!(!dispatch.cancel("first"));
+        dispatch.queued.insert("next".into());
+        assert!(!dispatch.begin("first"));
+        assert!(dispatch.begin("next"));
+        assert!(!dispatch.cancel("first"));
+        assert!(dispatch.cancel("next"));
+    }
+
+    #[test]
+    fn opencode_cancel_resolves_pending_requests_only_once() {
+        use super::*;
+        struct Sink(Mutex<Vec<Value>>);
+        impl ProviderEventSink for Sink {
+            fn on_runtime_event(&self, event: Value) {
+                lock_unpoisoned(&self.0).push(event);
+            }
+        }
+        let sink = Sink(Mutex::new(Vec::new()));
+        let requests = Mutex::new(HashMap::from([(
+            "opencode-perm:one".to_owned(),
+            OpenCodePendingRequest {
+                kind: OpenCodePendingRequestKind::Permission,
+                raw_id: "one".to_owned(),
+                session_id: "session".to_owned(),
+            },
+        )]));
+        let ids = lock_unpoisoned(&requests)
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        cancel_opencode_pending_requests(&requests, &sink, "thread", ids.clone());
+        cancel_opencode_pending_requests(&requests, &sink, "thread", ids);
+        resolve_opencode_request(&requests, &sink, "thread", "opencode-perm:one");
+        assert!(lock_unpoisoned(&requests).is_empty());
+        assert_eq!(
+            *lock_unpoisoned(&sink.0),
+            vec![json!({"type":"request.resolved","threadId":"thread",
+                "requestId":"opencode-perm:one","outcome":"cancelled"})]
+        );
+        lock_unpoisoned(&requests).insert(
+            "opencode-question:two".to_owned(),
+            OpenCodePendingRequest {
+                kind: OpenCodePendingRequestKind::Question,
+                raw_id: "two".to_owned(),
+                session_id: "session".to_owned(),
+            },
+        );
+        resolve_opencode_request(&requests, &sink, "thread", "opencode-question:two");
+        resolve_opencode_request(&requests, &sink, "thread", "opencode-question:two");
+        assert_eq!(lock_unpoisoned(&sink.0).len(), 2);
+    }
+
+    #[test]
+    fn opencode_late_completion_cannot_finish_a_newer_turn() {
+        let slot = Mutex::new(Some("new".to_owned()));
+        let mut active = Some("new".to_owned());
+        assert_eq!(finish_opencode_turn(&mut active, &slot, Some("old")), None);
+        assert_eq!(
+            finish_opencode_turn(&mut active, &slot, None).as_deref(),
+            Some("new")
+        );
+        assert_eq!(finish_opencode_turn(&mut active, &slot, None), None);
+    }
     #[test]
     fn wsl_sidecar_relays_only_scoped_configurations() {
         use super::*;

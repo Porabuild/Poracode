@@ -230,25 +230,41 @@ impl OpenCodeClient {
         Ok(())
     }
 
-    /// Send one prompt to a session.
-    pub fn send_prompt(&self, session_id: &str, text: &str) -> Result<(), OpenCodeClientError> {
-        if session_id.trim().is_empty() {
-            return Err(invalid("session id must not be empty"));
+    /// Switch the session model and optional reasoning variant.
+    pub fn switch_model(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        model_id: &str,
+        variant: Option<&str>,
+    ) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() || provider_id.is_empty() || model_id.is_empty() {
+            return Err(invalid("session and model identifiers must not be empty"));
         }
-        if text.trim().is_empty() {
-            return Err(invalid("prompt text must not be empty"));
+        let path = format!("/api/session/{}/model", encode_path_segment(session_id));
+        let mut model = json!({ "providerID": provider_id, "id": model_id });
+        if let Some(variant) = variant.filter(|v| !v.is_empty()) {
+            model["variant"] = json!(variant);
         }
-        let path = format!("/api/session/{}/prompt", encode_path_segment(session_id));
-        let body = json!({ "text": text });
-        self.request_json("POST", &path, Some(&body))?;
+        self.request_json("POST", &path, Some(&json!({ "model": model })))?;
         Ok(())
     }
 
-    /// Steer / enqueue an async prompt onto an active session (`POST /api/session/{id}/prompt_async`).
-    pub fn send_prompt_async(
+    /// Send one prompt to a session.
+    pub fn send_prompt(&self, session_id: &str, text: &str) -> Result<(), OpenCodeClientError> {
+        self.post_prompt(session_id, text, false)
+    }
+
+    /// Steer the active execution through the V2 prompt endpoint.
+    pub fn steer_prompt(&self, session_id: &str, text: &str) -> Result<(), OpenCodeClientError> {
+        self.post_prompt(session_id, text, true)
+    }
+
+    fn post_prompt(
         &self,
         session_id: &str,
         text: &str,
+        steer: bool,
     ) -> Result<(), OpenCodeClientError> {
         if session_id.trim().is_empty() {
             return Err(invalid("session id must not be empty"));
@@ -256,11 +272,11 @@ impl OpenCodeClient {
         if text.trim().is_empty() {
             return Err(invalid("prompt text must not be empty"));
         }
-        let path = format!(
-            "/api/session/{}/prompt_async",
-            encode_path_segment(session_id)
-        );
-        let body = json!({ "parts": [{ "type": "text", "text": text }] });
+        let path = format!("/api/session/{}/prompt", encode_path_segment(session_id));
+        let mut body = json!({ "text": text });
+        if steer {
+            body["delivery"] = json!("steer");
+        }
         self.request_json("POST", &path, Some(&body))?;
         Ok(())
     }
@@ -1046,6 +1062,25 @@ mod tests {
     }
 
     #[test]
+    fn switch_model_posts_provider_id_model_id_and_variant() {
+        let address = serve_once(|mut stream| {
+            let (request_line, _, body) = read_request(&mut stream);
+            assert_eq!(request_line, "POST /api/session/ses_abc/model HTTP/1.1");
+            let body: Value = serde_json::from_slice(&body).expect("request JSON");
+            assert_eq!(
+                body,
+                json!({"model":{"providerID":"vendor","id":"family/model","variant":"low"}})
+            );
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("204 response");
+        });
+        OpenCodeClient::new(address)
+            .switch_model("ses_abc", "vendor", "family/model", Some("low"))
+            .expect("switch model");
+    }
+
+    #[test]
     fn send_prompt_posts_text_and_accepts_no_content() {
         let address = serve_once(|mut stream| {
             let (request_line, _, body) = read_request(&mut stream);
@@ -1060,6 +1095,22 @@ mod tests {
         let client = OpenCodeClient::new(address);
 
         client.send_prompt("ses_abc", "Hello").expect("send prompt");
+    }
+
+    #[test]
+    fn steer_prompt_uses_v2_delivery() {
+        let address = serve_once(|mut stream| {
+            let (line, _, body) = read_request(&mut stream);
+            assert_eq!(line, "POST /api/session/ses_abc/prompt HTTP/1.1");
+            let body: Value = serde_json::from_slice(&body).expect("request JSON");
+            assert_eq!(body, json!({ "text": "Shorter", "delivery": "steer" }));
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("204 response");
+        });
+        OpenCodeClient::new(address)
+            .steer_prompt("ses_abc", "Shorter")
+            .expect("steer");
     }
 
     #[test]

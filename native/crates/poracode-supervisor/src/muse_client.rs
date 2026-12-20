@@ -596,6 +596,43 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         self.selected_model.as_deref()
     }
 
+    /// Switch the session to a model using its catalog provider and profile.
+    pub fn set_model(&mut self, session_id: &str, model: &str) -> Result<(), MuseClientError> {
+        ensure_session_id(session_id)?;
+        if model.trim().is_empty() {
+            return Err(invalid("Muse session model must not be empty"));
+        }
+        let model = self.mode.outbound_model_id(model);
+        if self.selected_model.as_deref() == Some(&model) {
+            return Ok(());
+        }
+        let catalog = self.request("model/list", json!({"sessionId": session_id}))?;
+        let provider = catalog["models"]
+            .as_array()
+            .and_then(|models| {
+                models
+                    .iter()
+                    .find(|entry| entry["modelId"] == model)
+                    .and_then(|entry| entry["providerId"].as_str())
+            })
+            .or_else(|| catalog["providerId"].as_str());
+        let mut selection = json!({"modelId": model});
+        if let Some(provider) = provider.filter(|p| !p.is_empty()) {
+            selection["providerId"] = json!(provider);
+        }
+        if let Some(profile) = catalog["profileId"].as_str().filter(|p| !p.is_empty()) {
+            selection["profileId"] = json!(profile);
+        }
+        self.request(
+            "session/setModel",
+            json!({
+                "commandId": mint_command_id(), "sessionId": session_id, "model": selection
+            }),
+        )?;
+        self.selected_model = Some(model);
+        Ok(())
+    }
+
     /// Run the MSP handshake with no requested capabilities.
     ///
     /// Sends `initialize`, then the mandatory bare `initialized` notification.
@@ -2156,6 +2193,38 @@ mod tests {
             servers
         );
     }
+    #[test]
+    fn set_model_uses_catalog_provider_and_profile() {
+        let mut client = scripted(
+            MuseMode::Standard,
+            &[
+                response(
+                    1,
+                    json!({"providerId":"fallback", "profileId":"profile", "models":[
+                        {"modelId":"muse-spark-1.3", "providerId":"provider"}
+                    ]}),
+                ),
+                response(2, json!({"status":"accepted"})),
+            ],
+        );
+        client
+            .set_model("session-1", "muse-spark-1.3-contributor")
+            .expect("set model");
+        client
+            .set_model("session-1", "muse-spark-1.3")
+            .expect("unchanged model");
+        let messages = written_messages(client.writer());
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["method"], "model/list");
+        assert_eq!(messages[1]["method"], "session/setModel");
+        assert_eq!(
+            messages[1]["params"]["model"],
+            json!({
+                "modelId":"muse-spark-1.3", "providerId":"provider", "profileId":"profile"
+            })
+        );
+    }
+
     #[test]
     fn start_session_normalizes_the_model_and_sends_the_start_params() {
         let mut client = scripted(MuseMode::Standard, &[session_start_response()]);

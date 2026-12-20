@@ -437,6 +437,20 @@ impl<R: Read, W: Write> DevinClient<R, W> {
         self.open_existing_session("session/resume", session_id, request, on_event)
     }
 
+    /// Set an advertised session configuration option.
+    pub fn set_config_option(
+        &mut self,
+        session_id: &str,
+        config_id: &str,
+        value: &str,
+    ) -> Result<Value, DevinClientError> {
+        ensure_session_id(session_id)?;
+        self.request(
+            "session/set_config_option",
+            json!({"sessionId": session_id, "configId": config_id, "value": value}),
+        )
+    }
+
     /// Close an open Devin ACP session (`session/close`).
     pub fn close_session(&mut self, session_id: &str) -> Result<(), DevinClientError> {
         ensure_session_id(session_id)?;
