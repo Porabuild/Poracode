@@ -368,6 +368,35 @@ fn incremental_append_reads_only_new_bytes() {
 }
 
 #[test]
+fn replacement_with_shared_header_rescans_before_appending() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    let cache_path = root.join("cache.json");
+    let path = root.join("session.jsonl");
+    let header = " ".repeat(300);
+    let first = format!("{header}{}", line("m1", "r1", "model-sonnet", 100));
+    write_file(&path, std::slice::from_ref(&first));
+    let cold = scan(&request(&[root], Some(&cache_path)));
+    assert_eq!(totals(cold.per_model.get("model-sonnet")), 106);
+
+    let replacement = format!("{header}{}", line("m2", "r2", "model-sonnet", 200));
+    let extra = line("m3", "r3", "model-sonnet", 50);
+    write_file(&path, &[replacement, extra]);
+    let replaced = scan(&request(&[root], Some(&cache_path)));
+    assert_eq!(totals(replaced.per_model.get("model-sonnet")), 262);
+    assert_eq!(
+        replaced.bytes_read,
+        fs::metadata(&path).expect("stat").len()
+    );
+
+    let appended = line("m4", "r4", "model-sonnet", 10);
+    append_line(&path, &appended);
+    let warm = scan(&request(&[root], Some(&cache_path)));
+    assert_eq!(totals(warm.per_model.get("model-sonnet")), 278);
+    assert_eq!(warm.bytes_read, appended.len() as u64 + 1);
+}
+
+#[test]
 fn retries_a_partial_trailing_line_on_the_next_scan() {
     let directory = tempfile::tempdir().expect("tempdir");
     let root = directory.path();

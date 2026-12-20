@@ -431,47 +431,53 @@ fn handle_conversation_search(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) 
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let query_text = req
-        .query_param("query")
-        .or_else(|| req.query_param("q"))
-        .unwrap_or("")
-        .trim();
-    if query_text.is_empty() {
+    let query_text = req.query_param("query").unwrap_or("").trim();
+    let limit = req.query_i64("limit");
+    if req.query_param("version") != Some("1")
+        || !(1..=500).contains(&query_text.encode_utf16().count())
+        || req
+            .query_param("projectId")
+            .is_some_and(|id| !(1..=200).contains(&id.encode_utf16().count()))
+        || !matches!(
+            req.query_param("includeArchived"),
+            None | Some("true" | "false")
+        )
+        || req
+            .query_param("cursor")
+            .is_some_and(|cursor| cursor.encode_utf16().count() > 1024)
+        || (req.query_param("limit").is_some() && !matches!(limit, Some(1..=50)))
+    {
         return V3Response::error(
             400,
             "invalid_search_query",
-            "Conversation search requires a non-empty query.",
+            "Invalid conversation search query.",
         );
     }
     let mut query_obj = Map::new();
     query_obj.insert("query".to_owned(), json!(query_text));
-    if let Some(pid) = req.query_param("projectId").filter(|s| !s.is_empty()) {
-        query_obj.insert("projectId".to_owned(), json!(pid));
+    for field in ["projectId", "includeArchived", "cursor"] {
+        if let Some(value) = req.query_param(field) {
+            query_obj.insert(field.to_owned(), json!(value));
+        }
     }
-    if let Some(inc) = req.query_param("includeArchived").filter(|s| !s.is_empty()) {
-        query_obj.insert("includeArchived".to_owned(), json!(inc));
-    }
-    if let Some(cur) = req.query_param("cursor").filter(|s| !s.is_empty()) {
-        query_obj.insert("cursor".to_owned(), json!(cur));
-    }
-    if let Some(limit) = req.query_i64("limit") {
+    if let Some(limit) = limit {
         query_obj.insert("limit".to_owned(), json!(limit));
     }
-    if let Some(ver) = req.query_i64("version") {
-        query_obj.insert("version".to_owned(), json!(ver));
+    if db
+        .execute_op("index_pending_conversations", &json!({}))
+        .is_err()
+    {
+        return V3Response::error(500, "database_error", "The host database read failed.");
     }
     match db.execute_op(
         "read_conversation_search",
         &json!({ "query": Value::Object(query_obj) }),
     ) {
-        Ok(val) => V3Response::json(200, val),
-        Err(err) if err.code == "invalid_search_cursor" || err.message.contains("cursor") => {
-            V3Response::error(400, "invalid_search_cursor", &err.message)
-        }
-        Err(_) => match db.search_conversations(query_text) {
-            Ok(val) => V3Response::json(200, val),
-            Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
+        Ok(val) => match val.get("$poracodeCursorError").and_then(Value::as_str) {
+            Some(message) => V3Response::error(400, "invalid_search_cursor", message),
+            None => V3Response::json(200, val),
         },
+        Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
     }
 }
 
@@ -2187,6 +2193,96 @@ mod tests {
             computer_use: None,
         };
         (ctx, token)
+    }
+
+    #[test]
+    fn conversation_search_rejects_invalid_cursors_and_never_falls_back_to_unfiltered_results() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("state.sqlite");
+        let db = EmbeddedDb::open(&path).expect("db");
+        let auth = AuthStore::open(&tmp.path().join("auth.json"));
+        let events = EventBus::new();
+        let (ctx, token) = test_ctx(&db, &auth, &events, "helper");
+        let headers = [
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+        let search = |params: &[(&str, &str)]| {
+            let query: Vec<_> = params
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let response = dispatch_v3_api(
+                &V3Request {
+                    method: "GET",
+                    path: "/api/search/conversations",
+                    query: &query,
+                    headers: &headers,
+                    body: &[],
+                },
+                &ctx,
+            )
+            .expect("matched search");
+            (
+                response.status,
+                serde_json::from_slice::<Value>(&response.body).expect("json"),
+            )
+        };
+        let query = [
+            ("version", "1"),
+            ("query", "needle"),
+            ("projectId", "scope"),
+        ];
+        rusqlite::Connection::open(&path)
+            .expect("connection")
+            .execute_batch(
+                r#"INSERT INTO projects(id,name,location_kind,location_path,created_at)
+                   VALUES ('scope','Search','posix','/search','2026-01-01');
+                   INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+                   VALUES ('t','scope','Search','test','{}','inactive','none','2026-01-01','2026-01-01');
+                   WITH RECURSIVE items(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM items WHERE i<33)
+                   INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams)
+                   SELECT 't','item'||i,i,'user_message','completed',
+                     '{"content":[{"kind":"text","text":"needle"}]}','{}' FROM items;"#,
+            )
+            .expect("seed pending messages");
+        let mut page = query.to_vec();
+        page.push(("limit", "50"));
+        for (count, indexing) in [(32, true), (33, false)] {
+            let (status, body) = search(&page);
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body["indexing"], indexing);
+            assert_eq!(body["entries"].as_array().unwrap().len(), count);
+        }
+        assert_eq!(search(&query[1..]).0, 400);
+        assert_eq!(search(&[("version", "2"), ("query", "needle")]).0, 400);
+        for (key, value) in [
+            ("limit", "0"),
+            ("limit", "51"),
+            ("limit", "bad"),
+            ("includeArchived", "yes"),
+        ] {
+            let mut invalid = query.to_vec();
+            invalid.push((key, value));
+            assert_eq!(search(&invalid).0, 400);
+        }
+        let mut invalid = query.to_vec();
+        invalid.push(("cursor", "wrong"));
+        let (status, body) = search(&invalid);
+        assert_eq!(status, 400);
+        assert_eq!(body["error"]["code"], "invalid_search_cursor");
+        rusqlite::Connection::open(&path)
+            .expect("connection")
+            .execute_batch("DROP TABLE conversation_search_pending")
+            .expect("break search index");
+        let (status, body) = search(&query);
+        assert_eq!(status, 500);
+        assert_eq!(body["error"]["code"], "database_error");
+        assert!(body.get("results").is_none());
+        db.clean_shutdown();
     }
 
     #[test]

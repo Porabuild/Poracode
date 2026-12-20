@@ -1761,7 +1761,7 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
             .header
             .pointer("/transcript/turns")
             .and_then(Value::as_array)
-            .cloned()
+            .map(Vec::as_slice)
             .unwrap_or_default();
         let through_item_id = pkg
             .header
