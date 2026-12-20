@@ -956,6 +956,14 @@ impl From<crate::http_v3::V3Response> for Response {
 }
 
 impl Response {
+    fn reusable_body(&self) -> bool {
+        // Bounded catalog reads pin the encoded length to preserve their wire budget.
+        self.file.is_none()
+            && self.content_length.is_none_or(|length| {
+                self.content_type == "application/json" && length == self.body.len()
+            })
+    }
+
     fn json(status: u16, value: Value) -> Self {
         Response {
             status,
@@ -1112,8 +1120,7 @@ fn handle_connection(
                 // Upgrades and streaming responses below retain sole ownership of the socket.
                 let keep = number < MAX_REQUESTS_PER_CONNECTION
                     && leftover.is_empty()
-                    && response.file.is_none()
-                    && response.content_length.is_none()
+                    && response.reusable_body()
                     && matches!(response.status, 200..=299 | 304)
                     && !response.headers.iter().any(|(name, _)| {
                         [
@@ -5461,6 +5468,25 @@ mod tests {
         assert_eq!(*slots.active.lock().expect("active"), 0);
         shutdown.store(true, Ordering::Release);
         assert!(slots.acquire(&shutdown).is_none());
+    }
+
+    #[test]
+    fn bounded_catalog_responses_reuse_only_fully_buffered_json() {
+        use crate::http_v3::session::map_catalog_read_result;
+
+        let shell = json!({"jsonPrefix": "{\"projects\":[]", "contentHash": "abc"});
+        for result in [
+            map_catalog_read_result(shell.clone(), true, None),
+            map_catalog_read_result(shell, true, Some("\"abc\"")),
+            map_catalog_read_result(json!("{\"projects\":[]}"), false, None),
+        ] {
+            let mut response = Response::from(result);
+            assert_eq!(response.content_length, Some(response.body.len()));
+            assert!(response.reusable_body());
+            response.content_length = Some(response.body.len() + 1);
+            assert!(!response.reusable_body());
+        }
+        assert!(!Response::attachment("image/png", vec![0]).reusable_body());
     }
 
     #[test]
