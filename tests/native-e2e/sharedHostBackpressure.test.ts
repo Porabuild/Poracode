@@ -36,6 +36,8 @@ it("isolates a paused terminal receiver under incompressible output and recovers
     clients.push(healthy);
     const slow = await ProfileClient.create({ handle: host, label: "paused", ...credential });
     clients.push(slow);
+    const control = await ProfileClient.create({ handle: host, label: "control", ...credential });
+    clients.push(control);
     const snapshot = await healthy.fetchJson("snapshot", "/api/snapshot");
     expectOk(snapshot.status, "snapshot", snapshot.body);
     const projects = (
@@ -81,6 +83,9 @@ it("isolates a paused terminal receiver under incompressible output and recovers
     await waitText("PRESSURE-READY\r\n", slow);
     const replayCursor = slow.metrics.lastEventSeq ?? slow.metrics.readySeq ?? 0;
     const slowWireBeforePause = slow.metrics.transportSocketBytesReceived;
+    // Pause an unsubscribed peer for the entire same interval to distinguish
+    // output pressure from idle connection expiry on a busy runner.
+    control.pauseSocket();
     slow.pauseSocket();
     const pausedAt = performance.now();
     let payloadBytes = 0;
@@ -130,11 +135,12 @@ it("isolates a paused terminal receiver under incompressible output and recovers
     );
     await healthy.ping();
     const pauseDurationMs = performance.now() - pausedAt;
-    // Rule out the default 30s heartbeat sweep as the reason for disconnection.
-    expect(pauseDurationMs).toBeLessThan(30_000);
     slow.resumeSocket();
     await expect.poll(() => slow.ws.readyState, { timeout: 10_000 }).toBe(WebSocket.CLOSED);
     expect(healthy.ws.readyState).toBe(WebSocket.OPEN);
+    control.resumeSocket();
+    await control.ping();
+    expect(control.ws.readyState).toBe(WebSocket.OPEN);
     expect(healthy.metrics.eventSeqGaps).toBe(0);
 
     const recovered = await ProfileClient.create({

@@ -611,6 +611,13 @@ struct DirectInner {
     closing: bool,
 }
 
+#[cfg(target_os = "linux")]
+impl DirectInner {
+    fn pty_retired(&self) -> bool {
+        self.exited && self.exit_code.is_some() && self.pty_custody_confirmed == Some(true)
+    }
+}
+
 /// Portable direct-child / POSIX-PTY execution used when no `poracode-execd`
 /// binary is available.
 pub struct DirectProcessExecution {
@@ -852,7 +859,7 @@ impl DirectProcessExecution {
             }
             *list = pending;
             let guard = lock_unpoisoned(&self.state.0);
-            return Ok(guard.exited && guard.pty_custody_confirmed == Some(true));
+            return Ok(guard.pty_retired());
         }
         let handles: Vec<JoinHandle<()>> = {
             let mut list = lock_unpoisoned(&self.worker_handles);
@@ -2518,9 +2525,24 @@ impl ExecdClient {
         .collect();
         match &self.backend {
             ClientBackend::Unavailable(_) => false,
-            ClientBackend::Direct { executions } => !lock_unpoisoned(executions)
-                .values()
-                .any(|execution| scopes.contains(&execution.scope_key)),
+            ClientBackend::Direct { executions } => {
+                !lock_unpoisoned(executions).values().any(|execution| {
+                    if !scopes.contains(&execution.scope_key) {
+                        return false;
+                    }
+                    // A Linux PTY close wakes after reaping and draining output,
+                    // just before on_exit removes this generation from the map.
+                    #[cfg(target_os = "linux")]
+                    if execution.mode == StartMode::Pty {
+                        return !execution
+                            .state
+                            .0
+                            .try_lock()
+                            .is_ok_and(|state| state.pty_retired());
+                    }
+                    true
+                })
+            }
             ClientBackend::Execd(conn) => {
                 let _admission = lock_unpoisoned(&conn.admission_order);
                 if conn.failed.load(Ordering::Acquire) || self.closed.load(Ordering::Acquire) {
@@ -4559,6 +4581,38 @@ mod tests {
         );
 
         client.clean_shutdown().expect("clean shutdown");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn direct_pty_scope_uses_retirement_proof_while_registry_removal_is_pending()
+    -> Result<(), String> {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let client = ExecdClient::new(ExecdClientConfig::direct_only(temp.path())).expect("client");
+        let ClientBackend::Direct { executions } = &client.backend else {
+            return Err("expected direct client".into());
+        };
+        let mut params = ExecdStartParams::new("term-1", "/bin/sh", temp.path().to_string_lossy());
+        params.args = vec!["-c".into(), "read line".into()];
+        let key = "test-generation".to_owned();
+        // Keep the entry registered to model close waking before on_exit removes it.
+        let execution = DirectProcessExecution::spawn(
+            &params,
+            key.clone(),
+            ExecutionCallbacks::new(|_| {}, |_| {}),
+        )
+        .expect("spawn PTY");
+        lock_unpoisoned(executions).insert(key, Arc::clone(&execution));
+        assert!(!client.thread_scopes_clear("term-1"));
+        assert!(execution.close().expect("close PTY"));
+        assert!(client.thread_scopes_clear("term-1"));
+        let code = lock_unpoisoned(&execution.state.0).exit_code.take();
+        assert!(!client.thread_scopes_clear("term-1"));
+        assert!(!execution.close().expect("unproven reap"));
+        lock_unpoisoned(&execution.state.0).exit_code = code;
+        lock_unpoisoned(&execution.state.0).pty_custody_confirmed = Some(false);
+        assert!(!client.thread_scopes_clear("term-1"));
+        client.clean_shutdown()
     }
 
     #[cfg(target_os = "linux")]

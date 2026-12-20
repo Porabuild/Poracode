@@ -1,11 +1,11 @@
-import { statSync, type Stats } from "node:fs";
+import { statSync, type BigIntStats } from "node:fs";
 import { join } from "node:path";
 import type { HostRootPaths } from "./hostRootPaths";
 import { EXECUTION_CUSTODY_DATABASE_FILE } from "./hostImportFiles";
 
-function existingIdentity(path: string): Stats | undefined {
+function existingIdentity(path: string): BigIntStats | undefined {
   try {
-    return statSync(path);
+    return statSync(path, { bigint: true });
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "ENOENT")
       return undefined;
@@ -28,8 +28,9 @@ export function assertDistinctHostImportSource(
     paths.dataRoot,
     paths.electronUserDataRoot,
   ];
-  const directory = statSync(source);
-  const database = statSync(join(source, "state.sqlite"));
+  // File IDs on Windows Dev Drives can exceed Number.MAX_SAFE_INTEGER.
+  const directory = statSync(source, { bigint: true });
+  const database = statSync(join(source, "state.sqlite"), { bigint: true });
   const executionCustody = existingIdentity(join(source, EXECUTION_CUSTODY_DATABASE_FILE));
   const protectedDatabases = roots.flatMap((root) => [
     join(root, "state.sqlite"),
