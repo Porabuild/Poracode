@@ -18,3 +18,19 @@ export function UsageCostLine(props: { snapshot: UsageSnapshot; className?: stri
 
   return <p className={className ?? "truncate text-[11px] text-muted"}>{line}</p>;
 }
+
+/** Recorded local usage stays visible alongside the account's quota status. */
+export function LocalActivityLine({ snapshot }: { snapshot: UsageSnapshot }) {
+  const { t, i18n } = useLingui();
+  const activity = snapshot.localActivity;
+  if (!activity) return null;
+  const amount =
+    "tokens" in activity
+      ? t`${formatTokens(activity.tokens)} tokens`
+      : `${t`Credits`} · ${t`${activity.creditsUsed.toLocaleString(i18n.locale, { maximumFractionDigits: 2 })} used`}`;
+  return (
+    <p className="text-xs text-muted">
+      {t`Local`} · {amount}
+    </p>
+  );
+}

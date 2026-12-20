@@ -99,6 +99,10 @@ describe("providerUsageStore", () => {
         }),
       },
       {
+        name: "snapshot.localActivity",
+        next: makeSnapshot({ localActivity: { tokens: 12 } }),
+      },
+      {
         name: "snapshot.tokens",
         next: makeSnapshot({
           tokens: { total: 150_000, input: 120_000, output: 30_000, period: "cycle" },

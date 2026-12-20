@@ -6,6 +6,7 @@
 
 pub mod cloud_and_cli;
 mod factory_credentials;
+pub(super) mod local_activity;
 pub mod oauth_providers;
 
 use std::collections::{BTreeMap, HashMap};

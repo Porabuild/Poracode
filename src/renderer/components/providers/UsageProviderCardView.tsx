@@ -10,7 +10,7 @@ import type { UsageSnapshot } from "@poracode/agents-usage/types";
 import { Button } from "@/renderer/components/common";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { UsageWindowBars } from "@/renderer/components/providers/UsageWindowBars";
-import { UsageCostLine } from "@/renderer/components/providers/UsageCostLine";
+import { LocalActivityLine, UsageCostLine } from "@/renderer/components/providers/UsageCostLine";
 import {
   usageWindowDisplayLabel,
   formatCreditBalance,
@@ -286,6 +286,7 @@ export function UsageProviderCardView(props: {
               {props.credentialEmptyBody}
             </div>
           )}
+          {snapshot?.localActivity ? <LocalActivityLine snapshot={snapshot} /> : null}
           {props.credentialBody}
           {props.footer ? (
             <div className="pt-0.5 text-[11px] text-muted/70">{props.footer}</div>

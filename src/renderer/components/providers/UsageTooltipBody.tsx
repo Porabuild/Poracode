@@ -5,7 +5,7 @@ import type { MessageDescriptor } from "@lingui/core";
 import { formatResetCountdown } from "@poracode/agents-usage/formatters";
 import type { UsageSnapshot } from "@poracode/agents-usage/types";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { UsageCostLine } from "./UsageCostLine";
+import { LocalActivityLine, UsageCostLine } from "./UsageCostLine";
 import { PaceLine } from "./UsageWindowBars";
 import {
   usageWindowDisplayLabel,
@@ -91,6 +91,7 @@ export function UsageTooltipBody(props: {
       ) : (
         <div className="text-muted">{message ? t(message) : null}</div>
       )}
+      {snapshot?.localActivity ? <LocalActivityLine snapshot={snapshot} /> : null}
       {swappable ? (
         <div className="pt-0.5 text-[10px] text-muted/70">
           <Trans>Right-click to switch ring</Trans>

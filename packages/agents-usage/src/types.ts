@@ -145,6 +145,14 @@ export const usageSnapshotSchema = z.object({
   cost: usageCostSchema.optional(),
   tokens: usageTokensSchema.optional(),
   credits: usageCreditsSchema.optional(),
+  /** Measured totals across retained CLI journals on this host, independent
+   * of account quota, billing periods and remaining credit balances. */
+  localActivity: z
+    .union([
+      z.object({ tokens: z.number().int().nonnegative() }),
+      z.object({ creditsUsed: z.number().nonnegative() }),
+    ])
+    .optional(),
   /** Epoch milliseconds when this snapshot was produced. */
   fetchedAt: z.number().int().nonnegative(),
   /**

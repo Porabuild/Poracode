@@ -898,7 +898,23 @@ impl UsageInner {
                             map.remove(&target.provider_id);
                         }
 
+                        // A periodic quota refresh must not rescan conversation logs
+                        // or erase the last explicit activity read for this profile.
+                        let activity = if force && !background {
+                            collectors::local_activity::read(&ctx)
+                        } else {
+                            prev_snap
+                                .as_ref()
+                                .and_then(|s| s.get("localActivity"))
+                                .cloned()
+                        };
                         let mut final_snap = retain_on_transient_failure(prev_snap, snap);
+                        if let Some(obj) = final_snap.as_object_mut() {
+                            obj.remove("localActivity");
+                            if let Some(activity) = activity {
+                                obj.insert("localActivity".into(), activity);
+                            }
+                        }
                         if target.spec.id == "claude" && estimates_enabled(&settings_doc) {
                             // A scanner already runs bounded parallel workers. Avoid multiplying
                             // their memory footprint across concurrent profile refreshes.
