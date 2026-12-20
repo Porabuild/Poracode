@@ -999,9 +999,12 @@ impl UsageInner {
         let collected = self.cached_snapshots_for(&completed_ids, &current);
         if !self.shutdown.load(Ordering::Acquire) {
             self.write_cache_to_disk();
+            // Clients replace their store on this event, even for a single
+            // card refresh. Only the caller's direct reply is request-scoped.
+            let visible = self.resolve_target_ids(&current, None);
             self.events.publish(json!({
                 "type": "provider-usage-all",
-                "snapshots": collected,
+                "snapshots": self.cached_snapshots_for(&visible, &current),
             }));
         }
 
@@ -1234,6 +1237,39 @@ mod tests {
         let events = Arc::new(EventBus::new());
         let svc = UsageService::new(dir.path().to_path_buf(), db, None, events);
         (dir, svc)
+    }
+
+    #[test]
+    fn scoped_refresh_broadcasts_all_visible_usage_but_returns_only_the_requested_card() {
+        let (_dir, svc) = test_usage_service();
+        let (_id, rx) = svc.inner.events.subscribe_v3(true);
+        for id in ["qwen", "kimi"] {
+            svc.inner.snapshots.lock().expect("cache").insert(id.to_owned(),CachedUsage {
+                value: json!({"providerId":id,"status":"rate-limited","windows":[],"rateLimitedUntil":epoch_ms_now()+60000,"fetchedAt":epoch_ms_now()}),
+                scope:None,
+            });
+        }
+        let result = svc
+            .inner
+            .collect_and_publish(Some(&["qwen".into()]), false, false)
+            .expect("scoped refresh");
+        assert_eq!(result["snapshots"].as_array().expect("reply").len(), 1);
+        assert_eq!(result["snapshots"][0]["providerId"], "qwen");
+        let mut seen = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            if let crate::events::BusMessage::Shared(_, v)
+            | crate::events::BusMessage::Desktop(_, v) = msg
+                && v["type"] == "provider-usage-all"
+            {
+                seen = v["snapshots"]
+                    .as_array()
+                    .expect("snapshots")
+                    .iter()
+                    .map(|s| s["providerId"].clone())
+                    .collect();
+            }
+        }
+        assert!(seen.contains(&json!("qwen")) && seen.contains(&json!("kimi")));
     }
 
     #[test]
