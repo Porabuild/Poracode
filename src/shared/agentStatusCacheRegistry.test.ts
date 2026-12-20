@@ -12,14 +12,17 @@ describe("isAgentStatusCacheEntryCompatible", () => {
     expect(isAgentStatusCacheEntryCompatible("acp-generic:cursor", 999)).toBe(false);
 
     expect(isAgentStatusCacheEntryCompatible("antigravity", 92)).toBe(false);
-    expect(isAgentStatusCacheEntryCompatible("antigravity", 93)).toBe(true);
+    expect(isAgentStatusCacheEntryCompatible("antigravity", 93)).toBe(false);
+    expect(isAgentStatusCacheEntryCompatible("antigravity", 94)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("gemini", 92)).toBe(false);
     expect(isAgentStatusCacheEntryCompatible("gemini", 93)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("gemini:work", 93)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("devin", 92)).toBe(false);
-    expect(isAgentStatusCacheEntryCompatible("devin", 93)).toBe(true);
+    expect(isAgentStatusCacheEntryCompatible("devin", 93)).toBe(false);
+    expect(isAgentStatusCacheEntryCompatible("devin", 94)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("grok", 92)).toBe(false);
-    expect(isAgentStatusCacheEntryCompatible("grok", 93)).toBe(true);
+    expect(isAgentStatusCacheEntryCompatible("grok", 93)).toBe(false);
+    expect(isAgentStatusCacheEntryCompatible("grok", 94)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("opencode", 92)).toBe(false);
     expect(isAgentStatusCacheEntryCompatible("opencode", 93)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("copilot", 92)).toBe(false);

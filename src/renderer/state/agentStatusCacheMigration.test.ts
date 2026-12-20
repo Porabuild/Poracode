@@ -5,6 +5,17 @@ import { migrateAgentStatusCache } from "./agentStatusCacheMigration";
 import { makeStatus } from "./agentStatusesStore.testFixtures";
 
 describe("migrateAgentStatusCache", () => {
+  it("re-probes stale runtime profiles from v88 without losing discovery history", () => {
+    const stale = makeStatus({ kind: "grok:work" });
+    const other = makeStatus();
+    const state = { agentStatuses: [stale, other] };
+    expect(migrateAgentStatusCache(state, 88)).toMatchObject({
+      agentStatuses: [other],
+      hasCompletedDiscovery: true,
+    });
+    expect(migrateAgentStatusCache(state, 89).agentStatuses).toEqual([stale, other]);
+  });
+
   it.each([36, 37, 43])(
     "invalidates v%i catalogs that omitted confirmed empty effort ladders",
     (version) => {

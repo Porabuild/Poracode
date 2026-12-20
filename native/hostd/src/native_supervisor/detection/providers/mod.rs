@@ -82,7 +82,7 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "antigravity",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &["acp-generic:antigravity-acp"],
     },
     StatusCachePolicy {
@@ -92,12 +92,12 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "codex",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "commandcode",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &[],
     },
     StatusCachePolicy {
@@ -112,7 +112,7 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "devin",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &[],
     },
     StatusCachePolicy {
@@ -132,12 +132,12 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "grok",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &["cursor", "acp-generic:cursor"],
     },
     StatusCachePolicy {
         kind: "kimi",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &[],
     },
     StatusCachePolicy {
@@ -157,12 +157,12 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "qoder",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &[],
     },
     StatusCachePolicy {
         kind: "qwen",
-        minimum_version: 93,
+        minimum_version: 94,
         retired_kinds: &[],
     },
 ];
