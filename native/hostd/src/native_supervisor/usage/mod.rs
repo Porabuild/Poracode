@@ -849,7 +849,20 @@ impl UsageInner {
                             now_ms: epoch_ms_now(),
                             isolated_home: target.isolated_home,
                         };
-                        let mut snap = (target.spec.collect)(&ctx);
+                        let mut collect = target.spec.collect;
+                        if let Some(explicit) = collectors::explicit_collector(&target.provider_id)
+                        {
+                            if force && !background {
+                                collect = explicit;
+                            } else if prev_snap.is_some() {
+                                // Passive refresh cannot supersede a user-requested report.
+                                if let Ok(mut r) = results.lock() {
+                                    r[idx] = Some(target.provider_id.clone());
+                                }
+                                continue;
+                            }
+                        }
+                        let mut snap = collect(&ctx);
 
                         // Rate-limit exponential backoff escalation when server omits Retry-After.
                         if snap["status"].as_str() == Some("rate-limited") {

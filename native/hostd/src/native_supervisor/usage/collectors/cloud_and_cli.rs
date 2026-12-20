@@ -1527,6 +1527,52 @@ pub fn pick_antigravity_rings(
     rings_from_candidate_lists(windows, &selected.outer, &selected.inner)
 }
 
+// The native usage command emits a SUCCESS envelope containing tab-separated
+// quota rows. Accept only known limit labels and bounded numeric percentages.
+fn parse_antigravity_usage_report(body: &Value, now: u64) -> Option<Value> {
+    if body["status"].as_str()? != "SUCCESS" {
+        return None;
+    }
+    let mut windows = Vec::new();
+    for line in body["response"].as_str()?.lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        if fields.len() != 4 {
+            continue;
+        }
+        let group = match fields[0] {
+            "Gemini Models" => ("gemini", "Gemini"),
+            "Claude and GPT models" => ("claude", "Claude and GPT"),
+            _ => continue,
+        };
+        let cadence = match fields[1] {
+            "Weekly Limit Remaining" => ("weekly", "Weekly"),
+            "Five Hour Limit Remaining" => ("session-5h", "5h"),
+            _ => continue,
+        };
+        let Some(percent) = fields[2]
+            .strip_suffix('%')
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|n| n.is_finite() && (0.0..=100.0).contains(n))
+        else {
+            continue;
+        };
+        let id = format!("antigravity:{}:{}", group.0, cadence.0);
+        if windows.iter().any(|w: &Value| w["id"] == id) {
+            continue;
+        }
+        let mut window = json!({"id": id, "label": format!("{} · {}", group.1, cadence.1),
+            "usedPercent": 100.0 - percent});
+        if let Some(reset) = to_epoch_ms(&json!(fields[3])).filter(|n| *n > 0) {
+            window["resetsAt"] = json!(reset);
+        }
+        windows.push(window);
+    }
+    (!windows.is_empty()).then(|| {
+        json!({"providerId": "antigravity", "status": "ok",
+        "windows": windows, "fetchedAt": now})
+    })
+}
+
 pub fn collect_antigravity(ctx: &CollectorContext) -> Value {
     simple_snapshot(
         &ctx.provider_id,
@@ -1535,6 +1581,83 @@ pub fn collect_antigravity(ctx: &CollectorContext) -> Value {
         Some("Antigravity usage is unavailable without a supported passive quota source."),
         None,
     )
+}
+
+pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
+    if ctx.isolated_home
+        || ctx.provider_id != "antigravity"
+        || !cfg!(target_os = "macos")
+        || !ctx
+            .home_dir()
+            .is_some_and(|home| home.join(".gemini/antigravity-cli").is_dir())
+    {
+        return collect_antigravity(ctx);
+    }
+    let unavailable = || {
+        simple_snapshot(
+            &ctx.provider_id,
+            "error",
+            ctx.now_ms,
+            Some("Antigravity quota report is unavailable."),
+            None,
+        )
+    };
+    let Some(bin) = resolve_binary("agy") else {
+        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+    };
+    // Old versions may interpret unknown subcommands as user prompts.
+    let help = command_for_binary(&bin, &["--help".to_owned()]);
+    let Ok(help) = run_command_with_timeout(help, Duration::from_secs(4)) else {
+        return unavailable();
+    };
+    if ![help.stdout, help.stderr].iter().any(|data| {
+        String::from_utf8_lossy(data)
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some("usage") && line.contains("quota"))
+    }) {
+        return unavailable();
+    }
+    let args = vec!["usage".to_owned(), "--json".to_owned()];
+    let mut cmd = command_for_binary(&bin, &args);
+    // The quota subcommand is noninteractive. Suppress browser launch and
+    // updates, and avoid inheriting the workspace's project configuration.
+    cmd.env("BROWSER", "/usr/bin/false");
+    cmd.env("AGY_DISABLE_AUTO_UPDATE", "1");
+    let Ok(dir) = tempfile::tempdir() else {
+        return unavailable();
+    };
+    cmd.current_dir(dir.path());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Some CLI versions invoke the platform browser helper directly.
+        for name in ["open", "xdg-open"] {
+            let stub = dir.path().join(name);
+            if fs::write(&stub, "#!/bin/sh\nexit 1\n").is_err()
+                || fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).is_err()
+            {
+                return unavailable();
+            }
+        }
+        let mut paths = vec![dir.path().to_path_buf()];
+        paths.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        let Ok(path) = std::env::join_paths(paths) else {
+            return unavailable();
+        };
+        cmd.env("PATH", path);
+    }
+    let Ok(out) = run_command_with_timeout(cmd, Duration::from_secs(30)) else {
+        return unavailable();
+    };
+    if !out.status.success() {
+        return unavailable();
+    }
+    serde_json::from_slice::<Value>(&out.stdout)
+        .ok()
+        .and_then(|body| parse_antigravity_usage_report(&body, ctx.now_ms))
+        .unwrap_or_else(unavailable)
 }
 
 // ── Muse (`muse usage --json`) ─────────────────────────────────────────────
@@ -1952,6 +2075,23 @@ pub fn collect_fx(ctx: &CollectorContext) -> Value {
 #[cfg(test)]
 mod antigravity_tests {
     use super::*;
+
+    #[test]
+    fn native_quota_report_requires_success_and_valid_rows() -> Result<(), &'static str> {
+        let report = json!({"status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t20%\t2026-12-24T01:25:42Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t\n"});
+        let result = parse_antigravity_usage_report(&report, 123).ok_or("missing quota")?;
+        assert_eq!(result["windows"][0]["usedPercent"], 80.0);
+        assert_eq!(result["windows"][1]["usedPercent"], 0.0);
+        assert!(
+            parse_antigravity_usage_report(
+                &json!({"status":"ERROR","response":report["response"]}),
+                123
+            )
+            .is_none()
+        );
+        assert!(parse_antigravity_usage_report(&json!({"status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t101%\t"}), 123).is_none());
+        Ok(())
+    }
 
     #[test]
     fn passive_collection_reports_unavailable_without_a_quota_source()

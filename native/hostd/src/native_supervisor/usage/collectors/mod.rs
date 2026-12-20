@@ -213,6 +213,14 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
     },
 ];
 
+/// Only user-requested refreshes may run a provider's active quota command.
+pub(super) fn explicit_collector(id: &str) -> Option<CollectorFn> {
+    match id {
+        "antigravity" => Some(cloud_and_cli::refresh_antigravity),
+        _ => None,
+    }
+}
+
 pub fn find_collector_spec(id: &str) -> Option<&'static CollectorSpec> {
     let base = id.split(':').next().unwrap_or(id);
     BUILTIN_COLLECTORS.iter().find(|c| c.id == base)

@@ -668,6 +668,34 @@ fn thread_title_commands() -> Vec<Value> {
     })]
 }
 
+/// A native, successful quota report proves this CLI can access the account.
+/// A config directory by itself does not.
+pub(super) fn confirm_usage_auth(status: &mut Value, snapshot: &Value) -> bool {
+    if status["kind"] != "antigravity"
+        || status["installed"] != true
+        || status["authState"] != "unknown"
+        || snapshot["providerId"] != "antigravity"
+        || snapshot["status"] != "ok"
+        || !snapshot["windows"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+    {
+        return false;
+    }
+    status["authState"] = json!("authenticated");
+    for mode in ["gui", "terminal"] {
+        if status["presentationAuthStates"][mode] == "unknown" {
+            status["presentationAuthStates"][mode] = json!("authenticated");
+        }
+    }
+    for id in ["cli", "acp"] {
+        if status["runtimeVariants"][id]["authState"] == "unknown" {
+            status["runtimeVariants"][id]["authState"] = json!("authenticated");
+        }
+    }
+    true
+}
+
 pub fn probe_antigravity(
     bin: Option<&Path>,
     version: Option<&str>,
@@ -857,6 +885,9 @@ pub fn probe_antigravity(
 
     let gui_cap_obj = base_cap_json(&gui_caps);
     if acp_installed {
+        // Keep the CLI variant terminal-only, but advertise both surfaces
+        // on the merged row so the picker can reach the installed ACP.
+        cli_caps.presentation_modes = Some(vec!["terminal".into(), "gui".into()]);
         cli_caps.presentation_capabilities = Some(json!({ "gui": gui_cap_obj }));
     }
 
@@ -879,7 +910,7 @@ pub fn probe_antigravity(
         let acp_var = json!({
             "presentationMode": "gui",
             "installed": true,
-            "authState": "unknown",
+            "authState": cli_auth,
             "authUsesProviderLogin": true,
             "loginCommand": "agy",
             "capabilities": gui_cap_obj,
@@ -890,7 +921,7 @@ pub fn probe_antigravity(
     let mut pres_auth_states = Map::new();
     pres_auth_states.insert("terminal".into(), json!(cli_auth));
     if acp_installed {
-        pres_auth_states.insert("gui".into(), json!("unknown"));
+        pres_auth_states.insert("gui".into(), json!(cli_auth));
     }
 
     ProviderStatusOverlay {
@@ -922,6 +953,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quota_proof_is_scoped_and_does_not_override_rejection() {
+        let proof = json!({"providerId":"antigravity","status":"ok","windows":[{"usedPercent":0}]});
+        let mut status = json!({"kind":"antigravity:other","installed":true,"authState":"unknown","runtimeVariants":{"acp":{"authState":"unknown"}}});
+        assert!(!confirm_usage_auth(&mut status, &proof));
+        status["kind"] = json!("antigravity");
+        status["authState"] = json!("missing");
+        assert!(!confirm_usage_auth(&mut status, &proof));
+        status["authState"] = json!("unknown");
+        assert!(confirm_usage_auth(&mut status, &proof));
+        assert_eq!(
+            status["runtimeVariants"]["acp"]["authState"],
+            "authenticated"
+        );
+    }
+
+    #[test]
     fn passive_detection_never_invokes_the_cli() {
         let dir = tempfile::tempdir().expect("tempdir");
         let binary = dir
@@ -941,10 +988,22 @@ mod tests {
         let current = probe_antigravity(Some(&binary), Some("1.5.4"), None);
         let variants = current.runtime_variants.as_ref().expect("variants");
         assert_eq!(variants["acp"]["installed"], true);
+        assert_eq!(
+            json!(current.capabilities.presentation_modes),
+            json!(["terminal", "gui"])
+        );
+        assert_eq!(
+            variants["cli"]["capabilities"]["presentationModes"],
+            json!(["terminal"])
+        );
         assert_eq!(variants["acp"]["authState"], "unknown");
         assert!(!current.capabilities.models.is_empty());
         assert!(current.acp_session_established.is_none());
         let old = probe_antigravity(Some(&binary), Some("1.5.3"), None);
+        assert_eq!(
+            json!(old.capabilities.presentation_modes),
+            json!(["terminal"])
+        );
         assert!(
             old.runtime_variants
                 .as_ref()
