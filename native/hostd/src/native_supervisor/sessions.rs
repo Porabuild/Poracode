@@ -6974,7 +6974,7 @@ mod tests {
 
     #[test]
     fn app_controls_grants_are_scoped_to_their_session_lifetime() {
-        use std::io::{Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         use std::net::TcpStream;
 
         let h = Harness::new(Vec::new());
@@ -7019,21 +7019,23 @@ mod tests {
                 .unwrap();
             let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
             write!(socket, "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", grant.1, body.len()).expect("request");
-            let mut response = String::new();
-            socket.read_to_string(&mut response).expect("response");
-            response.lines().next().unwrap_or_default().to_owned()
+            let mut status = String::new();
+            BufReader::new(socket)
+                .read_line(&mut status)
+                .expect("HTTP status");
+            status.trim_end().to_owned()
         };
-        assert!(ping(&first).contains("200"));
-        assert!(ping(&second).contains("200"));
+        assert_eq!(ping(&first), "HTTP/1.1 200 OK");
+        assert_eq!(ping(&second), "HTTP/1.1 200 OK");
         h.service
             .dispatch("closeThread", &json!({"threadId":"first"}))
             .expect("close first");
-        assert!(ping(&first).contains("401"));
-        assert!(ping(&second).contains("200"));
+        assert_eq!(ping(&first), "HTTP/1.1 401 Unauthorized");
+        assert_eq!(ping(&second), "HTTP/1.1 200 OK");
         h.service
             .dispatch("closeThread", &json!({"threadId":"second"}))
             .expect("close second");
-        assert!(ping(&second).contains("401"));
+        assert_eq!(ping(&second), "HTTP/1.1 401 Unauthorized");
         server.stop();
     }
 
