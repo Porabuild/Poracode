@@ -646,11 +646,19 @@ it("replays hidden message content without replaying already delivered turn cont
   ];
   const envelope = { type: "thread-runtime-events" as const, threadId: id, events };
   server.publishSupervisorEvent(envelope);
-  const response = await activation.client.resumeThreadHistory(id, baseline.cursor, {
-    afterSeq: baseline.appliedSeq,
+  const { response, seq } = await vi.waitFor(async () => {
+    const candidate = await activation.client.resumeThreadHistory(id, baseline.cursor, {
+      afterSeq: baseline.appliedSeq,
+    });
+    if (candidate.kind !== "events") throw new Error("Expected retained replay");
+    const batch = candidate.batches.find((entry) =>
+      entry.events.some(
+        (event) => event.type === "turn.completed" && event.turnId === "hidden-turn",
+      ),
+    );
+    if (!batch) throw new Error("Waiting for hostd to ingest hidden-turn");
+    return { response: candidate, seq: batch.seq };
   });
-  if (response.kind !== "events") throw new Error("Expected retained replay");
-  const seq = response.batches[0]!.seq;
   const filtered = {
     ...envelope,
     events: envelope.events.filter((event) => event.type === "turn.completed"),
