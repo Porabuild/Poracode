@@ -56,6 +56,7 @@ pub mod provider_registry;
 pub mod provider_store;
 pub mod push_gateway;
 pub mod queue_spill;
+pub mod relay_binding;
 pub mod relay_client;
 pub mod remote_http_bridge;
 pub mod remote_profile;

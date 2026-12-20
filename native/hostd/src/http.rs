@@ -157,6 +157,7 @@ pub struct ServerState {
     base_dir: Option<PathBuf>,
     identity: Mutex<Option<(String, String)>>,
     relay_hop: String,
+    relay_binding: Option<crate::relay_binding::RelayBinding>,
     exchange_limits: Mutex<crate::managed_auth::ExchangeLimits>,
     host_mode: String,
     app_version: String,
@@ -209,6 +210,7 @@ impl ServerState {
             listen: None,
             base_dir: None,
             identity: Mutex::new(None),
+            relay_binding: None,
             relay_hop: uuid::Uuid::new_v4().simple().to_string(),
             exchange_limits: Mutex::new(crate::managed_auth::ExchangeLimits::default()),
             host_mode: "helper".to_owned(),
@@ -444,6 +446,14 @@ impl ServerState {
     /// Attach the remote-access auth store (`/oauth/token`, bearers, tickets).
     pub fn with_auth(mut self, auth: Arc<AuthStore>) -> Self {
         self.auth = Some(auth);
+        self
+    }
+
+    pub fn with_relay_binding(
+        mut self,
+        binding: Option<crate::relay_binding::RelayBinding>,
+    ) -> Self {
+        self.relay_binding = binding;
         self
     }
 
@@ -831,6 +841,7 @@ impl HttpServer {
 }
 
 /// One parsed HTTP request.
+#[derive(Clone)]
 struct Request {
     method: String,
     raw_target: String,
@@ -1928,7 +1939,28 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
         return Dispatch::Respond(response);
     }
 
-    match dispatch_inner(request, peer, state) {
+    // Forward dispatch already verified the loopback hop and excluded forwarded
+    // applications. A child environment must never receive the parent's bearer.
+    let mut request = std::borrow::Cow::Borrowed(request);
+    if let Some(binding) = &state.relay_binding
+        && is_relay_hop(&request, peer, state)
+    {
+        let header = if matches!(
+            crate::environment_proxy::parse_proxy_target(&request.raw_target),
+            Ok(Some(_))
+        ) {
+            "x-poracode-environment-authorization"
+        } else {
+            "authorization"
+        };
+        if let Some(index) = request.headers.iter().position(|(name, _)| name == header)
+            && let Some(token) = environment_bearer(&request.headers[index].1)
+            && let Some(raw) = binding.unbind(token)
+        {
+            request.to_mut().headers[index].1 = format!("Bearer {raw}");
+        }
+    }
+    match dispatch_inner(&request, peer, state) {
         Dispatch::Respond(mut response) => {
             apply_cors_headers(&mut response, cors_origin.as_deref(), false);
             Dispatch::Respond(response)
@@ -2079,6 +2111,13 @@ fn parse_thread_item_interests_param(raw: &str) -> Option<Vec<String>> {
             .map(str::to_owned)
             .collect(),
     )
+}
+
+fn is_relay_hop(request: &Request, peer: SocketAddr, state: &ServerState) -> bool {
+    peer.ip().is_loopback()
+        && request
+            .header("x-poracode-relay-request")
+            .is_some_and(|marker| secret_matches(marker, &state.relay_hop))
 }
 
 fn is_direct_loopback(request: &Request, peer: SocketAddr) -> bool {
@@ -2449,10 +2488,9 @@ fn oauth_token(request: &Request, peer: SocketAddr, state: &ServerState) -> Resp
     };
     // The presence of a hop marker only restricts privileges. Only a
     // matching per-listener secret authorizes a forwarded rate-limit key.
-    let client_key = if request
-        .header("x-poracode-relay-request")
-        .is_some_and(|marker| secret_matches(marker, &state.relay_hop))
-    {
+    let relayed = is_relay_hop(request, peer, state);
+    let binding = state.relay_binding.as_ref().filter(|_| relayed);
+    let client_key = if relayed {
         request
             .header("x-forwarded-for")
             .unwrap_or("relay:legacy")
@@ -2479,7 +2517,7 @@ fn oauth_token(request: &Request, peer: SocketAddr, state: &ServerState) -> Resp
     }
     let body = request.json_body();
     let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::to_owned);
-    match body.get("grantType").and_then(Value::as_str) {
+    let grant = match body.get("grantType").and_then(Value::as_str) {
         Some("pairing-token") => {
             let credential = text("credential")
                 .or_else(|| text("pairingToken"))
@@ -2500,22 +2538,34 @@ fn oauth_token(request: &Request, peer: SocketAddr, state: &ServerState) -> Resp
                 Ok(client) => client,
                 Err(response) => return response,
             };
-            match auth.exchange_pairing(&credential, scopes.as_deref(), client) {
-                Ok(result) => Response::json(200, result),
-                Err(error) => Response::from_auth(error),
-            }
+            auth.exchange_pairing(&credential, scopes.as_deref(), client)
         }
         Some("refresh_token") => {
             let refresh = text("refreshToken")
                 .or_else(|| text("refresh_token"))
                 .unwrap_or_default();
-            match auth.refresh(&refresh) {
-                Ok(result) => Response::json(200, result),
-                Err(error) => Response::from_auth(error),
-            }
+            let raw = binding.and_then(|binding| binding.unbind(&refresh));
+            auth.refresh(raw.as_deref().unwrap_or(&refresh))
         }
-        _ => Response::error(400, "unsupported_grant_type"),
+        _ => return Response::error(400, "unsupported_grant_type"),
+    };
+    let mut result = match grant {
+        Ok(result) => result,
+        Err(error) => return Response::from_auth(error),
+    };
+    // Bind before serialization so buffered and streaming responses agree.
+    if let Some(binding) = binding {
+        for key in ["accessToken", "refreshToken"] {
+            let Some(bound) = result[key]
+                .as_str()
+                .and_then(|token| binding.bind(token).ok())
+            else {
+                return Response::error(500, "relay_binding_failed");
+            };
+            result[key] = Value::String(bound);
+        }
     }
+    Response::json(200, result)
 }
 
 /// Validate the optional pairing-exchange `client` field against the
@@ -5645,6 +5695,69 @@ mod tests {
         ] {
             assert_eq!(wrap(malformed), Err(()));
         }
+    }
+
+    #[test]
+    fn relay_binding_protects_pairing_refresh_and_ticket_exchange() {
+        let dir = tempfile::tempdir().expect("temporary auth directory");
+        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+        let state = state().with_auth(auth).with_relay_binding(Some(
+            crate::relay_binding::RelayBinding::new("server", "fixture").expect("create binding"),
+        ));
+        let send = |path: &str, body: Value, token: &str, hop: Option<&str>| {
+            let mut request = request_with_body("POST", path, token, body);
+            if let Some(marker) = hop {
+                request
+                    .headers
+                    .push(("x-poracode-relay-request".into(), marker.into()));
+            }
+            let Dispatch::Respond(response) = dispatch(&request, loopback_peer(), &state) else {
+                panic!("expected response");
+            };
+            response
+        };
+        let hop = Some(state.relay_hop.as_str());
+        let response = send(
+            "/oauth/token/",
+            json!({"grantType":"pairing-token","credential":pairing}),
+            "",
+            hop,
+        );
+        assert_eq!(response.status, 200);
+        let grant: Value = serde_json::from_slice(&response.body).expect("pairing grant");
+        let access = grant["accessToken"].as_str().expect("access token");
+        let refresh = grant["refreshToken"].as_str().expect("refresh token");
+        assert!(access.starts_with("lcb1_") && refresh.starts_with("lcb1_"));
+        let ticket = "/api/auth/websocket-ticket";
+        assert_eq!(send(ticket, json!({}), access, None).status, 401);
+        assert_eq!(send(ticket, json!({}), access, Some("forged")).status, 403);
+        assert_eq!(send(ticket, json!({}), access, hop).status, 200);
+        let rotate = json!({"grantType":"refresh_token","refresh_token":refresh});
+        assert_eq!(send("/oauth/token", rotate.clone(), "", None).status, 401);
+        let response = send("/oauth/token", rotate, "", hop);
+        assert_eq!(response.status, 200);
+        let rotated: Value = serde_json::from_slice(&response.body).expect("rotation grant");
+        for key in ["accessToken", "refreshToken"] {
+            assert!(
+                rotated[key]
+                    .as_str()
+                    .expect("rotated token")
+                    .starts_with("lcb1_")
+            );
+        }
+        assert_eq!(
+            send(
+                ticket,
+                json!({}),
+                rotated["accessToken"]
+                    .as_str()
+                    .expect("rotated access token"),
+                hop
+            )
+            .status,
+            200
+        );
     }
 
     #[test]

@@ -33,12 +33,6 @@ pub const SETTINGS_KEY: &str = "shared-settings";
 /// `app_state` key holding the shared-settings CAS version (decimal text).
 /// Hidden from the settings map; surfaced as `version`/`settingsVersion`.
 pub const SETTINGS_VERSION_KEY: &str = "shared-settings-version";
-/// Prompt-index bounds, mirroring `PROMPT_INDEX_MAX_PROMPTS` /
-/// `PROMPT_INDEX_TEXT_LENGTH` in `src/shared/ipc/schemas.ts` (chars here;
-/// the wire schema allows twice this many UTF-16 units).
-pub const PROMPT_INDEX_MAX_PROMPTS: usize = 2_000;
-pub const PROMPT_INDEX_TEXT_LENGTH: usize = 300;
-
 /// Why a shared-settings update was refused.
 #[derive(Debug, Clone)]
 pub enum SettingsUpdateError {
@@ -2698,40 +2692,13 @@ impl EmbeddedDb {
         if thread_row_locked(&conn, thread_id)?.is_none() {
             return Ok(None);
         }
-        // One extra row detects truncation; SQL caps the block scan loosely
-        // and Rust keeps the newest window and per-prompt cap.
-        let fetch_limit = (PROMPT_INDEX_MAX_PROMPTS + 1).to_string();
-        let rows = query_rows(
+        let mut index = poracode_hostdb_writer::reader::op_read_prompt_index(
             &conn,
-            "SELECT item_id, position, type, payload FROM thread_runtime_items \
-             WHERE thread_id = ? AND type = 'user_message' ORDER BY position DESC LIMIT ?",
-            &[thread_id, fetch_limit.as_str()],
-        )?;
-        let truncated = rows.len() > PROMPT_INDEX_MAX_PROMPTS;
-        let mut prompts: Vec<Value> = Vec::new();
-        for row in rows.iter().take(PROMPT_INDEX_MAX_PROMPTS) {
-            let item_id = row
-                .get("item_id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            if item_id.is_empty() {
-                continue;
-            }
-            let position = row.get("position").and_then(Value::as_i64).unwrap_or(0);
-            let text = prompt_text_from_payload(row.get("payload"));
-            prompts.push(json!({
-                "itemId": item_id,
-                "position": position,
-                "text": cap_prompt_text(&text),
-            }));
-        }
-        prompts.reverse();
-        Ok(Some(json!({
-            "threadId": thread_id,
-            "prompts": prompts,
-            "truncated": truncated,
-        })))
+            &json!({"threadId": thread_id}),
+        )
+        .map_err(|error| error.to_string())?;
+        index["threadId"] = json!(thread_id);
+        Ok(Some(index))
     }
 
     /// One page of completed turns ending before `before_turn_id` (the
@@ -3378,80 +3345,6 @@ fn turn_row_view(row: Value) -> Value {
     view
 }
 
-/// Extract a user prompt's preview text from a stored payload column (JSON
-/// text). Mirrors the canonical index: `content` blocks contribute their
-/// text (chips contribute `@name`), falling back to a plain `text` field.
-fn prompt_text_from_payload(payload: Option<&Value>) -> String {
-    let Some(Value::String(raw)) = payload else {
-        return payload
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_default();
-    };
-    let parsed: Value = match serde_json::from_str(raw) {
-        Ok(value) => value,
-        Err(_) => return raw.clone(),
-    };
-    if let Some(content) = parsed.get("content") {
-        if let Some(text) = content.as_str() {
-            return text.to_owned();
-        }
-        if let Some(blocks) = content.as_array() {
-            let mut text = String::new();
-            for block in blocks {
-                match block.get("kind").and_then(Value::as_str) {
-                    Some("text") => {
-                        if let Some(part) = block.get("text").and_then(Value::as_str) {
-                            text.push_str(part);
-                        }
-                    }
-                    Some("skill") => {
-                        let name = block
-                            .get("pluginName")
-                            .and_then(Value::as_str)
-                            .filter(|value| !value.is_empty())
-                            .or_else(|| block.get("invocation").and_then(Value::as_str))
-                            .unwrap_or("");
-                        text.push('@');
-                        text.push_str(name);
-                    }
-                    Some("mcp") => {
-                        text.push('@');
-                        text.push_str(block.get("name").and_then(Value::as_str).unwrap_or(""));
-                    }
-                    Some("thread") => {
-                        let name = block
-                            .get("title")
-                            .and_then(Value::as_str)
-                            .filter(|value| !value.is_empty())
-                            .or_else(|| block.get("threadId").and_then(Value::as_str))
-                            .unwrap_or("");
-                        text.push('@');
-                        text.push_str(name);
-                    }
-                    _ => {
-                        if let Some(part) = block.get("text").and_then(Value::as_str) {
-                            text.push_str(part);
-                        }
-                    }
-                }
-            }
-            if !text.trim().is_empty() {
-                return text;
-            }
-        }
-    }
-    parsed
-        .get("text")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_default()
-}
-
-fn cap_prompt_text(text: &str) -> String {
-    text.chars().take(PROMPT_INDEX_TEXT_LENGTH * 2).collect()
-}
-
 /// Recursively find the first forbidden secret-bearing settings key, if any.
 /// Keys are compared normalized (lowercase, `-`/`_` removed) so spellings
 /// like `api-key` and `apiKey` are both caught; `providerConfigs` (raw
@@ -3554,6 +3447,51 @@ fn snake_to_camel(key: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn thread_prompt_index_matches_writer_and_preserves_host_shape_and_limits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open database");
+        {
+            let conn = db.lock();
+            conn.execute_batch(
+                r#"INSERT INTO projects(id,name,location_kind,location_path,created_at)
+                 VALUES ('p','test','posix','/tmp','2026-01-01');
+                 INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+                 VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+                 WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i < 2000)
+                 INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams,parent_item_id)
+                 SELECT 't','p' || i,i,'user_message','completed',
+                        '{"content":[{"kind":"text","text":"hello"}]}','{}',NULL FROM n;
+                 INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams,parent_item_id)
+                 VALUES ('t','automatic',2001,'user_message','completed','{"automatic":true}','{}',NULL),
+                        ('t','child',2002,'user_message','completed','{}','{}','p1'),
+                        ('t','attachment',2003,'user_message','completed',
+                         '{"content":[{"kind":"image","source":"attachment","name":"shot.png"}]}','{}',NULL);"#,
+            )
+            .expect("seed prompts");
+        }
+        assert!(
+            db.thread_prompt_index("missing")
+                .expect("missing thread")
+                .is_none()
+        );
+        let index = db
+            .thread_prompt_index("t")
+            .expect("read index")
+            .expect("thread");
+        let mut writer = db
+            .execute_op("read_prompt_index", &json!({"threadId": "t"}))
+            .expect("writer index");
+        writer["threadId"] = json!("t");
+        assert_eq!(index, writer);
+        assert_eq!(index["truncated"], true);
+        let prompts = index["prompts"].as_array().expect("prompts");
+        assert_eq!(prompts.len(), 2000);
+        assert_eq!(prompts[0]["itemId"], "p2");
+        assert_eq!(prompts[1999]["text"], "shot.png");
+        db.clean_shutdown();
+    }
 
     #[test]
     fn missing_required_trigger_refuses_runtime_epoch_without_advancing_it() {
