@@ -2389,6 +2389,17 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
     };
 
+    let relay_binding = relay_options
+        .as_ref()
+        .map(|options| {
+            poracode_hostd::relay_binding::RelayBinding::new(&options.server_id, &options.secret)
+        })
+        .transpose()
+        .inspect_err(|_| {
+            fence.release();
+            lease.release();
+        })?;
+
     // Verify the configured helpers before migration or execution daemon startup.
     let mut supervisor = HelperSupervisor::new();
     let configured: [(&str, &Option<PathBuf>); 4] = [
@@ -2495,6 +2506,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         host_log.write(&format!("SSH environment configuration failed: {error}"));
     }
     let mut state = ServerState::new(lease.generation().to_owned(), supervisor.infos_json())
+        .with_relay_binding(relay_binding)
         .with_host_mode(options.host_mode.clone())
         .with_db(Arc::clone(&db))
         .with_auth(Arc::clone(&auth))
