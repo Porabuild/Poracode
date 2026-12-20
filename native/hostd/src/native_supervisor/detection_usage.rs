@@ -4220,6 +4220,20 @@ fn reuse_gemini_startup_inventory(status: &mut Value, previous: &[Value]) {
     {
         return;
     }
+    if status["version"].is_null() {
+        status["version"] = cached["version"].clone();
+    }
+    let account = &status["providerMetadata"]["authenticatedAs"];
+    let old_account = &cached["providerMetadata"]["authenticatedAs"];
+    if account.is_string() && old_account.is_string() && account != old_account {
+        return;
+    }
+    if account.is_string()
+        && status["authState"] == "authenticated"
+        && matches!(cached["authState"].as_str(), Some("missing" | "unknown"))
+    {
+        status["authState"] = json!("unknown");
+    }
     let Some(caps) = status["capabilities"].as_object_mut() else {
         return;
     };
@@ -4911,10 +4925,23 @@ mod tests {
             reuse_gemini_startup_inventory(&mut status, std::slice::from_ref(&cached));
             assert_eq!(status, original);
         }
-        let mut status = current;
+        let mut status = current.clone();
         status.as_object_mut().expect("status").remove("version");
-        reuse_gemini_startup_inventory(&mut status, &[cached]);
+        reuse_gemini_startup_inventory(&mut status, std::slice::from_ref(&cached));
+        assert_eq!(status["version"], "1.2.3");
         assert_eq!(status["capabilities"]["models"][0]["id"], "dynamic");
+        let mut status = current;
+        let mut cached = cached;
+        cached["providerMetadata"] = json!({"authenticatedAs":"old@example.test"});
+        cached["authState"] = json!("missing");
+        status["authState"] = json!("authenticated");
+        status["providerMetadata"] = json!({"authenticatedAs":"new@example.test"});
+        reuse_gemini_startup_inventory(&mut status, std::slice::from_ref(&cached));
+        assert_eq!(status["capabilities"]["models"], json!([]));
+        assert_eq!(status["authState"], "authenticated");
+        status["providerMetadata"] = cached["providerMetadata"].clone();
+        reuse_gemini_startup_inventory(&mut status, &[cached]);
+        assert_eq!(status["authState"], "unknown");
     }
 
     #[cfg(unix)]

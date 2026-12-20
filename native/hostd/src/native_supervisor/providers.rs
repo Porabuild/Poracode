@@ -2214,9 +2214,14 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                 });
             let Some(option) = option else {
                 if is_model {
-                    client
-                        .session_set_model(session_id, desired)
-                        .map_err(|e| e.to_string())?;
+                    match client.session_set_model(session_id, desired) {
+                        Ok(()) => {}
+                        Err(poracode_supervisor::acp_client::AcpClientError::Rpc {
+                            code: -32601,
+                            ..
+                        }) if matches!(desired, "auto" | "default") => {}
+                        Err(error) => return Err(error.to_string()),
+                    }
                 }
                 continue;
             };
@@ -9217,6 +9222,17 @@ fn open_sidecar_session(
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
+    #[test]
+    fn acp_missing_legacy_selector_allows_only_provider_defaults() {
+        use super::{AcpBackend, AcpClient};
+        for model in ["auto", "default", "explicit-model"] {
+            let reply = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"unsupported\"}}\n";
+            let mut backend = AcpBackend::Generic(AcpClient::new(reply.as_slice(), Vec::new()));
+            let result = backend.sync_selection("session", &mut None, Some(model), None);
+            assert_eq!(result.is_ok(), model != "explicit-model");
+        }
+    }
+
     #[test]
     fn acp_select_resolves_grouped_wire_values() {
         use super::{acp_select_value, json};
