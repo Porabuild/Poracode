@@ -642,6 +642,15 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         cwd: &str,
         mcp_servers: &[McpServer],
     ) -> Result<String, AcpClientError> {
+        Ok(self.session_new_with_options(cwd, mcp_servers)?.session_id)
+    }
+
+    /// Open a session retaining the advertised model and reasoning controls.
+    pub fn session_new_with_options(
+        &mut self,
+        cwd: &str,
+        mcp_servers: &[McpServer],
+    ) -> Result<SessionOpenOutcome, AcpClientError> {
         if cwd.is_empty() {
             return Err(AcpClientError::InvalidMessage(
                 "session cwd must not be empty".to_owned(),
@@ -652,13 +661,42 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             "mcpServers": mcp_servers
         });
         let result = self.request("session/new", params)?;
-        let response: NewSessionResponse = serde_json::from_value(result).map_err(|error| {
-            AcpClientError::InvalidMessage(format!("invalid ACP session/new response: {error}"))
-        })?;
+        let response: NewSessionResponse =
+            NewSessionResponse::deserialize(&result).map_err(|error| {
+                AcpClientError::InvalidMessage(format!("invalid ACP session/new response: {error}"))
+            })?;
         if response.session_id.is_empty() {
             return Err(AcpClientError::EmptySessionId);
         }
-        Ok(response.session_id)
+        Ok(SessionOpenOutcome {
+            session_id: response.session_id,
+            modes: result.get("modes").cloned(),
+            config_options: result.get("configOptions").cloned(),
+            raw: result,
+        })
+    }
+
+    /// Update one select option and return the agent's replacement option list.
+    pub fn session_set_config_option(
+        &mut self,
+        session_id: &str,
+        id: &str,
+        value: &str,
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<Value, AcpClientError> {
+        ensure_session_id(session_id)?;
+        let mut result = self.request_streaming_with_handler(
+            "session/set_config_option",
+            json!({"sessionId":session_id,"configId":id,"value":value}),
+            &mut |_| {},
+            handler,
+        )?;
+        if !result["configOptions"].is_array() {
+            return Err(AcpClientError::InvalidMessage(
+                "missing ACP configOptions".into(),
+            ));
+        }
+        Ok(result["configOptions"].take())
     }
 
     /// Load an existing ACP session (`session/load`), dispatching replay

@@ -482,6 +482,15 @@ fn qwen_curated_label(id: &str) -> Option<&'static str> {
     }
 }
 
+/// Opt in only adapters with verified ACP session selection support. The
+/// callback maps advertised wire values to the same ids used during discovery.
+pub(crate) fn session_model_id(provider: &str) -> Option<fn(&str) -> &str> {
+    match provider {
+        "qwen" => Some(|id| strip_qwen_provider_suffix(id).0),
+        _ => None,
+    }
+}
+
 fn strip_qwen_provider_suffix(id: &str) -> (&str, Option<&str>) {
     if let Some(base) = id.strip_suffix("(openai)") {
         (base, Some("openai"))

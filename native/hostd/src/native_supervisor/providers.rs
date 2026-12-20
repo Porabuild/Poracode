@@ -71,6 +71,7 @@ use super::execd_client::{
 use super::sidecar_host::{SidecarManager, SidecarSessionSink};
 use super::user_mcp::{UserMcpServer, UserMcpTransport};
 
+mod acp_selection;
 #[path = "codex_bundled_sidecars.rs"]
 mod codex_bundled_sidecars;
 mod codex_usage;
@@ -2101,7 +2102,7 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         mcp_servers: &[McpServer],
         resume_session_id: Option<&str>,
         handler: &mut dyn AcpClientHandler,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Option<Value>), String> {
         if let Some(sid) = resume_session_id {
             let mut ignore = |_: &SessionUpdate| {};
             if init
@@ -2120,8 +2121,13 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                         .resume_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
                         .map_err(|e| e.to_string()),
                 };
-                if let Ok(SessionOpenOutcome { session_id, .. }) = outcome {
-                    return Ok(session_id);
+                if let Ok(SessionOpenOutcome {
+                    session_id,
+                    config_options,
+                    ..
+                }) = outcome
+                {
+                    return Ok((session_id, config_options));
                 }
             }
             if init.agent_capabilities.load_session {
@@ -2136,15 +2142,29 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                         .load_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
                         .map_err(|e| e.to_string()),
                 };
-                if let Ok(SessionOpenOutcome { session_id, .. }) = outcome {
-                    return Ok(session_id);
+                if let Ok(SessionOpenOutcome {
+                    session_id,
+                    config_options,
+                    ..
+                }) = outcome
+                {
+                    return Ok((session_id, config_options));
                 }
             }
         }
         match self {
-            Self::Generic(c) => c.session_new(cwd, mcp_servers).map_err(|e| e.to_string()),
-            Self::Antigravity(c) => c.start_session(cwd, mcp_servers).map_err(|e| e.to_string()),
-            Self::Grok(c) => c.start_session(cwd, mcp_servers).map_err(|e| e.to_string()),
+            Self::Generic(c) => c
+                .session_new_with_options(cwd, mcp_servers)
+                .map(|o| (o.session_id, o.config_options))
+                .map_err(|e| e.to_string()),
+            Self::Antigravity(c) => c
+                .start_session(cwd, mcp_servers)
+                .map(|id| (id, None))
+                .map_err(|e| e.to_string()),
+            Self::Grok(c) => c
+                .start_session(cwd, mcp_servers)
+                .map(|id| (id, None))
+                .map_err(|e| e.to_string()),
         }
     }
 
@@ -2215,6 +2235,7 @@ enum WorkerCommand {
         prompt: String,
         segments: Option<Value>,
         settings: Option<Box<CodexPromptSettings>>,
+        selection: Option<Box<acp_selection::Selection>>,
         claude_mcp: Option<Value>,
     },
     Rollback {
@@ -3178,6 +3199,10 @@ impl StdioSessionHandle {
                 .filter(|_| self.lane == RuntimeLane::CodexJsonRpc)
                 .cloned(),
             settings,
+            selection: config
+                .filter(|_| self.lane == RuntimeLane::Acp)
+                .map(acp_selection::Selection::from_config)
+                .map(Box::new),
             claude_mcp,
         })
         .map_err(|_| {
@@ -3569,7 +3594,7 @@ fn open_acp_session(
         })
         .cloned()
         .collect();
-    let acp_session_id = backend
+    let (acp_session_id, mut options) = backend
         .open_or_resume_session(
             &init,
             &config.cwd,
@@ -3581,6 +3606,9 @@ fn open_acp_session(
             let _ = writer_for_handle.close();
         })?;
 
+    let mut active_selection = acp_selection::Selection::from_session(config);
+    let model_id =
+        manifest.and_then(|m| super::detection::providers::acp_providers::session_model_id(&m.id));
     let acp_oob_waiters = backend.oob_waiters();
     let supports_steering = manifest.is_some_and(|m| m.supports_steering);
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
@@ -3601,9 +3629,36 @@ fn open_acp_session(
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
-                        turn_id, prompt, ..
+                        turn_id,
+                        prompt,
+                        selection,
+                        ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        if let (Some(normalize), AcpBackend::Generic(client)) =
+                            (model_id, &mut backend)
+                            && let Err(err) = acp_selection::apply(
+                                &mut options,
+                                normalize,
+                                &mut active_selection,
+                                selection.as_deref(),
+                                |id, value| {
+                                    client
+                                        .session_set_config_option(
+                                            &worker_sid,
+                                            id,
+                                            value,
+                                            &mut handler,
+                                        )
+                                        .map_err(|e| e.to_string())
+                                },
+                            )
+                        {
+                            mapper.emit_error(worker_sink.as_ref(), &err);
+                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "failed");
+                            backend.close_session(&worker_sid);
+                            break;
+                        }
                         let mut on_update = |update: &SessionUpdate| {
                             map_acp_session_update(update, &mut mapper, worker_sink.as_ref());
                         };
