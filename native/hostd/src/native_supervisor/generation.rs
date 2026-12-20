@@ -15,7 +15,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -2032,7 +2031,7 @@ fn run_git_raw(location: &ProjectLocation, args: &[&str]) -> Result<std::process
     match location {
         ProjectLocation::Wsl {
             distro, linux_path, ..
-        } if cfg!(windows) => Command::new("wsl.exe")
+        } if cfg!(windows) => super::binary_exec::hidden_command("wsl.exe")
             .arg("-d")
             .arg(distro)
             .arg("--cd")
@@ -2044,7 +2043,7 @@ fn run_git_raw(location: &ProjectLocation, args: &[&str]) -> Result<std::process
             .map_err(|e| format!("Failed to invoke git in WSL: {e}")),
         _ => {
             let dir = location.fs_path();
-            Command::new("git")
+            super::binary_exec::hidden_command("git")
                 .arg("-C")
                 .arg(&dir)
                 .args(args)

@@ -2,7 +2,6 @@ use std::fs;
 use std::io::Read;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use base64::{
@@ -317,7 +316,7 @@ pub(super) fn probe_observations(
         };
         let executable =
             crate::native_supervisor::binary_exec::resolve_binary(name).ok_or(FAILED)?;
-        let mut cmd = Command::new(executable);
+        let mut cmd = crate::native_supervisor::binary_exec::hidden_command(executable);
         cmd.args(args);
         let output = crate::native_supervisor::binary_exec::run_command_with_timeout(
             cmd,

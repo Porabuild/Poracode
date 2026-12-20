@@ -9,7 +9,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -912,7 +911,7 @@ fn azure_patch(
         && let Some((distro, linux_cwd)) = azure_wsl_location(cwd)
     {
         let distro = super::wsl::validate_distro_name(&distro)?;
-        let mut convert = Command::new("wsl.exe");
+        let mut convert = super::binary_exec::hidden_command("wsl.exe");
         convert
             .args(["-d", distro, "--exec", "wslpath", "-a"])
             .arg(dir.path());
@@ -925,7 +924,7 @@ fn azure_patch(
         if !linux_dir.starts_with('/') || linux_dir.contains(['\r', '\n', '\0']) {
             return Err("Invalid WSL patch directory.".into());
         }
-        let mut cmd = Command::new("wsl.exe");
+        let mut cmd = super::binary_exec::hidden_command("wsl.exe");
         cmd.args(["-d", distro, "--cd", &linux_cwd, "--exec", "git"]);
         (
             cmd,
@@ -934,7 +933,7 @@ fn azure_patch(
         )
     } else {
         let git = resolve_binary("git").ok_or("Git is required to generate Azure patches.")?;
-        let mut cmd = Command::new(git);
+        let mut cmd = super::binary_exec::hidden_command(git);
         cmd.current_dir(cwd);
         (cmd, old.into_os_string(), new.into_os_string())
     };

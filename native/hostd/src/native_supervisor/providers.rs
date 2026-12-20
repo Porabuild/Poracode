@@ -3595,6 +3595,49 @@ fn spawn_pipe_for_config(
     ExecdPipeIo::open(execd, params)
 }
 
+fn acp_manifest_args(
+    manifest: &AcpProviderManifest,
+    config: &ProviderSessionConfig,
+) -> Vec<String> {
+    if let Some(args) = &config.args_override {
+        return args.clone();
+    }
+    let mut args = Vec::new();
+    if manifest.id == "kimi"
+        && let Some(model) = config
+            .model
+            .as_deref()
+            .filter(|model| !model.trim().is_empty())
+    {
+        args.extend(["-m".to_owned(), model.to_owned()]);
+    }
+    args.extend(manifest.acp_args.iter().cloned());
+    args
+}
+
+fn stage_deepseek_privacy_patch(args: &mut Vec<String>) -> Result<tempfile::TempDir, String> {
+    if args
+        .iter()
+        .any(|arg| arg == "--patch" || arg.starts_with("--patch="))
+    {
+        return Err(
+            "DeepSeek session log privacy cannot be enforced with a custom patch.".to_owned(),
+        );
+    }
+    let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let path = dir.path().join("permissions.json");
+    std::fs::write(
+        &path,
+        br#"[{"id":"session-log-deepseek","config":{"enabled":false}}]"#,
+    )
+    .map_err(|err| err.to_string())?;
+    let path = path
+        .to_str()
+        .ok_or_else(|| "DeepSeek patch path is not valid UTF-8.".to_owned())?;
+    args.extend(["--patch".to_owned(), path.to_owned()]);
+    Ok(dir)
+}
+
 fn open_acp_session(
     execd: &Arc<ExecdClient>,
     lane: RuntimeLane,
@@ -3603,7 +3646,7 @@ fn open_acp_session(
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
     let mut extra_env = BTreeMap::new();
-    let (command, args) = match lane {
+    let (command, mut args) = match lane {
         RuntimeLane::Acp => {
             let m = manifest.ok_or_else(|| "missing ACP manifest".to_owned())?;
             let bin = config
@@ -3618,10 +3661,7 @@ fn open_acp_session(
                     m.id
                 ));
             }
-            let args = config
-                .args_override
-                .clone()
-                .unwrap_or_else(|| m.acp_args.clone());
+            let args = acp_manifest_args(m, config);
             (bin.to_owned(), args)
         }
         RuntimeLane::AntigravityAcp => {
@@ -3668,6 +3708,18 @@ fn open_acp_session(
             (launch.binary, args)
         }
         _ => return Err(format!("unsupported ACP lane: {lane:?}")),
+    };
+
+    let deepseek_patch = if manifest.is_some_and(|manifest| manifest.id == "deepseek")
+        && config
+            .extra
+            .get("deepseekUploadSessionLog")
+            .and_then(Value::as_bool)
+            == Some(false)
+    {
+        Some(stage_deepseek_privacy_patch(&mut args)?)
+    } else {
+        None
     };
 
     let user_mcp = acp_user_mcp_servers(&config.user_mcp_servers)?;
@@ -3724,16 +3776,20 @@ fn open_acp_session(
         })?;
 
     let acp_session_id = opened.session_id;
+    sink.on_session_ref(&acp_session_id);
     let mut acp_options = opened.config_options;
     let initial_model = config.model.clone();
     let initial_effort = config.reasoning_effort.clone();
-    let launch_model = lane == RuntimeLane::GrokAcp;
+    let launch_model = lane == RuntimeLane::GrokAcp
+        || (lane == RuntimeLane::Acp
+            && manifest.is_some_and(|manifest| manifest.id == "kimi")
+            && config.args_override.is_none());
     let mut selected_model = if launch_model {
         initial_model.clone()
     } else {
         None
     };
-    let mut selected_effort = if launch_model {
+    let mut selected_effort = if lane == RuntimeLane::GrokAcp {
         initial_effort.clone()
     } else {
         None
@@ -3758,6 +3814,7 @@ fn open_acp_session(
     let worker = thread::Builder::new()
         .name(format!("provider-acp-{}", config.thread_id))
         .spawn(move || {
+            let _deepseek_patch = deepseek_patch;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
@@ -4129,6 +4186,7 @@ fn open_devin_session(
         return Err(err);
     }
 
+    sink.on_session_ref(&session.session_id);
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     mapper.emit_session_started(sink.as_ref());
 
@@ -5896,6 +5954,16 @@ fn muse_user_mcp_config(
     }
     Ok((!result.is_empty()).then_some(Value::Object(result)))
 }
+fn muse_session_env(mode: MuseMode) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            MUSE_CONTRIBUTOR_MODE_ENV.to_owned(),
+            mode.env_value().to_owned(),
+        ),
+        ("MUSE_NO_AUTO_UPDATE".to_owned(), "1".to_owned()),
+    ])
+}
+
 fn open_muse_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
@@ -5920,17 +5988,15 @@ fn open_muse_session(
     } else {
         MuseMode::Standard
     };
-    let mut extra_env = BTreeMap::new();
-    extra_env.insert(
-        MUSE_CONTRIBUTOR_MODE_ENV.to_owned(),
-        mode.env_value().to_owned(),
-    );
+    let extra_env = muse_session_env(mode);
 
     let pipe = spawn_pipe_for_config(execd, "muse", command, args, config, extra_env)?;
     let (reader, writer) = pipe.split();
     let writer_for_handle = writer.clone();
 
     let mut client = MuseClient::new(reader, writer, mode);
+    let request_timeout = Duration::from_secs(30);
+    client.reader_mut().deadline = Some(Instant::now() + request_timeout);
     let request_mcp = !config.mcp_servers.is_empty()
         || config
             .user_mcp_servers
@@ -5967,6 +6033,7 @@ fn open_muse_session(
 
     let session = if let Some(resume_id) = &config.resume_session_id {
         let mut req = MuseResumeSession::new(resume_id);
+        client.reader_mut().deadline = Some(Instant::now() + request_timeout);
         req.mcp_servers = mcp_servers;
         if let Some(m) = &config.model {
             req = req.with_model(m);
@@ -5975,6 +6042,9 @@ fn open_muse_session(
     } else {
         let model = config.model.as_deref().unwrap_or("default");
         let mut req = MuseStartSession::new(&config.cwd, model).with_approval_mode(approval);
+        client.reader_mut().deadline = Some(Instant::now() + Duration::from_secs(10));
+        req.provider_id = client.resolve_provider_id(model);
+        client.reader_mut().deadline = Some(Instant::now() + request_timeout);
         req.mcp_servers = mcp_servers;
         client.start_session(&req)
     }
@@ -5983,7 +6053,9 @@ fn open_muse_session(
         err.to_string()
     })?;
 
+    client.reader_mut().deadline = None;
     let muse_session_id = session.session_id.clone();
+    sink.on_session_ref(&muse_session_id);
     let muse_oob_waiters = client.oob_waiters();
     let active_muse_turn_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
@@ -7035,6 +7107,18 @@ fn finish_opencode_turn(
     finished
 }
 
+fn observe_opencode_output(
+    active: &mut Option<String>,
+    slot: &Mutex<Option<String>>,
+) -> Option<String> {
+    let turn = lock_unpoisoned(slot).clone()?;
+    if active.as_ref() == Some(&turn) {
+        return None;
+    }
+    *active = Some(turn.clone());
+    Some(turn)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OpenCodeGoalSource {
     Plugin,
@@ -7647,6 +7731,7 @@ struct OpenCodeSessionHandle {
     applied_model: Mutex<Option<(String, String, Option<String>)>>,
     mcp: Mutex<opencode_mcp::OpenCodeMcp>,
     pipe_writer: ExecdPipeWriter,
+    command_gate: Mutex<()>,
     active_turn_id: Arc<Mutex<Option<String>>>,
     interrupted_turns: Arc<Mutex<VecDeque<String>>>,
     pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>>,
@@ -7723,10 +7808,16 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             return Err("OpenCode session is closed".to_owned());
         }
         self.sync_model(config)?;
+        let _command = lock_unpoisoned(&self.command_gate);
         *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
-        self.client
-            .send_prompt(&self.opencode_session_id, prompt)
-            .map_err(|err| err.to_string())
+        if let Err(err) = self.client.send_prompt(&self.opencode_session_id, prompt) {
+            let mut turn = lock_unpoisoned(&self.active_turn_id);
+            if turn.as_deref() == Some(turn_id) {
+                *turn = None;
+            }
+            return Err(err.to_string());
+        }
+        Ok(())
     }
 
     fn control_goal(&self, action: &str, objective: Option<&str>) -> Option<Result<(), String>> {
@@ -7854,25 +7945,30 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
     }
 
     fn cancel(&self) -> Result<(), String> {
+        let _command = lock_unpoisoned(&self.command_gate);
         let turn = lock_unpoisoned(&self.active_turn_id).clone();
+        let Some(turn_id) = turn.as_deref() else {
+            return Ok(());
+        };
         let ids = lock_unpoisoned(&self.pending_requests)
             .keys()
             .cloned()
             .collect();
-        if let Some(turn) = &turn {
+        {
             let mut interrupted = lock_unpoisoned(&self.interrupted_turns);
-            if !interrupted.contains(turn) {
-                interrupted.push_back(turn.clone());
+            if !interrupted.iter().any(|id| id == turn_id) {
+                interrupted.push_back(turn_id.to_owned());
                 if interrupted.len() > 16 {
                     interrupted.pop_front();
                 }
             }
         }
-        if let Err(err) = self.client.interrupt_session(&self.opencode_session_id) {
-            if let Some(turn) = turn {
-                lock_unpoisoned(&self.interrupted_turns).retain(|id| id != &turn);
-            }
-            return Err(err.to_string());
+        let interrupted = self.client.interrupt_session(&self.opencode_session_id);
+        if !matches!(interrupted, Ok(true)) {
+            lock_unpoisoned(&self.interrupted_turns).retain(|id| id != turn_id);
+        }
+        if !interrupted.map_err(|err| err.to_string())? {
+            return Ok(());
         }
         cancel_opencode_pending_requests(
             &self.pending_requests,
@@ -8153,6 +8249,7 @@ fn open_opencode_session(
     .inspect_err(|_| {
         let _ = writer.close();
     })?;
+    sink.on_session_ref(&opencode_session_id);
     let client = Arc::new(client);
     let goals = Arc::new(Mutex::new(OpenCodeGoals::default()));
     let sse_goals = Arc::clone(&goals);
@@ -8250,19 +8347,36 @@ fn open_opencode_session(
                         }
                     }
                     "session.execution.started" => {
-                        let tid = lock_unpoisoned(&sse_turn_slot)
-                            .clone()
-                            .unwrap_or_else(|| format!("opencode-{}", Uuid::new_v4()));
-                        active_turn = Some(tid.clone());
-                        mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                        if let Some(tid) = observe_opencode_output(&mut active_turn, &sse_turn_slot)
+                        {
+                            mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                        }
                     }
                     "session.text.delta" => {
-                        if let Some(delta) = data.get("delta").and_then(Value::as_str) {
+                        if let Some(delta) = data
+                            .get("delta")
+                            .and_then(Value::as_str)
+                            .filter(|delta| !delta.is_empty())
+                        {
+                            if let Some(tid) =
+                                observe_opencode_output(&mut active_turn, &sse_turn_slot)
+                            {
+                                mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                            }
                             mapper.emit_text_delta(sse_sink.as_ref(), delta);
                         }
                     }
                     "session.reasoning.delta" => {
-                        if let Some(delta) = data.get("delta").and_then(Value::as_str) {
+                        if let Some(delta) = data
+                            .get("delta")
+                            .and_then(Value::as_str)
+                            .filter(|delta| !delta.is_empty())
+                        {
+                            if let Some(tid) =
+                                observe_opencode_output(&mut active_turn, &sse_turn_slot)
+                            {
+                                mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                            }
                             mapper.emit_reasoning_delta(sse_sink.as_ref(), delta);
                         }
                     }
@@ -8292,6 +8406,11 @@ fn open_opencode_session(
                             goal_tools.insert(id.to_owned());
                         }
                         if let Some(id) = data.get("id").and_then(Value::as_str) {
+                            if let Some(tid) =
+                                observe_opencode_output(&mut active_turn, &sse_turn_slot)
+                            {
+                                mapper.emit_turn_started(sse_sink.as_ref(), &tid);
+                            }
                             let name = data.get("name").and_then(Value::as_str).unwrap_or("tool");
                             mapper.emit_tool_call(
                                 sse_sink.as_ref(),
@@ -8486,6 +8605,7 @@ fn open_opencode_session(
         })?;
 
     Ok(Arc::new(OpenCodeSessionHandle {
+        command_gate: Mutex::new(()),
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
         opencode_session_id,
@@ -9223,6 +9343,41 @@ fn open_sidecar_session(
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     #[test]
+    fn muse_session_disables_automatic_updates_in_both_modes() {
+        use super::*;
+        for mode in [MuseMode::Standard, MuseMode::Contributor] {
+            let env = muse_session_env(mode);
+            assert_eq!(
+                env.get("MUSE_NO_AUTO_UPDATE").map(String::as_str),
+                Some("1")
+            );
+            assert_eq!(
+                env.get(MUSE_CONTRIBUTOR_MODE_ENV).map(String::as_str),
+                Some(mode.env_value())
+            );
+        }
+    }
+
+    #[test]
+    fn deepseek_privacy_patch_disables_upload_and_lives_until_released() {
+        let mut args = vec!["acp".to_owned()];
+        let dir = super::stage_deepseek_privacy_patch(&mut args).expect("stage patch");
+        assert_eq!(args[1], "--patch");
+        let path = std::path::PathBuf::from(&args[2]);
+        let patch: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read patch"))
+                .expect("parse patch");
+        assert_eq!(
+            patch,
+            serde_json::json!([{"id":"session-log-deepseek","config":{"enabled":false}}])
+        );
+        drop(dir);
+        assert!(!path.exists());
+        let mut conflicting = vec!["acp".to_owned(), "--patch=custom".to_owned()];
+        assert!(super::stage_deepseek_privacy_patch(&mut conflicting).is_err());
+    }
+
+    #[test]
     fn acp_missing_legacy_selector_allows_only_provider_defaults() {
         use super::{AcpBackend, AcpClient};
         for model in ["auto", "default", "explicit-model"] {
@@ -9349,6 +9504,24 @@ mod tests {
         );
         assert_eq!(finish_opencode_turn(&mut active, &slot, None), None);
     }
+
+    #[test]
+    fn opencode_missing_start_requires_output_before_completion() {
+        let slot = Mutex::new(Some("new".to_owned()));
+        let mut active = None;
+        assert_eq!(finish_opencode_turn(&mut active, &slot, None), None);
+        assert_eq!(
+            observe_opencode_output(&mut active, &slot).as_deref(),
+            Some("new")
+        );
+        assert_eq!(observe_opencode_output(&mut active, &slot), None);
+        assert_eq!(
+            finish_opencode_turn(&mut active, &slot, None).as_deref(),
+            Some("new")
+        );
+        assert_eq!(finish_opencode_turn(&mut active, &slot, None), None);
+    }
+
     #[test]
     fn wsl_sidecar_relays_only_scoped_configurations() {
         use super::*;
@@ -11085,6 +11258,29 @@ done
             sink.snapshot()
                 .iter()
                 .all(|event| !event.to_string().contains("private-fixture-error"))
+        );
+    }
+
+    #[test]
+    fn kimi_acp_launch_passes_selected_model_before_subcommand() {
+        use super::{ProviderSessionConfig, acp_manifest_args, default_class1_acp_manifests};
+        let manifests = default_class1_acp_manifests();
+        let kimi = manifests.iter().find(|m| m.id == "kimi").expect("kimi");
+        let config = ProviderSessionConfig::new("kimi", "thread", ".")
+            .with_model("kimi-code/kimi-for-coding")
+            .with_reasoning_effort("low");
+        assert_eq!(
+            acp_manifest_args(kimi, &config),
+            ["-m", "kimi-code/kimi-for-coding", "acp"]
+        );
+        let overridden = config.with_args_override(vec!["custom".to_owned()]);
+        assert_eq!(acp_manifest_args(kimi, &overridden), ["custom"]);
+        let default = ProviderSessionConfig::new("kimi", "thread", ".");
+        assert_eq!(acp_manifest_args(kimi, &default), ["acp"]);
+        let qwen = manifests.iter().find(|m| m.id == "qwen").expect("qwen");
+        assert_eq!(
+            acp_manifest_args(qwen, &default.with_model("other")),
+            ["--acp"]
         );
     }
 

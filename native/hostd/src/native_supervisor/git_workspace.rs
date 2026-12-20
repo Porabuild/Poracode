@@ -710,7 +710,7 @@ fn run_command_bounded(
     timeout: Duration,
     max_buffer: usize,
 ) -> Result<(ExitStatus, String, String), GitCommandError> {
-    let mut cmd = Command::new(program);
+    let mut cmd = super::binary_exec::hidden_command(program);
     cmd.args(args)
         .current_dir(cwd)
         .stdin(if stdin_input.is_some() {
@@ -1068,7 +1068,7 @@ struct HelperDaemon {
 
 impl HelperDaemon {
     fn spawn(path: &Path) -> Result<Self, String> {
-        let mut child = Command::new(path)
+        let mut child = super::binary_exec::hidden_command(path)
             .arg("--serve-v3")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

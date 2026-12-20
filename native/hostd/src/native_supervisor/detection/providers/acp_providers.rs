@@ -200,9 +200,16 @@ fn evaluate_gemini_auth(extra: &BTreeMap<String, String>) -> (String, Option<Val
     (auth_state, meta, api_key_configured)
 }
 
-fn reconcile_gemini_auth<'a>(local: &'a str, acp: &str, api_key_configured: bool) -> &'a str {
+fn reconcile_gemini_auth<'a>(
+    local: &'a str,
+    acp: &str,
+    api_key_configured: bool,
+    has_models: bool,
+) -> &'a str {
     if acp == "missing" && !api_key_configured {
         "missing"
+    } else if acp == "authenticated" && local == "missing" && has_models {
+        "unknown"
     } else {
         local
     }
@@ -235,6 +242,7 @@ pub fn probe_gemini(
             ..AcpProbeOptions::default()
         };
         if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            let has_models = !acp.models.is_empty();
             if !acp.models.is_empty() {
                 caps.models = acp.models;
             }
@@ -277,7 +285,8 @@ pub fn probe_gemini(
             }
             if let Some(ast) = acp.auth_state {
                 auth_state =
-                    reconcile_gemini_auth(&auth_state, &ast, api_key_configured).to_owned();
+                    reconcile_gemini_auth(&auth_state, &ast, api_key_configured, has_models)
+                        .to_owned();
             }
         }
     }
@@ -1970,16 +1979,24 @@ mod tests {
     #[test]
     fn gemini_explicit_auth_required_overrides_stale_oauth_evidence() {
         assert_eq!(
-            reconcile_gemini_auth("authenticated", "missing", false),
+            reconcile_gemini_auth("authenticated", "missing", false, true),
             "missing"
         );
         assert_eq!(
-            reconcile_gemini_auth("authenticated", "missing", true),
+            reconcile_gemini_auth("authenticated", "missing", true, true),
             "authenticated"
         );
         assert_eq!(
-            reconcile_gemini_auth("missing", "authenticated", false),
+            reconcile_gemini_auth("missing", "authenticated", false, true),
+            "unknown"
+        );
+        assert_eq!(
+            reconcile_gemini_auth("missing", "authenticated", false, false),
             "missing"
+        );
+        assert_eq!(
+            reconcile_gemini_auth("authenticated", "authenticated", false, true),
+            "authenticated"
         );
     }
     #[test]

@@ -20,6 +20,7 @@ use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -40,7 +41,7 @@ use crate::settings_authority::{
 };
 
 use super::binary_exec::{
-    command_for_binary, resolve_binary_with_search, run_command_with_timeout,
+    command_for_binary, hidden_command, resolve_binary_with_search, run_command_with_timeout,
 };
 use super::detection::providers::acp_providers::probe_acp_generic_instance;
 use super::detection::providers::{
@@ -1180,7 +1181,7 @@ pub(crate) fn extract_archive(archive_path: &Path, install_dir: &Path) -> Result
 
     if lower.ends_with(".tar.bz2") || lower.ends_with(".tbz2") {
         validate_tar_list_cli(archive_path)?;
-        let out = Command::new("tar")
+        let out = hidden_command("tar")
             .args([
                 "-xf",
                 &archive_path.to_string_lossy(),
@@ -1240,7 +1241,7 @@ fn extract_tar_safely<R: Read>(archive: &mut Archive<R>, install_dir: &Path) -> 
 }
 
 fn validate_tar_list_cli(archive_path: &Path) -> Result<(), String> {
-    let out = Command::new("tar")
+    let out = hidden_command("tar")
         .args(["-tf", &archive_path.to_string_lossy()])
         .output()
         .map_err(|e| format!("Failed listing tar archive: {e}"))?;
@@ -1337,7 +1338,7 @@ fn validate_zip_paths(archive_path: &Path) -> Result<(), String> {
 fn extract_zip(archive_path: &Path, install_dir: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let mut cmd = Command::new("powershell.exe");
+        let mut cmd = hidden_command("powershell.exe");
         cmd.args([
             "-NoLogo",
             "-NoProfile",
@@ -2195,7 +2196,7 @@ fn chmod_wsl_install_dir(distro: &str, linux_dir: &str, agent_name: &str) -> Res
 
 #[cfg(windows)]
 fn run_wsl_command(distro: &str, exec_args: &[&str]) -> Result<String, String> {
-    let mut cmd = Command::new("wsl.exe");
+    let mut cmd = hidden_command("wsl.exe");
     cmd.args(["-d", distro, "--exec"]);
     cmd.args(exec_args);
     let out = cmd

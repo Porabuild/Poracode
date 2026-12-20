@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
@@ -1871,7 +1871,7 @@ fn run_relay_probe(
     timeout_ms: u64,
     environment: &Value,
 ) -> Result<Value, String> {
-    let mut child = Command::new(relay_bin)
+    let mut child = super::binary_exec::hidden_command(relay_bin)
         .arg("--probe")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1924,7 +1924,7 @@ fn probe_stdio_server(
     started: Instant,
     environment: &Value,
 ) -> Result<Value, String> {
-    let mut cmd = Command::new(command);
+    let mut cmd = super::binary_exec::hidden_command(command);
     cmd.args(args)
         .envs(env_map)
         .stdin(Stdio::piped())
@@ -3036,7 +3036,7 @@ fn project_location_fs_path(loc: &Value) -> Result<PathBuf, String> {
 }
 
 fn resolve_wsl_home(distro: &str) -> Option<String> {
-    let out = Command::new("wsl.exe")
+    let out = super::binary_exec::hidden_command("wsl.exe")
         .args(["-d", distro, "--exec", "sh", "-c", "printf %s \"$HOME\""])
         .output()
         .ok()?;

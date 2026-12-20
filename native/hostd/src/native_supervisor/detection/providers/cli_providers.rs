@@ -763,6 +763,7 @@ pub fn probe_muse(
     instance_env: Option<&BTreeMap<String, String>>,
 ) -> ProviderStatusOverlay {
     let mut env = instance_env.cloned().unwrap_or_default();
+    env.retain(|key, _| !key.eq_ignore_ascii_case("MUSE_NO_AUTO_UPDATE"));
     env.insert("MUSE_NO_AUTO_UPDATE".to_owned(), "1".to_owned());
 
     let auth_file_ok = user_home_dir()

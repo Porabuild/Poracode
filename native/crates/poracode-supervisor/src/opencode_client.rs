@@ -186,9 +186,13 @@ impl OpenCodeClient {
         params: &OpenCodeCreateSession,
     ) -> Result<OpenCodeSession, OpenCodeClientError> {
         let body = params.to_json();
-        let response = self
+        let mut response = self
             .request_json("POST", "/api/session", Some(&body))?
             .ok_or_else(|| invalid("session create response is empty"))?;
+        let response = response
+            .get_mut("data")
+            .map(Value::take)
+            .unwrap_or(response);
         let id = response
             .get("id")
             .and_then(Value::as_str)
@@ -206,9 +210,13 @@ impl OpenCodeClient {
             return Err(invalid("session id must not be empty"));
         }
         let path = format!("/api/session/{}", encode_path_segment(session_id));
-        let response = self
+        let mut response = self
             .request_json("GET", &path, None)?
             .ok_or_else(|| invalid("session get response is empty"))?;
+        let response = response
+            .get_mut("data")
+            .map(Value::take)
+            .unwrap_or(response);
         let id = response
             .get("id")
             .and_then(Value::as_str)
@@ -221,13 +229,14 @@ impl OpenCodeClient {
     }
 
     /// Interrupt an in-flight session turn (`POST /api/session/{id}/interrupt`).
-    pub fn interrupt_session(&self, session_id: &str) -> Result<(), OpenCodeClientError> {
+    pub fn interrupt_session(&self, session_id: &str) -> Result<bool, OpenCodeClientError> {
         if session_id.trim().is_empty() {
             return Err(invalid("session id must not be empty"));
         }
         let path = format!("/api/session/{}/interrupt", encode_path_segment(session_id));
-        self.request_json("POST", &path, Some(&json!({})))?;
-        Ok(())
+        self.request_json("POST", &path, Some(&json!({})))?
+            .and_then(|value| value["interrupted"].as_bool())
+            .ok_or_else(|| invalid("interrupt response is missing interrupted"))
     }
 
     /// Switch the session model and optional reasoning variant.
@@ -394,8 +403,13 @@ impl OpenCodeClient {
             return Err(invalid("session id must not be empty"));
         }
         let path = format!("/api/session/{}/message", encode_path_segment(session_id));
-        let raw = self.request_json("GET", &path, None)?;
-        Ok(raw.and_then(|v| v.as_array().cloned()).unwrap_or_default())
+        let mut raw = self
+            .request_json("GET", &path, None)?
+            .ok_or_else(|| invalid("session message response is empty"))?;
+        match raw.get_mut("data").map(Value::take).unwrap_or(raw) {
+            Value::Array(messages) => Ok(messages),
+            _ => Err(invalid("session message response is missing an array")),
+        }
     }
 
     /// Revert conversation messages back to `message_id` (`POST /api/session/{id}/revert`).
@@ -1047,7 +1061,7 @@ mod tests {
                     &mut stream,
                     "200 OK",
                     Some("application/json"),
-                    br#"{"id":"ses_abc","title":"Poracode"}"#,
+                    br#"{"data":{"id":"ses_abc","title":"Poracode"}}"#,
                 );
             });
         let client = OpenCodeClient::new(address);
@@ -1059,6 +1073,20 @@ mod tests {
 
         assert_eq!(session.id, "ses_abc");
         assert_eq!(session.raw["title"], "Poracode");
+    }
+
+    #[test]
+    fn list_messages_reads_v2_page_data() {
+        let address = serve_once(|mut stream| {
+            let (line, _, _) = read_request(&mut stream);
+            assert_eq!(line, "GET /api/session/ses_abc/message HTTP/1.1");
+            write_response(&mut stream, "200 OK", Some("application/json"),
+                br#"{"data":[{"id":"msg_a","role":"user"}],"cursor":{"previous":null,"next":null}}"#);
+        });
+        let messages = OpenCodeClient::new(address)
+            .list_messages("ses_abc")
+            .expect("messages");
+        assert_eq!(messages, vec![json!({"id":"msg_a","role":"user"})]);
     }
 
     #[test]
@@ -1282,7 +1310,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let mut requests = Vec::new();
             for body in [
-                br#"{"id":"ses_resum"}"#.as_slice(),
+                br#"{"data":{"id":"ses_resum"}}"#.as_slice(),
                 br#"{"interrupted":true}"#.as_slice(),
             ] {
                 let (mut socket, _) = listener.accept().expect("accept");

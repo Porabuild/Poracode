@@ -17,7 +17,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
@@ -1204,7 +1204,7 @@ fn spawn_node_supervisor(
     })
     .to_string();
 
-    let mut command = Command::new(&config.executable);
+    let mut command = crate::native_supervisor::binary_exec::hidden_command(&config.executable);
     command.arg(&config.supervisor_path);
     if let Some(cwd) = &config.cwd {
         command.current_dir(cwd);

@@ -596,6 +596,18 @@ pub fn resolve_launch_command(command: &str, args: &[String]) -> (String, Vec<St
     (prog.to_string_lossy().into_owned(), final_args)
 }
 
+pub fn hidden_command(program: impl AsRef<OsStr>) -> Command {
+    let command = Command::new(program);
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = command;
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    };
+    command
+}
+
 /// Build a `std::process::Command` for `bin` with `args`, unwrapping Windows
 /// `.cmd`/`.bat`/`.ps1` shims, applying `CREATE_NO_WINDOW` on Windows, and
 /// injecting the refreshed merged Windows `PATH`.
@@ -633,7 +645,7 @@ fn signal_child_process_tree(child: &mut Child) {
     {
         let pid = child.id();
         if pid > 0 {
-            let _ = Command::new("taskkill")
+            let _ = hidden_command("taskkill")
                 .args(["/T", "/F", "/PID", &pid.to_string()])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

@@ -2222,7 +2222,7 @@ fn bind_serve_listener(
 fn open_url_in_browser(url: &str) {
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("cmd")
+        let _ = poracode_hostd::native_supervisor::binary_exec::hidden_command("cmd")
             .args(["/c", "start", "", url])
             .spawn();
     }

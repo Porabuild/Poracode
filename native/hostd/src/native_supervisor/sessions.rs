@@ -1840,6 +1840,10 @@ impl ThreadSessionService {
                 )?;
             }
         }
+        let deepseek_upload_session_log = settings
+            .pointer("/agentSettings/deepseek/uploadSessionLog")
+            .and_then(Value::as_bool)
+            != Some(false);
         drop(settings);
 
         let generation = new_generation();
@@ -1868,6 +1872,7 @@ impl ThreadSessionService {
                     generation,
                     started_at_ms,
                     payload,
+                    deepseek_upload_session_log,
                     policies,
                     mcp,
                 )
@@ -1923,6 +1928,7 @@ impl ThreadSessionService {
         generation: ExecutionGeneration,
         started_at_ms: u64,
         payload: &Value,
+        deepseek_upload_session_log: bool,
         policies: ExtractedMcpPolicies,
         mcp: LaunchMcp,
     ) -> Result<Value, String> {
@@ -2118,6 +2124,9 @@ impl ThreadSessionService {
         }
 
         let mut extra = build_provider_extra(payload, &config);
+        if provider_id == "deepseek" {
+            extra["deepseekUploadSessionLog"] = json!(deepseek_upload_session_log);
+        }
         extra["localClaude"] = json!(local_claude);
         if let Some(profile) = local_profile {
             extra["codexLocalProfile"] = profile;
@@ -8449,6 +8458,27 @@ mod tests {
             .expect("closeThreadConfirmed");
         assert_eq!(closed, json!({ "confirmed": true }));
         assert!(h.registry.get("term-1").is_none());
+    }
+
+    #[test]
+    fn deepseek_privacy_preference_reaches_the_provider() {
+        let h = Harness::new(vec![fake_manifest("deepseek")]);
+        h.db.update_shared_settings(
+            &json!({"agentSettings":{"deepseek":{"uploadSessionLog":false}}}),
+            None,
+            &h.events,
+        )
+        .expect("settings");
+        h.service
+            .dispatch(
+                "startThread",
+                &gui_start_payload("private", "deepseek", "hello"),
+            )
+            .expect("start");
+        assert_eq!(
+            h.backend.opened_configs()[0].extra["deepseekUploadSessionLog"],
+            false
+        );
     }
 
     #[test]
