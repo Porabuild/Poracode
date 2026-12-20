@@ -1094,16 +1094,129 @@ fn resolve_opencode_go_key(ctx: &CollectorContext) -> Option<String> {
         return None;
     }
     let home = ctx.home_dir()?;
-    let path = home.join(".local/share/opencode/auth.json");
-    let raw = fs::read_to_string(path).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
-    val["opencode-go"]["key"]
-        .as_str()
-        .or_else(|| val["opencode"]["key"].as_str())
-        .or_else(|| val["opencode-go"]["apiKey"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+    let mut dirs = Vec::new();
+    if let Some(root) = ctx.env_var("XDG_DATA_HOME") {
+        dirs.push(PathBuf::from(root).join("opencode"));
+    }
+    dirs.push(home.join(".local/share/opencode"));
+    if cfg!(target_os = "macos") {
+        dirs.push(home.join("Library/Application Support/opencode"));
+    }
+    if cfg!(windows) {
+        for key in ["APPDATA", "LOCALAPPDATA"] {
+            if let Some(root) = ctx.env_var(key) {
+                dirs.push(PathBuf::from(root).join("opencode"));
+            }
+        }
+    }
+    let database = ctx
+        .env_var("OPENCODE_DB")
+        .unwrap_or_else(|| "opencode.db".to_owned());
+    for dir in &dirs {
+        let path = dir.join(&database);
+        if path.exists() {
+            // A native credential table is authoritative even when empty.
+            // Never resurrect a removed account from legacy auth.json.
+            if let Some(key) = read_opencode_native_key(&path) {
+                return key;
+            }
+        }
+    }
+    for dir in dirs {
+        let Some(val) = fs::read_to_string(dir.join("auth.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        else {
+            continue;
+        };
+        for id in ["opencode-go", "opencode"] {
+            if let Some(key) = val[id]["key"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(key.to_owned());
+            }
+        }
+    }
+    None
+}
+
+// Outer None means the database predates the native credential table.
+// An unreadable database fails closed and cannot fall back to stale JSON.
+fn read_opencode_native_key(path: &std::path::Path) -> Option<Option<String>> {
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let db = match rusqlite::Connection::open_with_flags(path, flags) {
+        Ok(db) => db,
+        Err(_) => return Some(None),
+    };
+    let present: Result<bool, _> = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='credential')",
+        [],
+        |row| row.get(0),
+    );
+    match present {
+        Ok(false) => return None,
+        Err(_) => return Some(None),
+        Ok(true) => {}
+    }
+    let key = db
+        .query_row(
+            "SELECT json_extract(value, '$.key') FROM credential
+         WHERE integration_id IN ('opencode-go','opencode') AND active=1
+           AND json_valid(value) AND json_extract(value, '$.type')='key'
+           AND length(trim(json_extract(value, '$.key'))) > 0
+         ORDER BY CASE integration_id WHEN 'opencode-go' THEN 0 ELSE 1 END LIMIT 1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .map(|key| key.trim().to_owned());
+    Some(key)
+}
+
+fn parse_opencode_go_windows(parsed: &Value) -> Option<Vec<Value>> {
+    let native = parsed.get("usage").filter(|value| value.is_object());
+    let mut windows = Vec::new();
+    let mut has_rolling = false;
+    let mut has_weekly = false;
+    for (id, label, native_key, legacy_key) in [
+        ("session-5h", "Rolling", "rolling", "rolling5h"),
+        ("weekly", "Weekly", "weekly", "weekly"),
+        ("monthly", "Monthly", "monthly", "monthly"),
+    ] {
+        let block = if let Some(usage) = native {
+            usage.get(native_key)
+        } else {
+            parsed
+                .get("windows")
+                .and_then(|windows| windows.get(legacy_key))
+                .or_else(|| parsed.get(legacy_key))
+        };
+        let Some(block) = block else { continue };
+        let percent = if native.is_some() {
+            block["percent"].as_f64().filter(|value| value.is_finite())
+        } else {
+            json_f64(&block["usedPercent"]).or_else(|| json_f64(&block["percent"]))
+        };
+        let Some(percent) = percent else { continue };
+        has_rolling |= id == "session-5h";
+        has_weekly |= id == "weekly";
+        let label = if native.is_none() && id == "session-5h" {
+            "Rolling (5h)"
+        } else {
+            label
+        };
+        let mut window = json!({
+            "id": id, "label": label, "usedPercent": clamp_percent(percent), "unit": "percent"
+        });
+        if let Some(reset) = to_epoch_ms(&block["resetsAt"]) {
+            window["resetsAt"] = json!(reset);
+        }
+        windows.push(window);
+    }
+    (has_rolling && has_weekly).then_some(windows)
 }
 
 pub fn collect_opencode(ctx: &CollectorContext) -> Value {
@@ -1166,30 +1279,15 @@ pub fn collect_opencode(ctx: &CollectorContext) -> Value {
             None,
         );
     };
-    let mut windows = Vec::new();
-    for (id, label, key) in [
-        ("session-5h", "Rolling (5h)", "rolling5h"),
-        ("weekly", "Weekly", "weekly"),
-        ("monthly", "Monthly", "monthly"),
-    ] {
-        let block = parsed
-            .get("windows")
-            .and_then(|w| w.get(key))
-            .or_else(|| parsed.get(key));
-        if let Some(b) = block
-            && let Some(pct) = json_f64(&b["usedPercent"]).or_else(|| json_f64(&b["percent"]))
-        {
-            let mut w = Map::new();
-            w.insert("id".into(), json!(id));
-            w.insert("label".into(), json!(label));
-            w.insert("usedPercent".into(), json!(clamp_percent(pct)));
-            w.insert("unit".into(), json!("percent"));
-            if let Some(r) = to_epoch_ms(&b["resetsAt"]) {
-                w.insert("resetsAt".into(), json!(r));
-            }
-            windows.push(Value::Object(w));
-        }
-    }
+    let Some(windows) = parse_opencode_go_windows(&parsed) else {
+        return simple_snapshot(
+            &ctx.provider_id,
+            "error",
+            ctx.now_ms,
+            Some("OpenCode Go usage response missing core windows"),
+            None,
+        );
+    };
     let mut snap = Map::new();
     snap.insert("providerId".into(), json!(ctx.provider_id));
     snap.insert("status".into(), json!("ok"));
@@ -1470,44 +1568,62 @@ pub fn collect_muse(ctx: &CollectorContext) -> Value {
             );
         }
     };
+    parse_muse_usage(&parsed, &ctx.provider_id, ctx.now_ms)
+}
+
+fn parse_muse_usage(parsed: &Value, provider_id: &str, now_ms: u64) -> Value {
+    if parsed["schemaVersion"].as_u64() != Some(1) {
+        return simple_snapshot(provider_id, "error", now_ms, None, None);
+    }
+    let allowance = &parsed["allowance"];
+    let signed_out = parsed["reason"]
+        .as_str()
+        .is_some_and(|s| s.to_ascii_lowercase().contains("not logged in"));
+    if allowance.is_null() && parsed.get("allowance").is_some() {
+        if signed_out {
+            return simple_snapshot(provider_id, "auth-missing", now_ms, None, None);
+        }
+        return simple_snapshot(provider_id, "ok", now_ms, None, None);
+    }
+    if !allowance.is_object() {
+        return simple_snapshot(provider_id, "error", now_ms, None, None);
+    }
     let mut windows = Vec::new();
-    for (id, label, keys) in [
-        (
-            "session-5h",
-            "Session (5h)",
-            &["session", "fiveHour", "session5h"][..],
-        ),
-        ("weekly", "Weekly", &["weekly", "sevenDay"][..]),
+    for (id, label, key) in [
+        ("session-5h", "Session (5h)", "window"),
+        ("weekly", "Weekly", "weekly"),
     ] {
-        for k in keys {
-            if let Some(b) = parsed.get(*k)
-                && let Some(pct) = json_f64(&b["usedPercent"]).or_else(|| json_f64(&b["percent"]))
-            {
-                let mut w = Map::new();
-                w.insert("id".into(), json!(id));
-                w.insert("label".into(), json!(label));
-                w.insert("usedPercent".into(), json!(clamp_percent(pct)));
-                if let Some(r) = to_epoch_ms(&b["resetsAt"]) {
-                    w.insert("resetsAt".into(), json!(r));
-                }
-                windows.push(Value::Object(w));
-                break;
+        let block = &allowance[key];
+        if let Some(pct) = block["usedPercent"]
+            .as_f64()
+            .filter(|p| (0.0..=100.0).contains(p))
+        {
+            let mut window = json!({"id": id, "label": label, "usedPercent": (pct * 10.0).round() / 10.0, "unit": "percent"});
+            if let Some(reset) = block["resetsAtMs"].as_u64().filter(|n| *n > 0) {
+                window["resetsAt"] = json!(reset);
             }
+            windows.push(window);
         }
     }
-    if windows.is_empty() {
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
-    }
-    let mut snap = Map::new();
-    snap.insert("providerId".into(), json!(ctx.provider_id));
-    snap.insert("status".into(), json!("ok"));
-    snap.insert("windows".into(), Value::Array(windows));
-    snap.insert("fetchedAt".into(), json!(ctx.now_ms));
-    if let Some(plan) = parsed["plan"]
+    let plan = allowance["tier"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+        .filter(|s| !s.is_empty());
+    if windows.is_empty() && plan.is_none() {
+        return simple_snapshot(
+            provider_id,
+            if signed_out { "auth-missing" } else { "error" },
+            now_ms,
+            None,
+            None,
+        );
+    }
+    let mut snap = Map::new();
+    snap.insert("providerId".into(), json!(provider_id));
+    snap.insert("status".into(), json!("ok"));
+    snap.insert("windows".into(), Value::Array(windows));
+    snap.insert("fetchedAt".into(), json!(now_ms));
+    if let Some(plan) = plan {
         snap.insert("plan".into(), json!(plan));
     }
     Value::Object(snap)
@@ -1515,24 +1631,310 @@ pub fn collect_muse(ctx: &CollectorContext) -> Value {
 
 // ── fx (`fx usage --json`) ─────────────────────────────────────────────────
 
+fn parse_fx_usage(body: &Value, now: u64) -> Value {
+    let error = |at| {
+        simple_snapshot(
+            "fx",
+            "error",
+            at,
+            Some("fx usage returned unreadable output"),
+            None,
+        )
+    };
+    if body["kind"].as_str() != Some("usage") {
+        return error(now);
+    }
+    let at = body["fetched_at_ms"].as_u64().unwrap_or(now);
+    match body["status"].as_str() {
+        Some("failed") => {
+            return simple_snapshot("fx", "error", at, Some("fx usage could not refresh"), None);
+        }
+        Some("unavailable") => {
+            let missing = matches!(
+                body["reason"].as_str(),
+                Some("no_gateway_sign_in" | "no_team" | "refresh_needed")
+            );
+            return simple_snapshot(
+                "fx",
+                if missing {
+                    "auth-missing"
+                } else {
+                    "unsupported"
+                },
+                at,
+                None,
+                None,
+            );
+        }
+        Some("ready" | "fetching") => {}
+        _ => return error(at),
+    }
+    let mut result = simple_snapshot("fx", "ok", at, None, None);
+    let mut windows = Vec::new();
+    match body["source"].as_str() {
+        Some("chatgpt") => {
+            let codex = &body["codex"];
+            if let Some(plan) = codex["plan"].as_str() {
+                let label = match plan.to_ascii_lowercase().as_str() {
+                    "pro" => "ChatGPT Pro 20x".to_owned(),
+                    "plus" => "ChatGPT Plus".to_owned(),
+                    "free" => "ChatGPT Free".to_owned(),
+                    _ => plan.to_owned(),
+                };
+                result["plan"] = json!(label);
+            }
+            let mut used = std::collections::HashSet::new();
+            for limit in codex["limits"].as_array().into_iter().flatten() {
+                let name = limit["name"].as_str().unwrap_or("");
+                for slot in ["primary", "secondary"] {
+                    let w = &limit[slot];
+                    let (Some(percent), Some(seconds)) =
+                        (w["used_percent"].as_f64(), w["window_seconds"].as_f64())
+                    else {
+                        continue;
+                    };
+                    let (mut id, label) = match seconds as u64 {
+                        18_000 => ("session-5h".to_owned(), "Session (5h)".to_owned()),
+                        604_800 => ("weekly".to_owned(), "Weekly".to_owned()),
+                        _ => (
+                            format!("codex:{name}-{seconds}"),
+                            format!("{name} ({}h)", (seconds / 3600.0).round()),
+                        ),
+                    };
+                    if used.contains(&id) {
+                        id = format!("codex:{name}-{seconds}");
+                    }
+                    let mut occurrence = 2;
+                    while !used.insert(id.clone()) {
+                        id = format!("codex:{name}-{seconds}-{occurrence}");
+                        occurrence += 1;
+                    }
+                    let mut window =
+                        json!({"id": id, "label": label, "usedPercent": percent.clamp(0.0, 100.0)});
+                    if let Some(reset) = w["resets_at_ms"].as_u64().filter(|v| *v > 0) {
+                        window["resetsAt"] = json!(reset);
+                    }
+                    windows.push(window);
+                }
+            }
+            let credits = &codex["credits"];
+            if credits["unlimited"].as_bool() == Some(true) {
+                result["credits"] = json!({"balance": 0, "unlimited": true});
+            } else if credits["has_credits"].as_bool() == Some(true) {
+                let balance = credits["balance"]
+                    .as_f64()
+                    .or_else(|| credits["balance"].as_str()?.parse::<f64>().ok())
+                    .filter(|v| v.is_finite());
+                if let Some(balance) = balance {
+                    result["credits"] = json!({"balance": balance});
+                }
+            }
+        }
+        Some("ai_gateway") => {
+            let budget = &body["budget"];
+            if let (Some(limit), Some(spent)) = (
+                budget["limit"].as_f64().filter(|v| *v > 0.0),
+                budget["spent"].as_f64().filter(|v| *v >= 0.0),
+            ) {
+                match budget["period"].as_str() {
+                    Some(period @ ("daily" | "weekly" | "monthly")) => windows.push(json!({"id":period,"label":"Budget","usedPercent":(spent / limit * 100.0).clamp(0.0,100.0),"used":spent,"limit":limit,"unit":"usd","currency":"USD"})),
+                    Some("none") => { result["credits"] = json!({"balance":(limit-spent).max(0.0),"currency":"USD","label":"Budget left"}); }
+                    _ => {}
+                }
+            }
+            let totals = &body["totals"];
+            if let Some(spend) = totals["spend"].as_f64().filter(|v| *v >= 0.0) {
+                result["cost"] =
+                    json!({"currency":"USD","amount":spend,"period":"cycle","estimated":false});
+            }
+            let mut tokens = Map::new();
+            for (src, dest) in [
+                ("total_tokens", "total"),
+                ("input_tokens", "input"),
+                ("output_tokens", "output"),
+                ("cache_read_tokens", "cacheRead"),
+                ("cache_write_tokens", "cacheWrite"),
+            ] {
+                if let Some(value) = totals[src].as_f64().filter(|v| *v >= 0.0) {
+                    tokens.insert(dest.into(), json!(value));
+                }
+            }
+            if !tokens.is_empty() {
+                tokens.insert("period".into(), json!("cycle"));
+                result["tokens"] = Value::Object(tokens);
+            }
+        }
+        Some("grok") => {
+            let grok = &body["grok"];
+            if let Some(plan) = grok["settings"]["plan"].as_str() {
+                result["plan"] = json!(plan);
+            }
+            if let Some(percent) = grok["used_percent"].as_f64() {
+                let period = if grok["period"].as_str() == Some("weekly") {
+                    "weekly"
+                } else {
+                    "monthly"
+                };
+                let mut window = json!({"id": period, "label": if period == "weekly" { "Weekly" } else { "Monthly" }, "usedPercent": percent.clamp(0.0, 100.0)});
+                if let Some(reset) = grok["resets_at_ms"].as_u64().filter(|v| *v > 0) {
+                    window["resetsAt"] = json!(reset);
+                }
+                windows.push(window);
+            }
+            if let (Some(cap), Some(used)) = (
+                grok["on_demand_cap_cents"].as_f64().filter(|v| *v > 0.0),
+                grok["on_demand_used_cents"].as_f64(),
+            ) {
+                windows.push(json!({"id":"extra-usage","label":"On-demand","usedPercent":(used / cap * 100.0).clamp(0.0,100.0),"used":used / 100.0,"limit":cap / 100.0,"unit":"usd","currency":"USD"}));
+            }
+            if let Some(cents) = grok["prepaid_cents"].as_f64().filter(|v| *v >= 0.0) {
+                result["credits"] =
+                    json!({"balance":cents / 100.0,"currency":"USD","label":"Prepaid"});
+            }
+        }
+        _ => {}
+    }
+    result["windows"] = json!(windows);
+    result
+}
+
+#[cfg(test)]
+mod cli_usage_tests {
+    use super::*;
+
+    #[test]
+    fn opencode_go_usage_requires_native_core_windows() -> Result<(), &'static str> {
+        let windows = parse_opencode_go_windows(&json!({
+            "usage": {
+                "rolling": {"percent": 25, "resetsAt": "2026-01-01T00:00:00Z"},
+                "weekly": {"percent": 105},
+                "monthly": {"percent": 42}
+            }
+        }))
+        .ok_or("missing native windows")?;
+        assert_eq!(windows.len(), 3);
+        assert_eq!(windows[0]["id"], "session-5h");
+        assert_eq!(windows[0]["usedPercent"], 25.0);
+        assert_eq!(windows[0]["resetsAt"], 1767225600000_u64);
+        assert_eq!(windows[1]["usedPercent"], 100.0);
+        assert_eq!(windows[2]["id"], "monthly");
+        assert!(
+            parse_opencode_go_windows(&json!({"usage": {"rolling": {"percent": 1}}})).is_none()
+        );
+        assert!(
+            parse_opencode_go_windows(
+                &json!({"usage": {"rolling": {"percent": "1"}, "weekly": {"percent": 1}}})
+            )
+            .is_none()
+        );
+        assert!(parse_opencode_go_windows(&json!({})).is_none());
+        assert!(
+            parse_opencode_go_windows(&json!({"windows": {
+                "rolling5h": {"usedPercent": 10}, "weekly": {"usedPercent": 20}
+            }}))
+            .is_some()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn muse_allowance_uses_versioned_native_schema() {
+        let usage = parse_muse_usage(
+            &json!({
+                "schemaVersion": 1,
+                "allowance": {
+                    "tier": "Muse Code Power Usage",
+                    "window": {"usedPercent": 12.34, "resetsAtMs": 12345},
+                    "weekly": {"usedPercent": 60}
+                }
+            }),
+            "muse",
+            100,
+        );
+        assert_eq!(usage["status"], "ok");
+        assert_eq!(usage["windows"][0]["usedPercent"], 12.3);
+        assert_eq!(usage["windows"][0]["resetsAt"], 12345);
+        assert_eq!(usage["windows"][1]["usedPercent"], 60.0);
+        assert_eq!(
+            parse_muse_usage(
+                &json!({"schemaVersion":1,"allowance":null,"reason":"not logged in"}),
+                "muse",
+                100
+            )["status"],
+            "auth-missing"
+        );
+        assert_eq!(
+            parse_muse_usage(&json!({"schemaVersion":1,"allowance":null}), "muse", 100)["status"],
+            "ok"
+        );
+        assert_eq!(
+            parse_muse_usage(&json!({"schemaVersion":2,"allowance":null}), "muse", 100)["status"],
+            "error"
+        );
+    }
+
+    #[test]
+    fn opencode_native_credentials_are_authoritative() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        // macOS places the temporary directory beneath the /var symlink.
+        // SQLITE_OPEN_NOFOLLOW rejects symlinks in all path components.
+        let path = dir.path().canonicalize()?.join("opencode.db");
+        let db = rusqlite::Connection::open(&path)?;
+        db.execute_batch("CREATE TABLE credential (integration_id TEXT, active INTEGER, value TEXT);
+            INSERT INTO credential VALUES ('opencode-go', 1, '{\"type\":\"key\",\"key\":\"fixture-go\"}');
+            INSERT INTO credential VALUES ('opencode', 1, '{\"type\":\"oauth\",\"key\":\"ignored\"}');")?;
+        assert_eq!(
+            read_opencode_native_key(&path),
+            Some(Some("fixture-go".to_owned()))
+        );
+        db.execute_batch("UPDATE credential SET active=0")?;
+        assert_eq!(read_opencode_native_key(&path), Some(None));
+        Ok(())
+    }
+
+    #[test]
+    fn maps_vendor_usage_envelope_and_auth_failures() {
+        let ready = json!({
+            "kind": "usage", "schema_version": 2, "status": "ready",
+            "source": "grok", "fetched_at_ms": 123,
+            "grok": {"period": "weekly", "used_percent": 25,
+                     "resets_at_ms": 456, "prepaid_cents": 150}
+        });
+        let result = parse_fx_usage(&ready, 100);
+        assert_eq!(result["status"], "ok");
+        assert_eq!(result["windows"][0]["id"], "weekly");
+        assert_eq!(result["windows"][0]["resetsAt"], 456);
+        assert_eq!(result["credits"]["balance"], 1.5);
+        let missing = json!({"kind":"usage","status":"unavailable","reason":"no_gateway_sign_in"});
+        assert_eq!(parse_fx_usage(&missing, 100)["status"], "auth-missing");
+        assert_eq!(
+            parse_fx_usage(&json!({"windows":[]}), 100)["status"],
+            "error"
+        );
+    }
+}
+
 pub fn collect_fx(ctx: &CollectorContext) -> Value {
     let Some(bin) = resolve_binary("fx") else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
-    let args = vec!["usage".to_owned(), "--json".to_owned()];
+    let args = vec![
+        "usage".to_owned(),
+        "--json".to_owned(),
+        "--period".to_owned(),
+        "month".to_owned(),
+    ];
     let mut cmd = command_for_binary(&bin, &args);
     cmd.env("FX_AUTO_UPGRADE", "0");
+    cmd.env("FX_NO_OPEN_BROWSER", "1");
     let out = match run_command_with_timeout(cmd, Duration::from_secs(15)) {
         Ok(out) => out,
         Err(err) => {
             return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
         }
     };
-    if !out.status.success() {
-        return classify_cli_exit_failure(&ctx.provider_id, &out, ctx.now_ms);
-    }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut parsed = match serde_json::from_str::<Value>(stdout.trim()) {
+    let parsed = match serde_json::from_str::<Value>(stdout.trim()) {
         Ok(parsed) => parsed,
         Err(err) => {
             return simple_snapshot(
@@ -1544,15 +1946,7 @@ pub fn collect_fx(ctx: &CollectorContext) -> Value {
             );
         }
     };
-    if parsed.get("windows").is_some_and(Value::is_array) {
-        if let Some(obj) = parsed.as_object_mut() {
-            obj.insert("providerId".into(), json!(ctx.provider_id));
-            obj.entry("status").or_insert_with(|| json!("ok"));
-            obj.insert("fetchedAt".into(), json!(ctx.now_ms));
-        }
-        return parsed;
-    }
-    simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, None, None)
+    parse_fx_usage(&parsed, ctx.now_ms)
 }
 
 #[cfg(test)]

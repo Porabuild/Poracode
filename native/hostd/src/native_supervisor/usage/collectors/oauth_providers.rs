@@ -1745,32 +1745,39 @@ fn resolve_devin_token(ctx: &CollectorContext) -> Option<(String, Option<String>
     let cred_path = if let Some(dir) = ctx.env_var("DEVIN_CONFIG_DIR") {
         PathBuf::from(dir).join("credentials.toml")
     } else if !ctx.isolated_home {
-        ctx.home_dir()?.join(".local/share/devin/credentials.toml")
+        let root = if cfg!(windows) {
+            ctx.env_var("APPDATA")
+                .map(PathBuf::from)
+                .unwrap_or(ctx.home_dir()?.join("AppData/Roaming"))
+        } else {
+            ctx.env_var("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .unwrap_or(ctx.home_dir()?.join(".local/share"))
+        };
+        root.join("devin/credentials.toml")
     } else {
         return None;
     };
     let raw = fs::read_to_string(cred_path).ok()?;
-    let mut api_key: Option<String> = None;
-    let mut base_url: Option<String> = None;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=') {
-            let key = k.trim();
-            let val = v.trim().trim_matches('"').trim_matches('\'').to_owned();
-            if val.is_empty() {
-                continue;
-            }
-            if matches!(key, "api_key" | "apiKey" | "key" | "token") {
-                api_key = Some(val);
-            } else if matches!(key, "base_url" | "baseUrl") {
-                base_url = Some(val);
-            }
-        }
+    parse_devin_credentials(&raw)
+}
+
+fn parse_devin_credentials(raw: &str) -> Option<(String, Option<String>)> {
+    let doc = raw.parse::<toml_edit::DocumentMut>().ok()?;
+    let field = |name: &str| {
+        doc.get(name)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(key) = field("windsurf_api_key") {
+        return Some((key.to_owned(), field("api_server_url").map(str::to_owned)));
     }
-    api_key.map(|k| (k, base_url))
+    let key = ["api_key", "apiKey", "key", "token"]
+        .iter()
+        .find_map(|name| field(name))?;
+    let base = ["base_url", "baseUrl"].iter().find_map(|name| field(name));
+    Some((key.to_owned(), base.map(str::to_owned)))
 }
 
 pub fn parse_devin_usage(data: &Value, now_ms: u64) -> Value {
@@ -1866,7 +1873,12 @@ pub fn collect_devin(ctx: &CollectorContext) -> Value {
             None,
         );
     };
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
         return simple_snapshot(
             &ctx.provider_id,
             "error",
@@ -1882,9 +1894,11 @@ pub fn collect_devin(ctx: &CollectorContext) -> Value {
     let body = json!({
         "metadata": {
             "apiKey": api_key,
-            "ideName": "windsurf",
-            "ideVersion": "1.0.0",
-            "extensionVersion": "1.0.0",
+            "ideName": "devin",
+            "ideVersion": "1.108.2",
+            "extensionName": "devin",
+            "extensionVersion": "1.108.2",
+            "locale": "en",
         }
     })
     .to_string();
@@ -1941,6 +1955,38 @@ pub fn collect_devin(ctx: &CollectorContext) -> Value {
         );
     };
     ctx.with_provider_id(parse_devin_usage(&parsed, ctx.now_ms))
+}
+
+#[cfg(test)]
+mod devin_credentials_tests {
+    use super::parse_devin_credentials;
+
+    #[test]
+    fn reads_native_toml_fields_only() {
+        let credentials = parse_devin_credentials(
+            "windsurf_api_key = 'fixture-key'\napi_server_url = 'https://example.com'\nother = 'ignored'",
+        );
+        assert_eq!(
+            credentials,
+            Some((
+                "fixture-key".to_owned(),
+                Some("https://example.com".to_owned())
+            ))
+        );
+        assert_eq!(
+            parse_devin_credentials(
+                "token = 'legacy'\nbase_url = 'https://example.com'\napi_server_url = 'https://other.example'"
+            ),
+            Some(("legacy".to_owned(), Some("https://example.com".to_owned())))
+        );
+        assert_eq!(
+            parse_devin_credentials(
+                "windsurf_api_key = 'native'\ntoken = 'legacy'\nbase_url = 'https://other.example'"
+            ),
+            Some(("native".to_owned(), None))
+        );
+        assert!(parse_devin_credentials("windsurf_api_key = [").is_none());
+    }
 }
 
 #[cfg(test)]

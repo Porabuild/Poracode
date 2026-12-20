@@ -569,7 +569,9 @@ pub fn http_request(
     };
 
     if method.eq_ignore_ascii_case("POST") {
-        let mut req = agent.post(url);
+        // Usage requests can carry credentials in their JSON bodies. Never
+        // forward a POST body to a redirect destination.
+        let mut req = agent.post(url).config().max_redirects(0).build();
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
@@ -584,6 +586,54 @@ pub fn http_request(
         }
         let resp = req.call().map_err(|e| format!("HTTP GET failed: {e}"))?;
         read_reply(resp)
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::http_request;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    #[test]
+    fn usage_posts_do_not_follow_redirects() -> Result<(), Box<dyn std::error::Error>> {
+        for status in [307, 308] {
+            let socket = TcpListener::bind("127.0.0.1:0")?;
+            let addr = socket.local_addr()?;
+            let server = std::thread::spawn(move || -> std::io::Result<()> {
+                let (mut stream, _) = socket.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+                let mut buf = [0; 1024];
+                let mut data = Vec::new();
+                while !data.ends_with(b"probe") {
+                    let n = stream.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Redirect\r\nLocation: http://{addr}/redirected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                )
+            });
+            let agent = ureq::Agent::config_builder()
+                .proxy(None)
+                .timeout_global(Some(Duration::from_secs(3)))
+                .build()
+                .new_agent();
+            let result = http_request(
+                &agent,
+                "POST",
+                &format!("http://{addr}/usage"),
+                &[],
+                Some("probe"),
+            );
+            server.join().map_err(|_| "server failed")??;
+            assert_eq!(result?.status, status);
+        }
+        Ok(())
     }
 }
 
