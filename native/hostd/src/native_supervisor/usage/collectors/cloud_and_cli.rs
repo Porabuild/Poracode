@@ -308,36 +308,110 @@ pub fn collect_grok(ctx: &CollectorContext) -> Value {
 
 const KIMI_USAGES_ENDPOINT: &str = "https://api.kimi.com/coding/v1/usages";
 
-fn resolve_kimi_token(ctx: &CollectorContext) -> Option<(String, Option<String>)> {
+// Resolve only the active managed CLI identity. Other credential files may
+// belong to a different account, and CLI tokens must stay on official hosts.
+fn kimi_cli_identity(home: &std::path::Path) -> Option<(String, String)> {
+    let config = fs::read_to_string(home.join("config.toml"))
+        .ok()?
+        .parse::<toml_edit::DocumentMut>()
+        .ok()?;
+    let provider = config.get("providers")?.get("managed:kimi-code")?;
+    let oauth = provider.get("oauth")?;
+    if oauth.get("storage")?.as_str()? != "file" {
+        return None;
+    }
+    let key = oauth.get("key")?.as_str()?;
+    let name = key.strip_prefix("oauth/").unwrap_or(key);
+    if name.is_empty()
+        || !name.as_bytes()[0].is_ascii_alphanumeric()
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        return None;
+    }
+    let api = match provider.get("base_url") {
+        Some(value) => Some(value.as_str()?),
+        None => None,
+    };
+    let auth = match oauth.get("oauth_host") {
+        Some(value) => Some(value.as_str()?),
+        None => None,
+    };
+    let api_region = match api {
+        None => None,
+        Some(
+            "https://api.kimi.ai/coding/v1"
+            | "https://api.kimi.ai/coding/v1/"
+            | "https://api.kimi.ai/coding"
+            | "https://api.kimi.ai/coding/",
+        ) => Some("ai"),
+        Some(
+            "https://api.kimi.com/coding/v1"
+            | "https://api.kimi.com/coding/v1/"
+            | "https://api.kimi.com/coding"
+            | "https://api.kimi.com/coding/",
+        ) => Some("com"),
+        _ => return None,
+    };
+    let auth_region = match auth {
+        None => None,
+        Some("https://auth.kimi.ai" | "https://auth.kimi.ai/") => Some("ai"),
+        Some("https://auth.kimi.com" | "https://auth.kimi.com/") => Some("com"),
+        _ => return None,
+    };
+    if api_region.is_some() && auth_region.is_some() && api_region != auth_region {
+        return None;
+    }
+    let region = api_region.or(auth_region).unwrap_or_else(|| {
+        if fs::read_to_string(home.join("region")).is_ok_and(|r| r.trim() == "global") {
+            "ai"
+        } else {
+            "com"
+        }
+    });
+    Some((
+        name.to_owned(),
+        format!("https://api.kimi.{region}/coding/v1"),
+    ))
+}
+
+fn resolve_kimi_token(ctx: &CollectorContext) -> Option<(String, Option<String>, bool)> {
     if let Some(secret) = ctx.secret("apiKey") {
-        return Some((secret, None));
+        return Some((secret, None, false));
     }
     for var in ["KIMI_CODE_API_KEY", "KIMI_API_KEY"] {
         if let Some(val) = ctx.env_var(var) {
-            return Some((val, ctx.env_var("KIMI_CODE_BASE_URL")));
+            return Some((val, ctx.env_var("KIMI_CODE_BASE_URL"), false));
         }
     }
-    if !ctx.isolated_home
-        && let Some(home) = ctx.home_dir()
+    if ctx.isolated_home
+        || ctx.env_var("KIMI_CODE_BASE_URL").is_some()
+        || ctx.env_var("KIMI_CODE_OAUTH_HOST").is_some()
+        || ctx.env_var("KIMI_OAUTH_HOST").is_some()
     {
-        for rel in [
-            ".kimi-code/credentials/kimi-code.json",
-            ".kimi/credentials/kimi-code.json",
-        ] {
-            if let Ok(raw) = fs::read_to_string(home.join(rel))
-                && let Ok(val) = serde_json::from_str::<Value>(&raw)
-                && let Some(tok) = val["access_token"]
-                    .as_str()
-                    .or_else(|| val["accessToken"].as_str())
-                    .or_else(|| val["token"].as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            {
-                return Some((tok.to_owned(), ctx.env_var("KIMI_CODE_BASE_URL")));
-            }
-        }
+        return None;
     }
-    None
+    let home = ctx.home_dir()?.join(".kimi-code");
+    let (name, base) = kimi_cli_identity(&home)?;
+    let raw: Value = serde_json::from_slice(
+        &fs::read(home.join("credentials").join(format!("{name}.json"))).ok()?,
+    )
+    .ok()?;
+    let token = raw["access_token"]
+        .as_str()
+        .or_else(|| raw["accessToken"].as_str())?
+        .trim();
+    let expiry = json_f64(&raw["expires_at"]).or_else(|| json_f64(&raw["expiresAt"]))?;
+    let expiry_ms = if expiry < 1_000_000_000_000.0 {
+        expiry * 1000.0
+    } else {
+        expiry
+    };
+    if token.is_empty() || !expiry_ms.is_finite() || expiry_ms <= ctx.now_ms as f64 + 60_000.0 {
+        return None;
+    }
+    Some((token.to_owned(), Some(base), true))
 }
 
 fn format_kimi_plan(level: Option<&str>) -> Option<String> {
@@ -446,7 +520,7 @@ pub fn parse_kimi_usage(body: &Value, now_ms: u64) -> Value {
 }
 
 pub fn collect_kimi(ctx: &CollectorContext) -> Value {
-    let Some((token, base_url)) = resolve_kimi_token(ctx) else {
+    let Some((token, base_url, cli_identity)) = resolve_kimi_token(ctx) else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
     let endpoint = match base_url {
@@ -463,13 +537,23 @@ pub fn collect_kimi(ctx: &CollectorContext) -> Value {
         None => KIMI_USAGES_ENDPOINT.to_owned(),
     };
     let auth = format!("Bearer {token}");
-    let reply = match http_request(
-        &ctx.http,
-        "GET",
-        &endpoint,
-        &[("Authorization", &auth), ("Accept", "application/json")],
-        None,
-    ) {
+    let device_id = cli_identity
+        .then(|| ctx.home_dir())
+        .flatten()
+        .and_then(|home| fs::read_to_string(home.join(".kimi-code/device_id")).ok())
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty());
+    let mut headers = vec![
+        ("Authorization", auth.as_str()),
+        ("Accept", "application/json"),
+    ];
+    if cli_identity {
+        headers.push(("X-Msh-Platform", "kimi_code_cli"));
+        if let Some(id) = device_id.as_deref() {
+            headers.push(("X-Msh-Device-Id", id));
+        }
+    }
+    let reply = match http_request(&ctx.http, "GET", &endpoint, &headers, None) {
         Ok(r) => r,
         Err(err) => {
             return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
@@ -2051,6 +2135,51 @@ mod cli_usage_tests {
         );
         db.execute_batch("DELETE FROM credential;")?;
         assert!(read_opencode_zai_key(&dir.path().canonicalize()?).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn kimi_cli_identity_rejects_untrusted_hosts_and_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let config = |base: &str, key: &str, auth: &str| {
+            format!(
+                "[providers.\"managed:kimi-code\"]\nbase_url = {base:?}\n[providers.\"managed:kimi-code\".oauth]\nstorage = \"file\"\nkey = {key:?}\noauth_host = {auth:?}\n"
+            )
+        };
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            config(
+                "https://api.kimi.com/coding/v1",
+                "oauth/kimi-code",
+                "https://auth.kimi.com",
+            ),
+        )?;
+        assert_eq!(
+            kimi_cli_identity(dir.path()),
+            Some(("kimi-code".into(), "https://api.kimi.com/coding/v1".into()))
+        );
+        for (base, key, auth) in [
+            (
+                "https://example.com/coding/v1",
+                "kimi-code",
+                "https://auth.kimi.com",
+            ),
+            (
+                "https://api.kimi.com/coding/v1",
+                "../other",
+                "https://auth.kimi.com",
+            ),
+            (
+                "https://api.kimi.com/coding/v1",
+                "kimi-code",
+                "https://auth.kimi.ai",
+            ),
+        ] {
+            fs::write(&path, config(base, key, auth))?;
+            assert!(kimi_cli_identity(dir.path()).is_none());
+        }
         Ok(())
     }
 
