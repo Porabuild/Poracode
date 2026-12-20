@@ -518,8 +518,89 @@ pub fn collect_kimi(ctx: &CollectorContext) -> Value {
 
 const ZAI_GLOBAL_ENDPOINT: &str = "https://api.z.ai/api/monitor/usage/quota/limit";
 
-fn resolve_zai_key(ctx: &CollectorContext) -> Option<String> {
-    ctx.secret("apiKey").or_else(|| ctx.env_var("Z_AI_API_KEY"))
+fn resolve_zai_key(ctx: &CollectorContext, endpoint: &str) -> Option<String> {
+    if let Some(key) = ctx.secret("apiKey").or_else(|| ctx.env_var("Z_AI_API_KEY")) {
+        return Some(key);
+    }
+    // A local OpenCode credential belongs only to its original service.
+    if endpoint != ZAI_GLOBAL_ENDPOINT
+        || ctx.isolated_home
+        || ctx.provider_id != "zai"
+        || ctx.env_var("OPENCODE_DB").is_some()
+    {
+        return None;
+    }
+    let root = match ctx.env_var("XDG_DATA_HOME") {
+        Some(dir) => PathBuf::from(dir),
+        None => ctx.home_dir()?.join(".local/share"),
+    };
+    if !root.is_absolute() {
+        return None;
+    }
+    read_opencode_zai_key(&root.join("opencode"))
+}
+
+fn read_opencode_zai_key(dir: &std::path::Path) -> Option<String> {
+    let legacy = || {
+        let data: Value = serde_json::from_slice(&fs::read(dir.join("auth.json")).ok()?).ok()?;
+        let entry = &data["zai-coding-plan"];
+        if entry["type"] != "api" && entry["type"] != "key" {
+            return None;
+        }
+        entry["key"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let path = dir.join("opencode.db");
+    if !path.try_exists().ok()? {
+        return legacy();
+    }
+    let db = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .ok()?;
+    let has_table: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='credential')",
+            [],
+            |r| r.get(0),
+        )
+        .ok()?;
+    if !has_table {
+        return legacy();
+    }
+    // An empty native store, an inactive account or an ambiguous choice must
+    // not resurrect an old key. Confirm NULL migration rows in both stores.
+    let mut stmt = db
+        .prepare(
+            "SELECT active, value FROM credential
+        WHERE integration_id='zai-coding-plan' AND (active=1 OR active IS NULL)
+        ORDER BY active DESC LIMIT 2",
+        )
+        .ok()?;
+    let mut rows = stmt.query([]).ok()?;
+    let row = rows.next().ok()??;
+    let active: Option<bool> = row.get(0).ok()?;
+    let val: Value = serde_json::from_str(&row.get::<_, String>(1).ok()?).ok()?;
+    if val["type"] != "key" {
+        return None;
+    }
+    let key = val["key"].as_str()?.trim();
+    if key.is_empty()
+        || rows
+            .next()
+            .ok()?
+            .is_some_and(|r| r.get::<_, Option<bool>>(0).ok() == Some(active))
+    {
+        return None;
+    }
+    if active.is_none() && legacy()? != key {
+        return None;
+    }
+    Some(key.to_owned())
 }
 
 pub fn parse_zai_usage(data: &Value, now_ms: u64) -> Value {
@@ -625,12 +706,12 @@ pub fn parse_zai_usage(data: &Value, now_ms: u64) -> Value {
 }
 
 pub fn collect_zai(ctx: &CollectorContext) -> Value {
-    let Some(api_key) = resolve_zai_key(ctx) else {
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
-    };
     let endpoint = ctx
         .env_var("Z_AI_QUOTA_URL")
         .unwrap_or_else(|| ZAI_GLOBAL_ENDPOINT.to_owned());
+    let Some(api_key) = resolve_zai_key(ctx, &endpoint) else {
+        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+    };
     let auth = format!("Bearer {api_key}");
     let reply = match http_request(
         &ctx.http,
@@ -1943,6 +2024,35 @@ fn parse_fx_usage(body: &Value, now: u64) -> Value {
 #[cfg(test)]
 mod cli_usage_tests {
     use super::*;
+
+    #[test]
+    fn zai_migrated_key_requires_matching_legacy_and_native_records()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("auth.json"),
+            r#"{"zai-coding-plan":{"type":"api","key":"old"}}"#,
+        )?;
+        let db = rusqlite::Connection::open(dir.path().join("opencode.db"))?;
+        db.execute_batch(
+            r#"CREATE TABLE credential(integration_id TEXT, active INTEGER, value TEXT);
+        INSERT INTO credential VALUES('zai-coding-plan',NULL,'{"type":"key","key":"old"}');"#,
+        )?;
+        assert_eq!(
+            read_opencode_zai_key(&dir.path().canonicalize()?).as_deref(),
+            Some("old")
+        );
+        db.execute_batch(r#"UPDATE credential SET value='{"type":"key","key":"new"}';"#)?;
+        assert!(read_opencode_zai_key(&dir.path().canonicalize()?).is_none());
+        db.execute_batch("UPDATE credential SET active=1;")?;
+        assert_eq!(
+            read_opencode_zai_key(&dir.path().canonicalize()?).as_deref(),
+            Some("new")
+        );
+        db.execute_batch("DELETE FROM credential;")?;
+        assert!(read_opencode_zai_key(&dir.path().canonicalize()?).is_none());
+        Ok(())
+    }
 
     #[test]
     fn opencode_go_usage_requires_native_core_windows() -> Result<(), &'static str> {
