@@ -254,6 +254,30 @@ fn bridge_boot_hook_auth_validation_removed_routes_and_eof_shutdown() -> TestRes
 
 #[test]
 fn browser_mcp_proxy_is_bearer_guarded_and_stays_on_loopback() -> TestResult {
+    // WSL NAT resolves the configured endpoint to the Windows host gateway.
+    // The local upstream fixture is covered by the dispatch unit test there.
+    let nat = Command::new("wslinfo")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .arg("--networking-mode")
+        .output()
+        .is_ok_and(|output| {
+            output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "nat"
+        });
+    if nat {
+        let mut bridge = Bridge::start(&[
+            ("PORACODE_BROWSER_MCP_URL", "http://127.0.0.1:9"),
+            ("PORACODE_BROWSER_MCP_TOKEN", MCP_TOKEN),
+        ])?;
+        assert_eq!(
+            request(bridge.addr, "POST", "/mcp", &[], b"{}")?.status,
+            401
+        );
+        bridge.close_stdin();
+        assert!(bridge.wait_for_exit(TIMEOUT)?.success());
+        return Ok(());
+    }
+
     let upstream = TcpListener::bind(("127.0.0.1", 0))?;
     upstream.set_nonblocking(false)?;
     let upstream_addr = upstream.local_addr()?;

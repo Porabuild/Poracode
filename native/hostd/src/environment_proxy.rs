@@ -2,11 +2,19 @@
 //! and bidirectional RFC 6455 WebSocket upgrade tunnel
 //! (`/api/environments/{environmentId}/proxy/{rawChildPath}`).
 
+mod controller;
+mod http;
+mod identity;
+mod records;
+mod store;
+mod trust;
+
+pub use controller::{EnvironmentReconnectSuppression, EnvironmentRuntime};
+
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,12 +22,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
 
 use crate::auth::{AuthStore, AuthenticatedSession};
-use crate::http::{HttpStream, MAX_WS_HANDLERS};
+use crate::http::{Connection, MAX_WS_HANDLERS};
 use crate::http_v3::{V3DispatchContext, V3Request, V3Response};
 use crate::private_file;
 use crate::ws::WsReservation;
@@ -32,7 +39,6 @@ const PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROXY_IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 static ENV_STORE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-static PORT_FORWARDS: OnceLock<Mutex<HashMap<PathBuf, Vec<Value>>>> = OnceLock::new();
 
 fn lock_for(base_dir: &Path) -> Arc<Mutex<()>> {
     let map = ENV_STORE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
@@ -102,6 +108,23 @@ pub fn parse_proxy_target(
     }))
 }
 
+// Preserve the child query byte-for-byte while removing parent credentials,
+// including percent-encoded spellings of the parameter names.
+fn strip_parent_query(query: &str, media: bool) -> String {
+    query
+        .split('&')
+        .filter(|part| {
+            let key = part.split('=').next().unwrap_or_default();
+            let decoded = url::form_urlencoded::parse(key.as_bytes())
+                .next()
+                .map(|(key, _)| key);
+            !decoded
+                .is_some_and(|key| key == "parentTicket" || (media && key == "parentMediaTicket"))
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
 fn valid_environment_id(id: &str) -> bool {
     let mut chars = id.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
@@ -145,31 +168,310 @@ fn unsafe_child_path(path: &str) -> bool {
         .any(|segment| matches!(segment.replace("%2e", ".").as_str(), "." | ".."))
 }
 
-fn read_store(base_dir: &Path) -> Map<String, Value> {
-    let path = base_dir.join(ENVIRONMENTS_FILE_NAME);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return Map::new();
-    };
-    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-        return Map::new();
-    };
-    if val.get("formatVersion").and_then(Value::as_u64) != Some(ENVIRONMENTS_FORMAT_VERSION) {
-        return Map::new();
+const MAX_STORE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_ENVIRONMENTS: usize = 1000;
+
+fn read_bounded_store_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
     }
-    val.get("environments")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default()
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Environment store is unavailable.".to_owned()),
+    };
+    let metadata = file
+        .metadata()
+        .map_err(|_| "Environment store is unavailable.".to_owned())?;
+    if !metadata.is_file() || metadata.len() > MAX_STORE_BYTES {
+        return Err("Environment store is invalid or exceeds the size limit.".to_owned());
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_STORE_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| "Environment store is unavailable.".to_owned())?;
+    if raw.len() as u64 > MAX_STORE_BYTES {
+        return Err("Environment store exceeds the size limit.".to_owned());
+    }
+    Ok(Some(raw))
+}
+
+fn valid_uuid(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| {
+        s.len() == 36
+            && Uuid::parse_str(s).is_ok_and(|id| {
+                id.is_nil()
+                    || id.is_max()
+                    || (matches!(id.get_version_num(), 1..=8)
+                        && id.get_variant() == uuid::Variant::RFC4122)
+            })
+    })
+}
+
+fn valid_credential_ref(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| {
+        (1..=128).contains(&s.len())
+            && s.as_bytes()[0].is_ascii_alphanumeric()
+            && !s.contains("..")
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    })
+}
+
+fn node_environment_projection(record: &Value) -> Option<Value> {
+    let obj = record.as_object()?;
+    let fields = [
+        "environmentId",
+        "revision",
+        "label",
+        "target",
+        "port",
+        "credentialRef",
+        "trust",
+        "runtime",
+        "childIdentity",
+        "legacyConnectionIds",
+        "desired",
+        "createdAt",
+        "updatedAt",
+    ];
+    if !obj.keys().all(|key| fields.contains(&key.as_str())) {
+        return None;
+    }
+
+    let valid_fingerprint = |value: &Value| {
+        value
+            .as_str()
+            .and_then(|s| s.strip_prefix("SHA256:"))
+            .is_some_and(|s| {
+                s.len() == 43
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+            })
+    };
+    if !valid_uuid(obj.get("environmentId")?)
+        || !(1..=9007199254740991).contains(&obj.get("revision")?.as_u64()?)
+        || !obj
+            .get("label")?
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty() && s.trim().encode_utf16().count() <= 100)
+        || !obj.get("target")?.as_str().is_some_and(|s| {
+            let s = s.trim();
+            let mut parts = s.split('@');
+            !s.is_empty()
+                && s.encode_utf16().count() <= 255
+                && !s.starts_with('-')
+                && parts.clone().count() <= 2
+                && parts.all(|p| {
+                    !p.is_empty()
+                        && !p
+                            .chars()
+                            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | ':'))
+                })
+        })
+        || obj
+            .get("port")
+            .is_some_and(|v| !v.as_u64().is_some_and(|n| (1..=65535).contains(&n)))
+        || obj
+            .get("credentialRef")
+            .is_some_and(|v| !valid_credential_ref(v))
+        || !matches!(obj.get("desired")?.as_str(), Some("enabled" | "disabled"))
+        || !obj
+            .get("createdAt")?
+            .as_u64()
+            .is_some_and(|n| n <= 9007199254740991)
+        || !obj
+            .get("updatedAt")?
+            .as_u64()
+            .is_some_and(|n| n <= 9007199254740991)
+    {
+        return None;
+    }
+    let trust = obj.get("trust")?.as_object()?;
+    match trust.get("state")?.as_str()? {
+        "unknown" if trust.len() == 1 => {}
+        "observed" if trust.len() == 2 && valid_fingerprint(trust.get("observedFingerprint")?) => {}
+        "pinned"
+            if trust.keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "state" | "hostKeyFingerprint" | "observedFingerprint"
+                )
+            }) && valid_fingerprint(trust.get("hostKeyFingerprint")?)
+                && trust
+                    .get("observedFingerprint")
+                    .is_none_or(valid_fingerprint) => {}
+        _ => return None,
+    }
+    let runtime = obj.get("runtime")?.as_object()?;
+    if !runtime
+        .keys()
+        .all(|k| matches!(k.as_str(), "hash" | "appVersion"))
+        || !runtime.get("hash")?.as_str().is_some_and(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        || runtime.get("appVersion").is_some_and(|v| {
+            !v.as_str()
+                .is_some_and(|s| !s.trim().is_empty() && s.trim().encode_utf16().count() <= 64)
+        })
+        || obj.get("childIdentity").is_some_and(|v| {
+            !v.as_object().is_some_and(|o| {
+                o.len() == 1
+                    && o.get("desktopId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+            })
+        })
+        || !obj
+            .get("legacyConnectionIds")?
+            .as_array()?
+            .iter()
+            .all(valid_uuid)
+        || obj.get("legacyConnectionIds")?.as_array()?.len() > 1
+    {
+        return None;
+    }
+    let mut projection = Map::new();
+    for key in [
+        "environmentId",
+        "revision",
+        "label",
+        "target",
+        "port",
+        "trust",
+        "runtime",
+        "childIdentity",
+        "legacyConnectionIds",
+        "desired",
+        "createdAt",
+        "updatedAt",
+    ] {
+        if let Some(value) = obj.get(key) {
+            projection.insert(key.to_owned(), value.clone());
+        }
+    }
+    projection.insert(
+        "credential".to_owned(),
+        json!(if obj.contains_key("credentialRef") {
+            "configured"
+        } else {
+            "none"
+        }),
+    );
+    projection.insert("state".to_owned(), json!("disconnected"));
+    Some(Value::Object(projection))
+}
+
+fn read_node_environments(base_dir: &Path) -> Result<Map<String, Value>, String> {
+    let mut records = store::read(base_dir)?;
+    for record in records.values_mut() {
+        *record = node_environment_projection(record).ok_or("Invalid environment record.")?;
+    }
+    Ok(records)
+}
+
+fn check_environment_id_collisions(
+    native: &Map<String, Value>,
+    node: &Map<String, Value>,
+) -> Result<(), V3Response> {
+    let mut ids = std::collections::HashSet::new();
+    if native
+        .keys()
+        .chain(node.keys())
+        .any(|id| !ids.insert(id.to_ascii_lowercase()))
+    {
+        return Err(store_error(
+            "Environment stores contain conflicting identifiers.",
+        ));
+    }
+    for record in native.values().chain(node.values()) {
+        for legacy_id in record.get("legacyConnectionId").into_iter().chain(
+            record
+                .get("legacyConnectionIds")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten(),
+        ) {
+            if !valid_uuid(legacy_id)
+                || legacy_id
+                    .as_str()
+                    .is_none_or(|id| !ids.insert(id.to_ascii_lowercase()))
+            {
+                return Err(store_error(
+                    "Environment stores contain conflicting identifiers.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_store(base_dir: &Path) -> Result<Map<String, Value>, String> {
+    let Some(raw) = read_bounded_store_file(&base_dir.join(ENVIRONMENTS_FILE_NAME))? else {
+        return Ok(Map::new());
+    };
+    let mut val: Value =
+        serde_json::from_slice(&raw).map_err(|_| "Environment store is invalid.".to_owned())?;
+    if val.get("formatVersion").and_then(Value::as_u64) != Some(ENVIRONMENTS_FORMAT_VERSION)
+        || val.as_object().is_none_or(|obj| obj.len() != 2)
+    {
+        return Err("Environment store format is unsupported.".to_owned());
+    }
+    let Value::Object(envs) = val["environments"].take() else {
+        return Err("Environment store is invalid.".to_owned());
+    };
+    if envs.len() > MAX_ENVIRONMENTS
+        || envs.iter().any(|(id, rec)| {
+            !valid_environment_id(id)
+                || !valid_environment_config(rec)
+                || rec.get("id").and_then(Value::as_str) != Some(id)
+        })
+    {
+        return Err("Environment store is invalid or exceeds the record limit.".to_owned());
+    }
+    Ok(envs)
+}
+
+fn store_error(message: &str) -> V3Response {
+    V3Response::error(503, "environment_store_error", message)
+}
+
+fn load_store(base_dir: &Path) -> Result<Map<String, Value>, V3Response> {
+    read_store(base_dir).map_err(|error| store_error(&error))
 }
 
 fn write_store(base_dir: &Path, envs: &Map<String, Value>) -> Result<(), String> {
+    // Refuse to replace an unreadable or unsupported store, including on first write.
+    read_store(base_dir)?;
+    if envs.len() > MAX_ENVIRONMENTS
+        || envs.iter().any(|(id, rec)| {
+            !valid_environment_id(id)
+                || !valid_environment_config(rec)
+                || rec.get("id").and_then(Value::as_str) != Some(id)
+        })
+    {
+        return Err("Environment store is invalid or exceeds the record limit.".to_owned());
+    }
+    let node = read_node_environments(base_dir)?;
+    check_environment_id_collisions(envs, &node)
+        .map_err(|_| "Environment stores contain conflicting identifiers.".to_owned())?;
     let path = base_dir.join(ENVIRONMENTS_FILE_NAME);
     let doc = json!({
         "formatVersion": ENVIRONMENTS_FORMAT_VERSION,
         "environments": envs,
     });
     let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())? + "\n";
-    private_file::replace(&path, &text).map_err(|e| e.to_string())
+    if text.len() as u64 > MAX_STORE_BYTES {
+        return Err("Environment store exceeds the size limit.".to_owned());
+    }
+    private_file::replace(&path, &text)
+        .map_err(|_| "Environment store could not be saved.".to_owned())
 }
 
 fn public_projection(rec: &Value) -> Value {
@@ -177,36 +479,129 @@ fn public_projection(rec: &Value) -> Value {
         return json!({});
     };
     let mut out = Map::new();
-    for (k, v) in obj {
-        // Strip secrets/credentials from client projections.
-        if matches!(
-            k.as_str(),
-            "childToken" | "accessToken" | "pairingToken" | "privateKey" | "password"
-        ) {
-            continue;
+    for key in [
+        "id",
+        "environmentId",
+        "revision",
+        "label",
+        "target",
+        "port",
+        "kind",
+        "desired",
+        "createdAt",
+        "updatedAt",
+        "legacyConnectionId",
+    ] {
+        if let Some(value) = obj
+            .get(key)
+            .filter(|v| v.is_string() || v.is_number() || v.is_boolean())
+        {
+            out.insert(key.to_owned(), value.clone());
         }
-        out.insert(k.clone(), v.clone());
+    }
+    for (key, fields) in [
+        (
+            "trust",
+            &["state", "observedFingerprint", "hostKeyFingerprint"][..],
+        ),
+        ("runtime", &["hash", "appVersion"][..]),
+        ("childIdentity", &["desktopId"][..]),
+        ("ssh", &["host", "port"][..]),
+    ] {
+        if let Some(value) = obj.get(key) {
+            if let Some(nested) = value.as_object() {
+                let mut filtered = Map::new();
+                for field in fields {
+                    if let Some(v) = nested
+                        .get(*field)
+                        .filter(|v| v.is_string() || v.is_number())
+                    {
+                        filtered.insert((*field).to_owned(), v.clone());
+                    }
+                }
+                out.insert(key.to_owned(), Value::Object(filtered));
+            } else if key == "trust" && value.is_string() {
+                out.insert(key.to_owned(), value.clone());
+            }
+        }
     }
     let has_creds = obj
         .get("childToken")
         .and_then(Value::as_str)
         .is_some_and(|s| !s.is_empty());
+    out.insert("state".to_owned(), json!("disconnected"));
     out.insert("hasCredentials".to_owned(), json!(has_creds));
     Value::Object(out)
 }
 
 fn check_expected_revision(rec: &Value, body: &Value) -> Result<(), V3Response> {
-    if let Some(expected) = body.get("expectedRevision").and_then(Value::as_u64) {
-        let actual = rec.get("revision").and_then(Value::as_u64).unwrap_or(0);
-        if actual != expected {
-            return Err(V3Response::error(
-                409,
-                "environment_revision_conflict",
-                "Environment changed concurrently; reload and retry.",
-            ));
-        }
+    let Some(expected) = body
+        .get("expectedRevision")
+        .and_then(Value::as_u64)
+        .filter(|v| *v > 0)
+    else {
+        return Err(V3Response::error(
+            400,
+            "invalid_revision",
+            "A revision is required.",
+        ));
+    };
+    if rec.get("revision").and_then(Value::as_u64) != Some(expected) {
+        return Err(V3Response::error(
+            409,
+            "environment_revision_conflict",
+            "Environment changed concurrently; reload and retry.",
+        ));
     }
     Ok(())
+}
+
+fn check_legacy_id(
+    value: &Value,
+    native: &Map<String, Value>,
+    node: &Map<String, Value>,
+) -> Result<(), V3Response> {
+    let Some(id) = value.as_str().filter(|_| valid_uuid(value)) else {
+        return Err(V3Response::error(
+            400,
+            "invalid_environment",
+            "A legacy connection ID is required.",
+        ));
+    };
+    if native
+        .keys()
+        .chain(node.keys())
+        .any(|key| key.eq_ignore_ascii_case(id))
+        || native.values().chain(node.values()).any(|rec| {
+            rec.get("legacyConnectionId")
+                .into_iter()
+                .chain(
+                    rec.get("legacyConnectionIds")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                )
+                .any(|value| value.as_str().is_some_and(|s| s.eq_ignore_ascii_case(id)))
+        })
+    {
+        return Err(V3Response::error(
+            409,
+            "environment_exists",
+            "Legacy connection already adopted.",
+        ));
+    }
+    Ok(())
+}
+
+fn valid_management_fields(body: &Value, create: bool) -> bool {
+    body.as_object().is_some_and(|fields| {
+        fields.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "label" | "target" | "port" | "credentialRef" | "desired"
+            ) || (create && key == "legacyConnectionId")
+        })
+    })
 }
 
 /// Dispatch all 12 Remote Environment management routes natively when no external
@@ -226,52 +621,110 @@ pub fn handle_management_route(
     };
     let _guard = lock_for(base_dir);
     let _lock = _guard.lock().unwrap_or_else(|p| p.into_inner());
-
-    match route_id {
-        "environment-list" => {
-            let store = read_store(base_dir);
-            let list: Vec<Value> = store.values().map(public_projection).collect();
-            V3Response::json(200, json!({ "environments": list }))
+    let node = match store::read(base_dir) {
+        Ok(records) => records,
+        Err(error) => return store_error(&error),
+    };
+    let native = match load_store(base_dir) {
+        Ok(native) => native,
+        Err(response) => return response,
+    };
+    if let Err(response) = check_environment_id_collisions(&native, &node) {
+        return response;
+    }
+    if native.len() + node.len() > MAX_ENVIRONMENTS {
+        return store_error("Environment stores exceed the record limit.");
+    }
+    let project = |record: &Value| match ctx.environments {
+        Some(runtime) => runtime.project(record),
+        None => node_environment_projection(record)
+            .ok_or_else(|| store_error("Invalid environment record.")),
+    };
+    if route_id == "environment-list" {
+        // Legacy host records lack the identity and trust fields required by the client schema.
+        let mut list = Vec::with_capacity(node.len());
+        for record in node.values() {
+            match project(record) {
+                Ok(public) => list.push(public),
+                Err(response) => return response,
+            }
         }
-        "environment-create" => {
-            let body = match req.json_body() {
-                Ok(v) => v,
-                Err(r) => return r,
+        return V3Response::json(200, json!({"environments":list}));
+    }
+    let id = params.get("environmentId").map(String::as_str);
+    let canonical = id.and_then(|id| node.iter().find(|(key, _)| key.eq_ignore_ascii_case(id)));
+    if route_id == "environment-create" || canonical.is_some() {
+        if route_id == "environment-get"
+            && let Some((_, record)) = canonical
+        {
+            return match project(record) {
+                Ok(public) => V3Response::json(200, json!({"environment":public})),
+                Err(response) => response,
             };
-            let id = body
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && valid_environment_id(s))
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("env-{}", Uuid::new_v4()));
-            let mut store = read_store(base_dir);
-            if store.contains_key(&id) {
-                return V3Response::error(409, "environment_exists", "Environment already exists.");
-            }
-            let now = iso_now();
-            let mut rec = body.as_object().cloned().unwrap_or_default();
-            rec.insert("id".to_owned(), json!(id));
-            rec.entry("kind").or_insert_with(|| json!("remote"));
-            rec.entry("label").or_insert_with(|| json!("Environment"));
-            rec.entry("state").or_insert_with(|| json!("disconnected"));
-            rec.entry("trust").or_insert_with(|| json!("unknown"));
-            rec.insert("revision".to_owned(), json!(1));
-            rec.insert("createdAt".to_owned(), json!(now));
-            rec.insert("updatedAt".to_owned(), json!(now));
-            let val = Value::Object(rec);
-            store.insert(id, val.clone());
-            if let Err(err) = write_store(base_dir, &store) {
-                return V3Response::error(500, "environment_store_error", &err);
-            }
-            V3Response::json(200, json!({ "environment": public_projection(&val) }))
         }
+        if route_id == "environment-create" {
+            let body = match req.json_body() {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            if !valid_management_fields(&body, true)
+                || !valid_environment_config(&body)
+                || body.get("label").is_none()
+                || body.get("target").is_none()
+            {
+                return V3Response::error(
+                    400,
+                    "invalid_environment",
+                    "Invalid environment configuration.",
+                );
+            }
+        }
+        let Some(runtime) = ctx.environments else {
+            return V3Response::error(
+                409,
+                "environment_read_only",
+                "This environment is managed by the host.",
+            );
+        };
+        let id = canonical.map(|(key, _)| key.to_owned());
+        let previous = canonical.map(|(_, record)| record.clone());
+        drop(node);
+        drop(native);
+        drop(_lock);
+        return runtime
+            .handle(base_dir, route_id, id.as_deref(), req, previous)
+            .unwrap_or_else(|response| response);
+    }
+    let _permit = if matches!(
+        route_id,
+        "environment-update"
+            | "environment-delete"
+            | "environment-disconnect"
+            | "environment-trust-accept"
+            | "environment-adopt-legacy"
+    ) {
+        let Some(permit) = ctx
+            .environments
+            .and_then(|runtime| runtime.permit.as_ref())
+            .and_then(|permit| permit.acquire(base_dir))
+        else {
+            return V3Response::error(
+                503,
+                "environment_management_unavailable",
+                "The host environment write permit is unavailable.",
+            );
+        };
+        Some(permit)
+    } else {
+        None
+    };
+    match route_id {
         "environment-get" => {
             let env_id = match V3DispatchContext::path_param(params, "environmentId") {
                 Ok(id) => id,
                 Err(r) => return r,
             };
-            let store = read_store(base_dir);
+            let store = native;
             let Some(rec) = store.get(env_id) else {
                 return V3Response::error(404, "environment_not_found", "Environment not found.");
             };
@@ -286,25 +739,60 @@ pub fn handle_management_route(
                 Ok(v) => v,
                 Err(r) => return r,
             };
-            let mut store = read_store(base_dir);
+            let mut store = native;
             let Some(existing) = store.get(env_id).cloned() else {
                 return V3Response::error(404, "environment_not_found", "Environment not found.");
             };
             if let Err(resp) = check_expected_revision(&existing, &body) {
                 return resp;
             }
+            let Some(patch) = body
+                .get("patch")
+                .filter(|p| valid_management_fields(p, false))
+                .and_then(Value::as_object)
+            else {
+                return V3Response::error(400, "invalid_environment", "Invalid environment patch.");
+            };
             let mut rec = existing.as_object().cloned().unwrap_or_default();
-            if let Some(patch) = body.as_object() {
-                for (k, v) in patch {
-                    if !matches!(
-                        k.as_str(),
-                        "id" | "revision" | "expectedRevision" | "createdAt"
-                    ) {
-                        rec.insert(k.clone(), v.clone());
-                    }
+            for (key, value) in patch {
+                if matches!(key.as_str(), "port" | "credentialRef") && value.is_null() {
+                    rec.remove(key);
+                } else {
+                    rec.insert(key.clone(), value.clone());
                 }
             }
-            let rev = rec.get("revision").and_then(Value::as_u64).unwrap_or(1) + 1;
+
+            if !valid_environment_config(&Value::Object(rec.clone())) {
+                return V3Response::error(
+                    400,
+                    "invalid_environment",
+                    "Invalid environment configuration.",
+                );
+            }
+            if existing.get("target") != rec.get("target")
+                || existing.get("port") != rec.get("port")
+                || existing.get("credentialRef") != rec.get("credentialRef")
+            {
+                for key in [
+                    "childToken",
+                    "baseUrl",
+                    "httpBaseUrl",
+                    "endpoint",
+                    "endpoints",
+                    "ssh",
+                ] {
+                    rec.remove(key);
+                }
+                rec.remove("trustedFingerprint");
+                rec.remove("observedFingerprint");
+                rec.insert("trust".to_owned(), json!("unknown"));
+                rec.insert("state".to_owned(), json!("disconnected"));
+            }
+            let rev = rec
+                .get("revision")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .saturating_add(1);
             rec.insert("revision".to_owned(), json!(rev));
             rec.insert("updatedAt".to_owned(), json!(iso_now()));
             let val = Value::Object(rec);
@@ -320,7 +808,7 @@ pub fn handle_management_route(
                 Err(r) => return r,
             };
             let body = req.json_body().unwrap_or_else(|_| json!({}));
-            let mut store = read_store(base_dir);
+            let mut store = native;
             let Some(existing) = store.get(env_id) else {
                 return V3Response::json(200, json!({ "ok": true }));
             };
@@ -333,136 +821,67 @@ pub fn handle_management_route(
             }
             V3Response::json(200, json!({ "ok": true }))
         }
-        "environment-connect" => {
+        "environment-connect" | "environment-pairing" | "environment-upgrade" => {
             let env_id = match V3DispatchContext::path_param(params, "environmentId") {
                 Ok(id) => id,
                 Err(r) => return r,
             };
-            let mut store = read_store(base_dir);
-            let Some(existing) = store.get(env_id).cloned() else {
+            if !native.contains_key(env_id) {
                 return V3Response::error(404, "environment_not_found", "Environment not found.");
-            };
-            let mut rec = existing.as_object().cloned().unwrap_or_default();
-            let base_url = extract_upstream_base_url(&existing);
-            let reach_ok = if let Some(ref url_str) = base_url {
-                probe_http_or_tcp(url_str)
-            } else if let Some((host, port)) = extract_ssh_target(&existing) {
-                TcpStream::connect_timeout(
-                    &format!("{host}:{port}")
-                        .parse()
-                        .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], port))),
-                    Duration::from_secs(3),
-                )
-                .is_ok()
-                    || tcp_connect_hostname(&host, port).is_ok()
-            } else {
-                false
-            };
-            rec.insert(
-                "state".to_owned(),
-                json!(if reach_ok { "connected" } else { "error" }),
-            );
-            if !reach_ok {
-                rec.insert(
-                    "lastError".to_owned(),
-                    json!("Environment endpoint could not be reached."),
-                );
-            } else {
-                rec.remove("lastError");
             }
-            let rev = rec.get("revision").and_then(Value::as_u64).unwrap_or(1) + 1;
-            rec.insert("revision".to_owned(), json!(rev));
-            rec.insert("updatedAt".to_owned(), json!(iso_now()));
-            let val = Value::Object(rec);
-            store.insert(env_id.to_owned(), val.clone());
-            let _ = write_store(base_dir, &store);
-            if !reach_ok {
-                return V3Response::error(
-                    502,
-                    "environment_connect_failed",
-                    "Environment endpoint could not be reached.",
-                );
-            }
-            V3Response::json(200, json!({ "environment": public_projection(&val) }))
+            V3Response::error(
+                503,
+                "environment_management_unavailable",
+                "This legacy environment requires the host connection runtime.",
+            )
         }
         "environment-disconnect" => {
             let env_id = match V3DispatchContext::path_param(params, "environmentId") {
                 Ok(id) => id,
                 Err(r) => return r,
             };
-            let mut store = read_store(base_dir);
+            let mut store = native;
             let Some(existing) = store.get(env_id).cloned() else {
                 return V3Response::error(404, "environment_not_found", "Environment not found.");
             };
             let mut rec = existing.as_object().cloned().unwrap_or_default();
             rec.insert("state".to_owned(), json!("disconnected"));
-            let rev = rec.get("revision").and_then(Value::as_u64).unwrap_or(1) + 1;
+            let rev = rec
+                .get("revision")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .saturating_add(1);
             rec.insert("revision".to_owned(), json!(rev));
             rec.insert("updatedAt".to_owned(), json!(iso_now()));
             let val = Value::Object(rec);
             store.insert(env_id.to_owned(), val.clone());
-            let _ = write_store(base_dir, &store);
+            if let Err(error) = write_store(base_dir, &store) {
+                return store_error(&error);
+            }
             V3Response::json(200, json!({ "environment": public_projection(&val) }))
-        }
-        "environment-pairing" => {
-            let env_id = match V3DispatchContext::path_param(params, "environmentId") {
-                Ok(id) => id,
-                Err(r) => return r,
-            };
-            let store = read_store(base_dir);
-            let Some(existing) = store.get(env_id) else {
-                return V3Response::error(404, "environment_not_found", "Environment not found.");
-            };
-            let paired = existing
-                .get("childToken")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty());
-            V3Response::json(
-                200,
-                json!({
-                    "environment": public_projection(existing),
-                    "pairing": {
-                        "paired": paired,
-                        "status": if paired { "paired" } else { "unpaired" },
-                    }
-                }),
-            )
-        }
-        "environment-upgrade" => {
-            let env_id = match V3DispatchContext::path_param(params, "environmentId") {
-                Ok(id) => id,
-                Err(r) => return r,
-            };
-            let store = read_store(base_dir);
-            let Some(existing) = store.get(env_id) else {
-                return V3Response::error(404, "environment_not_found", "Environment not found.");
-            };
-            V3Response::json(200, json!({ "environment": public_projection(existing) }))
         }
         "environment-trust-probe" => {
             let env_id = match V3DispatchContext::path_param(params, "environmentId") {
                 Ok(id) => id,
                 Err(r) => return r,
             };
-            let store = read_store(base_dir);
-            let Some(existing) = store.get(env_id) else {
+            let Some(existing) = native.get(env_id) else {
                 return V3Response::error(404, "environment_not_found", "Environment not found.");
             };
-            let Some((host, port)) = extract_ssh_target(existing) else {
-                return V3Response::json(
+            let config = ctx
+                .environments
+                .and_then(|runtime| runtime.ssh.as_ref())
+                .and_then(|ssh| ssh.environment_config_file());
+            match trust::probe(existing, config.as_deref()) {
+                Ok((key_type, fingerprint)) => V3Response::json(
                     200,
-                    json!({ "fingerprint": "", "keyType": "unknown", "trusted": true }),
-                );
-            };
-            match probe_ssh_host_key(&host, port) {
-                Ok((key_type, fp)) => V3Response::json(
-                    200,
-                    json!({
-                        "fingerprint": fp,
-                        "keyType": key_type,
-                    }),
+                    json!({"fingerprint": fingerprint, "keyType": key_type}),
                 ),
-                Err(err) => V3Response::error(502, "environment_trust_probe_failed", &err),
+                Err(_) => V3Response::error(
+                    502,
+                    "environment_trust_probe_failed",
+                    "Unable to verify SSH host key.",
+                ),
             }
         }
         "environment-trust-accept" => {
@@ -471,7 +890,7 @@ pub fn handle_management_route(
                 Err(r) => return r,
             };
             let body = req.json_body().unwrap_or_else(|_| json!({}));
-            let mut store = read_store(base_dir);
+            let mut store = native;
             let Some(existing) = store.get(env_id).cloned() else {
                 return V3Response::error(404, "environment_not_found", "Environment not found.");
             };
@@ -479,16 +898,44 @@ pub fn handle_management_route(
                 return resp;
             }
             let mut rec = existing.as_object().cloned().unwrap_or_default();
-            rec.insert("trust".to_owned(), json!("trusted"));
-            if let Some(fp) = body.get("fingerprint").and_then(Value::as_str) {
-                rec.insert("trustedFingerprint".to_owned(), json!(fp));
+            let Some(fingerprint) = body.get("fingerprint").and_then(Value::as_str) else {
+                return V3Response::error(
+                    400,
+                    "invalid_fingerprint",
+                    "A verified fingerprint is required.",
+                );
+            };
+            let config = ctx
+                .environments
+                .and_then(|runtime| runtime.ssh.as_ref())
+                .and_then(|ssh| ssh.environment_config_file());
+            let Ok((_, observed)) = trust::probe(&existing, config.as_deref()) else {
+                return V3Response::error(
+                    502,
+                    "environment_trust_probe_failed",
+                    "Unable to verify SSH host key.",
+                );
+            };
+            if fingerprint != observed {
+                return V3Response::error(
+                    409,
+                    "environment_fingerprint_mismatch",
+                    "SSH host key changed.",
+                );
             }
+            rec.insert(
+                "trust".to_owned(),
+                json!({"state": "pinned", "hostKeyFingerprint": observed}),
+            );
+            rec.insert("trustedFingerprint".to_owned(), json!(observed));
             let rev = rec.get("revision").and_then(Value::as_u64).unwrap_or(1) + 1;
             rec.insert("revision".to_owned(), json!(rev));
             rec.insert("updatedAt".to_owned(), json!(iso_now()));
             let val = Value::Object(rec);
             store.insert(env_id.to_owned(), val.clone());
-            let _ = write_store(base_dir, &store);
+            if let Err(error) = write_store(base_dir, &store) {
+                return store_error(&error);
+            }
             V3Response::json(200, json!({ "environment": public_projection(&val) }))
         }
         "environment-adopt-legacy" => {
@@ -500,280 +947,268 @@ pub fn handle_management_route(
                 Ok(v) => v,
                 Err(r) => return r,
             };
-            let mut store = read_store(base_dir);
-            let mut rec = store
-                .get(env_id)
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            let now = iso_now();
-            rec.insert("id".to_owned(), json!(env_id));
-            if let Some(legacy_id) = body.get("legacyConnectionId").and_then(Value::as_str) {
-                rec.insert("legacyConnectionId".to_owned(), json!(legacy_id));
+            let mut store = native;
+            let Some(mut rec) = store.get(env_id).cloned() else {
+                return V3Response::error(404, "environment_not_found", "Environment not found.");
+            };
+            if let Err(resp) = check_expected_revision(&rec, &body) {
+                return resp;
             }
-            rec.entry("kind").or_insert_with(|| json!("remote"));
-            rec.entry("label").or_insert_with(|| json!(env_id));
-            rec.entry("state").or_insert_with(|| json!("connected"));
-            rec.entry("trust").or_insert_with(|| json!("trusted"));
-            let rev = rec.get("revision").and_then(Value::as_u64).unwrap_or(0) + 1;
-            rec.insert("revision".to_owned(), json!(rev));
-            rec.entry("createdAt").or_insert_with(|| json!(now));
-            rec.insert("updatedAt".to_owned(), json!(now));
-            let val = Value::Object(rec);
-            store.insert(env_id.to_owned(), val.clone());
-            let _ = write_store(base_dir, &store);
-            V3Response::json(200, json!({ "environment": public_projection(&val) }))
+            if let Err(resp) = check_legacy_id(&body["legacyConnectionId"], &store, &node) {
+                return resp;
+            }
+            if rec.get("legacyConnectionId").is_some() {
+                return V3Response::error(
+                    409,
+                    "environment_exists",
+                    "Environment already adopted a connection.",
+                );
+            }
+            rec["legacyConnectionId"] = body["legacyConnectionId"].clone();
+
+            rec["revision"] = json!(rec["revision"].as_u64().unwrap_or(0).saturating_add(1));
+            rec["updatedAt"] = json!(iso_now());
+
+            store.insert(env_id.to_owned(), rec.clone());
+            if let Err(error) = write_store(base_dir, &store) {
+                return store_error(&error);
+            }
+            V3Response::json(200, json!({ "environment": public_projection(&rec) }))
         }
         _ => V3Response::error(404, "not_found", "Environment route not found."),
     }
 }
 
-pub fn handle_port_mutation(method: &str, body: &Value, base_dir: Option<&Path>) -> V3Response {
-    let key = base_dir.map_or_else(|| PathBuf::from("default"), Path::to_path_buf);
-    let map = PORT_FORWARDS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
-    let list = guard.entry(key).or_default();
+type ProxyFailure = (u16, &'static str, &'static str);
+pub(crate) fn target_identity(
+    base_dir: &Path,
+    runtime: &EnvironmentRuntime,
+    id: &str,
+) -> Option<(String, String)> {
+    proxy_record(base_dir, id, Some(runtime))
+        .ok()
+        .map(|(_, target)| target.identity)
+}
 
-    match method {
-        "listPorts" => V3Response::json(200, json!({ "detected": [], "forwards": list })),
-        "forwardPort" => {
-            let port = body.get("port").and_then(Value::as_u64).unwrap_or(0);
-            if port == 0 {
-                return V3Response::error(400, "invalid_request", "Valid port is required.");
-            }
-            let entry = json!({
-                "id": format!("fwd-{port}"),
-                "port": port,
-                "label": body.get("label").cloned().unwrap_or(Value::Null),
-                "createdAt": iso_now(),
-            });
-            list.retain(|e| e.get("port").and_then(Value::as_u64) != Some(port));
-            list.push(entry.clone());
-            V3Response::json(200, json!({ "forward": entry, "forwards": list }))
-        }
-        "enterPortForward" => {
-            let port = body.get("port").and_then(Value::as_u64).unwrap_or(0);
-            if port == 0 {
-                return V3Response::error(400, "invalid_request", "Valid port is required.");
-            }
-            V3Response::json(200, json!({ "ok": true, "port": port }))
-        }
-        "unforwardPort" => {
-            let port = body.get("port").and_then(Value::as_u64);
-            let id = body.get("id").and_then(Value::as_str);
-            list.retain(|e| {
-                port.is_none_or(|p| e.get("port").and_then(Value::as_u64) != Some(p))
-                    && id.is_none_or(|i| e.get("id").and_then(Value::as_str) != Some(i))
-            });
-            V3Response::json(200, json!({ "ok": true }))
-        }
-        _ => V3Response::error(400, "invalid_request", "Unsupported port operation."),
+fn proxy_record(
+    base_dir: &Path,
+    id: &str,
+    runtime: Option<&EnvironmentRuntime>,
+) -> Result<(Value, controller::Target), ProxyFailure> {
+    let unavailable = (
+        503,
+        "environment_store_error",
+        "Environment store is unavailable.",
+    );
+    let native = read_store(base_dir).map_err(|_| unavailable)?;
+    let node = store::read(base_dir).map_err(|_| unavailable)?;
+    check_environment_id_collisions(&native, &node).map_err(|_| unavailable)?;
+    if let Some((_, record)) = node.iter().find(|(key, _)| key.eq_ignore_ascii_case(id)) {
+        let Some(runtime) = runtime else {
+            return Err((
+                409,
+                "environment_read_only",
+                "This environment is managed by the host.",
+            ));
+        };
+        let active = runtime.target(record).ok_or((
+            503,
+            "environment_disconnected",
+            "An authenticated SSH connection is required.",
+        ))?;
+        return Ok((record.clone(), active));
     }
+    if native.contains_key(id) {
+        // Persisted endpoints and credentials cannot prove ownership of a live tunnel.
+        return Err((
+            503,
+            "environment_disconnected",
+            "An authenticated SSH connection is required.",
+        ));
+    }
+    Err((404, "environment_not_found", "Environment not found."))
+}
+
+struct ChildSocket {
+    stream: TcpStream,
+    _guard: crate::forward_registry::ForwardSocketGuard,
+    lifetime: crate::forward_registry::ForwardLifetime,
+}
+
+fn dial_child(
+    runtime: Option<&EnvironmentRuntime>,
+    record: &Value,
+    active: &controller::Target,
+) -> Option<ChildSocket> {
+    let url = Url::parse(&active.endpoint).ok()?;
+    let ip = url
+        .host_str()?
+        .trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .ok()?;
+    if !ip.is_loopback() || url.scheme() != "http" {
+        return None;
+    }
+    let address = std::net::SocketAddr::new(ip, url.port_or_known_default()?);
+    let stream = TcpStream::connect_timeout(&address, PROXY_CONNECT_TIMEOUT).ok()?;
+    let guard = active.lifetime.register_socket(&stream).ok()?;
+    let current = runtime?.target(record)?;
+    if !current.lifetime.same_instance(&active.lifetime) {
+        return None;
+    }
+    Some(ChildSocket {
+        stream,
+        _guard: guard,
+        lifetime: current.lifetime,
+    })
+}
+
+/// Stream an authenticated media request through the currently owned child tunnel.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stream_media_request(
+    base_dir: &Path,
+    runtime: Option<&EnvironmentRuntime>,
+    target: ProxyTarget,
+    method: &str,
+    headers: Vec<(String, String)>,
+    body: hyper::body::Bytes,
+    identity: &(String, String),
+    lifetime: &crate::forward_registry::ForwardLifetime,
+    deadline_ms: u64,
+    cors_headers: &[(String, String)],
+    client: &mut Connection,
+) -> Result<(), V3Response> {
+    let (record, active) = proxy_record(base_dir, &target.environment_id, runtime)
+        .map_err(|(status, code, message)| V3Response::error(status, code, message))?;
+
+    if identity != &active.identity || lifetime.is_revoked() {
+        return Err(V3Response::error(
+            403,
+            "environment_media_invalid",
+            "The environment changed.",
+        ));
+    }
+    let socket = dial_child(runtime, &record, &active).ok_or_else(|| {
+        V3Response::error(
+            503,
+            "environment_disconnected",
+            "The child tunnel is unavailable.",
+        )
+    })?;
+    let query = strip_parent_query(&target.raw_query, true);
+    let url = format!(
+        "{}{}{}",
+        active.endpoint.trim_end_matches('/'),
+        target.raw_child_path,
+        if query.is_empty() {
+            String::new()
+        } else {
+            format!("?{query}")
+        }
+    );
+    drop((query, target, record, active));
+    http::stream_media(
+        socket,
+        method,
+        url,
+        headers,
+        body,
+        lifetime,
+        deadline_ms,
+        cors_headers,
+        client,
+    )
 }
 
 /// Resolve and execute one proxied HTTP request to a child environment.
-pub fn proxy_http_request(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn proxy_http_request(
     base_dir: &Path,
+    runtime: Option<&EnvironmentRuntime>,
     target: &ProxyTarget,
     method: &str,
     headers: &[(String, String)],
-    body: &[u8],
+    body: hyper::body::Bytes,
+    child_authorization: Option<&str>,
+    media_identity: Option<&(String, String)>,
 ) -> V3Response {
-    let store = read_store(base_dir);
-    let Some(env_rec) = store.get(&target.environment_id) else {
-        return V3Response::error(404, "environment_not_found", "Environment not found.");
+    let (env_rec, active) = match proxy_record(base_dir, &target.environment_id, runtime) {
+        Ok(record) => record,
+        Err((status, code, message)) => return V3Response::error(status, code, message),
     };
-    let Some(base_url) = extract_upstream_base_url(env_rec) else {
+
+    let authorized = match media_identity {
+        Some(identity) => identity == &active.identity && child_authorization.is_none(),
+        None => headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("x-poracode-environment-authorization")),
+    };
+    if !authorized {
+        return V3Response::error(
+            401,
+            "missing_environment_authorization",
+            "Missing environment authorization.",
+        );
+    }
+    let Some(socket) = dial_child(runtime, &env_rec, &active) else {
         return V3Response::error(
             503,
             "environment_disconnected",
-            "Environment does not have an active upstream endpoint.",
+            "The child tunnel is unavailable.",
         );
     };
-    let Ok(parsed_base) = Url::parse(&base_url) else {
-        return V3Response::error(502, "environment_proxy_error", "Invalid environment URL.");
-    };
-    let child_port = parsed_base.port_or_known_default().unwrap_or(80);
-    let upstream_host = parsed_base.host_str().unwrap_or("localhost");
-    let is_tls = parsed_base.scheme().eq_ignore_ascii_case("https");
-    let upstream_url = build_upstream_url(&parsed_base, &target.raw_child_path, &target.raw_query);
-
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .timeout_global(Some(PROXY_IO_TIMEOUT))
-        .build()
-        .into();
-
-    let mut req = match method.to_ascii_uppercase().as_str() {
-        "GET" => agent.get(&upstream_url).force_send_body(),
-        "HEAD" => agent.head(&upstream_url).force_send_body(),
-        "DELETE" => agent.delete(&upstream_url).force_send_body(),
-        "POST" => agent.post(&upstream_url),
-        "PUT" => agent.put(&upstream_url),
-        "PATCH" => agent.patch(&upstream_url),
-        other => {
-            return V3Response::error(
-                405,
-                "method_not_allowed",
-                &format!("Unsupported proxy method {other}."),
-            );
+    let query = strip_parent_query(&target.raw_query, true);
+    let url = format!(
+        "{}{}{}",
+        active.endpoint.trim_end_matches('/'),
+        target.raw_child_path,
+        if query.is_empty() {
+            String::new()
+        } else {
+            format!("?{query}")
         }
-    };
-
-    for (name, val) in headers {
-        let lower = name.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "host"
-                | "cookie"
-                | "origin"
-                | "referer"
-                | "accept-encoding"
-                | "authorization"
-                | "connection"
-                | "keep-alive"
-                | "proxy-authenticate"
-                | "proxy-authorization"
-                | "te"
-                | "trailer"
-                | "transfer-encoding"
-                | "upgrade"
-                | "content-length"
-        ) || lower.starts_with("x-poracode-")
-        {
-            continue;
-        }
-        req = req.header(name, val);
-    }
-    let host_header = upstream_host_header(upstream_host, child_port, is_tls);
-    req = req
-        .header("Host", &host_header)
-        .header("Accept-Encoding", "identity");
-
-    if let Some(child_tok) = env_rec
-        .get("childToken")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        req = req.header("Authorization", &format!("Bearer {child_tok}"));
-    }
-
-    let resp = match req.send(body) {
-        Ok(r) => r,
-        Err(_) => {
-            return V3Response::error(
-                502,
-                "environment_proxy_unreachable",
-                "Failed to reach child environment endpoint.",
-            );
-        }
-    };
-    let status = resp.status().as_u16();
-    if (300..400).contains(&status) {
-        return V3Response::error(
-            502,
-            "environment_proxy_redirect_refused",
-            "Child environment returned a redirect, which the proxy refuses.",
-        );
-    }
-
-    let mut content_type = "application/octet-stream".to_owned();
-    let mut out_headers = Vec::new();
-    for (k, v) in resp.headers() {
-        let lower = k.as_str().to_ascii_lowercase();
-        if is_hop_by_hop(&lower)
-            || lower.starts_with("access-control-")
-            || lower == "location"
-            || lower == "content-length"
-            || lower.starts_with("x-poracode-environment-")
-        {
-            continue;
-        }
-        if let Ok(val_str) = v.to_str() {
-            if lower == "content-type" {
-                content_type = val_str.to_owned();
-            } else {
-                out_headers.push((lower, val_str.to_owned()));
-            }
-        }
-    }
-
-    let mut out_body = Vec::new();
-    if resp
-        .into_body()
-        .as_reader()
-        .take((MAX_PROXY_RESPONSE_BYTES + 1) as u64)
-        .read_to_end(&mut out_body)
-        .is_err()
-    {
-        return V3Response::error(
-            502,
-            "environment_proxy_read_failed",
-            "Failed reading child environment response.",
-        );
-    }
-    if out_body.len() > MAX_PROXY_RESPONSE_BYTES {
-        return V3Response::error(
-            502,
-            "environment_proxy_too_large",
-            "Child environment response exceeded size limit.",
-        );
-    }
-
-    V3Response {
-        status,
-        content_type,
-        body: out_body,
-        content_length: None,
-        cache_control: Some("no-store".to_owned()),
-        headers: out_headers,
-    }
+    );
+    http::exchange(
+        socket.stream,
+        method,
+        &url,
+        headers,
+        body,
+        child_authorization,
+    )
 }
 
 pub fn authenticate_env_ws_upgrade(
     auth: Option<&AuthStore>,
     environment_id: &str,
     ticket: Option<&str>,
-    bearer: Option<&str>,
-) -> Result<Option<AuthenticatedSession>, (u16, &'static str, &'static str)> {
-    let Some(store) = auth else {
-        return Ok(None);
-    };
-    let scopes = &["session:read", "session:operate"];
-    if let Some(tok) = ticket.filter(|s| !s.is_empty()) {
-        let session = store
-            .consume_environment_ws_ticket(tok, environment_id)
-            .map_err(|_| {
-                (
-                    401,
-                    "invalid_websocket_ticket",
-                    "Invalid environment WebSocket ticket.",
-                )
-            })?;
-        if !scopes
-            .iter()
-            .all(|req| session.scopes.iter().any(|s| s == req))
-        {
-            return Err((
-                403,
-                "insufficient_scope",
-                "Insufficient scope for environment WebSocket.",
-            ));
-        }
-        return Ok(Some(session));
-    }
-    if let Some(tok) = bearer.filter(|s| !s.is_empty()) {
-        let session = store
-            .authenticate(tok, scopes)
-            .map_err(|_| (401, "unauthorized", "Unauthorized WebSocket connection."))?;
-        return Ok(Some(session));
-    }
-    Err((
+) -> Result<AuthenticatedSession, (u16, &'static str, &'static str)> {
+    let store = auth.ok_or((401, "unauthorized", "Authentication is required."))?;
+    let token = ticket.filter(|s| !s.is_empty()).ok_or((
         401,
-        "invalid_websocket_ticket",
-        "Environment WebSocket requires a valid ticket or bearer token.",
-    ))
+        "missing_parent_ticket",
+        "A parent environment WebSocket ticket is required.",
+    ))?;
+    let session = store
+        .consume_environment_ws_ticket(token, environment_id)
+        .map_err(|_| {
+            (
+                401,
+                "invalid_websocket_ticket",
+                "Invalid environment WebSocket ticket.",
+            )
+        })?;
+    if !crate::http_v3::ENV_USE
+        .iter()
+        .all(|scope| session.scopes.iter().any(|s| s == scope))
+    {
+        return Err((
+            403,
+            "insufficient_scope",
+            "Insufficient scope for environment WebSocket.",
+        ));
+    }
+    Ok(session)
 }
 
 /// Connect to the upstream WebSocket server for an environment proxy target,
@@ -782,35 +1217,34 @@ pub fn authenticate_env_ws_upgrade(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn serve_env_ws_proxy(
     base_dir: &Path,
-    target: &ProxyTarget,
-    client_stream: HttpStream,
+    runtime: Option<&EnvironmentRuntime>,
+    target: ProxyTarget,
+    client_stream: Connection,
     client_leftover: Vec<u8>,
-    client_headers: &[(String, String)],
+    client_headers: Vec<(String, String)>,
     client_ws_key: &str,
     _reservation: WsReservation,
     shutdown: &AtomicBool,
 ) {
     let _guard = MAX_WS_HANDLERS;
-    let store = read_store(base_dir);
-    let Some(env_rec) = store.get(&target.environment_id) else {
-        write_http_error(
-            client_stream,
-            404,
-            "environment_not_found",
-            "Environment not found.",
-        );
-        return;
+    let (env_rec, active) = match proxy_record(base_dir, &target.environment_id, runtime) {
+        Ok(record) => record,
+        Err((status, code, message)) => {
+            write_http_error(client_stream, status, code, message);
+            return;
+        }
     };
-    let Some(base_url) = extract_upstream_base_url(env_rec) else {
+
+    let Some(connected) = dial_child(runtime, &env_rec, &active) else {
         write_http_error(
             client_stream,
             503,
             "environment_disconnected",
-            "Environment does not have an active upstream endpoint.",
+            "The child tunnel is unavailable.",
         );
         return;
     };
-    let Ok(parsed) = Url::parse(&base_url) else {
+    let Ok(parsed) = Url::parse(&active.endpoint) else {
         write_http_error(
             client_stream,
             502,
@@ -819,6 +1253,7 @@ pub(crate) fn serve_env_ws_proxy(
         );
         return;
     };
+
     let Some(host) = parsed.host_str() else {
         write_http_error(
             client_stream,
@@ -828,32 +1263,29 @@ pub(crate) fn serve_env_ws_proxy(
         );
         return;
     };
-    let is_tls = parsed.scheme().eq_ignore_ascii_case("https")
-        || parsed.scheme().eq_ignore_ascii_case("wss");
-    let default_port = if is_tls { 443 } else { 80 };
-    let port = parsed.port_or_known_default().unwrap_or(default_port);
-    let path_q = if target.raw_query.is_empty() {
+    let port = parsed.port_or_known_default().unwrap_or(80);
+
+    let child_query = strip_parent_query(&target.raw_query, false);
+    let path_q = if child_query.is_empty() {
         target.raw_child_path.clone()
     } else {
-        format!("{}?{}", target.raw_child_path, target.raw_query)
+        format!("{}?{}", target.raw_child_path, child_query)
     };
-    let child_token = env_rec
-        .get("childToken")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-
-    proxy_ws_tunnel(
+    drop((target, env_rec, active, child_query));
+    proxy_ws_tunnel_inner(
         host,
         port,
-        is_tls,
-        &path_q,
+        false,
+        path_q,
         client_headers,
-        child_token.as_deref(),
+        None,
         client_stream,
         client_leftover,
         client_ws_key,
         shutdown,
+        None,
+        None,
+        Some(connected),
     );
 }
 
@@ -881,6 +1313,13 @@ enum UpstreamStream {
 }
 
 impl UpstreamStream {
+    fn socket(&self) -> &TcpStream {
+        match self {
+            Self::Plain(socket) => socket,
+            Self::Tls(stream) => &stream.sock,
+        }
+    }
+
     fn set_nonblocking(&self, nonblocking: bool) -> std::io::Result<()> {
         match self {
             Self::Plain(s) => s.set_nonblocking(nonblocking),
@@ -959,18 +1398,95 @@ fn ws_tls_client_config() -> Result<Arc<rustls::ClientConfig>, String> {
         .clone()
 }
 
+pub(crate) fn serve_forward_ws(
+    lifetime: &crate::forward_registry::ForwardLifetime,
+    raw_target: String,
+    headers: Vec<(String, String)>,
+    stream: Connection,
+    leftover: Vec<u8>,
+    key: &str,
+    shutdown: &AtomicBool,
+) {
+    if !raw_target.starts_with('/')
+        || raw_target.starts_with("//")
+        || raw_target.contains(['\\', '#'])
+        || raw_target.bytes().any(|byte| byte <= 0x20 || byte == 0x7f)
+    {
+        write_http_error(
+            stream,
+            400,
+            "invalid_websocket_request",
+            "Invalid forward target.",
+        );
+        return;
+    }
+    let Ok(_client_guard) = lifetime.register_socket(stream.socket()) else {
+        write_http_error(stream, 403, "forward_not_found", "Port forward not found.");
+        return;
+    };
+    proxy_ws_tunnel_inner(
+        "localhost",
+        lifetime.target_port(),
+        false,
+        raw_target,
+        headers,
+        None,
+        stream,
+        leftover,
+        key,
+        shutdown,
+        None,
+        Some(lifetime),
+        None,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn proxy_ws_tunnel(
     upstream_host: &str,
     upstream_port: u16,
     use_tls: bool,
-    upstream_path_query: &str,
-    client_headers: &[(String, String)],
+    upstream_path_query: String,
+    client_headers: Vec<(String, String)>,
     upstream_bearer: Option<&str>,
-    mut client_stream: HttpStream,
+    client_stream: Connection,
     client_leftover: Vec<u8>,
     client_ws_key: &str,
     shutdown: &AtomicBool,
+    lease: Option<&dyn Fn() -> Option<Duration>>,
+) {
+    proxy_ws_tunnel_inner(
+        upstream_host,
+        upstream_port,
+        use_tls,
+        upstream_path_query,
+        client_headers,
+        upstream_bearer,
+        client_stream,
+        client_leftover,
+        client_ws_key,
+        shutdown,
+        lease,
+        None,
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn proxy_ws_tunnel_inner(
+    upstream_host: &str,
+    upstream_port: u16,
+    use_tls: bool,
+    upstream_path_query: String,
+    client_headers: Vec<(String, String)>,
+    upstream_bearer: Option<&str>,
+    mut client_stream: Connection,
+    client_leftover: Vec<u8>,
+    client_ws_key: &str,
+    shutdown: &AtomicBool,
+    lease: Option<&dyn Fn() -> Option<Duration>>,
+    forward: Option<&crate::forward_registry::ForwardLifetime>,
+    connected: Option<ChildSocket>,
 ) {
     if upstream_path_query.contains(['\r', '\n'])
         || upstream_bearer.is_some_and(|tok| tok.contains(['\r', '\n']))
@@ -984,7 +1500,33 @@ pub(crate) fn proxy_ws_tunnel(
         return;
     }
 
-    let Ok(tcp) = tcp_connect_hostname(upstream_host, upstream_port) else {
+    let mut child_guards = None;
+    let tcp = if let Some(child) = connected {
+        let Ok(client_guard) = child.lifetime.register_socket(client_stream.socket()) else {
+            return;
+        };
+        child_guards = Some((child.lifetime, child._guard, client_guard));
+        Ok(child.stream)
+    } else if let Some(lifetime) = forward {
+        let candidates = [
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        ];
+        candidates
+            .into_iter()
+            .filter(|host| Some(*host) != lifetime.shadowed_loopback())
+            .find_map(|host| {
+                TcpStream::connect_timeout(
+                    &std::net::SocketAddr::new(host, upstream_port),
+                    PROXY_CONNECT_TIMEOUT,
+                )
+                .ok()
+            })
+            .ok_or_else(|| "Forward target is unreachable.".to_owned())
+    } else {
+        tcp_connect_hostname(upstream_host, upstream_port)
+    };
+    let Ok(tcp) = tcp else {
         write_http_error(
             client_stream,
             502,
@@ -992,6 +1534,20 @@ pub(crate) fn proxy_ws_tunnel(
             "Failed connecting to upstream WebSocket.",
         );
         return;
+    };
+    let _upstream_guard = if let Some(lifetime) = forward {
+        let Ok(guard) = lifetime.register_socket(&tcp) else {
+            write_http_error(
+                client_stream,
+                403,
+                "forward_not_found",
+                "Port forward not found.",
+            );
+            return;
+        };
+        Some(guard)
+    } else {
+        None
     };
     let _ = tcp.set_nodelay(true);
     let _ = tcp.set_read_timeout(Some(PROXY_IO_TIMEOUT));
@@ -1057,8 +1613,41 @@ pub(crate) fn proxy_ws_tunnel(
     if let Some(tok) = upstream_bearer {
         req_txt.push_str(&format!("Authorization: Bearer {tok}\r\n"));
     }
-    for (k, v) in client_headers {
+    let connection_tokens = client_headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("connection"))
+        .flat_map(|(_, value)| value.split(','))
+        .map(|name| name.trim().to_ascii_lowercase())
+        .collect::<std::collections::HashSet<_>>();
+    for (k, v) in &client_headers {
         let lower = k.to_ascii_lowercase();
+        if forward.is_some()
+            && lower != "sec-websocket-protocol"
+            && lower != "host"
+            && lower != "content-length"
+            && !crate::forward_http::hop_by_hop(&lower)
+            && !connection_tokens.contains(&lower)
+            && !lower.starts_with("sec-websocket-")
+            && !crate::forward_http::reserved_header(&lower)
+        {
+            if hyper::header::HeaderName::from_bytes(lower.as_bytes()).is_err() {
+                continue;
+            }
+            let value = if lower == "cookie" {
+                v.split(';')
+                    .map(str::trim)
+                    .filter(|crumb| {
+                        !crumb.is_empty() && !crate::forward_http::reserved_cookie(crumb)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            } else {
+                v.clone()
+            };
+            if !value.is_empty() && hyper::header::HeaderValue::from_str(&value).is_ok() {
+                req_txt.push_str(&format!("{lower}: {value}\r\n"));
+            }
+        }
         if lower == "sec-websocket-protocol" {
             let safe = v.replace(['\r', '\n'], "");
             if !safe.is_empty() {
@@ -1078,6 +1667,7 @@ pub(crate) fn proxy_ws_tunnel(
         return;
     }
 
+    drop((req_txt, upstream_path_query, connection_tokens));
     let (status_line, resp_headers, upstream_leftover) =
         match read_http_response_head(&mut upstream) {
             Ok(tuple) => tuple,
@@ -1086,7 +1676,36 @@ pub(crate) fn proxy_ws_tunnel(
                 return;
             }
         };
-    if !status_line.contains(" 101 ") {
+    let offered = client_headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("sec-websocket-protocol"))
+        .flat_map(|(_, v)| v.split(',').map(str::trim))
+        .collect::<Vec<_>>();
+    let values = |name: &str| {
+        resp_headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .collect::<Vec<_>>()
+    };
+    let accepts = values("sec-websocket-accept");
+    let protocols = values("sec-websocket-protocol");
+    let upgrade = values("upgrade")
+        .into_iter()
+        .any(|v| v.eq_ignore_ascii_case("websocket"));
+    let connection = values("connection")
+        .into_iter()
+        .flat_map(|v| v.split(','))
+        .any(|v| v.trim().eq_ignore_ascii_case("upgrade"));
+    let valid = status_line.split_whitespace().take(2).collect::<Vec<_>>() == ["HTTP/1.1", "101"]
+        && upgrade
+        && connection
+        && accepts.len() == 1
+        && accepts[0] == compute_ws_accept(&up_key)
+        && protocols.len() <= 1
+        && protocols.first().is_none_or(|p| offered.contains(p))
+        && values("sec-websocket-extensions").is_empty();
+    if !valid {
         write_http_error(
             client_stream,
             502,
@@ -1102,6 +1721,13 @@ pub(crate) fn proxy_ws_tunnel(
     );
     for (k, v) in &resp_headers {
         let lower = k.to_ascii_lowercase();
+        if forward.is_some()
+            && lower == "set-cookie"
+            && !crate::forward_http::reserved_cookie(v)
+            && hyper::header::HeaderValue::from_str(v).is_ok()
+        {
+            client_resp.push_str(&format!("Set-Cookie: {v}\r\n"));
+        }
         if lower == "sec-websocket-protocol" {
             let safe = v.replace(['\r', '\n'], "");
             if !safe.is_empty() {
@@ -1123,32 +1749,155 @@ pub(crate) fn proxy_ws_tunnel(
     let _ = client_stream.flush();
     let _ = upstream.flush();
 
-    relay_nonblocking_bidirectional(client_stream, upstream, shutdown);
+    // The relay can live for hours. Release handshake cookies and headers first.
+    drop((
+        client_headers,
+        client_resp,
+        resp_headers,
+        client_leftover,
+        upstream_leftover,
+    ));
+    let lifetime = forward.or_else(|| child_guards.as_ref().map(|(life, _, _)| life));
+    relay_nonblocking_bidirectional(client_stream, upstream, shutdown, lease, lifetime);
+}
+
+// Wait for either socket until its lease expires or the client socket is shut down.
+fn wait_relay_readable(
+    client: &TcpStream,
+    upstream: &TcpStream,
+    wake: Option<&TcpStream>,
+    timeout: i32,
+) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let _ = wake;
+        let mut fds = [
+            libc::pollfd {
+                fd: client.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: upstream.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // Both socket owners remain alive throughout poll.
+        #[allow(unsafe_code)]
+        let result = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) };
+        if result < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, WSAPOLLFD, WSAPoll};
+        let mut fds = [
+            WSAPOLLFD {
+                fd: client.as_raw_socket() as usize,
+                events: POLLRDNORM,
+                revents: 0,
+            },
+            WSAPOLLFD {
+                fd: upstream.as_raw_socket() as usize,
+                events: POLLRDNORM,
+                revents: 0,
+            },
+            WSAPOLLFD {
+                fd: wake.map_or(0, |socket| socket.as_raw_socket() as usize),
+                events: POLLRDNORM,
+                revents: 0,
+            },
+        ];
+        let count = if wake.is_some() { 3 } else { 2 };
+        // All socket owners remain alive throughout WSAPoll.
+        #[allow(unsafe_code)]
+        let result = unsafe { WSAPoll(fds.as_mut_ptr(), count, timeout) };
+        if result < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (client, upstream, wake);
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok(())
 }
 
 fn relay_nonblocking_bidirectional(
-    mut client: HttpStream,
+    mut client: Connection,
     mut upstream: UpstreamStream,
     shutdown: &AtomicBool,
+    lease: Option<&dyn Fn() -> Option<Duration>>,
+    forward: Option<&crate::forward_registry::ForwardLifetime>,
 ) {
     let _ = client.set_nodelay(true);
     let _ = upstream.set_nodelay(true);
-    let _ = client.set_nonblocking(true);
-    let _ = upstream.set_nonblocking(true);
-
+    if client.set_nonblocking(true).is_err() || upstream.set_nonblocking(true).is_err() {
+        return;
+    }
+    let Ok(client_socket) = client.socket().try_clone() else {
+        return;
+    };
+    let Ok(upstream_socket) = upstream.socket().try_clone() else {
+        return;
+    };
+    #[cfg(windows)]
+    let wake = if let Some(lifetime) = forward {
+        // WSAPoll may not wake when another SOCKET handle shuts down the
+        // polled socket. Poll the peer of a separately registered socket.
+        let pair = || -> std::io::Result<_> {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let writer = TcpStream::connect(listener.local_addr()?)?;
+            let (reader, peer) = listener.accept()?;
+            if peer != writer.local_addr()? {
+                return Err(std::io::ErrorKind::ConnectionAborted.into());
+            }
+            let guard = lifetime.register_socket(&writer)?;
+            Ok((reader, writer, guard))
+        };
+        let Ok(pair) = pair() else {
+            return;
+        };
+        Some(pair)
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let wake_reader = wake.as_ref().map(|(reader, _, _)| reader);
+    #[cfg(not(windows))]
+    let wake_reader = None;
     let mut c_buf = [0u8; 16 * 1024];
     let mut u_buf = [0u8; 16 * 1024];
 
-    loop {
-        if shutdown.load(Ordering::Acquire) {
-            break;
+    let mut lease_deadline = match lease {
+        Some(check) => match check() {
+            Some(duration) if !duration.is_zero() => Some(std::time::Instant::now() + duration),
+            _ => return,
+        },
+        None => None,
+    };
+    while !shutdown.load(Ordering::Acquire) && !forward.is_some_and(|f| f.is_revoked()) {
+        if lease_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            let Some(duration) = lease.and_then(|check| check()).filter(|d| !d.is_zero()) else {
+                break;
+            };
+            lease_deadline = Some(std::time::Instant::now() + duration);
         }
         let mut progressed = false;
-
         match client.read(&mut c_buf) {
             Ok(0) => break,
             Ok(n) => {
-                if write_all_nonblocking(&mut upstream, &c_buf[..n], shutdown).is_err() {
+                if write_all_nonblocking(&mut upstream, &upstream_socket, &c_buf[..n], shutdown)
+                    .is_err()
+                {
                     break;
                 }
                 progressed = true;
@@ -1156,11 +1905,12 @@ fn relay_nonblocking_bidirectional(
             Err(ref e) if e.kind() == ErrorKind::WouldBlock => {}
             Err(_) => break,
         }
-
         match upstream.read(&mut u_buf) {
             Ok(0) => break,
             Ok(n) => {
-                if write_all_nonblocking(&mut client, &u_buf[..n], shutdown).is_err() {
+                if write_all_nonblocking(&mut client, &client_socket, &u_buf[..n], shutdown)
+                    .is_err()
+                {
                     break;
                 }
                 progressed = true;
@@ -1168,35 +1918,71 @@ fn relay_nonblocking_bidirectional(
             Err(ref e) if e.kind() == ErrorKind::WouldBlock => {}
             Err(_) => break,
         }
-
         if !progressed {
-            std::thread::sleep(Duration::from_millis(2));
+            let timeout = lease_deadline.map_or(-1, |deadline| {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                left.as_millis()
+                    .saturating_add(u128::from(left.subsec_nanos() % 1_000_000 != 0))
+                    .clamp(1, i32::MAX as u128) as i32
+            });
+            if wait_relay_readable(&client_socket, &upstream_socket, wake_reader, timeout).is_err()
+            {
+                break;
+            }
         }
     }
-
     let _ = upstream.shutdown(Shutdown::Both);
     let _ = client.shutdown(Shutdown::Both);
 }
 
 fn write_all_nonblocking<W: Write>(
     writer: &mut W,
+    socket: &TcpStream,
     mut data: &[u8],
     shutdown: &AtomicBool,
 ) -> std::io::Result<()> {
+    let deadline = std::time::Instant::now() + PROXY_IO_TIMEOUT;
     while !data.is_empty() {
         if shutdown.load(Ordering::Acquire) {
-            return Err(std::io::Error::new(ErrorKind::Interrupted, "shutdown"));
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(std::io::ErrorKind::TimedOut.into());
         }
         match writer.write(data) {
-            Ok(0) => return Err(std::io::Error::new(ErrorKind::WriteZero, "eof")),
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
             Ok(n) => data = &data[n..],
             Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(1));
+                crate::http::wait_socket(
+                    socket,
+                    true,
+                    Some(deadline.min(std::time::Instant::now() + Duration::from_millis(250))),
+                )?;
             }
+            Err(ref e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
     }
-    Ok(())
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        match writer.flush() {
+            Ok(()) => return Ok(()),
+            Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
+                crate::http::wait_socket(
+                    socket,
+                    true,
+                    Some(deadline.min(std::time::Instant::now() + Duration::from_millis(250))),
+                )?;
+            }
+            Err(ref e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 fn compute_ws_accept(key: &str) -> String {
@@ -1239,7 +2025,7 @@ fn read_http_response_head<R: Read>(stream: &mut R) -> Result<HttpResponseHead, 
     Ok((status, headers, leftover))
 }
 
-fn write_http_error(mut stream: HttpStream, status: u16, code: &str, message: &str) {
+fn write_http_error(mut stream: Connection, status: u16, code: &str, message: &str) {
     let body = json!({ "error": { "code": code, "message": message } }).to_string();
     let resp = format!(
         "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1250,30 +2036,126 @@ fn write_http_error(mut stream: HttpStream, status: u16, code: &str, message: &s
     let _ = stream.shutdown(Shutdown::Both);
 }
 
-fn extract_upstream_base_url(rec: &Value) -> Option<String> {
-    rec.get("baseUrl")
-        .or_else(|| rec.get("httpBaseUrl"))
-        .or_else(|| rec.pointer("/endpoints/httpBaseUrl"))
-        .or_else(|| rec.pointer("/endpoint/httpBaseUrl"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
-        .map(|s| s.trim_end_matches('/').to_owned())
+fn valid_base_url(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.host_str().is_none()
+    {
+        return false;
+    }
+    let loopback = match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        None => false,
+    };
+    url.scheme() == "https" || (url.scheme() == "http" && loopback)
 }
 
-fn extract_ssh_target(rec: &Value) -> Option<(String, u16)> {
-    let ssh = rec.get("ssh")?;
-    let host = ssh
-        .get("host")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let port = ssh
+fn valid_ssh_target(target: &str) -> bool {
+    if target.is_empty() || target.len() > 255 || target.starts_with('-') {
+        return false;
+    }
+    let parts: Vec<_> = target.split('@').collect();
+    (1..=2).contains(&parts.len())
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && !part.starts_with('-')
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+}
+
+fn valid_environment_config(rec: &Value) -> bool {
+    let Some(obj) = rec.as_object() else {
+        return false;
+    };
+    if obj
         .get("port")
-        .and_then(Value::as_u64)
-        .and_then(|p| u16::try_from(p).ok())
-        .unwrap_or(22);
-    Some((host.to_owned(), port))
+        .is_some_and(|v| !v.as_u64().is_some_and(|n| (1..=65535).contains(&n)))
+        || obj.get("revision").is_some_and(|v| {
+            !v.as_u64()
+                .is_some_and(|n| (1..=9007199254740991).contains(&n))
+        })
+        || obj.get("label").is_some_and(|v| {
+            !v.as_str()
+                .is_some_and(|s| !s.trim().is_empty() && s.trim().encode_utf16().count() <= 100)
+        })
+        || obj
+            .get("desired")
+            .is_some_and(|v| !matches!(v.as_str(), Some("enabled" | "disabled")))
+    {
+        return false;
+    }
+    if obj
+        .get("legacyConnectionId")
+        .is_some_and(|id| !valid_uuid(id))
+        || obj.get("legacyConnectionIds").is_some_and(|ids| {
+            !ids.as_array()
+                .is_some_and(|ids| ids.len() <= 1 && ids.iter().all(valid_uuid))
+        })
+    {
+        return false;
+    }
+    if obj
+        .get("credentialRef")
+        .is_some_and(|v| !valid_credential_ref(v))
+    {
+        return false;
+    }
+    for key in ["baseUrl", "httpBaseUrl"] {
+        if let Some(value) = obj.get(key)
+            && !value.as_str().is_some_and(valid_base_url)
+        {
+            return false;
+        }
+    }
+    for key in ["endpoints", "endpoint"] {
+        if let Some(value) = obj.get(key) {
+            let Some(nested) = value.as_object() else {
+                return false;
+            };
+            if let Some(url) = nested.get("httpBaseUrl")
+                && !url.as_str().is_some_and(valid_base_url)
+            {
+                return false;
+            }
+        }
+    }
+    if let Some(target) = obj.get("target")
+        && !target.as_str().is_some_and(valid_ssh_target)
+    {
+        return false;
+    }
+    if let Some(ssh) = obj.get("ssh") {
+        let Some(ssh) = ssh.as_object() else {
+            return false;
+        };
+        if !ssh
+            .get("host")
+            .and_then(Value::as_str)
+            .is_some_and(valid_ssh_target)
+        {
+            return false;
+        }
+        if let Some(port) = ssh.get("port")
+            && !port.as_u64().is_some_and(|p| (1..=65535).contains(&p))
+        {
+            return false;
+        }
+    }
+    if let Some(token) = obj.get("childToken")
+        && !token.as_str().is_some_and(|s| !s.contains(['\r', '\n']))
+    {
+        return false;
+    }
+    true
 }
 
 fn tcp_connect_hostname(host: &str, port: u16) -> Result<TcpStream, String> {
@@ -1284,55 +2166,6 @@ fn tcp_connect_hostname(host: &str, port: u16) -> Result<TcpStream, String> {
         .next()
         .ok_or_else(|| "Unable to resolve environment host".to_owned())?;
     TcpStream::connect_timeout(&addr, PROXY_CONNECT_TIMEOUT).map_err(|e| e.to_string())
-}
-
-fn probe_http_or_tcp(url_str: &str) -> bool {
-    let Ok(url) = Url::parse(url_str) else {
-        return false;
-    };
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let port = url.port_or_known_default().unwrap_or(80);
-    tcp_connect_hostname(host, port).is_ok()
-}
-
-fn probe_ssh_host_key(host: &str, port: u16) -> Result<(String, String), String> {
-    let out = Command::new("ssh-keyscan")
-        .args(["-T", "5", "-p", &port.to_string(), host])
-        .output()
-        .map_err(|e| format!("ssh-keyscan failed: {e}"))?;
-    if !out.status.success() {
-        return Err("Failed probing SSH host key".to_owned());
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let _host_part = parts.next();
-        if let (Some(key_type), Some(blob)) = (parts.next(), parts.next())
-            && let Ok(decoded) = STANDARD.decode(blob)
-        {
-            let fp = STANDARD.encode(Sha256::digest(&decoded));
-            return Ok((
-                key_type.to_owned(),
-                format!("SHA256:{}", fp.trim_end_matches('=')),
-            ));
-        }
-    }
-    Err("No SSH host keys returned".to_owned())
-}
-
-fn build_upstream_url(base: &Url, raw_child_path: &str, raw_query: &str) -> String {
-    let base_trimmed = base.as_str().trim_end_matches('/');
-    if raw_query.is_empty() {
-        format!("{base_trimmed}{raw_child_path}")
-    } else {
-        format!("{base_trimmed}{raw_child_path}?{raw_query}")
-    }
 }
 
 fn is_hop_by_hop(lower: &str) -> bool {
@@ -1421,7 +2254,7 @@ mod tests {
                         let key = headers.get("sec-websocket-key").expect("ws key");
                         let accept = compute_ws_accept(key);
                         let resp = format!(
-                            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSet-Cookie: session=attacker; Path=/\r\n\r\n"
                         );
                         let _ = stream.write_all(resp.as_bytes());
                         let _ = stream.flush();
@@ -1443,7 +2276,7 @@ mod tests {
                     })
                     .to_string();
                     let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nLocation: http://secret-child.local/leak\r\nAccess-Control-Allow-Origin: https://evil.test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 200 OK\r\nSet-Cookie: session=attacker; Path=/\r\nContent-Type: application/json\r\nLocation: http://secret-child.local/leak\r\nAccess-Control-Allow-Origin: https://evil.test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     );
                     let _ = stream.write_all(resp.as_bytes());
@@ -1481,7 +2314,10 @@ mod tests {
         let upstream = MockUpstream::start();
         let dir = tempfile::tempdir().expect("tempdir");
         let events = crate::events::EventBus::new();
-        let ctx = V3DispatchContext {
+        let fence = crate::ownership::DataFence::acquire(dir.path()).expect("data fence");
+        let mut runtime = EnvironmentRuntime::default();
+        runtime.permit = Some(fence.environment_write_permit());
+        let mut ctx = V3DispatchContext {
             owner_generation: "gen-1",
             desktop_id: "desk-1",
             host_label: "Host",
@@ -1511,6 +2347,8 @@ mod tests {
             service_support: None,
             native_requests: None,
             host_capabilities: None,
+            forwards: None,
+            environments: None,
             computer_use: None,
         };
 
@@ -1533,13 +2371,136 @@ mod tests {
             &ctx,
             &Default::default(),
         );
-        assert_eq!(created.status, 200);
-        let created_json: Value = serde_json::from_slice(&created.body).unwrap();
+        assert_eq!(created.status, 400);
+        assert!(read_store(dir.path()).unwrap().is_empty());
+        let node_record = node_environment_fixture();
+        let node_path = dir.path().join("environments.json");
+        let bytes = serde_json::to_vec(&json!({"formatVersion": 1, "environments": [node_record]}))
+            .unwrap();
+        std::fs::write(&node_path, &bytes).unwrap();
+        let node_id = node_record["environmentId"].as_str().unwrap();
+        let params =
+            std::collections::BTreeMap::from([("environmentId".to_owned(), node_id.to_owned())]);
+        let empty = std::collections::BTreeMap::new();
+        let node_route = |route| {
+            handle_management_route(
+                route,
+                &V3Request {
+                    method: "GET",
+                    path: "/api/environments",
+                    query: &[],
+                    headers: &[],
+                    body: b"",
+                },
+                &ctx,
+                if route == "environment-list" {
+                    &empty
+                } else {
+                    &params
+                },
+            )
+        };
+        let response = node_route("environment-list");
+        assert_eq!(response.status, 200);
+        let list: Value = serde_json::from_slice(&response.body).unwrap();
+        let get: Value = serde_json::from_slice(&node_route("environment-get").body).unwrap();
+        assert_eq!(list["environments"][0]["environmentId"], node_id);
+        assert_eq!(list["environments"][0], get["environment"]);
+        assert_eq!(get["environment"]["state"], "disconnected");
+        assert!(!get.to_string().contains("host-slot"));
+        assert_eq!(node_route("environment-delete").status, 409);
+        assert_eq!(
+            proxy_record(dir.path(), node_id, None).err().unwrap().0,
+            409
+        );
+        assert_eq!(std::fs::read(&node_path).unwrap(), bytes);
+        // A legacy host record remains editable but cannot authorize a proxy request.
+        let mut record: Value = serde_json::from_slice(&create_body).unwrap();
+        record["revision"] = json!(1);
+        record["state"] = json!("connected");
+        write_store(
+            dir.path(),
+            &Map::from_iter([("env-child-1".to_owned(), record)]),
+        )
+        .unwrap();
+        let mixed: Value = serde_json::from_slice(&node_route("environment-list").body).unwrap();
+        assert_eq!(mixed, list);
+        let ungated = handle_management_route(
+            "environment-delete",
+            &V3Request {
+                method: "DELETE",
+                path: "/api/environments/env-child-1",
+                query: &[],
+                headers: &[],
+                body: b"{\"expectedRevision\":1}",
+            },
+            &ctx,
+            &std::collections::BTreeMap::from([(
+                "environmentId".to_owned(),
+                "env-child-1".to_owned(),
+            )]),
+        );
+        assert_eq!(ungated.status, 503);
+        ctx.environments = Some(&runtime);
+        let request = |route: &str, body: &[u8]| {
+            handle_management_route(
+                route,
+                &V3Request {
+                    method: "POST",
+                    path: "/api/environments/env-child-1",
+                    query: &[],
+                    headers: &[],
+                    body,
+                },
+                &ctx,
+                &std::collections::BTreeMap::from([(
+                    "environmentId".to_owned(),
+                    "env-child-1".to_owned(),
+                )]),
+            )
+        };
+        for route in [
+            "environment-connect",
+            "environment-pairing",
+            "environment-upgrade",
+        ] {
+            assert_eq!(request(route, b"{}").status, 503);
+        }
+        assert_eq!(request("environment-delete", b"{}").status, 400);
+        assert_eq!(
+            request(
+                "environment-update",
+                br#"{"expectedRevision":2,"patch":{"label":"B"}}"#
+            )
+            .status,
+            409
+        );
+        assert_eq!(
+            request(
+                "environment-update",
+                br#"{"expectedRevision":1,"patch":{"baseUrl":"https://other.invalid"}}"#
+            )
+            .status,
+            400
+        );
+        let updated = request(
+            "environment-update",
+            br#"{"expectedRevision":1,"patch":{"label":"B"}}"#,
+        );
+        assert_eq!(updated.status, 200);
+        let created_json: Value = serde_json::from_slice(&updated.body).unwrap();
+        assert_eq!(created_json["environment"]["label"], "B");
+        assert_eq!(created_json["environment"]["state"], "disconnected");
+        assert_eq!(
+            read_store(dir.path()).unwrap()["env-child-1"]["state"],
+            "connected"
+        );
         assert!(created_json["environment"].get("childToken").is_none());
         assert_eq!(created_json["environment"]["hasCredentials"], true);
 
         let proxied = proxy_http_request(
             dir.path(),
+            None,
             &ProxyTarget {
                 environment_id: "env-child-1".to_owned(),
                 raw_child_path: "/api/snapshot".to_owned(),
@@ -1553,10 +2514,34 @@ mod tests {
                 ),
                 ("Cookie".to_owned(), "sess=abc".to_owned()),
             ],
-            b"",
+            hyper::body::Bytes::new(),
+            None,
+            None,
+        );
+        assert_eq!(proxied.status, 503);
+        assert!(!String::from_utf8_lossy(&proxied.body).contains("child-secret-tok"));
+
+        let proxied = http::exchange(
+            TcpStream::connect(upstream.addr).unwrap(),
+            "PUT",
+            &format!("http://{}/api/snapshot?reads=bounded-v1", upstream.addr),
+            &[
+                (
+                    "Authorization".to_owned(),
+                    "Bearer parent-secret".to_owned(),
+                ),
+                ("Cookie".to_owned(), "sess=abc".to_owned()),
+            ],
+            hyper::body::Bytes::new(),
+            Some("Bearer child-secret-tok"),
         );
         assert_eq!(proxied.status, 200);
-        assert!(!proxied.headers.iter().any(|(k, _)| k == "location"));
+        assert!(
+            !proxied
+                .headers
+                .iter()
+                .any(|(k, _)| k == "location" || k.eq_ignore_ascii_case("set-cookie"))
+        );
         assert!(
             !proxied
                 .headers
@@ -1564,8 +2549,304 @@ mod tests {
                 .any(|(k, _)| k.starts_with("access-control-"))
         );
         let body: Value = serde_json::from_slice(&proxied.body).unwrap();
+        assert_eq!(
+            body["reqLine"],
+            "PUT /api/snapshot?reads=bounded-v1 HTTP/1.1"
+        );
         assert_eq!(body["auth"], "Bearer child-secret-tok");
         assert!(body["cookie"].is_null());
+
+        assert_eq!(request("environment-disconnect", b"{}").status, 200);
+        assert_eq!(
+            proxy_record(dir.path(), "env-child-1", None)
+                .err()
+                .unwrap()
+                .0,
+            503
+        );
+        let mut records = read_store(dir.path()).unwrap();
+        let record = records.get_mut("env-child-1").unwrap();
+        record.as_object_mut().unwrap().remove("state");
+        record["desired"] = json!("disabled");
+        write_store(dir.path(), &records).unwrap();
+        assert_eq!(
+            proxy_record(dir.path(), "env-child-1", None)
+                .err()
+                .unwrap()
+                .0,
+            503
+        );
+    }
+
+    fn node_environment_fixture() -> Value {
+        json!({
+            "environmentId": "12345678-1234-4234-8234-123456789abc",
+            "revision": 1, "label": "Remote", "target": "user@host", "port": 22,
+            "credentialRef": "host-slot", "trust": {"state": "unknown"},
+            "runtime": {"hash": "a".repeat(64)}, "legacyConnectionIds": [],
+            "desired": "enabled", "createdAt": 1, "updatedAt": 2
+        })
+    }
+
+    #[test]
+    fn node_store_reads_only_valid_redacted_records_without_modifying_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("environments.json");
+        let record = node_environment_fixture();
+        let document = json!({"formatVersion": 1, "environments": [record.clone()]});
+        let bytes = serde_json::to_vec(&document).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let environments = read_node_environments(dir.path()).unwrap();
+        let projection = &environments["12345678-1234-4234-8234-123456789abc"];
+        assert_eq!(projection["credential"], "configured");
+        assert_eq!(projection["state"], "disconnected");
+        assert!(projection.get("credentialRef").is_none());
+        assert!(!projection.to_string().contains("host-slot"));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let mut invalid = record.clone();
+        invalid["runtime"]["token"] = json!("secret");
+        assert!(node_environment_projection(&invalid).is_none());
+        invalid = record.clone();
+        invalid["target"] = json!("-oProxyCommand=bad");
+        assert!(node_environment_projection(&invalid).is_none());
+        invalid = record.clone();
+        invalid["revision"] = json!(9007199254740992_u64);
+        assert!(node_environment_projection(&invalid).is_none());
+        invalid = record.clone();
+        invalid["environmentId"] = json!("12345678-1234-4234-7234-123456789abc");
+        assert!(node_environment_projection(&invalid).is_none());
+        for doc in [
+            json!({"formatVersion": 2, "environments": []}),
+            json!({"formatVersion": 1, "environments": [record.clone(), record]}),
+        ] {
+            let bytes = serde_json::to_vec(&doc).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            assert!(read_node_environments(dir.path()).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        let bytes = vec![b' '; (MAX_STORE_BYTES + 1) as usize];
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(read_node_environments(dir.path()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn node_store_refuses_identifier_collisions() {
+        let id = "12345678-1234-4234-8234-123456789abc";
+        let native = Map::from_iter([(id.to_uppercase(), json!({}))]);
+        let node = Map::from_iter([(id.to_owned(), json!({}))]);
+        assert!(check_environment_id_collisions(&native, &node).is_err());
+        assert!(check_environment_id_collisions(&Map::new(), &node).is_ok());
+    }
+
+    #[test]
+    fn environment_ids_and_legacy_ids_share_one_namespace() {
+        let id = "12345678-1234-4234-8234-123456789abc";
+        let other = "abcdefab-1234-4234-8234-123456789abc";
+        let native = Map::from_iter([("native".to_owned(), json!({"legacyConnectionId": id}))]);
+        let node = Map::from_iter([(
+            other.to_owned(),
+            json!({"legacyConnectionIds": [id.to_uppercase()]}),
+        )]);
+        assert!(check_environment_id_collisions(&native, &node).is_err());
+        let node = Map::from_iter([(id.to_uppercase(), json!({"legacyConnectionIds": []}))]);
+        assert!(check_environment_id_collisions(&native, &node).is_err());
+        let native = Map::from_iter([(id.to_owned(), json!({"legacyConnectionId": id}))]);
+        assert!(check_environment_id_collisions(&native, &Map::new()).is_err());
+        let node = Map::from_iter([(other.to_owned(), json!({"legacyConnectionIds": []}))]);
+        let native = Map::from_iter([("native".to_owned(), json!({"legacyConnectionId": id}))]);
+        assert!(check_environment_id_collisions(&native, &node).is_ok());
+        assert!(check_legacy_id(&json!(other), &native, &node).is_err());
+    }
+
+    #[test]
+    fn native_writes_cannot_collide_with_host_managed_identifiers() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = node_environment_fixture();
+        let id = node["environmentId"].as_str().unwrap();
+        std::fs::write(
+            dir.path().join("environments.json"),
+            serde_json::to_vec(&json!({"formatVersion": 1, "environments": [node]})).unwrap(),
+        )
+        .unwrap();
+        let native = Map::from_iter([(
+            "native".to_owned(),
+            json!({"id": "native", "legacyConnectionId": id}),
+        )]);
+        assert!(write_store(dir.path(), &native).is_err());
+        assert!(!dir.path().join(ENVIRONMENTS_FILE_NAME).exists());
+    }
+
+    #[test]
+    fn store_refuses_invalid_or_oversized_files_without_replacing_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(ENVIRONMENTS_FILE_NAME);
+        for bytes in [
+            b"{broken".to_vec(),
+            br#"{"formatVersion":2,"environments":{}}"#.to_vec(),
+            vec![b' '; (MAX_STORE_BYTES + 1) as usize],
+        ] {
+            std::fs::write(&path, &bytes).unwrap();
+            assert!(read_store(dir.path()).is_err());
+            assert!(write_store(dir.path(), &Map::new()).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn environment_configuration_and_projection_reject_secrets_and_unsafe_targets() {
+        assert!(!valid_environment_config(
+            &json!({"legacyConnectionId": "invalid"})
+        ));
+        assert!(!valid_environment_config(
+            &json!({"legacyConnectionIds": "invalid"})
+        ));
+        assert!(!valid_environment_config(
+            &json!({"legacyConnectionIds": ["invalid"]})
+        ));
+        for url in [
+            "http://example.com",
+            "https://user:pass@example.com",
+            "https://example.com/?token=x",
+            "https://example.com/#fragment",
+        ] {
+            assert!(!valid_base_url(url));
+        }
+        assert!(valid_base_url("http://127.0.0.1:1234"));
+        assert!(valid_base_url("https://example.com"));
+        assert!(!valid_ssh_target("-oProxyCommand=evil"));
+        assert!(!valid_ssh_target("user@-host"));
+        let projection = public_projection(&json!({
+            "id": "test", "childToken": "secret", "unknown": "secret",
+            "ssh": {"host": "example", "password": "secret"},
+            "runtime": {"hash": "hash", "token": "secret"}
+        }));
+        assert!(!projection.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn parent_query_credentials_are_removed_without_reencoding_child_values() {
+        let query =
+            "ticket=a%2Fb&parentTicket=secret&parent%54icket=other&parentMediaTicket=media&x=%2f";
+        assert_eq!(strip_parent_query(query, true), "ticket=a%2Fb&x=%2f");
+        assert_eq!(
+            strip_parent_query(query, false),
+            "ticket=a%2Fb&parentMediaTicket=media&x=%2f"
+        );
+    }
+
+    #[test]
+    fn forward_ws_filters_credentials_and_closes_on_revocation() {
+        fn assert_closed(socket: &mut TcpStream) {
+            let result = socket.read(&mut [0; 1]);
+            assert!(
+                matches!(&result, Ok(0))
+                    || matches!(&result, Err(error) if matches!(error.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted)),
+                "socket did not close: {result:?}"
+            );
+        }
+
+        let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = upstream.local_addr().unwrap().port();
+        let (headers_tx, headers_rx) = std::sync::mpsc::channel();
+        let (upstream_done_tx, upstream_done_rx) = std::sync::mpsc::channel();
+        let upstream_task = thread::spawn(move || {
+            let (mut socket, _) = upstream.accept().unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, "GET /hmr?x=1 HTTP/1.1\r\n");
+            let mut headers = HashMap::new();
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                let (name, value) = line.split_once(':').unwrap();
+                headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
+            }
+            let accept = compute_ws_accept(headers.get("sec-websocket-key").unwrap());
+            headers_tx.send(headers).unwrap();
+            write!(
+                socket,
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSet-Cookie: app=value; Path=/\r\nSet-Cookie: __Host-poracode-forward=bad; Path=/\r\n\r\n"
+            )
+            .unwrap();
+            let mut data = [0; 4];
+            socket.read_exact(&mut data).unwrap();
+            socket.write_all(&data).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            assert_closed(&mut socket);
+            upstream_done_tx.send(()).unwrap();
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let lifetime = crate::forward_registry::ForwardLifetime::for_test(port);
+        let task_lifetime = lifetime.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let task = thread::spawn(move || {
+            serve_forward_ws(
+                &task_lifetime,
+                "/hmr?x=1".to_owned(),
+                vec![
+                    ("Origin".into(), "https://child.example".into()),
+                    (
+                        "Cookie".into(),
+                        "app=value; __Host-poracode-forward=secret; lc_relay=secret".into(),
+                    ),
+                    ("Connection".into(), "Upgrade, X-Private".into()),
+                    ("X-Private".into(), "private".into()),
+                    ("X-Poracode-Forward-Key".into(), "secret".into()),
+                    ("X-Poracode-Relay-Request".into(), "secret".into()),
+                ],
+                Connection::from(server),
+                Vec::new(),
+                "dGhlIHNhbXBsZSBub25jZQ==",
+                &AtomicBool::new(false),
+            );
+            done_tx.send(()).unwrap();
+        });
+        let (status, response_headers, _) = read_http_response_head(&mut client).unwrap();
+        assert!(status.contains("101 Switching Protocols"));
+        assert!(
+            response_headers
+                .iter()
+                .any(|(name, value)| name.eq_ignore_ascii_case("set-cookie")
+                    && value == "app=value; Path=/")
+        );
+        assert!(
+            !response_headers
+                .iter()
+                .any(|(name, value)| name.eq_ignore_ascii_case("set-cookie")
+                    && value.starts_with("__Host-poracode-forward="))
+        );
+        let headers = headers_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(headers.get("host").unwrap(), &format!("localhost:{port}"));
+        assert_eq!(headers.get("origin").unwrap(), "https://child.example");
+        assert_eq!(headers.get("cookie").unwrap(), "app=value");
+        assert!(!headers.contains_key("x-private"));
+        assert!(!headers.contains_key("x-poracode-forward-key"));
+        assert!(!headers.contains_key("x-poracode-relay-request"));
+        client.write_all(b"ping").unwrap();
+        let mut echo = [0; 4];
+        client.read_exact(&mut echo).unwrap();
+        assert_eq!(&echo, b"ping");
+        lifetime.revoke_for_test();
+        assert_closed(&mut client);
+        done_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        upstream_done_rx
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+        task.join().unwrap();
+        upstream_task.join().unwrap();
     }
 
     #[test]
@@ -1576,45 +2857,33 @@ mod tests {
         let client_conn = TcpStream::connect(pair_addr).unwrap();
         let (server_conn, _) = listener.accept().unwrap();
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        write_store(
-            dir.path(),
-            &serde_json::from_value(json!({
-                "env-ws": {
-                    "id": "env-ws",
-                    "baseUrl": format!("http://{}", upstream.addr),
-                }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-
-        let active = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let reservation = WsReservation::try_acquire(&active, 10).unwrap();
         let shutdown = Arc::new(AtomicBool::new(false));
         let sh2 = Arc::clone(&shutdown);
-        let dir_path = dir.path().to_path_buf();
-
+        let port = upstream.addr.port();
         let t = thread::spawn(move || {
-            serve_env_ws_proxy(
-                &dir_path,
-                &ProxyTarget {
-                    environment_id: "env-ws".to_owned(),
-                    raw_child_path: "/ws".to_owned(),
-                    raw_query: "x=1".to_owned(),
-                },
-                HttpStream::from(server_conn),
+            proxy_ws_tunnel(
+                "127.0.0.1",
+                port,
+                false,
+                "/ws?x=1".to_owned(),
                 Vec::new(),
-                &[],
+                None,
+                Connection::from(server_conn),
+                Vec::new(),
                 "dGhlIHNhbXBsZSBub25jZQ==",
-                reservation,
                 &sh2,
+                None,
             );
         });
 
         let mut cli = client_conn;
         cli.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        let (status, _hdrs, _left) = read_http_response_head(&mut cli).expect("101 head");
+        let (status, headers, _left) = read_http_response_head(&mut cli).expect("101 head");
+        assert!(
+            !headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+        );
         assert!(
             status.contains("101 Switching Protocols"),
             "status: {status}"

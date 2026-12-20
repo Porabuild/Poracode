@@ -8,6 +8,9 @@
 //! auto-response rules are provider-neutral; provider folders supply the rule
 //! tables as data.
 
+#[cfg(target_os = "linux")]
+pub mod linux_session;
+
 use regex::Regex;
 use std::fmt;
 

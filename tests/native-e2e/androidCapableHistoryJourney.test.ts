@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -336,6 +337,25 @@ describe("capable-history seed specification", () => {
 });
 
 describe("capable-history crash seed fixture", () => {
+  it("waits for the complete verification record when the marker arrives first", async () => {
+    const dir = tempDir();
+    const fixturePath = join(dir, "split-record.mjs");
+    writeFileSync(
+      fixturePath,
+      [
+        'process.stdout.write("CAPABLE_HISTORY_VERIFY ");',
+        'setTimeout(() => console.log(JSON.stringify({threadId: "split"})), 100);',
+      ].join("\n"),
+    );
+    const result = await runCapableHistoryVerifyFixture({
+      repoRoot: findRepoRoot(),
+      fixturePath,
+      dbPath: join(dir, "state.sqlite"),
+      params: defaultCapableHistorySeedParams({ projectPath: dir }),
+    });
+    expect(result.threadId).toBe("split");
+  });
+
   it("forks the seeder, SIGKILLs it, and reopens to an exact gap with the committed prefix", async () => {
     const repoRoot = findRepoRoot();
     const dir = tempDir();
@@ -499,8 +519,15 @@ describe("capable-history adb argument escaping", () => {
   });
 
   it("round-trips every fixture value unchanged through a real POSIX shell", async () => {
+    const shell =
+      process.platform === "win32"
+        ? join(
+            execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim(),
+            "../../../bin/sh.exe",
+          )
+        : "/bin/sh";
     for (const sample of instrumentValues) {
-      const result = await runCommand("/bin/sh", ["-c", `printf '%s' ${adbShellLiteral(sample)}`]);
+      const result = await runCommand(shell, ["-c", `printf '%s' ${adbShellLiteral(sample)}`]);
       expect(result.code, `shell exit for ${JSON.stringify(sample)}: ${result.stderr}`).toBe(0);
       expect(result.stdout, `round-trip for ${JSON.stringify(sample)}`).toBe(sample);
     }

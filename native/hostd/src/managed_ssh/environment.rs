@@ -10,6 +10,7 @@
 //! - owns loopback `ssh -T -N -L` tunnel children in isolated process trees and
 //!   joins all worker threads and tunnels before exiting on `shutdown` / EOF.
 
+use crate::forward_registry::ForwardLifetime;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -25,15 +26,16 @@ use std::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant, UNIX_EPOCH},
 };
 use url::Url;
 use uuid::Uuid;
 
 use super::{
-    Cancellation, MAX_REQUEST, bundle, configure_process_tree, drain_bounded_tail,
-    install_termination_handlers, remote_cli::probe_helper_is_compatible, run as run_ssh_op,
+    Cancellation, MAX_REQUEST, SshWorker, bundle, configure_process_tree, drain_bounded_tail,
+    install_termination_handlers, join_bounded, join_timeout,
+    remote_cli::probe_helper_is_compatible, run as run_ssh_op, spawn_signaled, spawn_signaled_with,
     ssh_base_args, ssh_runtime_install, terminate_process_tree, valid_ssh_target,
 };
 
@@ -92,6 +94,8 @@ struct RemoteScriptsConfig {
 struct ConnectPayload {
     connection: SshConnectionConfig,
     issue_pairing_credential: bool,
+    expected_runtime_hash: Option<String>,
+    remote_connection_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -111,6 +115,7 @@ struct KnownHostsPolicy {
 
 #[derive(Clone, Debug)]
 enum EnvError {
+    HostKeyMismatch,
     Plain {
         name: &'static str,
         message: String,
@@ -126,6 +131,9 @@ enum EnvError {
 impl EnvError {
     fn message(&self) -> String {
         match self {
+            Self::HostKeyMismatch => {
+                "The SSH host key fingerprint does not match the pinned fingerprint.".to_owned()
+            }
             Self::Plain { message, .. } | Self::BootstrapRefused { message, .. } => message.clone(),
         }
     }
@@ -190,6 +198,10 @@ impl EnvError {
 
     fn to_json(&self) -> Value {
         match self {
+            Self::HostKeyMismatch => json!({
+                "name": "Error",
+                "message": self.message(),
+            }),
             Self::Plain { name, message } => json!({
                 "name": name,
                 "message": message,
@@ -210,13 +222,28 @@ impl EnvError {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum EnvironmentConnectError {
+    HostKeyMismatch,
+    Failed,
+}
+
+impl From<EnvError> for EnvironmentConnectError {
+    fn from(error: EnvError) -> Self {
+        match error {
+            EnvError::HostKeyMismatch => Self::HostKeyMismatch,
+            _ => Self::Failed,
+        }
+    }
+}
+
 struct OperationEntry {
     generation: u64,
     connection_id: Option<String>,
     cancel_flag: Arc<AtomicBool>,
 }
 
-type StderrReaderHandle = JoinHandle<Result<(Vec<u8>, bool), String>>;
+type StderrReaderHandle = SshWorker<Result<(Vec<u8>, bool), String>>;
 
 struct TunnelEntry {
     config_key: String,
@@ -224,13 +251,21 @@ struct TunnelEntry {
     local_port: u16,
     remote_port: u16,
     runtime_hash: String,
+    lifetime: ForwardLifetime,
     child: Child,
     stderr_reader: Option<StderrReaderHandle>,
+}
+
+impl Drop for TunnelEntry {
+    fn drop(&mut self) {
+        self.lifetime.revoke();
+    }
 }
 
 struct PendingConnect {
     id: u64,
     config_key: String,
+    issue_pairing: bool,
     cancel_flag: Arc<AtomicBool>,
     inner: Mutex<PendingConnectInner>,
     condvar: Condvar,
@@ -272,7 +307,7 @@ struct SharedState {
     operations: HashMap<String, OperationEntry>,
     connecting: HashMap<String, Arc<PendingConnect>>,
     tunnels: HashMap<String, TunnelEntry>,
-    workers: Vec<JoinHandle<()>>,
+    workers: Vec<SshWorker<()>>,
     next_pending_id: AtomicU64,
 }
 
@@ -482,7 +517,111 @@ impl ManagedSshService {
         .ok_or_else(|| "SSH environment assets are not configured.".to_owned())?;
 
         let (cancel_flag, _op_guard) = self.register_operation(extract_connect_id(&payload))?;
-        connect_operation(&config, &self.state, payload, &cancel_flag).map_err(|err| err.message())
+        connect_operation(&config, &self.state, payload, &cancel_flag, None)
+            .map_err(|err| err.message())
+    }
+
+    /// Prepare the host-selected runtime for a server-owned environment.
+    pub fn prepare_environment_runtime(&self) -> Result<Value, String> {
+        let config = self
+            .config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .ok_or_else(|| "SSH environment assets are not configured.".to_owned())?;
+        let (cancel_flag, _op_guard) = self.register_operation(None)?;
+        let bundle = prepare_runtime_bundle(&config, &cancel_flag).map_err(|err| err.message())?;
+        Ok(json!({"hash": bundle.hash, "appVersion": bundle.version}))
+    }
+
+    /// Whether host assets have been configured for managed SSH.
+    pub fn is_configured(&self) -> bool {
+        self.config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+    }
+
+    pub fn environment_config_file(&self) -> Option<PathBuf> {
+        self.config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|config| config.ssh_config_file.clone())
+    }
+
+    /// Connect a server-owned environment using its pinned runtime and host key.
+    pub(crate) fn connect_environment(
+        &self,
+        record: &Value,
+        issue_pairing: bool,
+        cancelled: &AtomicBool,
+    ) -> Result<Value, EnvironmentConnectError> {
+        let (payload, runtime_hash) = environment_connect_payload(record, issue_pairing)
+            .map_err(|_| EnvironmentConnectError::Failed)?;
+        let remote_id = environment_remote_connection_id(record)
+            .map_err(|_| EnvironmentConnectError::Failed)?;
+        let config = self
+            .config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .ok_or(EnvironmentConnectError::Failed)?;
+        let (cancel_flag, _op_guard) = self
+            .register_operation(extract_connect_id(&payload))
+            .map_err(|_| EnvironmentConnectError::Failed)?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(EnvironmentConnectError::Failed);
+        }
+        connect_operation(
+            &config,
+            &self.state,
+            payload,
+            &cancel_flag,
+            Some((runtime_hash, remote_id)),
+        )
+        .map_err(Into::into)
+    }
+
+    pub(crate) fn environment_lifetime(
+        &self,
+        record: &Value,
+        endpoint: &str,
+    ) -> Option<ForwardLifetime> {
+        let (payload, hash) = environment_connect_payload(record, false).ok()?;
+        let remote_id = environment_remote_connection_id(record).ok()?;
+        let payload = parse_connect_payload(&payload).ok()?;
+        let config = self
+            .config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()?;
+        let known_hosts = KnownHostsPolicy {
+            user_known_hosts_file: config
+                .cache_dir
+                .join("known-hosts")
+                .join(format!("{}.known_hosts", payload.connection.id)),
+        };
+        let config_key = ssh_tunnel_config_key(&payload.connection, Some(&known_hosts));
+        let config_key = json!([config_key, hash, remote_id]).to_string();
+        let mut state = lock_state(&self.state);
+        let entry = state.tunnels.get_mut(&payload.connection.id)?;
+        if entry.endpoint != endpoint
+            || entry.runtime_hash != hash
+            || entry.config_key != config_key
+        {
+            return None;
+        }
+        if !matches!(entry.child.try_wait(), Ok(None)) || entry.lifetime.is_revoked() {
+            entry.lifetime.revoke();
+            return None;
+        }
+        Some(entry.lifetime.clone())
+    }
+
+    /// Disconnect only the tunnel owned by this environment.
+    pub fn disconnect_environment(&self, record: &Value) -> Result<(), String> {
+        self.disconnect(&environment_connection_id(record)?)
     }
 
     /// Disconnect a managed SSH tunnel or cancel its pending connect.
@@ -540,6 +679,99 @@ impl Drop for ManagedSshService {
     fn drop(&mut self) {
         join_and_cleanup_on_shutdown(&self.state);
     }
+}
+
+fn environment_connection_id(record: &Value) -> Result<String, String> {
+    let id = record
+        .get("environmentId")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| "The environment identifier is invalid.".to_owned())?;
+    let mut digest = Sha256::new();
+    digest.update(b"poracode:ssh-environment:v1:");
+    digest.update(id.as_bytes());
+    let hash = digest.finalize();
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(Uuid::from_bytes(bytes).to_string())
+}
+
+fn environment_remote_connection_id(record: &Value) -> Result<String, String> {
+    let ids = record
+        .get("legacyConnectionIds")
+        .and_then(Value::as_array)
+        .filter(|ids| ids.len() <= 1)
+        .ok_or_else(|| "The environment legacy identifiers are invalid.".to_owned())?;
+    ids.first()
+        .or_else(|| record.get("environmentId"))
+        .and_then(Value::as_str)
+        .filter(|id| Uuid::parse_str(id).is_ok())
+        .map(str::to_owned)
+        .ok_or_else(|| "The environment connection identifier is invalid.".to_owned())
+}
+
+fn environment_connect_payload(
+    record: &Value,
+    issue_pairing: bool,
+) -> Result<(Value, String), String> {
+    if record.get("desired").and_then(Value::as_str) != Some("enabled") {
+        return Err("The environment is disabled.".to_owned());
+    }
+    let credential_ref = record
+        .get("credentialRef")
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| "The environment credential reference is invalid.".to_owned())
+        })
+        .transpose()?;
+    let identity_file = super::custody::identity_path(credential_ref)?;
+    let hash = record
+        .pointer("/runtime/hash")
+        .and_then(Value::as_str)
+        .filter(|hash| valid_runtime_hash(hash))
+        .ok_or_else(|| "The environment runtime hash is invalid.".to_owned())?;
+    if record.pointer("/trust/state").and_then(Value::as_str) != Some("pinned") {
+        return Err("The environment SSH host key is not pinned.".to_owned());
+    }
+    let fingerprint = record
+        .pointer("/trust/hostKeyFingerprint")
+        .and_then(Value::as_str)
+        .filter(|fp| valid_host_key_fingerprint(fp))
+        .ok_or_else(|| "The environment SSH host key is not pinned.".to_owned())?;
+    let connection_id = environment_connection_id(record)?;
+    environment_remote_connection_id(record)?;
+    let payload = json!({
+        "connection": {
+            "id": connection_id,
+            "label": record.get("label"),
+            "target": record.get("target"),
+            "port": record.get("port"),
+            "identityFile": identity_file,
+            "hostKeyFingerprint": fingerprint,
+        },
+        "issuePairingCredential": issue_pairing,
+    });
+    parse_connect_payload(&payload).map_err(|err| err.message())?;
+    Ok((payload, hash.to_owned()))
+}
+
+fn valid_runtime_hash(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn require_runtime_hash(expected: Option<&str>, actual: &str) -> Result<(), EnvError> {
+    if expected.is_some_and(|expected| expected != actual) {
+        return Err(EnvError::plain(
+            "The host runtime does not match the environment's pinned runtime.",
+        ));
+    }
+    Ok(())
 }
 
 fn extract_connect_id(raw: &Value) -> Option<String> {
@@ -682,7 +914,9 @@ pub fn serve_environment() -> Result<(), String> {
                     parsed.generation,
                     parsed.request_id,
                     conn_id,
-                    move |cancel| connect_operation(&config_ref, &state_ref, payload, &cancel),
+                    move |cancel| {
+                        connect_operation(&config_ref, &state_ref, payload, &cancel, None)
+                    },
                 );
             }
             ParentRequest::Disconnect { connection_id } => {
@@ -836,16 +1070,17 @@ fn admit_operation<F>(
     let state_ref = Arc::clone(state);
     let stdout_ref = Arc::clone(stdout);
     let req_id_for_thread = request_id.clone();
-    let spawn_result = thread::Builder::new()
-        .name("ssh-env-op".to_owned())
-        .spawn(move || {
+    let spawn_result = spawn_signaled_with(
+        thread::Builder::new().name("ssh-env-op".to_owned()),
+        move || {
             let outcome = work(cancel_flag);
             {
                 let mut guard = lock_state(&state_ref);
                 guard.operations.remove(&req_id_for_thread);
             }
             stdout_ref.send_result(generation, &req_id_for_thread, outcome);
-        });
+        },
+    );
 
     match spawn_result {
         Ok(handle) => {
@@ -873,6 +1108,15 @@ fn cancel_operation(state: &Arc<Mutex<SharedState>>, generation: u64, target_req
         && entry.generation == generation
     {
         entry.cancel_flag.store(true, Ordering::Relaxed);
+        if let Some(pending) = entry
+            .connection_id
+            .as_ref()
+            .and_then(|id| guard.connecting.get(id))
+        {
+            // Synchronize with the waiter between its flag check and sleep.
+            let _inner = pending.inner.lock().unwrap_or_else(|e| e.into_inner());
+            pending.condvar.notify_all();
+        }
     }
 }
 
@@ -911,7 +1155,7 @@ fn join_and_cleanup_on_shutdown(state: &Arc<Mutex<SharedState>>) {
             break;
         }
         for handle in handles {
-            let _ = handle.join();
+            let _ = join_bounded(handle);
         }
     }
     let tunnels = {
@@ -924,13 +1168,14 @@ fn join_and_cleanup_on_shutdown(state: &Arc<Mutex<SharedState>>) {
 }
 
 fn stop_tunnel_entry(mut entry: TunnelEntry) {
+    entry.lifetime.revoke();
     if let Ok(None) = entry.child.try_wait() {
         terminate_process_tree(&mut entry.child);
     } else {
         let _ = entry.child.wait();
     }
     if let Some(reader) = entry.stderr_reader.take() {
-        let _ = reader.join();
+        let _ = join_bounded(reader);
     }
 }
 
@@ -1066,34 +1311,6 @@ fn is_hex_digest(value: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn read_bounded_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(format!(
-            "Runtime file is not a regular file: {}",
-            path.display()
-        ));
-    }
-    if meta.len() > limit {
-        return Err(format!(
-            "Runtime file exceeds byte limit: {}",
-            path.display()
-        ));
-    }
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > limit {
-        return Err(format!(
-            "Runtime file exceeds byte limit: {}",
-            path.display()
-        ));
-    }
-    Ok(bytes)
-}
-
 fn valid_code_file_path(path: &str) -> bool {
     if path.is_empty()
         || path.len() > 1024
@@ -1160,7 +1377,7 @@ fn runtime_package_json(dependency_names: &[String]) -> Result<(String, String),
 
 fn read_preassembled_source_hash(main_bundle_dir: &Path) -> String {
     let path = main_bundle_dir.join("server.ssh-runtime-manifest.json");
-    let Ok(bytes) = read_bounded_bytes(&path, MAX_MANIFEST_BYTES) else {
+    let Ok(bytes) = bundle::read_bounded(&path, MAX_MANIFEST_BYTES) else {
         return RUNTIME_BUILD_SOURCE_HASH_UNBUILT.to_owned();
     };
     let Ok(manifest) = serde_json::from_slice::<SshRuntimeBuildManifest>(&bytes) else {
@@ -1193,7 +1410,7 @@ fn read_runtime_build_manifests(main_bundle_dir: &Path) -> Result<RuntimeBuildMa
     for (entry, entry_file) in ENTRIES {
         let name = format!("{entry}.ssh-runtime-manifest.json");
         let path = main_bundle_dir.join(&name);
-        let bytes = read_bounded_bytes(&path, MAX_MANIFEST_BYTES)
+        let bytes = bundle::read_bounded(&path, MAX_MANIFEST_BYTES)
             .map_err(|e| format!("Invalid SSH runtime manifest {}: {e}", path.display()))?;
         let manifest: SshRuntimeBuildManifest = serde_json::from_slice(&bytes)
             .map_err(|e| format!("Invalid SSH runtime manifest {}: {e}", path.display()))?;
@@ -1377,6 +1594,72 @@ fn runtime_stat_signature(
     Ok(hex_bytes(hasher.finalize().as_ref()))
 }
 
+fn staged_linux_hostds(
+    wsl_helpers_dir: &Path,
+    cancel: &Cancellation<'_>,
+) -> Result<Vec<Value>, String> {
+    let Some(parent) = wsl_helpers_dir.parent() else {
+        return Ok(Vec::new());
+    };
+    let root = parent.join("hostd");
+    match fs::symlink_metadata(&root) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err("Runtime hostd directory is not a regular directory.".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    }
+    let manifest = root.join("manifest.json");
+    match fs::symlink_metadata(&manifest) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+        Ok(_) => {}
+    }
+    let bytes = bundle::read_bounded(&manifest, MAX_MANIFEST_BYTES)?;
+    let manifest: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Invalid runtime hostd manifest: {error}"))?;
+    if manifest.get("helper").and_then(Value::as_str) != Some("poracode-hostd")
+        || manifest.get("protocolVersion").and_then(Value::as_u64) != Some(1)
+        || manifest
+            .get("clientProtocolVersion")
+            .and_then(Value::as_u64)
+            != Some(1)
+    {
+        return Err("Incompatible runtime hostd manifest.".into());
+    }
+    let targets = manifest
+        .get("targets")
+        .and_then(Value::as_array)
+        .ok_or("Invalid runtime hostd targets.")?;
+    let mut seen = HashSet::new();
+    let mut hosts = Vec::new();
+    for target in targets {
+        let target = target.as_str().ok_or("Invalid runtime hostd target.")?;
+        if !matches!(target, "linux-x64" | "linux-arm64") {
+            continue;
+        }
+        if !seen.insert(target) {
+            return Err("Duplicate runtime hostd target.".into());
+        }
+        let dir = root.join(target);
+        let meta = fs::symlink_metadata(&dir).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err("Runtime hostd target is not a regular directory.".into());
+        }
+        let source = dir.join("poracode-hostd");
+        let (bytes, sha256) = bundle::hostd_digest(&source, target, cancel)?;
+        hosts.push(json!({
+            "source": source,
+            "path": format!("hostd/{target}/poracode-hostd"),
+            "bytes": bytes,
+            "sha256": sha256,
+        }));
+    }
+    hosts.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    Ok(hosts)
+}
+
 fn prepare_runtime_bundle(
     config: &EnvironmentConfig,
     cancel_flag: &Arc<AtomicBool>,
@@ -1384,15 +1667,25 @@ fn prepare_runtime_bundle(
     let cancel = Cancellation::with_flag(cancel_flag);
     cancel.check().map_err(EnvError::abort)?;
 
+    let bundle_error = |err: String| {
+        if cancel.is_cancelled() {
+            EnvError::abort(err)
+        } else {
+            EnvError::plain(err)
+        }
+    };
     let (pkg_version, _, _) = read_package_metadata().map_err(EnvError::plain)?;
     if let Some(archive_dir) = &config.preassembled_archive_dir {
         let source_hash = read_preassembled_source_hash(&config.main_bundle_dir);
-        let pre = bundle::read_archive(&json!({
-            "archiveDir": archive_dir,
-            "sourceHash": source_hash,
-            "version": pkg_version,
-        }))
-        .map_err(EnvError::plain)?;
+        let pre = bundle::read_archive(
+            &json!({
+                "archiveDir": archive_dir,
+                "sourceHash": source_hash,
+                "version": pkg_version,
+            }),
+            &cancel,
+        )
+        .map_err(bundle_error)?;
         if let Some(bundle_obj) = pre.get("bundle").and_then(Value::as_object) {
             let archive_path = bundle_obj
                 .get("archivePath")
@@ -1474,15 +1767,13 @@ fn prepare_runtime_bundle(
         sig_roots.push(p.clone());
     }
     let signature =
-        runtime_stat_signature(&sig_roots, &runtime_package, &cancel).map_err(|err| {
-            if cancel.is_cancelled() {
-                EnvError::abort(err)
-            } else {
-                EnvError::plain(err)
-            }
-        })?;
+        runtime_stat_signature(&sig_roots, &runtime_package, &cancel).map_err(bundle_error)?;
+    let native_hosts =
+        staged_linux_hostds(&config.wsl_helpers_dir, &cancel).map_err(bundle_error)?;
 
     let key = json!([
+        "native-hosts-v1",
+        native_hosts,
         SSH_RUNTIME_MANIFEST_VERSION,
         build.source_hash,
         build.digest,
@@ -1536,6 +1827,7 @@ fn prepare_runtime_bundle(
         "manifestDigest": build.digest,
         "manifestFiles": build.manifest_files,
         "codeFiles": code_files_json,
+        "nativeHosts": native_hosts,
         "resources": resources_json,
         "directories": [
             { "source": config.agent_plugins_dir, "destination": "agent-plugins", "required": true },
@@ -1547,13 +1839,8 @@ fn prepare_runtime_bundle(
         ],
     });
 
-    let built = bundle::build(&request, &cancel).map_err(|err| {
-        if cancel.is_cancelled() {
-            EnvError::abort(err)
-        } else {
-            EnvError::plain(err)
-        }
-    })?;
+    let built = bundle::build(&request, &cancel).map_err(bundle_error)?;
+
     let archive_path = built
         .get("archivePath")
         .and_then(Value::as_str)
@@ -1669,6 +1956,8 @@ fn parse_connect_payload(raw: &Value) -> Result<ConnectPayload, EnvError> {
             host_key_fingerprint,
         },
         issue_pairing_credential,
+        expected_runtime_hash: None,
+        remote_connection_id: None,
     })
 }
 
@@ -1780,9 +2069,9 @@ fn resolve_known_hosts_policy(
             EnvError::plain("The SSH target could not be resolved to a host and port.")
         })?;
 
-    let system_trust = run_ssh_op(
-        "host.ssh.readSystemTrust",
-        &json!({ "lookupName": lookup_name }),
+    let probed = run_ssh_op(
+        "host.ssh.probe",
+        &json!({ "host": host, "port": port }),
         cancel,
     )
     .map_err(|err| {
@@ -1791,13 +2080,14 @@ fn resolve_known_hosts_policy(
         } else {
             EnvError::plain(err)
         }
-    })?;
-
-    let mut matched = find_matching_key(system_trust.get("observations"), pin);
-    if matched.is_none() {
-        let probed = run_ssh_op(
-            "host.ssh.probe",
-            &json!({ "host": host, "port": port }),
+    });
+    if cancel.is_cancelled() {
+        return Err(EnvError::abort("The SSH operation was cancelled."));
+    }
+    let matched = select_host_key(probed.as_ref().map_err(Clone::clone), pin, || {
+        run_ssh_op(
+            "host.ssh.readSystemTrust",
+            &json!({ "lookupName": lookup_name }),
             cancel,
         )
         .map_err(|err| {
@@ -1806,12 +2096,9 @@ fn resolve_known_hosts_policy(
             } else {
                 EnvError::plain(err)
             }
-        })?;
-        matched = find_matching_key(probed.get("observations"), pin);
-    }
-    let (key_type, key_blob) = matched.ok_or_else(|| {
-        EnvError::plain("The SSH host key fingerprint does not match the pinned fingerprint.")
+        })
     })?;
+    let (key_type, key_blob) = matched;
 
     let kh_path = config
         .cache_dir
@@ -1836,6 +2123,47 @@ fn resolve_known_hosts_policy(
     }))
 }
 
+fn select_host_key(
+    probed: Result<&Value, EnvError>,
+    pin: &str,
+    cached: impl FnOnce() -> Result<Value, EnvError>,
+) -> Result<(String, String), EnvError> {
+    let unavailable = match probed {
+        Ok(probed) => match require_probed_key(probed.get("observations"), pin) {
+            Ok(key) => return Ok(key),
+            Err(EnvError::HostKeyMismatch) => return Err(EnvError::HostKeyMismatch),
+            Err(error) => error,
+        },
+        Err(error @ EnvError::Plain { name: "Error", .. }) => error,
+        Err(error) => return Err(error),
+    };
+    let cached = cached()?;
+    find_matching_key(cached.get("observations"), pin).ok_or(unavailable)
+}
+
+fn require_probed_key(
+    observations: Option<&Value>,
+    pin: &str,
+) -> Result<(String, String), EnvError> {
+    if let Some(key) = find_matching_key(observations, pin) {
+        return Ok(key);
+    }
+    let has_key = observations.and_then(Value::as_array).is_some_and(|keys| {
+        keys.iter().any(|key| {
+            ["fingerprint", "keyType", "keyBlob"]
+                .iter()
+                .all(|field| key[*field].as_str().is_some_and(|value| !value.is_empty()))
+        })
+    });
+    if has_key {
+        Err(EnvError::HostKeyMismatch)
+    } else {
+        Err(EnvError::plain(
+            "The SSH host did not offer a usable host key.",
+        ))
+    }
+}
+
 fn find_matching_key(observations: Option<&Value>, pin: &str) -> Option<(String, String)> {
     let list = observations?.as_array()?;
     for item in list {
@@ -1856,8 +2184,13 @@ fn connect_operation(
     state: &Arc<Mutex<SharedState>>,
     raw_payload: Value,
     op_cancel_flag: &Arc<AtomicBool>,
+    pinned_runtime: Option<(String, String)>,
 ) -> Result<Value, EnvError> {
-    let payload = parse_connect_payload(&raw_payload)?;
+    let mut payload = parse_connect_payload(&raw_payload)?;
+    if let Some((hash, remote_id)) = pinned_runtime {
+        payload.expected_runtime_hash = Some(hash);
+        payload.remote_connection_id = Some(remote_id);
+    }
     let connection_id = payload.connection.id.clone();
 
     if let Some(identity_file) = payload.connection.identity_file.as_deref()
@@ -1875,6 +2208,10 @@ fn connect_operation(
 
     let known_hosts = resolve_known_hosts_policy(config, &payload.connection, &op_cancel)?;
     let config_key = ssh_tunnel_config_key(&payload.connection, known_hosts.as_ref());
+    let config_key = match payload.expected_runtime_hash.as_deref() {
+        Some(hash) => json!([config_key, hash, payload.remote_connection_id]).to_string(),
+        None => config_key,
+    };
 
     loop {
         if op_cancel_flag.load(Ordering::Relaxed) {
@@ -1894,7 +2231,16 @@ fn connect_operation(
                     .inner
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if !inner.cancelled && existing.config_key == config_key && inner.settled.is_none()
+                if !inner.cancelled
+                    && existing.config_key == config_key
+                    && inner.settled.is_none()
+                    && (existing.issue_pairing || payload.issue_pairing_credential)
+                {
+                    drop(inner);
+                    ConnectSlot::WaitSupersede(existing)
+                } else if !inner.cancelled
+                    && existing.config_key == config_key
+                    && inner.settled.is_none()
                 {
                     inner.waiters += 1;
                     drop(inner);
@@ -1910,6 +2256,7 @@ fn connect_operation(
                 let pending = Arc::new(PendingConnect {
                     id: guard.next_pending_id.fetch_add(1, Ordering::Relaxed),
                     config_key: config_key.clone(),
+                    issue_pairing: payload.issue_pairing_credential,
                     cancel_flag: Arc::new(AtomicBool::new(false)),
                     inner: Mutex::new(PendingConnectInner {
                         waiters: 1,
@@ -1974,11 +2321,10 @@ fn wait_for_pending_settle(
         if op_cancel_flag.load(Ordering::Relaxed) {
             return Err(EnvError::abort("The SSH operation was cancelled."));
         }
-        let (next, _) = pending
+        inner = pending
             .condvar
-            .wait_timeout(inner, Duration::from_millis(20))
+            .wait(inner)
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        inner = next;
     }
     Ok(())
 }
@@ -2008,11 +2354,10 @@ fn await_pending_connect(
             }
             return Err(EnvError::abort("The SSH operation was cancelled."));
         }
-        let (next, _) = pending
+        inner = pending
             .condvar
-            .wait_timeout(inner, Duration::from_millis(20))
+            .wait(inner)
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        inner = next;
     }
 }
 
@@ -2027,17 +2372,20 @@ fn spawn_connect_worker(
     let state_ref = Arc::clone(&state);
     let pending_ref = Arc::clone(&pending);
     let connection_id = payload.connection.id.clone();
-    let handle = thread::Builder::new()
-        .name("ssh-connect-worker".to_owned())
-        .spawn(move || {
-            let outcome = execute_connect_pipeline(
-                &config,
-                &state_ref,
-                &pending_ref,
-                &payload,
-                known_hosts.as_ref(),
-                &config_key,
-            );
+    let handle = spawn_signaled_with(
+        thread::Builder::new().name("ssh-connect-worker".to_owned()),
+        move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                execute_connect_pipeline(
+                    &config,
+                    &state_ref,
+                    &pending_ref,
+                    &payload,
+                    known_hosts.as_ref(),
+                    &config_key,
+                )
+            }))
+            .unwrap_or_else(|_| Err(EnvError::plain("SSH connect worker failed.")));
             {
                 let mut guard = lock_state(&state_ref);
                 if guard
@@ -2055,7 +2403,8 @@ fn spawn_connect_worker(
             inner.settled = Some(outcome);
             drop(inner);
             pending_ref.condvar.notify_all();
-        });
+        },
+    );
 
     match handle {
         Ok(join_handle) => {
@@ -2097,6 +2446,10 @@ fn execute_connect_pipeline(
 ) -> Result<ConnectSuccess, EnvError> {
     let cancel = Cancellation::with_flag(&pending.cancel_flag);
     let connection = &payload.connection;
+    let remote_id = payload
+        .remote_connection_id
+        .as_deref()
+        .unwrap_or(&connection.id);
     let check_cancelled = || -> Result<(), EnvError> {
         let closing = lock_state(state).closing;
         if closing || cancel.is_cancelled() {
@@ -2132,6 +2485,7 @@ fn execute_connect_pipeline(
         && probe_helper_is_compatible(local_port, SSH_EXISTING_TUNNEL_READY_TIMEOUT).is_ok()
     {
         check_cancelled()?;
+        require_runtime_hash(payload.expected_runtime_hash.as_deref(), &runtime_hash)?;
         let pairing_credential = if payload.issue_pairing_credential {
             let scripts = config
                 .scripts
@@ -2141,6 +2495,7 @@ fn execute_connect_pipeline(
                 config,
                 connection,
                 known_hosts,
+                remote_id,
                 &runtime_hash,
                 &scripts.pair_script,
                 &cancel,
@@ -2150,7 +2505,7 @@ fn execute_connect_pipeline(
         };
         check_cancelled()?;
         return Ok(ConnectSuccess {
-            connection_id: connection.id.clone(),
+            connection_id: remote_id.to_owned(),
             endpoint,
             remote_port,
             pairing_credential,
@@ -2174,6 +2529,7 @@ fn execute_connect_pipeline(
 
     // 2. Prepare runtime bundle.
     let bundle = prepare_runtime_bundle(config, &pending.cancel_flag)?;
+    require_runtime_hash(payload.expected_runtime_hash.as_deref(), &bundle.hash)?;
     check_cancelled()?;
 
     // 3. Install runtime on remote host if needed.
@@ -2208,7 +2564,7 @@ fn execute_connect_pipeline(
             "args".into(),
             json!([
                 "connect",
-                connection.id,
+                remote_id,
                 bundle.hash,
                 SSH_BOOTSTRAP_LOCK_WAIT_MS.to_string(),
             ]),
@@ -2228,6 +2584,10 @@ fn execute_connect_pipeline(
         .and_then(Value::as_str)
         .unwrap_or("");
     let launch = parse_remote_launch_outcome(launch_stdout)?;
+    require_runtime_hash(
+        payload.expected_runtime_hash.as_deref(),
+        &launch.owner_runtime_hash,
+    )?;
     check_cancelled()?;
 
     // 5. Reserve loopback port, open SSH tunnel, and optionally mint pairing credential concurrently.
@@ -2239,28 +2599,32 @@ fn execute_connect_pipeline(
         let conn = connection.clone();
         let kh = known_hosts.cloned();
         let runtime_hash = launch.owner_runtime_hash.clone();
+        let remote_id = remote_id.to_owned();
         let pair_script = scripts.pair_script.clone();
         let flag = Arc::clone(&pending.cancel_flag);
         Some(
-            thread::Builder::new()
-                .name("ssh-pair-op".to_owned())
-                .spawn(move || {
+            spawn_signaled_with(
+                thread::Builder::new().name("ssh-pair-op".to_owned()),
+                move || {
                     let cancel = Cancellation::with_flag(&flag);
                     issue_remote_pairing_credential(
                         &cfg,
                         &conn,
                         kh.as_ref(),
+                        &remote_id,
                         &runtime_hash,
                         &pair_script,
                         &cancel,
                     )
-                })
-                .map_err(|e| EnvError::plain(format!("Unable to spawn SSH pair worker: {e}")))?,
+                },
+            )
+            .map_err(|e| EnvError::plain(format!("Unable to spawn SSH pair worker: {e}")))?,
         )
     } else {
         None
     };
 
+    let lifetime = ForwardLifetime::new(local_port, None);
     let tunnel_result = open_ssh_tunnel(
         config,
         connection,
@@ -2268,6 +2632,7 @@ fn execute_connect_pipeline(
         local_port,
         launch.remote_port,
         &cancel,
+        lifetime.clone(),
     );
 
     let (mut child, stderr_reader) = match tunnel_result {
@@ -2275,23 +2640,26 @@ fn execute_connect_pipeline(
         Err(tunnel_err) => {
             if let Some(handle) = pairing_handle {
                 pending.cancel_flag.store(true, Ordering::Relaxed);
-                let _ = handle.join();
+                let _ = join_bounded(handle);
             }
             return Err(tunnel_err);
         }
     };
 
     let pairing_credential = if let Some(handle) = pairing_handle {
-        match handle.join() {
+        match join_timeout(
+            handle,
+            Duration::from_millis(SSH_COMMAND_TIMEOUT_MS) + Duration::from_secs(5),
+        ) {
             Ok(Ok(cred)) => Some(cred),
             Ok(Err(err)) => {
                 terminate_process_tree(&mut child);
-                let _ = stderr_reader.join();
+                let _ = join_bounded(stderr_reader);
                 return Err(err);
             }
             Err(_) => {
                 terminate_process_tree(&mut child);
-                let _ = stderr_reader.join();
+                let _ = join_bounded(stderr_reader);
                 return Err(EnvError::plain("SSH pairing worker failed."));
             }
         }
@@ -2303,6 +2671,7 @@ fn execute_connect_pipeline(
     let should_register = {
         let guard = lock_state(state);
         !guard.closing
+            && !lifetime.is_revoked()
             && !pending.cancel_flag.load(Ordering::Relaxed)
             && guard
                 .connecting
@@ -2311,7 +2680,7 @@ fn execute_connect_pipeline(
     };
     if !should_register {
         terminate_process_tree(&mut child);
-        let _ = stderr_reader.join();
+        let _ = join_bounded(stderr_reader);
         return Err(EnvError::abort("The SSH operation was cancelled."));
     }
 
@@ -2321,6 +2690,7 @@ fn execute_connect_pipeline(
         local_port,
         remote_port: launch.remote_port,
         runtime_hash: launch.owner_runtime_hash.clone(),
+        lifetime,
         child,
         stderr_reader: Some(stderr_reader),
     };
@@ -2333,7 +2703,7 @@ fn execute_connect_pipeline(
     }
 
     Ok(ConnectSuccess {
-        connection_id: connection.id.clone(),
+        connection_id: remote_id.to_owned(),
         endpoint,
         remote_port: launch.remote_port,
         pairing_credential,
@@ -2363,15 +2733,18 @@ fn disconnect_operation(
             inner.cancelled = true;
         }
         pending.condvar.notify_all();
-        let mut inner = pending
+        let inner = pending
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        while inner.settled.is_none() {
-            inner = pending
-                .condvar
-                .wait(inner)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (inner, timeout) = pending
+            .condvar
+            .wait_timeout_while(inner, Duration::from_secs(15), |inner| {
+                inner.settled.is_none()
+            })
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if timeout.timed_out() && inner.settled.is_none() {
+            return Err(EnvError::plain("SSH connection cleanup timed out."));
         }
     }
 
@@ -2389,6 +2762,7 @@ fn issue_remote_pairing_credential(
     config: &EnvironmentConfig,
     connection: &SshConnectionConfig,
     known_hosts: Option<&KnownHostsPolicy>,
+    remote_id: &str,
     runtime_hash: &str,
     pair_script: &str,
     cancel: &Cancellation<'_>,
@@ -2396,7 +2770,7 @@ fn issue_remote_pairing_credential(
     let mut pair_params = ssh_params_base(config, connection, known_hosts);
     if let Some(map) = pair_params.as_object_mut() {
         map.insert("script".into(), json!(pair_script));
-        map.insert("args".into(), json!([connection.id, runtime_hash]));
+        map.insert("args".into(), json!([remote_id, runtime_hash]));
         map.insert("timeoutMs".into(), json!(SSH_COMMAND_TIMEOUT_MS));
     }
     let result = run_ssh_op("host.ssh.execScript", &pair_params, cancel).map_err(|err| {
@@ -2431,6 +2805,7 @@ fn open_ssh_tunnel(
     local_port: u16,
     remote_port: u16,
     cancel: &Cancellation<'_>,
+    lifetime: ForwardLifetime,
 ) -> Result<(Child, StderrReaderHandle), EnvError> {
     cancel.check().map_err(EnvError::abort)?;
     let ssh_command =
@@ -2467,19 +2842,22 @@ fn open_ssh_tunnel(
         terminate_process_tree(&mut child);
         return Err(EnvError::plain("SSH tunnel stderr was not captured."));
     };
-    let stderr_reader = thread::spawn(move || drain_bounded_tail(stderr));
+    let stderr_reader = spawn_signaled(move || {
+        let result = drain_bounded_tail(stderr);
+        lifetime.revoke();
+        result
+    });
 
     let deadline = Instant::now() + SSH_TUNNEL_READY_TIMEOUT;
     loop {
         if cancel.is_cancelled() {
             terminate_process_tree(&mut child);
-            let _ = stderr_reader.join();
+            let _ = join_bounded(stderr_reader);
             return Err(EnvError::abort("The SSH operation was cancelled."));
         }
         match child.try_wait() {
             Ok(Some(status)) => {
-                let stderr_text = stderr_reader
-                    .join()
+                let stderr_text = join_bounded(stderr_reader)
                     .ok()
                     .and_then(Result::ok)
                     .map(|(bytes, _)| String::from_utf8_lossy(&bytes).trim().to_owned())
@@ -2494,7 +2872,7 @@ fn open_ssh_tunnel(
             Ok(None) => {}
             Err(error) => {
                 terminate_process_tree(&mut child);
-                let _ = stderr_reader.join();
+                let _ = join_bounded(stderr_reader);
                 return Err(EnvError::plain(error.to_string()));
             }
         }
@@ -2503,7 +2881,7 @@ fn open_ssh_tunnel(
             Err(err) => {
                 if Instant::now() >= deadline {
                     terminate_process_tree(&mut child);
-                    let _ = stderr_reader.join();
+                    let _ = join_bounded(stderr_reader);
                     return Err(EnvError::plain(err));
                 }
             }
@@ -2512,7 +2890,7 @@ fn open_ssh_tunnel(
         while Instant::now() < step_deadline {
             if cancel.is_cancelled() {
                 terminate_process_tree(&mut child);
-                let _ = stderr_reader.join();
+                let _ = join_bounded(stderr_reader);
                 return Err(EnvError::abort("The SSH operation was cancelled."));
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -2630,6 +3008,244 @@ fn parse_pairing_credential(stdout: &str) -> Result<String, EnvError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_cancel_wakes_only_the_matching_generation() -> Result<(), String> {
+        let state = Arc::new(Mutex::new(SharedState::new()));
+        let flag = Arc::new(AtomicBool::new(false));
+        let pending = Arc::new(PendingConnect {
+            id: 1,
+            config_key: "test".to_owned(),
+            issue_pairing: false,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            inner: Mutex::new(PendingConnectInner {
+                waiters: 2,
+                cancelled: false,
+                settled: None,
+            }),
+            condvar: Condvar::new(),
+        });
+        lock_state(&state)
+            .connecting
+            .insert("test".into(), Arc::clone(&pending));
+        lock_state(&state).operations.insert(
+            "op".into(),
+            OperationEntry {
+                generation: 1,
+                connection_id: Some("test".into()),
+                cancel_flag: Arc::clone(&flag),
+            },
+        );
+        cancel_operation(&state, 2, "op");
+        assert!(!flag.load(Ordering::Relaxed));
+        let worker = {
+            let pending = Arc::clone(&pending);
+            spawn_signaled(move || await_pending_connect(&pending, &flag, false).is_err())
+        };
+        cancel_operation(&state, 1, "op");
+        assert!(join_bounded(worker)?);
+        assert!(!pending.cancel_flag.load(Ordering::Relaxed));
+        assert_eq!(
+            pending
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .waiters,
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn disconnect_cancels_and_joins_pending_connection() -> Result<(), String> {
+        let state = Arc::new(Mutex::new(SharedState::new()));
+        let pending = Arc::new(PendingConnect {
+            id: 1,
+            config_key: "test".to_owned(),
+            issue_pairing: false,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            inner: Mutex::new(PendingConnectInner {
+                waiters: 1,
+                cancelled: false,
+                settled: None,
+            }),
+            condvar: Condvar::new(),
+        });
+        lock_state(&state)
+            .connecting
+            .insert("test".to_owned(), Arc::clone(&pending));
+        let worker = spawn_signaled(move || {
+            let inner = pending.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let mut inner = pending
+                .condvar
+                .wait_while(inner, |inner| !inner.cancelled)
+                .unwrap_or_else(|p| p.into_inner());
+            inner.settled = Some(Err(EnvError::abort("cancelled")));
+            drop(inner);
+            pending.condvar.notify_all();
+        });
+        disconnect_operation(&state, "test").map_err(|error| error.message())?;
+        join_bounded(worker)?;
+        Ok(())
+    }
+
+    #[test]
+    fn cached_pin_is_used_only_when_live_scan_is_unavailable() {
+        let pin = "SHA256:expected";
+        let cached = json!({"observations": [{"fingerprint": pin, "keyType": "ssh-ed25519", "keyBlob": "pinned"}]});
+        let changed = json!({"observations": [{"fingerprint": "SHA256:changed", "keyType": "ssh-ed25519", "keyBlob": "changed"}]});
+        let empty = json!({"observations": []});
+        assert!(
+            matches!(select_host_key(Ok(&empty), pin, || Ok(cached.clone())), Ok((_, key)) if key == "pinned")
+        );
+        assert!(
+            matches!(select_host_key(Err(EnvError::plain("unavailable")), pin, || Ok(cached.clone())), Ok((_, key)) if key == "pinned")
+        );
+        assert!(matches!(
+            select_host_key(Ok(&changed), pin, || Ok(cached.clone())),
+            Err(EnvError::HostKeyMismatch)
+        ));
+        assert!(
+            select_host_key(
+                Err(EnvError::abort("cancelled")),
+                pin,
+                || Ok(cached.clone())
+            )
+            .is_err()
+        );
+        assert!(select_host_key(Ok(&empty), "SHA256:other", || Ok(cached)).is_err());
+    }
+    #[test]
+    fn probed_host_key_distinguishes_mismatch_from_unavailable() -> Result<(), String> {
+        let pin = "SHA256:expected";
+        let matching = json!([{"fingerprint": pin, "keyType": "ssh-ed25519", "keyBlob": "key"}]);
+        assert!(require_probed_key(Some(&matching), pin).is_ok());
+
+        let changed =
+            json!([{"fingerprint": "SHA256:other", "keyType": "ssh-ed25519", "keyBlob": "key"}]);
+        let Err(error) = require_probed_key(Some(&changed), pin) else {
+            return Err("changed host key should fail".to_owned());
+        };
+        assert_eq!(
+            EnvironmentConnectError::from(error),
+            EnvironmentConnectError::HostKeyMismatch
+        );
+
+        for observations in [
+            None,
+            Some(json!([])),
+            Some(json!([{"fingerprint": "SHA256:other"}])),
+        ] {
+            let Err(error) = require_probed_key(observations.as_ref(), pin) else {
+                return Err("unavailable host key should fail".to_owned());
+            };
+            assert_eq!(
+                EnvironmentConnectError::from(error),
+                EnvironmentConnectError::Failed
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn environment_connect_requires_pinned_runtime_and_trust() -> Result<(), String> {
+        let fingerprint = format!("SHA256:{}", "a".repeat(43));
+        let record = json!({
+            "environmentId": "12345678-1234-4234-8234-123456789abc",
+            "legacyConnectionIds": ["abcdefab-1234-4234-8234-123456789abc"],
+            "label": "Remote", "target": "user@host", "desired": "enabled",
+            "runtime": {"hash": "a".repeat(64)},
+            "trust": {"state": "pinned", "hostKeyFingerprint": fingerprint}
+        });
+        let (payload, hash) = environment_connect_payload(&record, false)?;
+        assert_ne!(
+            payload["connection"]["id"],
+            record["legacyConnectionIds"][0]
+        );
+        assert_eq!(
+            environment_remote_connection_id(&record)?,
+            "abcdefab-1234-4234-8234-123456789abc"
+        );
+        let mut no_legacy = record.clone();
+        no_legacy["legacyConnectionIds"] = json!([]);
+        assert_eq!(
+            environment_remote_connection_id(&no_legacy)?,
+            "12345678-1234-4234-8234-123456789abc"
+        );
+        assert_eq!(payload["issuePairingCredential"], false);
+        assert!(require_runtime_hash(Some(&hash), &hash).is_ok());
+        assert!(require_runtime_hash(Some(&hash), &"b".repeat(64)).is_err());
+        assert!(require_runtime_hash(None, &hash).is_ok());
+        for (field, value) in [
+            ("credentialRef", json!("invalid:reference")),
+            ("runtime", json!({"hash": "invalid"})),
+            ("trust", json!({"state": "unknown"})),
+            ("desired", json!("disabled")),
+            ("environmentId", json!("invalid")),
+            ("legacyConnectionIds", json!(["invalid"])),
+        ] {
+            let mut invalid = record.clone();
+            invalid[field] = value;
+            assert!(environment_connect_payload(&invalid, false).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn staged_linux_hostds_validate_manifest_and_pin_binary_content() -> Result<(), String> {
+        let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let wsl = temp.path().join("wsl-helpers");
+        let root = temp.path().join("hostd");
+        let flag = AtomicBool::new(false);
+        let cancel = Cancellation::with_flag(&flag);
+        assert!(staged_linux_hostds(&wsl, &cancel)?.is_empty());
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        assert!(staged_linux_hostds(&wsl, &cancel)?.is_empty());
+        let manifest = root.join("manifest.json");
+        let write_manifest = |targets: Value| {
+            fs::write(
+                &manifest,
+                json!({
+                    "helper": "poracode-hostd",
+                    "protocolVersion": 1,
+                    "clientProtocolVersion": 1,
+                    "targets": targets,
+                })
+                .to_string(),
+            )
+            .map_err(|e| e.to_string())
+        };
+        write_manifest(json!(["win32-x64"]))?;
+        assert!(staged_linux_hostds(&wsl, &cancel)?.is_empty());
+        write_manifest(json!(["linux-x64", "linux-x64"]))?;
+        assert!(staged_linux_hostds(&wsl, &cancel).is_err());
+        write_manifest(json!(["linux-x64"]))?;
+        assert!(staged_linux_hostds(&wsl, &cancel).is_err());
+        write_manifest(json!(["linux-x64", "linux-arm64"]))?;
+        for target in ["linux-x64", "linux-arm64"] {
+            let dir = root.join(target);
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let mut bytes = [0u8; 64];
+            bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+            bytes[18] = if target == "linux-x64" { 62 } else { 183 };
+            fs::write(dir.join("poracode-hostd"), bytes).map_err(|e| e.to_string())?;
+        }
+        let hosts = staged_linux_hostds(&wsl, &cancel)?;
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(hosts[0]["path"], "hostd/linux-arm64/poracode-hostd");
+        assert_eq!(hosts[1]["path"], "hostd/linux-x64/poracode-hostd");
+        let binary = root.join("linux-x64").join("poracode-hostd");
+        let mut bytes = fs::read(&binary).map_err(|e| e.to_string())?;
+        bytes[63] = 1;
+        fs::write(binary, bytes).map_err(|e| e.to_string())?;
+        let changed = staged_linux_hostds(&wsl, &cancel)?;
+        assert_ne!(hosts[1]["sha256"], changed[1]["sha256"]);
+        write_manifest(json!([42]))?;
+        assert!(staged_linux_hostds(&wsl, &cancel).is_err());
+        fs::write(&manifest, b"{}").map_err(|e| e.to_string())?;
+        assert!(staged_linux_hostds(&wsl, &cancel).is_err());
+        Ok(())
+    }
 
     #[test]
     fn parses_ssh_config_hosts_and_ignores_wildcards_and_comments() {

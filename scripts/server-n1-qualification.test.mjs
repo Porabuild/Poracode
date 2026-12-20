@@ -1,18 +1,23 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { PassThrough } from "node:stream";
 import { test } from "node:test";
+import { buildIdentityEvidence } from "./server-n1-qualification/server-session.mjs";
 import {
   NoPublishedServerN1Error,
   assertTarballChecksum,
@@ -30,6 +35,115 @@ import {
   serverArtifactAssetName,
   TYPED_EXIT_CODES,
 } from "./server-n1-qualification.mjs";
+import {
+  assertPrefixOutsideCheckout,
+  createQualificationDirectory,
+} from "./server-n1-qualification/workspace.mjs";
+import {
+  stopPidFileDaemon,
+  waitForDaemonReady,
+} from "./server-n1-qualification/server-process.mjs";
+
+void test("N-1 startup recognizes split markers and cleans up on exit", async (t) => {
+  const fetchMock = t.mock.method(globalThis, "fetch", () => {
+    throw new Error("unexpected health probe");
+  });
+  const daemon = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    exitCode: null,
+    signalCode: null,
+  });
+  const ready = waitForDaemonReady(daemon, 12345, 2_000);
+  daemon.stdout.write("secret output listening a");
+  daemon.stdout.write("t: http://example.test");
+  assert.equal(await ready, "stdout");
+  assert.equal(daemon.stdout.listenerCount("data"), 0);
+  assert.equal(daemon.listenerCount("exit"), 0);
+  assert.equal(fetchMock.mock.callCount(), 0);
+
+  const exited = waitForDaemonReady(daemon, 12345, 2_000);
+  daemon.emit("exit", 1, null);
+  await assert.rejects(exited, /exited before listening/);
+  assert.equal(daemon.stdout.listenerCount("data"), 0);
+  assert.equal(daemon.listenerCount("error"), 0);
+});
+
+void test("N-1 cleanup never signals a stale pid marker", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "n1-stop-test-"));
+  try {
+    const prefix = join(root, "prefix");
+    const entryDir = join(prefix, "current", "lib");
+    const profile = join(root, "profile");
+    const argsFile = join(root, "args.json");
+    mkdirSync(entryDir, { recursive: true });
+    writeFileSync(join(prefix, "poracode-server.pid"), "67890\n");
+    writeFileSync(`${profile}.host-owner.json`, JSON.stringify({ phase: "running", pid: 12345 }));
+    writeFileSync(
+      join(entryDir, "server.cjs"),
+      `require("node:fs").writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2))); process.exitCode = 1;`,
+    );
+    const kill = t.mock.method(process, "kill", () => {
+      throw new Error("unexpected PID signal");
+    });
+    await assert.rejects(
+      stopPidFileDaemon(prefix, profile, { HOME: root, PORACODE_BASE_DIR: profile }),
+    );
+    assert.deepEqual(JSON.parse(readFileSync(argsFile, "utf8")), ["stop", "--if-pid", "12345"]);
+    assert.equal(kill.mock.callCount(), 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+void test("the N-1 install prefix must be outside the checkout, including across drives", () => {
+  const checkout = join(tmpdir(), "checkout");
+  assert.throws(() => assertPrefixOutsideCheckout(checkout, checkout));
+  assert.throws(() => assertPrefixOutsideCheckout(join(checkout, "prefix"), checkout));
+  assertPrefixOutsideCheckout(join(tmpdir(), "prefix"), checkout);
+  if (process.platform === "win32") {
+    assertPrefixOutsideCheckout("C:/scratch/prefix", "E:/work/checkout");
+    assert.throws(() => assertPrefixOutsideCheckout("e:/work/checkout/prefix", "E:/work/checkout"));
+  }
+});
+
+void test("N-1 prefix checks resolve existing links", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "n1-workspace-test-"));
+  try {
+    const checkout = join(root, "checkout");
+    mkdirSync(checkout);
+    const link = join(root, "checkout-link");
+    try {
+      symlinkSync(checkout, link, process.platform === "win32" ? "junction" : "dir");
+    } catch (error) {
+      if (error.code === "EPERM" || error.code === "EACCES") {
+        t.skip("filesystem does not permit creating links");
+        return;
+      }
+      throw error;
+    }
+    assert.throws(() => assertPrefixOutsideCheckout(join(link, "new", "prefix"), checkout));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+void test("N-1 cleanup removes only the owned directory", () => {
+  const root = mkdtempSync(join(tmpdir(), "n1-workspace-test-"));
+  try {
+    const checkout = join(root, "checkout");
+    mkdirSync(checkout);
+    const sentinel = join(root, "sentinel");
+    writeFileSync(sentinel, "keep");
+    const owned = createQualificationDirectory(root);
+    assert.equal(statSync(owned.directory).isDirectory(), true);
+    owned.remove();
+    assert.equal(existsSync(owned.directory), false);
+    assert.equal(readFileSync(sentinel, "utf8"), "keep");
+    assert.equal(existsSync(checkout), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 void test("pairing credential extraction consumes raw CLI output before redaction", () => {
   const output = 'startup noise\n{"pairingUrl":"https://fixture.test/pair#token=fixture-secret"}\n';
@@ -94,13 +208,14 @@ function release(tag, { draft = false, prerelease = false, assets = [] } = {}) {
 const CANDIDATE = "1.8.1";
 const TARGET = "darwin-arm64";
 const META = serverArtifactAssetName(TARGET);
+const stableAssets = (version) => [META, n1TarballAssetName(version, TARGET)];
 
 void test("selects the newest stable release strictly below the candidate", () => {
   const releases = [
     release("v1.8.1", { assets: [META] }), // equal: never an N-1
     release("v1.9.0", { prerelease: true, assets: [META] }), // prerelease: never stable
-    release("v1.7.2", { assets: [META] }),
-    release("v1.6.0", { assets: [META] }),
+    release("v1.7.2", { assets: stableAssets("1.7.2") }),
+    release("v1.6.0", { assets: stableAssets("1.6.0") }),
   ];
   const selected = selectN1Release({ releases, candidateVersion: CANDIDATE, target: TARGET });
   assert.equal(selected.version, "1.7.2");
@@ -114,8 +229,8 @@ void test("prefers the highest qualifier and records every ignored release", () 
     release("v1.9.0", { draft: true, assets: [META] }), // draft
     release("nightly-2026-09-01"), // unparseable tag
     release("v1.7.9", { assets: ["unrelated.zip"] }), // no metadata asset for the target
-    release("v1.4.0", { assets: [META] }),
-    release("v1.5.0", { assets: [META] }),
+    release("v1.4.0", { assets: stableAssets("1.4.0") }),
+    release("v1.5.0", { assets: stableAssets("1.5.0") }),
   ];
   const selected = selectN1Release({ releases, candidateVersion: CANDIDATE, target: TARGET });
   assert.equal(selected.version, "1.5.0");
@@ -125,6 +240,25 @@ void test("prefers the highest qualifier and records every ignored release", () 
   assert.equal(byTag.get("nightly-2026-09-01").reason, "tag is not plain X.Y.Z");
   assert.match(byTag.get("v1.7.9").reason, /no server-artifact-darwin-arm64\.json asset/u);
   assert.equal(byTag.get("v1.5.0").decision, "selected");
+});
+
+void test("skips a stable release without its target tarball", () => {
+  const releases = [
+    release("v1.7.9", { assets: [META] }),
+    release("v1.7.2", { assets: stableAssets("1.7.2") }),
+  ];
+  const selected = selectN1Release({ releases, candidateVersion: CANDIDATE, target: TARGET });
+  assert.equal(selected.tag, "v1.7.2");
+  assert.match(selected.evidence.find((entry) => entry.tag === "v1.7.9").reason, /tar\.gz/u);
+  assert.throws(
+    () =>
+      selectN1Release({
+        releases: releases.slice(0, 1),
+        candidateVersion: CANDIDATE,
+        target: TARGET,
+      }),
+    NoPublishedServerN1Error,
+  );
 });
 
 void test("the first stable server release can qualify from the latest eligible published nightly", () => {
@@ -269,6 +403,18 @@ void test("redaction covers pairing URLs, query tokens, bearers, and token field
   assert.match(clean, /"accessToken":"\[redacted\]"/u);
 });
 
+void test("redaction covers nested serialized credentials and pairing URLs", () => {
+  const secret = "synthetic-private-value";
+  const url = "https://pair.fixture.test/join#token=synthetic-pair-value";
+  const inner = JSON.stringify({ accessToken: secret, pairingUrl: url });
+  for (const encoded of [JSON.stringify(inner), JSON.stringify(JSON.stringify(inner))]) {
+    const clean = redactSecrets(encoded);
+    assert.doesNotMatch(clean, /synthetic-private-value|synthetic-pair-value|pair\.fixture\.test/u);
+    assert.match(clean, /\[redacted\]/u);
+    assert.match(clean, /\[redacted-pairing-url\]/u);
+    assert.doesNotThrow(() => JSON.parse(clean));
+  }
+});
 void test("redaction leaves ordinary text untouched", () => {
   const plain = "upgraded to 1.8.1 (pre-migration backup at /tmp/backup)";
   assert.equal(redactSecrets(plain), plain);
@@ -312,6 +458,30 @@ void test("every typed failure exits nonzero and NO_PUBLISHED_SERVER_N1 is its o
 });
 
 // ── Authenticated running-owner status (versioned detailed view) ──────────
+
+void test("predecessor build evidence excludes untrusted metadata", () => {
+  const build = {
+    version: "2.0.0",
+    entrypointSha256: "a".repeat(64),
+    layoutKind: "prefix",
+    root: "/private/path",
+    sourceRevision: "synthetic-private-value",
+    extra: { accessToken: "synthetic-private-value" },
+  };
+  assert.deepEqual(buildIdentityEvidence(build), {
+    version: "2.0.0",
+    entrypointSha256: "a".repeat(64),
+    layoutKind: "prefix",
+  });
+  assert.deepEqual(
+    buildIdentityEvidence({
+      version: "synthetic-private-value",
+      entrypointSha256: {},
+      layoutKind: "synthetic-private-value",
+    }),
+    { version: null, entrypointSha256: null, layoutKind: null },
+  );
+});
 
 void test("readRunningStatus reads formatVersion 1 running-owner .status.build", () => {
   let capturedArgs = null;
@@ -382,7 +552,7 @@ void test("readRunningStatus fails closed on any basic, legacy or malformed stat
 
 // ── Persisted terminal scrollback fingerprint (real layout, chunked bytes) ─
 
-void test("fingerprintPayloads finds the marker in legacy and chunked scrollback", async () => {
+void test("fingerprintPayloads preserves goal payloads and finds legacy and chunked scrollback", async () => {
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(":memory:");
   const MARKER = "n1q-86-turn";
@@ -423,15 +593,32 @@ void test("fingerprintPayloads finds the marker in legacy and chunked scrollback
       db.prepare("DELETE FROM thread_terminal_scrollback").run();
       db.prepare("DELETE FROM thread_terminal_scrollback_chunks").run();
     };
-    const fingerprint = (marker) =>
+    const snapshot = (marker) =>
       fingerprintPayloads({
         database: db,
         shellId: THREAD,
         projectPath: "/p",
         receiptId: "r",
-        goalMarker: null,
+        goalMarker: "goal-id",
         scrollbackMarker: marker,
-      }).scrollbackMarker;
+      });
+    const fingerprint = (marker) => snapshot(marker).scrollbackMarker;
+    const payload = JSON.stringify({ objective: "goal-id keep this thread on track" });
+    const addItem = db.prepare("INSERT INTO thread_runtime_items VALUES (?, ?, ?, ?, ?)");
+    addItem.run("goal-id", "goal", "completed", "other", payload);
+    addItem.run("message", "message", "completed", THREAD, payload);
+    addItem.run("old", "goal", "completed", THREAD, "{}");
+    assert.equal(snapshot(MARKER).goalItem, undefined);
+    addItem.run("goal-id", "goal", "completed", THREAD, payload);
+    assert.deepEqual(
+      { ...snapshot(MARKER).goalItem },
+      {
+        item_id: "goal-id",
+        type: "goal",
+        state: "completed",
+        payload,
+      },
+    );
 
     // (a) Legacy layout: marker in the plain transcript column.
     insertRow(`# echo ${MARKER}\r\n`, 0);
@@ -473,6 +660,92 @@ void test("fingerprintPayloads finds the marker in legacy and chunked scrollback
 });
 
 // ── Fixture provider isolation ───────────────────────────────────────────
+
+void test(
+  "Windows N-1 fixture runs only its isolated provider script",
+  { skip: process.platform !== "win32" },
+  () => {
+    const root = mkdtempSync(join(tmpdir(), "n1-fixture-"));
+    try {
+      const fixtureHome = join(root, "fixture home");
+      const sentinelBin = join(root, "sentinel");
+      const npmCli = join(sentinelBin, "node_modules/npm/bin/npm-cli.js");
+      mkdirSync(join(sentinelBin, "node_modules/npm/bin"), { recursive: true });
+      writeFileSync(npmCli, "");
+      writeFileSync(join(sentinelBin, "npm.cmd"), "");
+      writeFileSync(join(sentinelBin, "claude.cmd"), "@echo sentinel\r\n");
+      const overlay = prepareN1FixtureProvider(fixtureHome, sentinelBin);
+      const binDir = join(fixtureHome, ".local", "bin");
+      assert.equal(overlay.HOME, fixtureHome);
+      assert.equal(overlay.USERPROFILE, fixtureHome);
+      assert.equal(overlay.PATH.split(delimiter)[0], binDir);
+      assert.ok(!overlay.PATH.includes(sentinelBin));
+      assert.equal(overlay.npm_execpath, npmCli);
+      assert.ok(overlay.LOCALAPPDATA.startsWith(fixtureHome));
+      assert.ok(overlay.APPDATA.startsWith(fixtureHome));
+      const probe = (args, input = "") =>
+        spawnSync(overlay.SHELL, ["/d", "/q", "/c", "call", "claude", ...args], {
+          cwd: binDir,
+          env: { ...process.env, ...overlay },
+          encoding: "utf8",
+          input,
+          timeout: 5000,
+        });
+      const version = probe(["--version"]);
+      assert.equal(version.status, 0, version.stderr);
+      assert.equal(version.stdout.trim(), "2.0.0 (poracode-n1-fixture)");
+      const interactive = probe([], "set /a n1qsum=84+2 >nul & echo n1q-!n1qsum!-turn\r\nexit\r\n");
+      assert.equal(interactive.status, 0, interactive.stderr);
+      assert.match(interactive.stdout, /n1q-86-turn/u);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+void test("candidate identity comes from the archive and rejects ambiguous members", async () => {
+  const { readCandidateArtifact } =
+    await import("./server-n1-qualification/candidate-artifact.mjs");
+  const { resolveTar, tarCommand } = await import("./server-host-tools.mjs");
+  const root = mkdtempSync(join(tmpdir(), "n1-candidate-"));
+  try {
+    const stage = join(root, "stage");
+    mkdirSync(join(stage, "lib"), { recursive: true });
+    writeFileSync(
+      join(stage, "package.json"),
+      JSON.stringify({ name: "poracode-server", version: "2.1.0" }),
+    );
+    const entry = "candidate server bytes";
+    writeFileSync(join(stage, "lib", "server.cjs"), entry);
+    const archive = join(root, "candidate.tar.gz");
+    const make = (...members) => {
+      const [command, args] = tarCommand(resolveTar(), ["-czf", archive, "-C", stage, ...members]);
+      const result = spawnSync(command, args, { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    make(".");
+    const identity = await readCandidateArtifact(archive, root);
+    assert.equal(identity.version, "2.1.0");
+    assert.equal(identity.entrypointSha256, createHash("sha256").update(entry).digest("hex"));
+    const duplicate = join(root, "duplicate");
+    mkdirSync(duplicate);
+    writeFileSync(join(duplicate, "package.json"), "{}");
+    make("package.json", "-C", duplicate, "package.json", "-C", stage, "lib/server.cjs");
+    await assert.rejects(readCandidateArtifact(archive, root), /exactly one package\.json/u);
+    make("package.json");
+    await assert.rejects(readCandidateArtifact(archive, root), /exactly one lib\/server\.cjs/u);
+    const other = join(root, "other");
+    mkdirSync(join(other, "lib"), { recursive: true });
+    writeFileSync(join(other, "lib", "SERVER.cjs"), "different server");
+    writeFileSync(join(other, "PACKAGE.JSON"), "{}");
+    make("package.json", "lib/server.cjs", "-C", other, "lib/SERVER.cjs");
+    await assert.rejects(readCandidateArtifact(archive, root), /exactly one lib\/server\.cjs/u);
+    make("package.json", "lib/server.cjs", "-C", other, "PACKAGE.JSON");
+    await assert.rejects(readCandidateArtifact(archive, root), /exactly one package\.json/u);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 void test(
   "prepareN1FixtureProvider resolves the fixture ahead of inherited PATH and login init",

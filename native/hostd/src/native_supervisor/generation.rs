@@ -44,8 +44,29 @@ pub const GENERATION_METHODS: [&str; 10] = [
     "cancelJudgeExperiment",
 ];
 
-const DEFAULT_MAX_CONCURRENT_GENERATIONS: usize = 4;
+pub(super) fn admission_limit(document: &Value, key: &str) -> Result<u64, String> {
+    let Some(policy) = document.get("hostResourceAdmission") else {
+        return Ok(0);
+    };
+    let policy = policy
+        .as_object()
+        .ok_or_else(|| "host_resource_policy_unavailable".to_owned())?;
+    for field in [
+        "maxActiveAgentSessions",
+        "maxActiveTerminalShells",
+        "maxActiveGenerationHelpers",
+    ] {
+        if policy
+            .get(field)
+            .is_some_and(|value| value.as_u64().is_none())
+        {
+            return Err("host_resource_policy_unavailable".to_owned());
+        }
+    }
+    Ok(policy.get(key).and_then(Value::as_u64).unwrap_or(0))
+}
 
+const DEFAULT_MAX_CONCURRENT_GENERATIONS: usize = 4;
 const TITLE_GEN_TIMEOUT: Duration = Duration::from_secs(30);
 const SCHEDULE_EVAL_TIMEOUT: Duration = Duration::from_secs(45);
 const EXTRACTION_TIMEOUT: Duration = Duration::from_secs(60);
@@ -66,7 +87,6 @@ const DEFAULT_MAX_DIFF_CHARS_PER_FILE: usize = 3_000;
 const MAX_CONTEXT_CHARS: usize = 50_000;
 const MAX_INLINE_SOURCE_CHARS: usize = 80_000;
 const MAX_SCHEDULE_REASON_CHARS: usize = 1_000;
-const SEMAPHORE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 const EXTRACTION_PROMPT: &str = "\
 Summarize the task context from this conversation for handoff to a different AI assistant.\n\
@@ -143,7 +163,7 @@ trait OneShotRunner: Send + Sync {
         &self,
         provider_id: &str,
         cwd: &str,
-        model: Option<&str>,
+        selection: (Option<&str>, Option<&str>),
         prompt: &str,
         cancel_flag: Arc<AtomicBool>,
         timeout: Duration,
@@ -155,7 +175,7 @@ impl OneShotRunner for super::providers::ProviderExecutor {
         &self,
         provider_id: &str,
         cwd: &str,
-        model: Option<&str>,
+        selection: (Option<&str>, Option<&str>),
         prompt: &str,
         cancel_flag: Arc<AtomicBool>,
         timeout: Duration,
@@ -164,7 +184,7 @@ impl OneShotRunner for super::providers::ProviderExecutor {
             self,
             provider_id,
             cwd,
-            model,
+            selection,
             prompt,
             cancel_flag,
             timeout,
@@ -179,6 +199,7 @@ impl OneShotRunner for super::providers::ProviderExecutor {
 struct LimiterState {
     in_flight: usize,
     max: usize,
+    revision: u64,
 }
 
 struct ConcurrencyLimiter {
@@ -204,6 +225,7 @@ impl ConcurrencyLimiter {
             state: Mutex::new(LimiterState {
                 in_flight: 0,
                 max: max.max(1),
+                revision: 0,
             }),
             wake: Condvar::new(),
         }
@@ -213,28 +235,37 @@ impl ConcurrencyLimiter {
         &self,
         cancel_flag: &AtomicBool,
         shutdown_flag: &AtomicBool,
+        configured_max: impl Fn() -> Result<Option<usize>, String>,
     ) -> Result<ConcurrencyPermit<'_>, String> {
-        let mut guard = lock_unpoisoned(&self.state);
         loop {
+            let revision = lock_unpoisoned(&self.state).revision;
+            let configured_max = configured_max()?;
+            let mut guard = lock_unpoisoned(&self.state);
+            if guard.revision != revision {
+                continue;
+            }
             if shutdown_flag.load(Ordering::Acquire) {
                 return Err("Generation service has shut down.".to_owned());
             }
             if cancel_flag.load(Ordering::Acquire) {
                 return Err("Generation request was cancelled.".to_owned());
             }
-            if guard.in_flight < guard.max {
+            let max = configured_max.unwrap_or(guard.max);
+            if max == 0 || guard.in_flight < max {
                 guard.in_flight += 1;
                 return Ok(ConcurrencyPermit { limiter: self });
             }
-            let (next_guard, _) = match self.wake.wait_timeout(guard, SEMAPHORE_POLL_INTERVAL) {
-                Ok(res) => res,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            guard = next_guard;
+            drop(
+                self.wake
+                    .wait(guard)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
         }
     }
 
     fn notify_all(&self) {
+        let mut guard = lock_unpoisoned(&self.state);
+        guard.revision = guard.revision.wrapping_add(1);
         self.wake.notify_all();
     }
 }
@@ -331,6 +362,8 @@ fn wsl_drvf_to_windows_path(linux_path: &str) -> Option<String> {
 struct ModelSelection {
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 fn resolve_model(selection: Option<&ModelSelection>) -> Option<&str> {
@@ -338,6 +371,12 @@ fn resolve_model(selection: Option<&ModelSelection>) -> Option<&str> {
         .and_then(|s| s.model.as_deref())
         .map(str::trim)
         .filter(|m| !m.is_empty())
+}
+
+fn resolve_effort(selection: Option<&ModelSelection>) -> Option<&str> {
+    selection
+        .and_then(|s| s.effort.as_deref())
+        .filter(|effort| !effort.is_empty())
 }
 
 #[derive(Debug, Deserialize)]
@@ -519,6 +558,8 @@ pub struct GenerationService {
     executor: Arc<dyn OneShotRunner>,
     scrollback: Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
     db: Option<Arc<EmbeddedDb>>,
+    settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
+    _settings_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     limiter: Arc<ConcurrencyLimiter>,
     extraction_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     schedule_eval_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -557,6 +598,26 @@ impl GenerationService {
         self
     }
 
+    pub fn with_settings(
+        mut self,
+        settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
+    ) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    pub fn with_settings_events(mut self, events: Arc<crate::events::EventBus>) -> Self {
+        let limiter = Arc::downgrade(&self.limiter);
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            if let Some(limiter) = limiter.upgrade() {
+                limiter.notify_all();
+            }
+        });
+        events.watch_settings(&wake);
+        self._settings_wake = Some(wake);
+        self
+    }
+
     fn from_runner(
         executor: Arc<dyn OneShotRunner>,
         scrollback: Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
@@ -567,6 +628,8 @@ impl GenerationService {
             executor,
             scrollback,
             db,
+            settings: None,
+            _settings_wake: None,
             limiter: Arc::new(ConcurrencyLimiter::new(max_concurrent)),
             extraction_cancels: Mutex::new(HashMap::new()),
             schedule_eval_cancels: Mutex::new(HashMap::new()),
@@ -650,37 +713,63 @@ impl GenerationService {
     fn cancel_extract_context(&self, thread_id: &str) {
         if let Some(flag) = lock_unpoisoned(&self.extraction_cancels).get(thread_id) {
             flag.store(true, Ordering::SeqCst);
+            self.limiter.notify_all();
         }
     }
 
     fn cancel_schedule_completion_evaluation(&self, id: &str) {
         if let Some(flag) = lock_unpoisoned(&self.schedule_eval_cancels).get(id) {
             flag.store(true, Ordering::SeqCst);
+            self.limiter.notify_all();
         }
     }
 
     fn cancel_judge_experiment(&self, experiment_id: &str) {
         if let Some(flag) = lock_unpoisoned(&self.judge_cancels).remove(experiment_id) {
             flag.store(true, Ordering::SeqCst);
+            self.limiter.notify_all();
         }
+    }
+
+    fn configured_generation_max(&self) -> Result<Option<usize>, String> {
+        let Some(db) = &self.db else {
+            return Ok(None);
+        };
+        let (document, _) = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(db),
+        )
+        .map_err(|_| "host_resource_policy_unavailable".to_owned())?;
+        let limit = admission_limit(&document, "maxActiveGenerationHelpers")?;
+        usize::try_from(limit)
+            .map(Some)
+            .map_err(|_| "host_resource_policy_unavailable".to_owned())
+    }
+
+    pub(super) fn generation_usage(&self) -> (usize, usize) {
+        let active = lock_unpoisoned(&self.limiter.state).in_flight;
+        let total = lock_unpoisoned(&self.in_flight_cancels).len();
+        (active, total.saturating_sub(active))
     }
 
     fn run_with_fallback(
         &self,
         provider_id: &str,
         cwd: &str,
-        model: Option<&str>,
+        selection: Option<&ModelSelection>,
         attempts: Vec<PromptAttempt>,
         cancel_flag: &Arc<AtomicBool>,
         timeout: Duration,
     ) -> Result<String, String> {
         let _flight_guard = self.track_in_flight(Arc::clone(cancel_flag));
-        let _permit = self.limiter.acquire(cancel_flag, &self.shutdown_flag)?;
+        let _permit = self.limiter.acquire(cancel_flag, &self.shutdown_flag, || {
+            self.configured_generation_max()
+        })?;
         run_one_shot_with_fallback(
             self.executor.as_ref(),
             provider_id,
             cwd,
-            model,
+            selection,
             &attempts,
             cancel_flag,
             timeout,
@@ -703,7 +792,7 @@ impl GenerationService {
         let raw = self.run_with_fallback(
             &parsed.agent_kind,
             parsed.project_location.execution_cwd(),
-            resolve_model(parsed.selection.as_ref()),
+            parsed.selection.as_ref(),
             vec![PromptAttempt::new("title", prompt)],
             &cancel_flag,
             TITLE_GEN_TIMEOUT,
@@ -751,7 +840,7 @@ impl GenerationService {
         let raw = self.run_with_fallback(
             &parsed.agent_kind,
             parsed.project_location.execution_cwd(),
-            resolve_model(parsed.selection.as_ref()),
+            parsed.selection.as_ref(),
             vec![
                 PromptAttempt::new("full", full_prompt),
                 PromptAttempt::new("files-only", files_only_prompt),
@@ -788,7 +877,7 @@ impl GenerationService {
         let text = self.run_with_fallback(
             &parsed.agent_kind,
             parsed.project_location.execution_cwd(),
-            resolve_model(parsed.selection.as_ref()),
+            parsed.selection.as_ref(),
             attempts,
             &cancel_flag,
             MEMORY_GEN_TIMEOUT,
@@ -858,7 +947,7 @@ impl GenerationService {
         let raw = self.run_with_fallback(
             &parsed.agent_kind,
             parsed.project_location.execution_cwd(),
-            resolve_model(parsed.selection.as_ref()),
+            parsed.selection.as_ref(),
             vec![
                 PromptAttempt::new("full", full_prompt),
                 PromptAttempt::new("files-only", files_only_prompt),
@@ -901,12 +990,18 @@ impl GenerationService {
             flag: Arc::clone(&cancel_flag),
         };
 
-        let model = parsed
-            .config
-            .get("model")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|m| !m.is_empty());
+        let selection = ModelSelection {
+            model: parsed
+                .config
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            effort: parsed
+                .config
+                .get("effort")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        };
         let prompt = build_schedule_evaluation_prompt(
             condition,
             parsed.summary.as_deref(),
@@ -916,7 +1011,7 @@ impl GenerationService {
         let raw = self.run_with_fallback(
             &parsed.agent_kind,
             parsed.project_location.execution_cwd(),
-            model,
+            Some(&selection),
             vec![PromptAttempt::new("evaluation", prompt)],
             &cancel_flag,
             SCHEDULE_EVAL_TIMEOUT,
@@ -975,7 +1070,7 @@ impl GenerationService {
         let raw = self.run_with_fallback(
             &parsed.agent_kind,
             parsed.project_location.execution_cwd(),
-            resolve_model(parsed.selection.as_ref()),
+            parsed.selection.as_ref(),
             attempts,
             &cancel_flag,
             EXTRACTION_TIMEOUT,
@@ -1054,6 +1149,7 @@ impl GenerationService {
                 cancels.insert(parsed.experiment_id.clone(), Arc::clone(&cancel_flag))
             {
                 prev.store(true, Ordering::SeqCst);
+                self.limiter.notify_all();
             }
         }
         let _guard = MapCancelGuard {
@@ -1115,7 +1211,7 @@ impl GenerationService {
         let raw = self.run_with_fallback(
             &parsed.agent_kind,
             &workspace_cwd,
-            resolve_model(parsed.selection.as_ref()),
+            parsed.selection.as_ref(),
             attempts,
             &cancel_flag,
             JUDGE_TIMEOUT,
@@ -1184,7 +1280,7 @@ fn run_one_shot_with_fallback(
     runner: &dyn OneShotRunner,
     provider_id: &str,
     cwd: &str,
-    model: Option<&str>,
+    selection: Option<&ModelSelection>,
     attempts: &[PromptAttempt],
     cancel_flag: &Arc<AtomicBool>,
     timeout: Duration,
@@ -1201,7 +1297,7 @@ fn run_one_shot_with_fallback(
         match runner.run_one_shot(
             provider_id,
             cwd,
-            model,
+            (resolve_model(selection), resolve_effort(selection)),
             &attempt.prompt,
             Arc::clone(cancel_flag),
             timeout,
@@ -2447,6 +2543,7 @@ mod tests {
 
     struct ScriptedRunner {
         calls: Mutex<Vec<String>>,
+        efforts: Mutex<Vec<Option<String>>>,
         handler: ScriptedHandler,
     }
 
@@ -2467,6 +2564,7 @@ mod tests {
         {
             Arc::new(Self {
                 calls: Mutex::new(Vec::new()),
+                efforts: Mutex::new(Vec::new()),
                 handler: Box::new(f),
             })
         }
@@ -2481,13 +2579,14 @@ mod tests {
             &self,
             provider_id: &str,
             cwd: &str,
-            model: Option<&str>,
+            selection: (Option<&str>, Option<&str>),
             prompt: &str,
             cancel_flag: Arc<AtomicBool>,
             timeout: Duration,
         ) -> Result<String, String> {
             lock_unpoisoned(&self.calls).push(prompt.to_owned());
-            (self.handler)(provider_id, cwd, model, prompt, cancel_flag, timeout)
+            lock_unpoisoned(&self.efforts).push(selection.1.map(str::to_owned));
+            (self.handler)(provider_id, cwd, selection.0, prompt, cancel_flag, timeout)
         }
     }
 
@@ -2596,6 +2695,44 @@ mod tests {
                 2
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn utility_effort_is_preserved_across_fallback_attempts() {
+        let runner = ScriptedRunner::new(|_, _, model, prompt, _, _| {
+            assert_eq!(model, Some("gpt-test"));
+            if prompt.chars().count() > 20_000 {
+                Err("context length exceeded".to_owned())
+            } else {
+                Ok("summary".to_owned())
+            }
+        });
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (service, _) = make_test_service(Arc::clone(&runner), temp.path(), 4);
+        let result = service
+            .dispatch(
+                "generateMemoryText",
+                &json!({
+                    "projectLocation": { "kind": "posix", "path": temp.path().to_string_lossy() },
+                    "agentKind": "codex",
+                    "prompt": "x".repeat(21_000),
+                    "selection": { "model": "gpt-test", "effort": "high" },
+                }),
+            )
+            .expect("fallback succeeds");
+        assert_eq!(result["text"], "summary");
+        assert_eq!(
+            *lock_unpoisoned(&runner.efforts),
+            vec![Some("high".to_owned()); 2]
+        );
+        assert_eq!(resolve_effort(None), None);
+        assert_eq!(
+            resolve_effort(Some(&ModelSelection {
+                model: None,
+                effort: Some(String::new())
+            })),
+            None
         );
     }
 
@@ -2750,5 +2887,99 @@ mod tests {
         assert_eq!(res["winnerThreadId"], json!("t-1"));
         assert_eq!(res["rationale"], json!("Solution 1 is accurate."));
         assert_eq!(res["hash"].as_str().map(str::len), Some(64));
+    }
+
+    #[test]
+    fn invalid_admission_policy_refuses_every_resource_class() {
+        let document = json!({"hostResourceAdmission": {"maxActiveTerminalShells": -1}});
+        assert!(admission_limit(&document, "maxActiveAgentSessions").is_err());
+        assert!(admission_limit(&document, "maxActiveGenerationHelpers").is_err());
+        let document = json!({"hostResourceAdmission": {"maxActiveAgentSessions": 1}});
+        assert_eq!(
+            admission_limit(&document, "maxActiveAgentSessions").unwrap(),
+            1
+        );
+        assert_eq!(
+            admission_limit(&document, "maxActiveGenerationHelpers").unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn generation_waiter_wakes_when_policy_changes() {
+        let limiter = ConcurrencyLimiter::new(1);
+        let cancel = AtomicBool::new(false);
+        let shutdown = AtomicBool::new(false);
+        let policy = AtomicUsize::new(1);
+        let first = limiter.acquire(&cancel, &shutdown, || Ok(Some(1))).unwrap();
+        std::thread::scope(|scope| {
+            let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let limiter_ref = &limiter;
+            let cancel_ref = &cancel;
+            let shutdown_ref = &shutdown;
+            let policy_ref = &policy;
+            scope.spawn(move || {
+                let _permit = limiter_ref
+                    .acquire(cancel_ref, shutdown_ref, || {
+                        let limit = policy_ref.load(Ordering::Acquire);
+                        let _ = waiting_tx.send(());
+                        Ok(Some(limit))
+                    })
+                    .unwrap();
+                done_tx.send(()).unwrap();
+            });
+            waiting_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            policy.store(2, Ordering::Release);
+            limiter.notify_all();
+            done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        drop(first);
+    }
+
+    #[test]
+    fn generation_waiter_starts_only_after_permit_release() {
+        let limiter = ConcurrencyLimiter::new(1);
+        let cancel = AtomicBool::new(false);
+        let shutdown = AtomicBool::new(false);
+        let first = limiter.acquire(&cancel, &shutdown, || Ok(Some(1))).unwrap();
+        std::thread::scope(|scope| {
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
+            let limiter_ref = &limiter;
+            let cancel_ref = &cancel;
+            let shutdown_ref = &shutdown;
+            scope.spawn(move || {
+                started_tx.send(()).unwrap();
+                let _permit = limiter_ref
+                    .acquire(cancel_ref, shutdown_ref, || Ok(Some(1)))
+                    .unwrap();
+                acquired_tx.send(()).unwrap();
+            });
+            started_rx.recv().unwrap();
+            assert!(
+                acquired_rx
+                    .recv_timeout(Duration::from_millis(100))
+                    .is_err()
+            );
+            drop(first);
+            acquired_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        assert_eq!(lock_unpoisoned(&limiter.state).in_flight, 0);
+    }
+
+    #[test]
+    fn generation_limit_and_cancellation_release_permits() {
+        let limiter = ConcurrencyLimiter::new(1);
+        let cancel = AtomicBool::new(false);
+        let shutdown = AtomicBool::new(false);
+        let first = limiter.acquire(&cancel, &shutdown, || Ok(Some(1))).unwrap();
+        let unlimited = limiter.acquire(&cancel, &shutdown, || Ok(Some(0))).unwrap();
+        assert_eq!(lock_unpoisoned(&limiter.state).in_flight, 2);
+        drop(unlimited);
+        cancel.store(true, Ordering::Release);
+        assert!(limiter.acquire(&cancel, &shutdown, || Ok(Some(1))).is_err());
+        drop(first);
+        assert_eq!(lock_unpoisoned(&limiter.state).in_flight, 0);
     }
 }

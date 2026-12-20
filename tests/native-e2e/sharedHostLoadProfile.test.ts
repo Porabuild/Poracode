@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import assert from "node:assert/strict";
 import { WebSocket } from "ws";
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
@@ -32,7 +33,7 @@ import {
 } from "./helpers/qualificationControlBounds.ts";
 import {
   expectOk,
-  posixLocation,
+  workloadLocation,
   quiesceAndAssertConvergence,
   renameProjectAndAwaitFanout,
   writeAndReadBackNotes,
@@ -131,13 +132,34 @@ const RUN_ENVIRONMENT = {
     "system load samples), never asserted — matching the shared-host harness policy.",
 };
 
-/** Steer probes: the echoed command text carries STEERECHO (with literal
- * backslash escapes, never a real CRLF), while executed printf emits STEEREXEC
- * followed by `\n` (rendered as one CRLF by the PTY) — the two markers cannot
- * match each other's state. printf formats use `\n` only: a literal `\r\n`
- * would be doubled to `\r\r\n` by the PTY's ONLCR. */
+/** Format the executed marker so the echoed command cannot satisfy it. */
+function agentMarkerCommand(agentIndex: number, marker: "READY" | "ALIVE"): string {
+  const number = agentNumber(agentIndex);
+  return process.platform === "win32"
+    ? `[Console]::WriteLine(('AGENT-{0}-${marker}' -f '${number}'))\r`
+    : `printf 'AGENT-%s-${marker}\\n' '${number}'\r`;
+}
+
 function steerProbeCommand(probeId: string): string {
-  return `printf 'STEEREXEC-${probeId}\\n' # STEERECHO-${probeId}\r`;
+  return process.platform === "win32"
+    ? `STEERECHO-${probeId}\r`
+    : `printf 'STEEREXEC-${probeId}\\n' # STEERECHO-${probeId}\r`;
+}
+
+function windowsGeneratorCommand(padLine: string, number: string): string {
+  // Console.ReadLine receives real console input while the runspace writes.
+  // PowerShell itself echoes input only after a foreground script returns.
+  const generator =
+    "param($line,$count,$agent); for ($i=0; $i -lt $count; $i+=100) { " +
+    "[Console]::Write((($line + [Environment]::NewLine) * [Math]::Min(100, $count - $i))) }; " +
+    '[Console]::WriteLine(("GEN-{0}-DONE" -f $agent))';
+  return (
+    `$ps=[PowerShell]::Create(); try { [void]$ps.AddScript('${generator}').AddArgument('${padLine}').AddArgument(${String(GENERATOR_LINES_PER_AGENT)}).AddArgument('${number}'); ` +
+    `[Console]::WriteLine(('INPUT-{0}-READY' -f '${number}')); $job=$ps.BeginInvoke(); $line=[Console]::ReadLine(); ` +
+    `if ($line -notmatch '^STEERECHO-(A[0-9]{2}R[0-9]+)$') { throw 'Invalid steer probe' }; $probe=$Matches[1]; ` +
+    `[void]$ps.EndInvoke($job); if ($ps.HadErrors) { throw 'Generator failed' }; ` +
+    `[Console]::WriteLine(('STEEREXEC-{0}' -f $probe)) } finally { if ($job -and !$job.IsCompleted) { $ps.Stop() }; $ps.Dispose() }\r`
+  );
 }
 
 function agentNumber(agentIndex: number): string {
@@ -179,7 +201,11 @@ async function waitForTerminalFragment(
 ): Promise<number | null> {
   const deadline = performance.now() + timeoutMs;
   for (;;) {
-    if (client.terminalState(watchId)?.assembledText.includes(fragment)) {
+    const text = client.terminalState(watchId)?.assembledText;
+    if (
+      text &&
+      (process.platform === "win32" ? stripVTControlCharacters(text) : text).includes(fragment)
+    ) {
       return performance.now() - sincePerfMs;
     }
     if (performance.now() >= deadline) return null;
@@ -375,7 +401,11 @@ describe.skipIf(!entrypoint)(
         const seeded = projects.find((entry) => entry.name === SEED_PROJECT_NAME);
         assert(seeded, `seeded project ${SEED_PROJECT_NAME} must exist`);
         const location = seeded?.location as { kind?: string; path?: string } | undefined;
-        assert.strictEqual(location?.kind, "posix", "seeded project must be a posix location");
+        assert.strictEqual(
+          location?.kind,
+          process.platform === "win32" ? "windows" : "posix",
+          "seeded project must use the native location kind",
+        );
         project = { projectId: String(seeded?.id), locationPath: String(location?.path) };
       } finally {
         await bootstrap.close();
@@ -457,6 +487,28 @@ describe.skipIf(!entrypoint)(
           }
         }
 
+        if (process.platform === "win32") {
+          const settings = await guiClients[0]!.fetchJson("shell-settings", "/api/settings", {
+            method: "POST",
+            body: { windowsShellArguments: "-NoProfile" },
+          });
+          expectOk(settings.status, "isolate PowerShell from user startup scripts", settings.body);
+        }
+        const shellUsage = async () => {
+          const metrics = await guiClients[0]!.fetchJson("terminal-admission", "/metrics");
+          expectOk(metrics.status, "terminal admission metrics", metrics.body);
+          const usage = (
+            metrics.body as {
+              hostResourceAdmission?: {
+                usage?: { terminalShells?: { active: number; pending: number; retiring: number } };
+              };
+            }
+          ).hostResourceAdmission?.usage?.terminalShells;
+          assert(usage, "terminal shell admission metrics must be present");
+          return usage;
+        };
+        const initialShellUsage = await shellUsage();
+        assert.deepEqual(initialShellUsage, { active: 0, pending: 0, retiring: 0 });
         // ---- Agents: 8 supervisor-owned PTY sessions -------------------------
         // gui-j (1-based) watches agents j and j+4; the stalled client shares
         // the agent-8 watch with gui-4.
@@ -474,12 +526,13 @@ describe.skipIf(!entrypoint)(
               method: "POST",
               body: {
                 shellId: shellIdOf(agentIndex),
-                projectLocation: posixLocation(workloadProject()),
+                projectLocation: workloadLocation(workloadProject()),
               },
             },
           );
           expectOk(started.status, `terminal start ${shellIdOf(agentIndex)}`, started.body);
         }
+        assert.deepEqual(await shellUsage(), { active: AGENT_COUNT, pending: 0, retiring: 0 });
         for (let agentIndex = 1; agentIndex <= AGENT_COUNT; agentIndex += 1) {
           const watcher = watcherOf(agentIndex);
           const ready = await watcher.watchTerminalReliable(
@@ -507,7 +560,7 @@ describe.skipIf(!entrypoint)(
               `/api/threads/${shellIdOf(agentIndex)}/terminal/write`,
               {
                 method: "POST",
-                body: { data: `printf 'AGENT-%s-READY\\n' '${agentNumber(agentIndex)}'\r` },
+                body: { data: agentMarkerCommand(agentIndex, "READY") },
               },
             );
             expectOk(warmup.status, `agent ${agentIndex} warmup write`, warmup.body);
@@ -547,13 +600,30 @@ describe.skipIf(!entrypoint)(
 
         for (let agentIndex = 1; agentIndex <= AGENT_COUNT; agentIndex += 1) {
           const padLine = agentPadLine(agentIndex);
-          const command = `yes '${padLine}' | head -n ${String(GENERATOR_LINES_PER_AGENT)}; printf 'GEN-%s-DONE\\n' '${agentNumber(agentIndex)}'\r`;
+          const command =
+            process.platform === "win32"
+              ? windowsGeneratorCommand(padLine, agentNumber(agentIndex))
+              : `yes '${padLine}' | head -n ${String(GENERATOR_LINES_PER_AGENT)}; printf 'GEN-%s-DONE\\n' '${agentNumber(agentIndex)}'\r`;
           const write = await watcherOf(agentIndex).fetchJson(
             "terminal-generate",
             `/api/threads/${shellIdOf(agentIndex)}/terminal/write`,
             { method: "POST", body: { data: command } },
           );
           expectOk(write.status, `agent ${agentIndex} generator write`, write.body);
+        }
+
+        if (process.platform === "win32") {
+          for (let agentIndex = 1; agentIndex <= AGENT_COUNT; agentIndex += 1) {
+            const watcher = watcherOf(agentIndex);
+            const ready = await waitForTerminalFragment(
+              watcher,
+              watchIdOf(agentIndex, watcher),
+              `INPUT-${agentNumber(agentIndex)}-READY\r\n`,
+              20_000,
+              performance.now(),
+            );
+            assert(ready !== null, `agent ${agentIndex} console input never became ready`);
+          }
         }
 
         const truncatePropagations: number[] = [];
@@ -585,6 +655,15 @@ describe.skipIf(!entrypoint)(
             steerProbeIds.push(probeId);
             const watcher = watcherOf(agentIndex);
             const watchId = watchIdOf(agentIndex, watcher);
+            if (process.platform === "win32") {
+              const text = stripVTControlCharacters(
+                watcher.terminalState(watchId)?.assembledText ?? "",
+              );
+              assert(
+                !text.includes(`GEN-${agentNumber(agentIndex)}-DONE\r\n`),
+                `steer probe ${probeId}: generator finished before input was sent`,
+              );
+            }
             const probe = await watcher.fetchJson(
               "terminal-steer",
               `/api/threads/${shellIdOf(agentIndex)}/terminal/write`,
@@ -614,12 +693,9 @@ describe.skipIf(!entrypoint)(
           }
         }
 
-        // Every agent finishes its generator: the healthy watcher receives the
-        // ENTIRE incompressible payload while the stalled client was paused.
-        // Steer-echo bytes interleave into the stream while the generator is
-        // running (the PTY echoes input into the same output feed), so payload
-        // integrity is asserted per delivered line with a small tolerance for
-        // lines split by that control text — not as one contiguous block.
+        // Windows echoes a single control line inside the generated payload.
+        // POSIX shells can interleave the echoed command and terminal controls.
+
         const agentDeliveredLines: Record<string, number> = {};
         for (let agentIndex = 1; agentIndex <= AGENT_COUNT; agentIndex += 1) {
           const watcher = watcherOf(agentIndex);
@@ -632,9 +708,29 @@ describe.skipIf(!entrypoint)(
             performance.now(),
           );
           assert(doneAt !== null, `agent ${agentIndex} generator never completed on its watcher`);
-          const assembled = watcher.terminalState(watchId)?.assembledText ?? "";
-          const deliveredLines = assembled.split(`${agentPadLine(agentIndex)}\r\n`).length - 1;
-          agentDeliveredLines[agentNumber(agentIndex)] = deliveredLines;
+          const raw = watcher.terminalState(watchId)?.assembledText ?? "";
+          const number = agentNumber(agentIndex);
+          const line = `${agentPadLine(agentIndex)}\r\n`;
+          let payload = raw;
+          if (process.platform === "win32") {
+            const assembled = stripVTControlCharacters(raw);
+            const start = `INPUT-${number}-READY\r\n`;
+            const end = `GEN-${number}-DONE\r\n`;
+            const from = assembled.indexOf(start);
+            const to = assembled.indexOf(end);
+            assert(from >= 0 && to > from, `missing generator bounds for agent ${number}`);
+            const probe = steerProbeIds.find((id) => id.startsWith(`A${number}R`));
+            assert(probe, `missing steer probe for agent ${number}`);
+            payload = assembled
+              .slice(from + start.length, to)
+              .replace(`STEERECHO-${probe}\r\n`, "");
+            assert(
+              payload === line.repeat(GENERATOR_LINES_PER_AGENT),
+              `agent ${number}: generator payload mismatch`,
+            );
+          }
+          const deliveredLines = payload.split(line).length - 1;
+          agentDeliveredLines[number] = deliveredLines;
           assert(
             deliveredLines >= GENERATOR_LINES_PER_AGENT - INTERLEAVE_TOLERANCE_LINES,
             `agent ${agentIndex}: healthy watcher received only ${String(deliveredLines)}/${String(GENERATOR_LINES_PER_AGENT)} generator lines`,
@@ -692,7 +788,7 @@ describe.skipIf(!entrypoint)(
               `/api/threads/${shellIdOf(agentIndex)}/terminal/write`,
               {
                 method: "POST",
-                body: { data: `printf 'AGENT-%s-ALIVE\\n' '${agentNumber(agentIndex)}'\r` },
+                body: { data: agentMarkerCommand(agentIndex, "ALIVE") },
               },
             );
             expectOk(aliveWrite.status, `agent ${agentIndex} alive write`, aliveWrite.body);
@@ -770,10 +866,7 @@ describe.skipIf(!entrypoint)(
         }
 
         // ---- Stop phase: tear every streaming session down, bounded --------
-        // closeThread for a shell awaits the PTY process exit before replying,
-        // so a bounded 200 is itself the teardown proof. (A write to the
-        // removed id afterwards is a deliberate silent tombstone in
-        // writeTerminal — it must not fail a write racing removal.)
+        // Verify that the supervisor actually releases all eight admission slots.
         const closeLatencies: number[] = [];
         for (let agentIndex = 1; agentIndex <= AGENT_COUNT; agentIndex += 1) {
           const watcher = watcherOf(agentIndex);
@@ -789,6 +882,12 @@ describe.skipIf(!entrypoint)(
           );
           closeLatencies.push(close.elapsedMs);
         }
+
+        assert.deepEqual(
+          await shellUsage(),
+          initialShellUsage,
+          "terminal close must release shell admission",
+        );
 
         // ---- Whole-roster convergence + served/DB truncation state ----------
         // One final rename fans a projects event to every client, which the
@@ -989,7 +1088,7 @@ describe.skipIf(!entrypoint)(
             `window=${String(windowDurationMs)}ms evicted=${String(stalledEvicted)} ` +
             `truncateFanOut p50/p95/max=${String(artifact.results.truncateFanOut.p50Ms)}/${String(artifact.results.truncateFanOut.p95Ms)}/${String(artifact.results.truncateFanOut.maxMs)}ms ` +
             `steerEcho max=${String(artifact.results.steerEcho.maxMs)}ms close max=${String(artifact.results.terminalClose.maxMs)}ms ` +
-            `peakRss=${String(memorySummary.peakTotalRssKb ?? 0)}KB → ${path}`,
+            `peakRss=${memorySummary.peakTotalRssKb === null ? "unavailable" : `${String(memorySummary.peakTotalRssKb)}KB`} → ${path}`,
         );
 
         expect(artifact.results.agentsAliveAfterStorm).toBe(AGENT_COUNT);

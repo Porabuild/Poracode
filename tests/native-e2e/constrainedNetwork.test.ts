@@ -36,7 +36,7 @@ import { buildMetricsArtifact, summarizeLatencies } from "./helpers/profileMetri
 import { seedLoadWorkload, type LoadWorkloadSpec } from "./helpers/loadWorkloadSeed.ts";
 import {
   expectOk,
-  posixLocation,
+  workloadLocation,
   renameProjectAndAwaitFanout,
   writeAndReadBackNotes,
   type WorkloadProject,
@@ -432,7 +432,7 @@ describe.skipIf(!entrypoint)(
           );
         }
         const cold = await bootstrap.gitProcedure("git-status-cold", "getGitStatus", {
-          projectLocation: posixLocation(workloadProject()),
+          projectLocation: workloadLocation(workloadProject()),
         });
         expectOk(cold.status, "warmup getGitStatus", cold.body);
         warmupColdGitStatusMs = cold.elapsedMs;
@@ -681,7 +681,7 @@ describe.skipIf(!entrypoint)(
               .repeat(Math.ceil(payloadBytes / pattern.length))
               .slice(0, payloadBytes);
             const relativePath = `constrained-network/${tag}.txt`;
-            const location = posixLocation(workloadProject());
+            const location = workloadLocation(workloadProject());
             const created = await impaired.gitProcedure("git-create-file", "createProjectEntry", {
               projectLocation: location,
               path: relativePath,

@@ -104,6 +104,80 @@ fn spawn_serve(root: &Path, extra: &[&str]) -> RunningProcess {
     }
 }
 
+#[test]
+fn startup_refuses_unactivated_or_misplaced_root_manifest() {
+    for mode in ["--serve", "--desktop-ipc"] {
+        for staged in [true, false] {
+            let tmp = tempfile::tempdir().expect("temporary profile");
+            let namespace = tmp.path().join("profile");
+            let root = tmp.path().join("profile.host-v1");
+            std::fs::create_dir(&root).expect("create root");
+            let data_root = if staged {
+                root.clone()
+            } else {
+                tmp.path().join("other.host-v1")
+            };
+            let source = if staged {
+                json!({
+                    "kind": "offline-backup",
+                    "activation": "required",
+                    "receiptSha256": "a".repeat(64)
+                })
+            } else {
+                json!({ "kind": "empty", "activation": "ready" })
+            };
+            std::fs::write(
+                root.join("host-root.json"),
+                json!({
+                    "layoutVersion": 1,
+                    "profileNamespace": namespace,
+                    "dataRoot": data_root,
+                    "createdAt": "2026-07-27T17:59:45.050Z",
+                    "source": source
+                })
+                .to_string(),
+            )
+            .expect("write manifest");
+            let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
+                .args([mode, "--root"])
+                .arg(&root)
+                .arg("--profile-namespace")
+                .arg(&namespace)
+                .arg("--exit-on-stdin-eof")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn host");
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let status = loop {
+                if let Some(status) = child.try_wait().expect("wait for host") {
+                    break status;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("{mode} did not stop after stdin EOF");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let mut error = String::new();
+            child
+                .stderr
+                .take()
+                .expect("stderr")
+                .read_to_string(&mut error)
+                .expect("read stderr");
+            assert!(!status.success(), "{mode} accepted invalid manifest");
+            assert!(
+                error.contains("host root manifest refused"),
+                "{mode}: {error}"
+            );
+            assert!(!root.join("state.sqlite").exists(), "{mode} opened state");
+        }
+    }
+}
+
 fn desktop_request_reply(
     client: &mut DesktopIpcClient,
     request: &BackendHostRequest,
@@ -689,6 +763,16 @@ fn delegated_owner_desktop_ipc_acquires_fence_and_preserves_generation() {
     let outer_fence = dir.path().join("profile.host-data.sqlite");
     let delegated_gen = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
+    let output = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
+        .args(["--desktop-ipc", "--delegated-owner", "--root"])
+        .arg(&root)
+        .arg("--exit-on-stdin-eof")
+        .output()
+        .expect("launch delegated host");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("missing host root manifest"));
+    assert!(!root.join("state.sqlite").exists());
+
     // Acquire delegated custody twice should refuse while first holds the fence.
     let c1 = poracode_hostd::ownership::DelegatedCustody::acquire(
         &root,
@@ -931,10 +1015,10 @@ fn n_minus_1_full_profile_transitions_to_rust_hostd_without_data_loss() {
         root.join("host-root.json"),
         serde_json::to_string_pretty(&json!({
             "layoutVersion": 1,
-            "profileNamespace": root.to_string_lossy(),
+            "profileNamespace": tmp.path().join("n-minus-1-full").to_string_lossy(),
             "dataRoot": root.to_string_lossy(),
             "createdAt": "2026-07-27T17:59:45.050Z",
-            "source": "n-minus-1-test"
+            "source": { "kind": "empty", "activation": "ready" }
         }))
         .expect("serialize host-root"),
     )

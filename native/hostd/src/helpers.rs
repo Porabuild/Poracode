@@ -20,9 +20,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-/// How long a helper `--hello` probe may run before it is killed.
-pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// The verified identity of one configured helper binary.
 #[derive(Debug, Clone)]
 pub struct HelperInfo {
@@ -70,7 +67,7 @@ impl HelperInfo {
 pub enum HelperError {
     /// The helper binary could not be started or waited on.
     Io(std::io::Error),
-    /// The helper did not answer `--hello` within [`HELLO_TIMEOUT`].
+    /// The helper did not answer `--hello` within [`poracode_hello::HELLO_TIMEOUT`].
     Timeout(String),
     /// The helper exited non-zero instead of answering `--hello`.
     Exit(String),
@@ -117,37 +114,22 @@ pub fn expected_helper_name(slot: &str) -> Option<&'static str> {
 }
 
 fn run_hello(path: &Path) -> Result<Output, HelperError> {
-    let mut child = Command::new(path)
-        .arg("--hello")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let deadline = Instant::now() + HELLO_TIMEOUT;
-    let status = loop {
-        match child.try_wait()? {
-            Some(status) => break status,
-            None => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(HelperError::Timeout(format!(
-                        "{} --hello timed out after {}s",
-                        path.display(),
-                        HELLO_TIMEOUT.as_secs()
-                    )));
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
+    let output = poracode_hello::probe(path, 64 * 1024).map_err(|error| {
+        let message = format!("{} --hello {error}", path.display());
+        match error.kind() {
+            std::io::ErrorKind::TimedOut => HelperError::Timeout(message),
+            std::io::ErrorKind::InvalidData => HelperError::InvalidHello(message),
+            _ => HelperError::Io(error),
         }
-    };
-    if !status.success() {
+    })?;
+    if !output.status.success() {
         return Err(HelperError::Exit(format!(
-            "{} --hello exited with {status}",
-            path.display()
+            "{} --hello exited with {}",
+            path.display(),
+            output.status
         )));
     }
-    child.wait_with_output().map_err(HelperError::Io)
+    Ok(output)
 }
 
 fn optional_string(value: &Value, field: &str) -> Result<Option<String>, HelperError> {

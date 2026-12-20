@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Declarative description of a provider's JSONL usage records.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldSpec {
     /// Dotted path to the record timestamp. Records without a timestamp are
@@ -35,14 +35,14 @@ pub struct FieldSpec {
     pub record_type: Option<RecordTypeFilter>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordTypeFilter {
     pub field: String,
     pub value: Value,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenFieldPaths {
     pub input: String,
@@ -185,25 +185,160 @@ fn dedup_key(value: &Value, fields: &[String]) -> Option<String> {
     if fields.is_empty() {
         return None;
     }
-    let mut parts = Vec::with_capacity(fields.len());
+    let mut key = String::new();
     let mut any = false;
-    for field in fields {
-        let part = json_path(value, field).map(scalar_text).unwrap_or_default();
-        if !part.is_empty() {
-            any = true;
+    for (index, field) in fields.iter().enumerate() {
+        if index != 0 {
+            key.push(':');
         }
-        parts.push(part);
+        let start = key.len();
+        match json_path(value, field) {
+            Some(Value::String(text)) => key.push_str(text),
+            Some(Value::Number(number)) => key.push_str(&number.to_string()),
+            Some(Value::Bool(boolean)) => key.push_str(if *boolean { "true" } else { "false" }),
+            _ => {}
+        }
+        any |= key.len() > start;
     }
-    if any { Some(parts.join(":")) } else { None }
+    any.then_some(key)
 }
 
-fn scalar_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Number(number) => number.to_string(),
-        Value::Bool(boolean) => boolean.to_string(),
-        _ => String::new(),
+#[derive(Default)]
+struct Projection {
+    children: std::collections::BTreeMap<String, Projection>,
+    scalar: bool,
+    full: bool,
+}
+
+impl Projection {
+    fn add(&mut self, path: &str, scalar: bool, full: bool) {
+        let mut node = self;
+        if !path.is_empty() {
+            for part in path.split('.') {
+                node = node.children.entry(part.to_owned()).or_default();
+            }
+        }
+        node.scalar |= scalar;
+        node.full |= full;
     }
+}
+
+struct ProjectSeed<'a>(&'a Projection);
+
+impl<'de> serde::de::DeserializeSeed<'de> for ProjectSeed<'_> {
+    type Value = Value;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        if self.0.full {
+            return Value::deserialize(deserializer);
+        }
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for ProjectSeed<'_> {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Value, M::Error> {
+        if self.0.children.is_empty() {
+            while map
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            return Ok(Value::Object(serde_json::Map::new()));
+        }
+        let mut object = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if let Some(child) = self.0.children.get(&key) {
+                object.insert(key, map.next_value_seed(ProjectSeed(child))?);
+            } else {
+                map.next_value::<serde::de::IgnoredAny>()?;
+            }
+        }
+        Ok(Value::Object(object))
+    }
+
+    fn visit_seq<S: serde::de::SeqAccess<'de>>(self, mut seq: S) -> Result<Value, S::Error> {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Value, E> {
+        Ok(if self.0.scalar {
+            Value::Bool(value)
+        } else {
+            Value::Null
+        })
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Value, E> {
+        Ok(if self.0.scalar {
+            Value::from(value)
+        } else {
+            Value::Null
+        })
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Value, E> {
+        Ok(if self.0.scalar {
+            Value::from(value)
+        } else {
+            Value::Null
+        })
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Value, E> {
+        Ok(if self.0.scalar {
+            Value::from(value)
+        } else {
+            Value::Null
+        })
+    }
+
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Value, E> {
+        Ok(if self.0.scalar {
+            Value::from(value)
+        } else {
+            Value::Null
+        })
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+}
+
+/// Project only the fields needed by parse_record from a potentially large JSON line.
+pub fn parse_record_stream<R: std::io::Read>(
+    reader: R,
+    spec: &FieldSpec,
+) -> Result<Option<ParsedRecord>, serde_json::Error> {
+    use serde::de::DeserializeSeed;
+    let mut projection = Projection::default();
+    projection.add(&spec.model_field, true, false);
+    for path in token_paths(spec) {
+        projection.add(path, true, false);
+    }
+    for path in &spec.dedup_key_fields {
+        projection.add(path, true, false);
+    }
+    if let Some(path) = &spec.timestamp_field {
+        projection.add(path, true, false);
+    }
+    if let Some(path) = &spec.usage_field {
+        projection.add(path, false, false);
+    }
+    if let Some(filter) = &spec.record_type {
+        projection.add(&filter.field, false, true);
+    }
+    let mut deserializer = serde_json::Deserializer::from_reader(reader);
+    let value = ProjectSeed(&projection).deserialize(&mut deserializer)?;
+    deserializer.end()?;
+    Ok(parse_record(&value, spec))
 }
 
 /// Parse an RFC 3339 timestamp into Unix epoch milliseconds.
@@ -338,6 +473,30 @@ mod tests {
                 value: json!("assistant"),
             }),
         }
+    }
+
+    #[test]
+    fn streaming_projection_matches_full_record_and_propagates_read_errors() {
+        let value = json!({
+            "type": "assistant", "timestamp": "2026-12-11T01:05:00Z",
+            "requestId": "r1", "message": {
+                "id": "m1", "model": "model-a", "content": ["ignored"],
+                "usage": {"input_tokens": 10, "output_tokens": 3, "other": {"nested": true}}
+            }
+        });
+        let bytes = serde_json::to_vec(&value).expect("encode");
+        assert_eq!(
+            parse_record_stream(bytes.as_slice(), &spec()).expect("stream"),
+            parse_record(&value, &spec())
+        );
+        struct FailedRead;
+        impl std::io::Read for FailedRead {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("read failed"))
+            }
+        }
+        let error = parse_record_stream(FailedRead, &spec()).expect_err("read error");
+        assert!(error.is_io());
     }
 
     #[test]

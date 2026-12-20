@@ -6,11 +6,18 @@ use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Read;
+
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+#[cfg(unix)]
+use std::sync::Arc;
+#[cfg(not(windows))]
+use std::sync::{Condvar, Mutex};
+#[cfg(unix)]
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(windows))]
+use std::time::Instant;
 
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -320,6 +327,11 @@ pub fn resolve_binary_with_search(name: &str, custom_dirs: Option<&[PathBuf]>) -
     if name.trim().is_empty() {
         return None;
     }
+    #[cfg(windows)]
+    if custom_dirs.is_none() && name.trim().eq_ignore_ascii_case("codex") {
+        return super::detection::binary::resolve_binary_with_search(name, None);
+    }
+
     let candidate = Path::new(name);
     if candidate.is_absolute() || name.contains('/') || name.contains('\\') {
         if is_executable_candidate(candidate) {
@@ -467,6 +479,33 @@ fn split_cmd_tokens(line: &str) -> Vec<String> {
 }
 
 #[cfg(windows)]
+pub(super) fn wsl_system_directory() -> Result<PathBuf, String> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    }
+
+    let mut buffer = vec![0u16; 32_768];
+    // SAFETY: the buffer is writable for the supplied number of UTF-16 units.
+    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+    if length == 0 || length as usize >= buffer.len() {
+        return Err("Cannot resolve the Windows system directory.".to_owned());
+    }
+    let directory = PathBuf::from(OsString::from_wide(&buffer[..length as usize]));
+    if !directory.is_absolute() || !directory.join("wsl.exe").is_file() {
+        return Err("Windows System32 wsl.exe is unavailable.".to_owned());
+    }
+    Ok(directory)
+}
+
+#[cfg(not(windows))]
+pub(super) fn wsl_system_directory() -> Result<PathBuf, String> {
+    Err("WSL is available only on Windows.".to_owned())
+}
+#[cfg(windows)]
 fn windows_system_command(name: &str) -> PathBuf {
     let root = env_var_case_insensitive("SystemRoot")
         .or_else(|| env_var_case_insensitive("windir"))
@@ -575,63 +614,345 @@ pub fn command_for_binary(bin: &Path, args: &[String]) -> Command {
     cmd
 }
 
+fn signal_child_process_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id();
+        if pid > 0
+            && let Ok(pgid) = libc::pid_t::try_from(pid)
+        {
+            // SAFETY: `cmd.process_group(0)` placed this child in its own
+            // process group whose pgid equals `pid`, and `child` has not been
+            // waited/reaped yet so the pgid is still valid.
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let pid = child.id();
+        if pid > 0 {
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+    let _ = child.kill();
+}
+
+fn kill_child(child: &mut Child, kill_tree: bool) {
+    if kill_tree {
+        signal_child_process_tree(child);
+    } else {
+        let _ = child.kill();
+    }
+}
+
+pub(super) enum ChildWaitError {
+    TimedOut,
+    Failed(String),
+}
+
+#[cfg(unix)]
+pub(super) fn wait_unreaped_child(
+    child: &mut Child,
+    timeout: Duration,
+    kill_tree: bool,
+    sweep_group: bool,
+) -> Result<ExitStatus, ChildWaitError> {
+    let pid = child.id();
+    let pair = Arc::new((Mutex::new(false), Condvar::new()));
+    let pair_bg = Arc::clone(&pair);
+    let waiter = thread::Builder::new()
+        .name("poracode-child-wait".to_owned())
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let raw_pid = libc::id_t::from(pid);
+            let exited = loop {
+                // SAFETY: `siginfo_t` is plain C POD; zeroing before `waitid` is standard.
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                // SAFETY: `raw_pid` is an unreaped direct child of this process; `WNOWAIT`
+                // blocks until exit without reaping so the caller can safely kill or reap.
+                let rc = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        raw_pid,
+                        &mut info,
+                        libc::WEXITED | libc::WNOWAIT,
+                    )
+                };
+                if rc == 0 {
+                    break Ok(());
+                }
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    break Err(error);
+                }
+            };
+            let mut done = pair_bg.0.lock().unwrap_or_else(|p| p.into_inner());
+            *done = true;
+            pair_bg.1.notify_all();
+            exited
+        });
+
+    match waiter {
+        Ok(waiter_handle) => {
+            let deadline = Instant::now() + timeout;
+            let timed_out = {
+                let mut done = pair.0.lock().unwrap_or_else(|p| p.into_inner());
+                while !*done {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    let (guard, _) = pair
+                        .1
+                        .wait_timeout(done, remaining)
+                        .unwrap_or_else(|p| p.into_inner());
+                    done = guard;
+                }
+                !*done
+            };
+            if timed_out {
+                kill_child(child, kill_tree);
+                let _ = waiter_handle.join();
+                let _ = child.wait();
+                return Err(ChildWaitError::TimedOut);
+            }
+            if let Err(error) = waiter_handle
+                .join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("child waiter panicked")))
+            {
+                if error.raw_os_error() != Some(libc::ECHILD)
+                    && matches!(child.try_wait(), Ok(None))
+                {
+                    kill_child(child, kill_tree);
+                    let _ = child.wait();
+                }
+                return Err(ChildWaitError::Failed(error.to_string()));
+            }
+            if sweep_group {
+                // WNOWAIT keeps the group leader's PID reserved until the final wait.
+                signal_child_process_tree(child);
+            }
+            child
+                .wait()
+                .map_err(|err| ChildWaitError::Failed(err.to_string()))
+        }
+        Err(err) => {
+            kill_child(child, kill_tree);
+            let _ = child.wait();
+            Err(ChildWaitError::Failed(format!(
+                "failed to spawn wait thread: {err}"
+            )))
+        }
+    }
+}
+
+pub(super) fn wait_child_with_timeout(
+    child: &mut Child,
+    timeout: Duration,
+    kill_tree: bool,
+) -> Result<ExitStatus, ChildWaitError> {
+    match child.try_wait() {
+        Ok(Some(status)) => return Ok(status),
+        Ok(None) => {}
+        Err(err) => {
+            kill_child(child, kill_tree);
+            let _ = child.wait();
+            return Err(ChildWaitError::Failed(err.to_string()));
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        wait_unreaped_child(child, timeout, kill_tree, false)
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows::Win32::System::Threading::WaitForSingleObject;
+
+        let handle = HANDLE(child.as_raw_handle());
+        let millis = timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+        // SAFETY: the child owns the process handle throughout the wait.
+        let result = unsafe { WaitForSingleObject(handle, millis) };
+        if result == WAIT_OBJECT_0 {
+            return child
+                .wait()
+                .map_err(|error| ChildWaitError::Failed(error.to_string()));
+        }
+        let error = if result == WAIT_TIMEOUT {
+            ChildWaitError::TimedOut
+        } else {
+            ChildWaitError::Failed(std::io::Error::last_os_error().to_string())
+        };
+        kill_child(child, kill_tree);
+        let _ = child.wait();
+        Err(error)
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let deadline = Instant::now() + timeout;
+        let sleep_pair = (Mutex::new(()), Condvar::new());
+        let mut slice_ms = 1u64;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        kill_child(child, kill_tree);
+                        let _ = child.wait();
+                        return Err(ChildWaitError::TimedOut);
+                    }
+                    let remaining = deadline.saturating_duration_since(now);
+                    let wait_dur = Duration::from_millis(slice_ms).min(remaining);
+                    let guard = sleep_pair.0.lock().unwrap_or_else(|p| p.into_inner());
+                    let _ = sleep_pair.1.wait_timeout(guard, wait_dur);
+                    slice_ms = (slice_ms * 2).min(50);
+                }
+                Err(err) => {
+                    kill_child(child, kill_tree);
+                    let _ = child.wait();
+                    return Err(ChildWaitError::Failed(err.to_string()));
+                }
+            }
+        }
+    }
+}
+
 /// Run a `Command` with stdin closed and a bounded wall-clock timeout,
 /// collecting stdout and stderr without pipe deadlock and killing the child on
 /// timeout.
-pub fn run_command_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Output, String> {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn process: {e}"))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out_handle = thread::spawn(move || -> Vec<u8> {
-        let mut buf = Vec::new();
-        if let Some(mut r) = stdout {
-            let _ = r.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let err_handle = thread::spawn(move || -> Vec<u8> {
-        let mut buf = Vec::new();
-        if let Some(mut r) = stderr {
-            let _ = r.read_to_end(&mut buf);
-        }
-        buf
-    });
+pub fn run_command_with_timeout(cmd: Command, timeout: Duration) -> Result<Output, String> {
+    run_command_with_input(cmd, timeout, &[], &tokio::sync::Notify::new())
+}
 
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = out_handle.join();
-                    let _ = err_handle.join();
-                    return Err("Command timed out".to_owned());
+/// Run a command with an explicit per-stream output limit.
+pub fn run_command_with_output_limit(
+    cmd: Command,
+    timeout: Duration,
+    max_output_bytes: usize,
+) -> Result<Output, String> {
+    run_command_bounded(
+        cmd,
+        timeout,
+        &[],
+        &tokio::sync::Notify::new(),
+        max_output_bytes,
+    )
+}
+
+/// Run a bounded probe with input followed by EOF.
+pub fn run_command_with_input(
+    cmd: Command,
+    timeout: Duration,
+    input: &[u8],
+    cancel: &tokio::sync::Notify,
+) -> Result<Output, String> {
+    run_command_bounded(cmd, timeout, input, cancel, 1024 * 1024)
+}
+
+fn run_command_bounded(
+    cmd: Command,
+    timeout: Duration,
+    input: &[u8],
+    cancel: &tokio::sync::Notify,
+    max_output_bytes: usize,
+) -> Result<Output, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut cmd = cmd;
+    if input.len() > 1024 * 1024 {
+        return Err("Command input exceeded limit".to_owned());
+    }
+
+    cmd.stdin(if input.is_empty() {
+        Stdio::null()
+    } else {
+        Stdio::piped()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("Failed to create probe runtime: {e}"))?;
+    runtime.block_on(async move {
+        let mut cmd = tokio::process::Command::from(cmd);
+        cmd.kill_on_drop(true);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to spawn process: {e}"))?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().ok_or("Missing stdout pipe")?;
+        let stderr = child.stderr.take().ok_or("Missing stderr pipe")?;
+        async fn read_pipe(
+            pipe: impl tokio::io::AsyncRead + Unpin,
+            max_output_bytes: usize,
+        ) -> Result<Vec<u8>, String> {
+            let mut buf = Vec::new();
+            pipe.take((max_output_bytes as u64).saturating_add(1))
+                .read_to_end(&mut buf)
+                .await
+                .map_err(|e| format!("Failed reading process output: {e}"))?;
+            if buf.len() > max_output_bytes {
+                return Err("Command output exceeded limit".to_owned());
+            }
+            Ok(buf)
+        }
+        let exchange = async {
+            let (stdout, stderr, status, ()) = tokio::try_join!(
+                read_pipe(stdout, max_output_bytes),
+                read_pipe(stderr, max_output_bytes),
+                async {
+                    child
+                        .wait()
+                        .await
+                        .map_err(|e| format!("Failed waiting for process: {e}"))
+                },
+                async {
+                    if let Some(mut stdin) = stdin {
+                        stdin
+                            .write_all(input)
+                            .await
+                            .map_err(|e| format!("Failed writing process input: {e}"))?;
+                        stdin
+                            .shutdown()
+                            .await
+                            .map_err(|e| format!("Failed closing process input: {e}"))?;
+                    }
+                    Ok::<(), String>(())
                 }
-                thread::sleep(Duration::from_millis(15));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = out_handle.join();
-                let _ = err_handle.join();
-                return Err(format!("Failed waiting for process: {e}"));
+            )?;
+            Ok(Output {
+                status,
+                stdout,
+                stderr,
+            })
+        };
+        let result = tokio::select! {
+            result = tokio::time::timeout(timeout, exchange) => result,
+            () = cancel.notified() => Ok(Err("Command cancelled".to_owned())),
+        };
+        match result {
+            Ok(Ok(output)) => Ok(output),
+            result => {
+                let _ = child.kill().await;
+                match result {
+                    Ok(Err(error)) => Err(error),
+                    _ => Err("Command timed out".to_owned()),
+                }
             }
         }
-    };
-
-    let stdout_bytes = out_handle.join().unwrap_or_default();
-    let stderr_bytes = err_handle.join().unwrap_or_default();
-    Ok(Output {
-        status,
-        stdout: stdout_bytes,
-        stderr: stderr_bytes,
     })
 }
 
@@ -639,6 +960,165 @@ pub fn run_command_with_timeout(mut cmd: Command, timeout: Duration) -> Result<O
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn wsl_resolves_only_in_the_system_directory() {
+        match wsl_system_directory() {
+            Ok(directory) => {
+                assert!(directory.is_absolute());
+                assert!(directory.join("wsl.exe").is_file());
+            }
+            Err(error) => assert!(
+                error == "Windows System32 wsl.exe is unavailable."
+                    || error == "Cannot resolve the Windows system directory."
+            ),
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn wsl_system_directory_is_unavailable_off_windows() {
+        assert!(wsl_system_directory().is_err());
+    }
+
+    #[test]
+    fn explicit_output_limit_rejects_overflow_without_truncating() {
+        let command = |stderr: bool| {
+            #[cfg(windows)]
+            {
+                let mut cmd = Command::new("powershell.exe");
+                cmd.args([
+                    "-NoProfile",
+                    "-Command",
+                    if stderr {
+                        "[Console]::Error.Write('12345')"
+                    } else {
+                        "[Console]::Write('12345')"
+                    },
+                ]);
+                cmd
+            }
+            #[cfg(not(windows))]
+            {
+                let mut cmd = Command::new("sh");
+                cmd.args([
+                    "-c",
+                    if stderr {
+                        "printf 12345 >&2"
+                    } else {
+                        "printf 12345"
+                    },
+                ]);
+                cmd
+            }
+        };
+        for stderr in [false, true] {
+            let output =
+                run_command_with_output_limit(command(stderr), Duration::from_secs(10), 5).unwrap();
+            assert_eq!(
+                if stderr {
+                    &output.stderr
+                } else {
+                    &output.stdout
+                },
+                b"12345"
+            );
+            let error = run_command_with_output_limit(command(stderr), Duration::from_secs(10), 4)
+                .unwrap_err();
+            assert!(error.contains("exceeded limit"));
+        }
+    }
+
+    #[test]
+    fn sends_input_and_closes_stdin() {
+        #[cfg(windows)]
+        let cmd = {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args([
+                "-NoProfile",
+                "-Command",
+                "[Console]::Write([Console]::In.ReadToEnd())",
+            ]);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let cmd = Command::new("cat");
+        let output = run_command_with_input(
+            cmd,
+            Duration::from_secs(10),
+            b"{\"key\":1}",
+            &tokio::sync::Notify::new(),
+        )
+        .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"{\"key\":1}");
+    }
+
+    #[test]
+    fn times_out_when_child_does_not_read_input() {
+        #[cfg(windows)]
+        let cmd = {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 10"]);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let cmd = {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("10");
+            cmd
+        };
+        let err = run_command_with_input(
+            cmd,
+            Duration::from_millis(300),
+            &vec![b'x'; 1024 * 1024],
+            &tokio::sync::Notify::new(),
+        )
+        .unwrap_err();
+        assert!(err.contains("timed out"));
+    }
+
+    #[test]
+    fn pending_cancellation_stops_a_blocked_probe() {
+        #[cfg(windows)]
+        let cmd = {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 10"]);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let cmd = {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("10");
+            cmd
+        };
+        let cancel = tokio::sync::Notify::new();
+        cancel.notify_one();
+        let err = run_command_with_input(cmd, Duration::from_secs(2), b"{}", &cancel).unwrap_err();
+        assert_eq!(err, "Command cancelled");
+    }
+
+    #[test]
+    fn rejects_excessive_command_output() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args([
+                "-NoProfile",
+                "-Command",
+                "[Console]::Write(('x' * 1100000))",
+            ]);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "head -c 1100000 /dev/zero"]);
+            cmd
+        };
+        cmd.env("PORACODE_TEST_PROBE", "1");
+        assert!(run_command_with_timeout(cmd, Duration::from_secs(10)).is_err());
+    }
 
     #[test]
     fn extracts_npm_cmd_shim_scripts_across_layouts() {
@@ -686,6 +1166,18 @@ SET "CLI_JS=%~dp0\node_modules\npm\bin\npm-cli.js"
 "%~dp0\app\muse.exe" %*
 "#;
         assert_eq!(extract_windows_cmd_shim_script(exe_wrapper), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn codex_launch_preserves_explicit_binary_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = dir.path().join("codex.exe");
+        fs::write(&binary, b"synthetic executable").expect("fixture");
+        let (program, args) =
+            resolve_launch_command(binary.to_str().expect("path"), &["app-server".to_owned()]);
+        assert_eq!(PathBuf::from(program), binary);
+        assert_eq!(args, ["app-server"]);
     }
 
     #[cfg(windows)]

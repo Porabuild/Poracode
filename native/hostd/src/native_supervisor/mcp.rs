@@ -11,7 +11,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -46,7 +46,7 @@ const HANDLED_METHODS: &[&str] = &[
     "applyNativeMcpSetup",
 ];
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OAuthTokenEntry {
     access_token: String,
@@ -166,6 +166,7 @@ pub struct McpService {
     oauth_flows: Mutex<HashMap<String, Arc<ActiveOAuthFlow>>>,
     oauth_by_key: Mutex<HashMap<String, String>>,
     oauth_store_lock: Mutex<()>,
+    oauth_refresh: Mutex<HashMap<String, Weak<Mutex<Option<bool>>>>>,
     auth_active: Mutex<HashMap<String, ActiveAuthOp>>,
     auth_completed: Mutex<HashMap<String, AuthOpReceipt>>,
     app_sessions: Mutex<McpAppSessionStore>,
@@ -198,6 +199,7 @@ impl McpService {
             oauth_flows: Mutex::new(HashMap::new()),
             oauth_by_key: Mutex::new(HashMap::new()),
             oauth_store_lock: Mutex::new(()),
+            oauth_refresh: Mutex::new(HashMap::new()),
             auth_active: Mutex::new(HashMap::new()),
             auth_completed: Mutex::new(HashMap::new()),
             app_sessions: Mutex::new(McpAppSessionStore::default()),
@@ -301,13 +303,15 @@ impl McpService {
         }
 
         // Prefer staged `poracode-mcp-relay --probe` binary when available
-        if let Some(relay_bin) = self.find_mcp_relay_binary() {
+        if let Ok(relay_bin) = launch_relay_path() {
             let input = json!({
                 "server": server_val,
                 "environment": environment,
             })
             .to_string();
-            if let Ok(res) = run_relay_probe(&relay_bin, &input, timeout_ms, &environment) {
+            if let Ok(res) =
+                run_relay_probe(Path::new(&relay_bin), &input, timeout_ms, &environment)
+            {
                 return Ok(res);
             }
         }
@@ -366,18 +370,6 @@ impl McpService {
                 &environment,
             )),
         }
-    }
-
-    fn find_mcp_relay_binary(&self) -> Option<PathBuf> {
-        if let Ok(path) = env::var("PORACODE_MCP_RELAY_BIN") {
-            let p = PathBuf::from(path);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        let exe = env::current_exe().ok();
-        let cwd = env::current_dir().ok();
-        find_mcp_relay_binary_from(exe.as_deref(), cwd.as_deref(), &self.base_dir)
     }
 
     fn probe_http_server(
@@ -1137,16 +1129,9 @@ impl McpService {
 
     fn write_oauth_store(&self, store: &OAuthStoreFile) -> Result<(), String> {
         let path = self.oauth_store_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("Failed creating oauth dir: {e}"))?;
-        }
-        let tmp = self
-            .base_dir
-            .join(format!(".{OAUTH_STORE_FILE}.{}.tmp", Uuid::new_v4()));
         let encoded = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-        fs::write(&tmp, encoded).map_err(|e| format!("Failed writing oauth temp file: {e}"))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("Failed committing oauth store: {e}"))?;
-        Ok(())
+        crate::private_file::replace(&path, &encoded)
+            .map_err(|e| format!("Failed committing oauth store: {e}"))
     }
 
     fn save_oauth_entry(&self, key: &str, entry: OAuthTokenEntry) -> Result<(), String> {
@@ -1160,13 +1145,175 @@ impl McpService {
     }
 
     fn valid_token_for_key(&self, key: &str) -> Option<String> {
-        let _lock = self
-            .oauth_store_lock
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let store = self.read_oauth_store();
-        let entry = store.servers.get(key)?;
+        let entry = {
+            let _lock = self
+                .oauth_store_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            self.read_oauth_store().servers.get(key)?.clone()
+        };
+        Self::valid_access_token(&entry, now_ms()).or_else(|| self.refresh_access_token(key))
+    }
+
+    fn refresh_access_token(&self, key: &str) -> Option<String> {
+        let flight = {
+            let mut flights = self.oauth_refresh.lock().unwrap_or_else(|p| p.into_inner());
+            flights.retain(|_, flight| flight.strong_count() > 0);
+            if let Some(flight) = flights.get(key).and_then(Weak::upgrade) {
+                flight
+            } else {
+                let flight = Arc::new(Mutex::new(None));
+                flights.insert(key.to_owned(), Arc::downgrade(&flight));
+                flight
+            }
+        };
+        {
+            let mut completed = flight.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(success) = *completed {
+                let _lock = self
+                    .oauth_store_lock
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                self.read_oauth_store().servers.get(key).and_then(|entry| {
+                    if success && entry.expires_at_ms.is_none_or(|expires| expires > now_ms()) {
+                        Some(entry.access_token.clone())
+                    } else {
+                        Self::valid_access_token(entry, now_ms())
+                    }
+                })
+            } else {
+                let result = (|| {
+                    if self.shutdown.load(Ordering::Acquire) {
+                        return None;
+                    }
+                    let entry = {
+                        let _lock = self
+                            .oauth_store_lock
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        self.read_oauth_store().servers.get(key)?.clone()
+                    };
+                    if let Some(token) = Self::valid_access_token(&entry, now_ms()) {
+                        return Some(token);
+                    }
+                    let refreshed = self.request_refreshed_token(key, &entry);
+                    let _lock = self
+                        .oauth_store_lock
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    let mut store = self.read_oauth_store();
+                    let current = store.servers.get(key)?;
+                    if current != &entry || self.shutdown.load(Ordering::Acquire) {
+                        return Self::valid_access_token(current, now_ms());
+                    }
+                    let refreshed = refreshed?;
+                    let token = refreshed.access_token.clone();
+                    let usable = refreshed
+                        .expires_at_ms
+                        .is_none_or(|expires| expires > now_ms());
+                    store.servers.insert(key.to_owned(), refreshed);
+                    self.write_oauth_store(&store).ok()?;
+                    usable.then_some(token)
+                })();
+                *completed = Some(result.is_some());
+                result
+            }
+        }
+    }
+
+    fn request_refreshed_token(
+        &self,
+        key: &str,
+        entry: &OAuthTokenEntry,
+    ) -> Option<OAuthTokenEntry> {
+        let endpoint = Url::parse(entry.token_endpoint.as_deref()?).ok()?;
+        let resource = Url::parse(key).ok()?;
+        let loopback = match endpoint.host()? {
+            url::Host::Ipv4(ip) => ip.is_loopback(),
+            url::Host::Ipv6(ip) => ip.is_loopback(),
+            _ => false,
+        };
+        if endpoint.origin() != resource.origin()
+            || !(endpoint.scheme() == "https" || (endpoint.scheme() == "http" && loopback))
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.fragment().is_some()
+            || !resource.username().is_empty()
+            || resource.password().is_some()
+        {
+            return None;
+        }
+        let refresh_token = entry
+            .refresh_token
+            .as_deref()
+            .filter(|token| !token.is_empty())?;
+        let form = form_urlencoded::Serializer::new(String::new())
+            .append_pair("grant_type", "refresh_token")
+            .append_pair("refresh_token", refresh_token)
+            .append_pair(
+                "client_id",
+                entry.client_id.as_deref().unwrap_or("poracode"),
+            )
+            .finish();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .tls_config(tls_config().ok()?)
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build()
+            .into();
+        let request = ureq::http::Request::builder()
+            .method("POST")
+            .uri(endpoint.as_str())
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Accept", "application/json")
+            .body(form.into_bytes())
+            .ok()?;
+        let response = agent.run(request).ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        response
+            .into_body()
+            .as_reader()
+            .take(256 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() > 256 * 1024 {
+            return None;
+        }
+        let payload: Value = serde_json::from_slice(&bytes).ok()?;
+        let expires_at_ms = match payload.get("expires_in") {
+            Some(value) => Some(now_ms().saturating_add(u128::from(value.as_u64()?) * 1000)),
+            None => None,
+        };
+        let token = payload["access_token"].as_str().filter(|token| {
+            !token.is_empty() && !token.bytes().any(|byte| byte.is_ascii_control())
+        })?;
+        if payload["token_type"]
+            .as_str()
+            .is_some_and(|kind| !kind.eq_ignore_ascii_case("bearer"))
+        {
+            return None;
+        }
         let now = now_ms();
+        Some(OAuthTokenEntry {
+            access_token: token.to_owned(),
+            refresh_token: payload["refresh_token"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .or_else(|| entry.refresh_token.clone()),
+            token_endpoint: entry.token_endpoint.clone(),
+            client_id: entry.client_id.clone(),
+            expires_at_ms,
+            saved_at_ms: now,
+        })
+    }
+
+    fn valid_access_token(entry: &OAuthTokenEntry, now: u128) -> Option<String> {
         if entry
             .expires_at_ms
             .is_some_and(|exp| exp <= now.saturating_add(60_000))
@@ -1174,6 +1321,28 @@ impl McpService {
             return None;
         }
         Some(entry.access_token.clone())
+    }
+
+    pub(super) fn valid_tokens_for_keys(&self, keys: &[&str]) -> HashMap<String, String> {
+        if keys.is_empty() {
+            return HashMap::new();
+        }
+        let store = {
+            let _lock = self
+                .oauth_store_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            self.read_oauth_store()
+        };
+        let now = now_ms();
+        keys.iter()
+            .filter_map(|&key| {
+                let entry = store.servers.get(key)?;
+                Self::valid_access_token(entry, now)
+                    .or_else(|| self.refresh_access_token(key))
+                    .map(|token| (key.to_owned(), token))
+            })
+            .collect()
     }
 
     // ── MCP App Session Bridge ─────────────────────────────────────────
@@ -1627,8 +1796,8 @@ fn mcp_relay_target_triple() -> &'static str {
 
 fn find_mcp_relay_binary_from(
     exe: Option<&Path>,
-    cwd: Option<&Path>,
-    base_dir: &Path,
+    explicit: Option<&Path>,
+    helpers: Option<&Path>,
 ) -> Option<PathBuf> {
     let bin_name = if cfg!(windows) {
         "poracode-mcp-relay.exe"
@@ -1636,61 +1805,38 @@ fn find_mcp_relay_binary_from(
         "poracode-mcp-relay"
     };
     let target = mcp_relay_target_triple();
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(exe_path) = exe
-        && let Some(exe_dir) = exe_path.parent()
-    {
-        candidates.push(exe_dir.join(bin_name));
-        for ancestor in exe_dir.ancestors().take(6) {
-            candidates.push(
-                ancestor
-                    .join("wsl-helpers")
-                    .join("mcp-relay")
-                    .join(target)
-                    .join(bin_name),
-            );
-            candidates.push(
-                ancestor
-                    .join("resources")
-                    .join("wsl-helpers")
-                    .join("mcp-relay")
-                    .join(target)
-                    .join(bin_name),
-            );
-            candidates.push(
-                ancestor
-                    .join("helpers")
-                    .join("mcp-relay")
-                    .join(target)
-                    .join(bin_name),
-            );
+    let path = if let Some(explicit) = explicit {
+        explicit.to_owned()
+    } else {
+        let root = if let Some(helpers) = helpers {
+            helpers.to_owned()
+        } else {
+            let target_dir = exe?.parent()?;
+            let hostd = target_dir.parent()?;
+            let resources = hostd.parent()?;
+            if target_dir.file_name()? != target
+                || hostd.file_name()? != "hostd"
+                || resources.file_name()? != "resources"
+            {
+                return None;
+            }
+            resources.join("wsl-helpers")
+        };
+        if !root.is_absolute() {
+            return None;
         }
-    }
-    if let Some(cwd_path) = cwd {
-        candidates.push(
-            cwd_path
-                .join("resources")
-                .join("wsl-helpers")
-                .join("mcp-relay")
-                .join(target)
-                .join(bin_name),
-        );
-    }
-    candidates.push(
-        base_dir
-            .join("wsl-helpers")
-            .join("mcp-relay")
-            .join(target)
-            .join(bin_name),
-    );
-    candidates.push(
-        base_dir
-            .join("helpers")
-            .join("mcp-relay")
-            .join(target)
-            .join(bin_name),
-    );
-    candidates.into_iter().find(|p| p.is_file())
+        root.join("mcp-relay").join(target).join(bin_name)
+    };
+    (path.is_absolute() && path.is_file()).then_some(path)
+}
+
+pub(super) fn launch_relay_path() -> Result<String, String> {
+    let exe = env::current_exe().ok();
+    let explicit = env::var_os("PORACODE_MCP_RELAY_BIN").map(PathBuf::from);
+    let helpers = env::var_os("PORACODE_WSL_HELPERS_DIR").map(PathBuf::from);
+    find_mcp_relay_binary_from(exe.as_deref(), explicit.as_deref(), helpers.as_deref())
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .ok_or_else(|| "Packaged MCP relay is unavailable.".to_owned())
 }
 
 fn build_http_mcp_request(
@@ -2937,6 +3083,164 @@ mod tests {
         (dir, svc)
     }
 
+    fn refresh_fixture() -> (String, mpsc::Receiver<()>, mpsc::Sender<()>, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("refresh request");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("timeout");
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("request line");
+            assert!(line.starts_with("POST /token "));
+            let mut length = 0;
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).expect("header") > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse::<usize>().expect("length");
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).expect("body");
+            let form: HashMap<_, _> = form_urlencoded::parse(&body).into_owned().collect();
+            assert_eq!(
+                form.get("grant_type").map(String::as_str),
+                Some("refresh_token")
+            );
+            assert_eq!(
+                form.get("refresh_token").map(String::as_str),
+                Some("old-refresh")
+            );
+            seen_tx.send(()).expect("signal request");
+            resume_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("resume response");
+            let body = r#"{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600,"token_type":"Bearer"}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).expect("response");
+        });
+        (format!("http://{address}/mcp"), seen_rx, resume_tx, worker)
+    }
+
+    fn expired_fixture(key: &str) -> OAuthTokenEntry {
+        OAuthTokenEntry {
+            access_token: "old-access".into(),
+            refresh_token: Some("old-refresh".into()),
+            token_endpoint: Some(format!("{}/token", key.trim_end_matches("/mcp"))),
+            client_id: Some("fixture".into()),
+            expires_at_ms: Some(1),
+            saved_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn oauth_store_replacement_is_private_and_failed_writes_clean_up() {
+        let (_dir, mut service) = test_service();
+        let store_dir = tempfile::tempdir().expect("store directory");
+        service.base_dir = store_dir.path().to_path_buf();
+        let path = service.oauth_store_path();
+        fs::write(&path, "previous").expect("existing store");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("permissions");
+        }
+        service
+            .write_oauth_store(&OAuthStoreFile::default())
+            .expect("replace store");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).expect("metadata").permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        fs::remove_file(&path).expect("remove fixture");
+        fs::create_dir(&path).expect("destination directory");
+        assert!(
+            service
+                .write_oauth_store(&OAuthStoreFile::default())
+                .is_err()
+        );
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(store_dir.path()).expect("entries").count(), 1);
+    }
+
+    #[test]
+    fn saved_mcp_refresh_is_single_flight_and_persists_rotation() {
+        let (_dir, service) = test_service();
+        let service = Arc::new(service);
+        let (key, seen, resume, server) = refresh_fixture();
+        service
+            .save_oauth_entry(&key, expired_fixture(&key))
+            .expect("save");
+        let start = Arc::new(std::sync::Barrier::new(8));
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let service = Arc::clone(&service);
+                let key = key.clone();
+                let start = Arc::clone(&start);
+                thread::spawn(move || {
+                    start.wait();
+                    service.valid_token_for_key(&key)
+                })
+            })
+            .collect();
+        seen.recv_timeout(Duration::from_secs(5)).expect("request");
+        resume.send(()).expect("resume");
+        for worker in workers {
+            assert_eq!(
+                worker.join().expect("worker").as_deref(),
+                Some("new-access")
+            );
+        }
+        server.join().expect("server");
+        assert_eq!(
+            service.read_oauth_store().servers[&key]
+                .refresh_token
+                .as_deref(),
+            Some("new-refresh")
+        );
+    }
+
+    #[test]
+    fn saved_mcp_refresh_does_not_overwrite_replaced_account() {
+        let (_dir, service) = test_service();
+        let service = Arc::new(service);
+        let (key, seen, resume, server) = refresh_fixture();
+        service
+            .save_oauth_entry(&key, expired_fixture(&key))
+            .expect("save");
+        let worker_service = Arc::clone(&service);
+        let worker_key = key.clone();
+        let worker = thread::spawn(move || worker_service.valid_token_for_key(&worker_key));
+        seen.recv_timeout(Duration::from_secs(5)).expect("request");
+        let mut replacement = expired_fixture(&key);
+        replacement.access_token = "replacement".into();
+        replacement.refresh_token = Some("replacement-refresh".into());
+        replacement.expires_at_ms = Some(now_ms() + 3_600_000);
+        service
+            .save_oauth_entry(&key, replacement.clone())
+            .expect("replace account");
+        resume.send(()).expect("resume");
+        assert_eq!(
+            worker.join().expect("worker").as_deref(),
+            Some("replacement")
+        );
+        server.join().expect("server");
+        assert_eq!(service.read_oauth_store().servers[&key], replacement);
+    }
+
     #[test]
     fn pkce_loopback_oauth_begin_callback_wait_status_and_clear() {
         let (dir, svc) = test_service();
@@ -3169,13 +3473,41 @@ args = ["docs-mcp"]
         fs::write(&hostd_exe, b"exe").expect("write exe");
 
         assert_eq!(
-            find_mcp_relay_binary_from(Some(&hostd_exe), None, dir.path()).as_deref(),
+            find_mcp_relay_binary_from(Some(&hostd_exe), None, None).as_deref(),
             Some(relay_bin.as_path())
         );
         assert_eq!(
-            find_mcp_relay_binary_from(None, Some(dir.path()), dir.path()).as_deref(),
+            find_mcp_relay_binary_from(None, None, Some(&dir.path().join("resources/wsl-helpers")))
+                .as_deref(),
             Some(relay_bin.as_path())
         );
+        assert_eq!(
+            find_mcp_relay_binary_from(None, Some(&relay_bin), None).as_deref(),
+            Some(relay_bin.as_path())
+        );
+        assert!(
+            find_mcp_relay_binary_from(Some(&hostd_exe), Some(Path::new("relative")), None)
+                .is_none()
+        );
+        assert!(
+            find_mcp_relay_binary_from(Some(&hostd_exe), None, Some(Path::new("relative")))
+                .is_none()
+        );
+        assert!(find_mcp_relay_binary_from(None, None, None).is_none());
+        let project_exe = dir
+            .path()
+            .join("project")
+            .join("hostd")
+            .join(target)
+            .join("hostd");
+        let project_relay = dir
+            .path()
+            .join("project/wsl-helpers/mcp-relay")
+            .join(target)
+            .join(bin_name);
+        fs::create_dir_all(project_relay.parent().expect("relay parent")).expect("project helpers");
+        fs::write(project_relay, b"untrusted").expect("project relay");
+        assert!(find_mcp_relay_binary_from(Some(&project_exe), None, None).is_none());
     }
 
     #[test]

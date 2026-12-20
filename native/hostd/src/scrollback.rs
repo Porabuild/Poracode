@@ -579,6 +579,8 @@ pub struct TerminalScrollbackPersistence<S: ScrollbackStore = EmbeddedDb> {
     store: Arc<S>,
     options: TerminalScrollbackOptions,
     state: Mutex<ScrollbackState>,
+    store_lock: Mutex<()>,
+    completed: Condvar,
     wake: Condvar,
 }
 
@@ -637,19 +639,22 @@ impl<S: ScrollbackStore + 'static> TerminalScrollbackPersistence<S> {
                     let _ = this.flush_all();
                     break;
                 }
-                // Wait up to `interval` if no thread crossed immediate threshold yet.
-                let has_immediate = guard.pending.values().any(|p| {
-                    p.bytes >= FLUSH_BATCH_CHARS
-                        || p.bytes >= this.options.max_pending_bytes_per_thread
-                }) || !guard.pending_clears.is_empty()
-                    || !guard.retrying.is_empty();
-                if !has_immediate {
-                    let (next_guard, _) = match this.wake.wait_timeout(guard, interval) {
-                        Ok(res) => res,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    guard = next_guard;
-                }
+                // A failed store operation leaves the batch queued. New writes
+                // must not turn a persistent failure into an immediate retry loop.
+                let retry = !guard.retrying.is_empty() || !guard.pending_clears.is_empty();
+                let (next_guard, _) = this
+                    .wake
+                    .wait_timeout_while(guard, interval, |state| {
+                        !shutdown_worker.load(Ordering::SeqCst)
+                            && (retry
+                                || !state.pending.iter().any(|(id, p)| {
+                                    !state.in_flight.contains(id)
+                                        && (p.bytes >= FLUSH_BATCH_CHARS
+                                            || p.bytes >= this.options.max_pending_bytes_per_thread)
+                                }))
+                    })
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard = next_guard;
                 drop(guard);
                 let _ = this.flush_all();
             }
@@ -672,6 +677,8 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
             store,
             options,
             state: Mutex::new(ScrollbackState::new()),
+            store_lock: Mutex::new(()),
+            completed: Condvar::new(),
             wake: Condvar::new(),
         }
     }
@@ -842,7 +849,7 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
 
     /// Clear all pending/retrying scrollback for `thread_id` and reset SQLite store.
     pub fn clear_thread(&self, thread_id: &str) -> Result<bool, String> {
-        let epoch = {
+        {
             let mut state = self.lock_state();
             state.drop_pending(thread_id);
             if let Some(retrying) = state.retrying.remove(thread_id) {
@@ -858,9 +865,25 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
             let next_epoch = state.clear_epochs.get(thread_id).copied().unwrap_or(0) + 1;
             state.clear_epochs.insert(thread_id.to_owned(), next_epoch);
             state.pending_clears.insert(thread_id.to_owned());
-            next_epoch
-        };
+        }
+        let result = self.flush_pending_clear(thread_id);
+        if result.is_err() {
+            self.wake.notify_one();
+        }
+        result
+    }
 
+    fn flush_pending_clear(&self, thread_id: &str) -> Result<bool, String> {
+        // Retrying a reset must preserve output enqueued after that reset.
+        // Serialize the store operation with a concurrent explicit clear.
+        let _store = self.store_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let epoch = {
+            let state = self.lock_state();
+            if !state.pending_clears.contains(thread_id) {
+                return Ok(true);
+            }
+            state.clear_epochs.get(thread_id).copied().unwrap_or(0)
+        };
         let mut last_err = None;
         for attempt in 0..2 {
             match self.store.clear_scrollback_v2(thread_id) {
@@ -868,7 +891,9 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
                     let mut state = self.lock_state();
                     if state.clear_epochs.get(thread_id).copied().unwrap_or(0) == epoch {
                         state.pending_clears.remove(thread_id);
-                        state.prune_thread_metadata(thread_id);
+                        if !state.in_flight.contains(thread_id) {
+                            state.clear_epochs.remove(thread_id);
+                        }
                     }
                     return Ok(true);
                 }
@@ -952,13 +977,30 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
                 }
             }
 
-            let store_res = self.store.append_output_v2(&params);
+            let store_res = {
+                // A reset may have been requested after extraction. Serialize
+                // store writes with resets and discard an obsolete batch before
+                // it can reach the store.
+                let _store = self.store_lock.lock().unwrap_or_else(|p| p.into_inner());
+                let current_epoch = self
+                    .lock_state()
+                    .clear_epochs
+                    .get(thread_id)
+                    .copied()
+                    .unwrap_or(0);
+                if current_epoch == clear_epoch {
+                    self.store.append_output_v2(&params)
+                } else {
+                    Err("Terminal scrollback was cleared.".to_owned())
+                }
+            };
             let mut ack_to_notify: Option<StreamCommitAck> = None;
             let mut overflow_to_notify: Option<Vec<String>> = None;
 
             {
                 let mut state = self.lock_state();
                 state.in_flight.remove(thread_id);
+                self.completed.notify_all();
                 let current_epoch = state.clear_epochs.get(thread_id).copied().unwrap_or(0);
                 match store_res {
                     Ok(committed) => {
@@ -1068,7 +1110,7 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
         };
 
         for thread_id in clear_ids {
-            let _ = self.clear_thread(&thread_id);
+            let _ = self.flush_pending_clear(&thread_id);
         }
         let mut results = Vec::with_capacity(thread_ids.len());
         let mut total_flushed_bytes = 0usize;
@@ -1145,6 +1187,23 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
     /// Drain all pending writes (or one specific thread) synchronously.
     pub fn drain(&self, thread_id: Option<&str>) -> Result<(), String> {
         for _ in 0..3 {
+            {
+                let state = self.lock_state();
+                let (state, timeout) = self
+                    .completed
+                    .wait_timeout_while(state, Duration::from_secs(5), |state| match thread_id {
+                        None => !state.in_flight.is_empty(),
+                        Some(id) => state.in_flight.contains(id),
+                    })
+                    .unwrap_or_else(|p| p.into_inner());
+                let in_flight = match thread_id {
+                    None => !state.in_flight.is_empty(),
+                    Some(id) => state.in_flight.contains(id),
+                };
+                if timeout.timed_out() && in_flight {
+                    return Err("Terminal scrollback still has in-flight writes.".to_owned());
+                }
+            }
             match thread_id {
                 None => {
                     for (_, res) in self.flush_all() {
@@ -1153,7 +1212,7 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
                 }
                 Some(id) => {
                     if self.lock_state().pending_clears.contains(id) {
-                        let _ = self.clear_thread(id)?;
+                        let _ = self.flush_pending_clear(id)?;
                     }
                     let _ = self.flush_thread(id)?;
                     self.flush_boundaries(id)?;
@@ -1163,13 +1222,15 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
                 let state = self.lock_state();
                 match thread_id {
                     None => {
-                        state.pending_clears.is_empty()
+                        state.in_flight.is_empty()
+                            && state.pending_clears.is_empty()
                             && state.pending.is_empty()
                             && state.retrying.is_empty()
                             && state.pending_boundaries.is_empty()
                     }
                     Some(id) => {
-                        !state.pending_clears.contains(id)
+                        !state.in_flight.contains(id)
+                            && !state.pending_clears.contains(id)
                             && !state.pending.contains_key(id)
                             && !state.retrying.contains_key(id)
                             && !state.pending_boundaries.contains_key(id)
@@ -1217,10 +1278,11 @@ impl<S: ScrollbackStore> TerminalScrollbackPersistence<S> {
         }
 
         let mut overflowed: Vec<String> = Vec::new();
-        let mut notify_worker = false;
+        let mut notify_worker;
 
         {
             let mut state = self.lock_state();
+            notify_worker = state.pending.is_empty();
             state.exited_threads.remove(thread_id);
             let chunk_chars = utf16_len(&data);
             let event_from_cursor = output_length.saturating_sub(chunk_chars);
@@ -1345,6 +1407,7 @@ mod tests {
         appends: Mutex<Vec<Value>>,
         clears: Mutex<Vec<String>>,
         fail_next_append: AtomicBool,
+        fail_clear: AtomicBool,
         append_count: AtomicUsize,
     }
 
@@ -1354,6 +1417,7 @@ mod tests {
                 appends: Mutex::new(Vec::new()),
                 clears: Mutex::new(Vec::new()),
                 fail_next_append: AtomicBool::new(false),
+                fail_clear: AtomicBool::new(false),
                 append_count: AtomicUsize::new(0),
             }
         }
@@ -1377,6 +1441,9 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .push(thread_id.to_owned());
+            if self.fail_clear.load(Ordering::SeqCst) {
+                return Err("sqlite busy".to_owned());
+            }
             Ok(true)
         }
 
@@ -1575,6 +1642,52 @@ mod tests {
     }
 
     #[test]
+    fn idle_worker_flushes_a_single_short_write() {
+        let store = Arc::new(RecordingStore::new());
+        let persistence = Arc::new(TerminalScrollbackPersistence::new(
+            Arc::clone(&store),
+            TerminalScrollbackOptions {
+                flush_interval: Duration::from_millis(20),
+                ..Default::default()
+            },
+        ));
+        let worker = persistence.spawn_flush_worker();
+        for index in 1..=2 {
+            persistence.enqueue_output("short", "x".to_owned(), index, "inst", None, None);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while store.append_count.load(Ordering::SeqCst) < index && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(store.append_count.load(Ordering::SeqCst), index);
+        }
+        worker.stop();
+    }
+
+    #[test]
+    fn failed_clear_waits_before_retry_and_preserves_new_output() {
+        let store = Arc::new(RecordingStore::new());
+        store.fail_clear.store(true, Ordering::SeqCst);
+        let persistence = Arc::new(TerminalScrollbackPersistence::new(
+            Arc::clone(&store),
+            TerminalScrollbackOptions {
+                flush_interval: Duration::from_secs(30),
+                ..Default::default()
+            },
+        ));
+        persistence.enqueue_output("t", "old".to_owned(), 3, "old", None, None);
+        assert!(persistence.clear_thread("t").is_err());
+        let worker = persistence.spawn_flush_worker();
+        persistence.enqueue_output("t", "new".to_owned(), 3, "new", None, None);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(store.clears.lock().unwrap().len(), 2);
+        store.fail_clear.store(false, Ordering::SeqCst);
+        worker.stop();
+        assert_eq!(store.clears.lock().unwrap().len(), 3);
+        assert_eq!(store.appends.lock().unwrap()[0]["data"], "new");
+        assert_eq!(persistence.pending_bytes(), 0);
+    }
+
+    #[test]
     fn failed_append_retries_ahead_of_newer_output_and_worker_flushes() {
         let store = Arc::new(RecordingStore::new());
         store.fail_next_append.store(true, Ordering::SeqCst);
@@ -1741,6 +1854,7 @@ mod tests {
         started_tx: Mutex<Option<std::sync::mpsc::Sender<()>>>,
         release_rx: Mutex<Option<std::sync::mpsc::Receiver<Result<bool, String>>>>,
         appends: Mutex<Vec<Value>>,
+        operations: Mutex<Vec<&'static str>>,
     }
 
     impl BlockingStore {
@@ -1756,6 +1870,7 @@ mod tests {
                     started_tx: Mutex::new(Some(started_tx)),
                     release_rx: Mutex::new(Some(release_rx)),
                     appends: Mutex::new(Vec::new()),
+                    operations: Mutex::new(Vec::new()),
                 },
                 started_rx,
                 release_tx,
@@ -1783,6 +1898,7 @@ mod tests {
                 None => Ok(true),
             };
             if matches!(outcome, Ok(true)) {
+                self.operations.lock().unwrap().push("append");
                 self.appends
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
@@ -1792,12 +1908,70 @@ mod tests {
         }
 
         fn clear_scrollback_v2(&self, _thread_id: &str) -> Result<bool, String> {
+            self.operations.lock().unwrap().push("clear");
             Ok(true)
         }
 
         fn mark_generation(&self, _thread_id: &str, _boundary: &Value) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn clear_waits_for_an_in_flight_append_before_resetting_the_store() {
+        let (store, started_rx, release_tx) = BlockingStore::new();
+        let store = Arc::new(store);
+        let persistence = Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(
+            &store,
+        )));
+        persistence.enqueue_output("t", "old".to_owned(), 3, "inst", None, None);
+        let flushing = Arc::clone(&persistence);
+        let flush = thread::spawn(move || flushing.flush_thread("t"));
+        started_rx.recv().unwrap();
+
+        let clearing = Arc::clone(&persistence);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let clear = thread::spawn(move || done_tx.send(clearing.clear_thread("t")).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !persistence.lock_state().pending_clears.contains("t") {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(done_rx.recv_timeout(Duration::from_millis(30)).is_err());
+        release_tx.send(Ok(true)).unwrap();
+        flush.join().unwrap().unwrap();
+        assert!(
+            done_rx
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap()
+        );
+        clear.join().unwrap();
+        assert_eq!(*store.operations.lock().unwrap(), ["append", "clear"]);
+    }
+
+    #[test]
+    fn drain_waits_for_an_in_flight_append() {
+        let (store, started_rx, release_tx) = BlockingStore::new();
+        let persistence = Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::new(
+            store,
+        )));
+        persistence.enqueue_output("t", "output".to_owned(), 6, "inst", None, None);
+        let flushing = Arc::clone(&persistence);
+        let flush = thread::spawn(move || flushing.flush_thread("t"));
+        started_rx.recv().unwrap();
+
+        let draining = Arc::clone(&persistence);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let drain = thread::spawn(move || done_tx.send(draining.drain(None)).unwrap());
+        assert!(done_rx.recv_timeout(Duration::from_millis(30)).is_err());
+        release_tx.send(Ok(true)).unwrap();
+        flush.join().unwrap().unwrap();
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        drain.join().unwrap();
     }
 
     #[test]

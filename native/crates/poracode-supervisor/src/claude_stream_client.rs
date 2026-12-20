@@ -24,6 +24,7 @@
 
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
+use std::time::Instant;
 
 use serde_json::{Value, json};
 
@@ -192,7 +193,7 @@ pub struct ClaudeControlRequest {
 }
 
 /// An inbound `control_response` frame.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ClaudeControlResponse {
     /// `success` or `error`.
     pub subtype: String,
@@ -206,11 +207,36 @@ pub struct ClaudeControlResponse {
     pub raw: Value,
 }
 
+impl fmt::Debug for ClaudeControlResponse {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ClaudeControlResponse")
+            .field(
+                "subtype",
+                &matches!(self.subtype.as_str(), "success" | "error")
+                    .then_some(self.subtype.as_str())
+                    .unwrap_or("unknown"),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 impl ClaudeControlResponse {
     /// Whether the CLI reported success.
     pub fn is_success(&self) -> bool {
         self.subtype == "success"
     }
+}
+
+/// The result of replacing dynamically managed MCP servers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaudeMcpSetResult {
+    /// Servers added by the CLI.
+    pub added: Vec<String>,
+    /// Servers removed by the CLI.
+    pub removed: Vec<String>,
+    /// Names of servers that failed to connect. CLI error text may contain credentials.
+    pub failed: Vec<String>,
 }
 
 /// A settled turn `result` frame.
@@ -321,7 +347,6 @@ pub trait ClaudeControlHandler {
 }
 
 /// Why a stream-json call failed.
-#[derive(Debug)]
 pub enum ClaudeStreamError {
     /// The transport failed.
     Io(io::Error),
@@ -336,6 +361,23 @@ pub enum ClaudeStreamError {
     InvalidMessage(String),
     /// The stream ended before the turn settled.
     Closed,
+}
+
+impl fmt::Debug for ClaudeStreamError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => formatter.debug_tuple("Io").field(error).finish(),
+            Self::MalformedJson { message, .. } => formatter
+                .debug_struct("MalformedJson")
+                .field("message", message)
+                .finish_non_exhaustive(),
+            Self::InvalidMessage(message) => formatter
+                .debug_tuple("InvalidMessage")
+                .field(message)
+                .finish(),
+            Self::Closed => formatter.write_str("Closed"),
+        }
+    }
 }
 
 impl fmt::Display for ClaudeStreamError {
@@ -390,6 +432,11 @@ impl<R: Read, W: Write> ClaudeStreamClient<R, W> {
         &self.writer
     }
 
+    /// Access the underlying reader to configure transport deadlines.
+    pub fn reader_mut(&mut self) -> &mut R {
+        self.reader.get_mut()
+    }
+
     /// Send one `user` prompt message.
     pub fn send_user_prompt(&mut self, prompt: &str) -> Result<(), ClaudeStreamError> {
         if prompt.trim().is_empty() {
@@ -415,6 +462,110 @@ impl<R: Read, W: Write> ClaudeStreamClient<R, W> {
             "request": { "subtype": "interrupt" }
         }))?;
         Ok(request_id)
+    }
+
+    /// Replace the dynamically managed MCP servers before sending a prompt.
+    ///
+    /// The caller must also interrupt the transport at the deadline, since a
+    /// generic blocking reader cannot be interrupted by this client.
+    pub fn set_mcp_servers(
+        &mut self,
+        servers: &Value,
+        deadline: Instant,
+        handler: &mut dyn ClaudeControlHandler,
+        on_event: &mut dyn FnMut(&ClaudeStreamFrame),
+    ) -> Result<ClaudeMcpSetResult, ClaudeStreamError> {
+        if !servers.is_object() {
+            return Err(invalid("Claude MCP servers must be an object"));
+        }
+        let response = self.mcp_control(
+            json!({ "subtype": "mcp_set_servers", "servers": servers }),
+            deadline,
+            handler,
+            on_event,
+        )?;
+        let names = |key: &str| -> Result<Vec<String>, ClaudeStreamError> {
+            response
+                .get(key)
+                .and_then(Value::as_array)
+                .ok_or_else(|| invalid("Invalid Claude MCP update response"))?
+                .iter()
+                .map(|name| {
+                    name.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid("Invalid Claude MCP update response"))
+                })
+                .collect()
+        };
+        let failed = response
+            .get("errors")
+            .and_then(Value::as_object)
+            .ok_or_else(|| invalid("Invalid Claude MCP update response"))?
+            .keys()
+            .cloned()
+            .collect();
+        Ok(ClaudeMcpSetResult {
+            added: names("added")?,
+            removed: names("removed")?,
+            failed,
+        })
+    }
+
+    /// Reconnect one dynamically managed MCP server.
+    pub fn reconnect_mcp_server(
+        &mut self,
+        name: &str,
+        deadline: Instant,
+        handler: &mut dyn ClaudeControlHandler,
+        on_event: &mut dyn FnMut(&ClaudeStreamFrame),
+    ) -> Result<(), ClaudeStreamError> {
+        self.mcp_control(
+            json!({ "subtype": "mcp_reconnect", "serverName": name }),
+            deadline,
+            handler,
+            on_event,
+        )?;
+        Ok(())
+    }
+
+    fn mcp_control(
+        &mut self,
+        request: Value,
+        deadline: Instant,
+        handler: &mut dyn ClaudeControlHandler,
+        on_event: &mut dyn FnMut(&ClaudeStreamFrame),
+    ) -> Result<Value, ClaudeStreamError> {
+        if Instant::now() >= deadline {
+            return Err(invalid("Claude MCP request timed out"));
+        }
+        let request_id = self.reserve_request_id();
+        self.send_message(&json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": request
+        }))?;
+        loop {
+            if Instant::now() >= deadline {
+                return Err(invalid("Claude MCP request timed out"));
+            }
+            let mut frame = self.next_frame()?;
+            if Instant::now() >= deadline {
+                return Err(invalid("Claude MCP request timed out"));
+            }
+            if let ClaudeStreamFrame::ControlResponse(response) = &mut frame
+                && response.request_id.as_deref() == Some(request_id.as_str())
+            {
+                return if response.is_success() {
+                    Ok(response.response.take().unwrap_or(Value::Null))
+                } else {
+                    Err(invalid("Claude MCP request was rejected"))
+                };
+            }
+            if let ClaudeStreamFrame::ControlRequest(request) = &frame {
+                self.answer_control_request(request, handler)?;
+            }
+            on_event(&frame);
+        }
     }
 
     /// Read and parse the next NDJSON frame.
@@ -478,7 +629,7 @@ impl<R: Read, W: Write> ClaudeStreamClient<R, W> {
             "response": {
                 "subtype": "error",
                 "request_id": &request.request_id,
-                "error": format!("unsupported control request subtype: {}", request.subtype)
+                "error": "Unsupported control request subtype"
             }
         }))
     }
@@ -498,9 +649,10 @@ impl<R: Read, W: Write> ClaudeStreamClient<R, W> {
     }
 
     fn send_message(&mut self, message: &Value) -> Result<(), ClaudeStreamError> {
-        serde_json::to_writer(&mut self.writer, message)
+        let mut frame = serde_json::to_vec(message)
             .map_err(|error| invalid(format!("could not encode Claude stream frame: {error}")))?;
-        self.writer.write_all(b"\n")?;
+        frame.push(b'\n');
+        self.writer.write_all(&frame)?;
         self.writer.flush()?;
         Ok(())
     }
@@ -989,6 +1141,32 @@ mod tests {
     }
 
     #[test]
+    fn sends_each_frame_in_one_write() {
+        #[derive(Default)]
+        struct CountingWriter {
+            writes: usize,
+            bytes: Vec<u8>,
+        }
+        impl Write for CountingWriter {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.writes += 1;
+                self.bytes.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut client =
+            ClaudeStreamClient::new(Cursor::new(Vec::new()), CountingWriter::default());
+        client.interrupt().expect("interrupt");
+        assert_eq!(client.writer().writes, 1);
+        assert!(client.writer().bytes.ends_with(b"\n"));
+        assert_eq!(written_messages(&client.writer().bytes).len(), 1);
+    }
+
+    #[test]
     fn interrupt_sends_correlated_control_requests_and_parses_responses() {
         let mut client = scripted(&[]);
         assert_eq!(client.interrupt().expect("interrupt"), "req-1");
@@ -1018,6 +1196,80 @@ mod tests {
             }
             other => panic!("expected a control response, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn mcp_updates_correlate_responses_and_answer_permissions() {
+        struct Deny;
+        impl ClaudeControlHandler for Deny {}
+        let mut client = scripted(&[
+            json!({"type":"system","subtype":"init"}),
+            json!({"type":"control_response","response":{"subtype":"success","request_id":"other","response":{}}}),
+            json!({"type":"control_request","request_id":"permission","request":{"subtype":"can_use_tool","tool_name":"Write","input":{}}}),
+            json!({"type":"control_response","response":{"subtype":"success","request_id":"req-1","response":{"added":["browser"],"removed":[],"errors":{"chrome":"secret"}}}}),
+            json!({"type":"control_response","response":{"subtype":"success","request_id":"req-2","response":{}}}),
+        ]);
+        let mut events = Vec::new();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let result = client
+            .set_mcp_servers(
+                &json!({"browser":{"type":"http","url":"http://127.0.0.1/mcp"}}),
+                deadline,
+                &mut Deny,
+                &mut |event| events.push(event.clone()),
+            )
+            .expect("update");
+        assert_eq!(result.added, ["browser"]);
+        assert!(result.removed.is_empty());
+        assert_eq!(result.failed, ["chrome"]);
+        assert!(!format!("{result:?}").contains("secret"));
+        assert_eq!(events.len(), 3);
+        client
+            .reconnect_mcp_server("chrome", deadline, &mut Deny, &mut |_| {})
+            .expect("reconnect");
+        let messages = written_messages(client.writer());
+        assert_eq!(messages[0]["request"]["subtype"], "mcp_set_servers");
+        assert_eq!(messages[1]["response"]["request_id"], "permission");
+        assert_eq!(messages[1]["response"]["response"]["behavior"], "deny");
+        assert_eq!(
+            messages[2]["request"],
+            json!({"subtype":"mcp_reconnect","serverName":"chrome"})
+        );
+    }
+
+    #[test]
+    fn mcp_updates_reject_expired_malformed_and_failed_responses() {
+        struct Deny;
+        impl ClaudeControlHandler for Deny {}
+        let mut client = scripted(&[]);
+        assert!(
+            client
+                .set_mcp_servers(&json!({}), Instant::now(), &mut Deny, &mut |_| {})
+                .is_err()
+        );
+        assert!(client.writer().is_empty());
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        assert!(
+            client
+                .set_mcp_servers(&json!([]), deadline, &mut Deny, &mut |_| {})
+                .is_err()
+        );
+        assert!(client.writer().is_empty());
+        let mut client = scripted(&[json!({"type":"control_response","response":{
+            "subtype":"error","request_id":"req-1","error":"secret"
+        }})]);
+        let error = client
+            .set_mcp_servers(&json!({}), deadline, &mut Deny, &mut |_| {})
+            .expect_err("rejected");
+        assert!(!error.to_string().contains("secret"));
+        let mut client = scripted(&[json!({"type":"control_response","response":{
+            "subtype":"success","request_id":"req-1","response":{"added":[]}
+        }})]);
+        assert!(
+            client
+                .set_mcp_servers(&json!({}), deadline, &mut Deny, &mut |_| {})
+                .is_err()
+        );
     }
 
     #[test]
@@ -1079,6 +1331,42 @@ mod tests {
             Some(100)
         );
         assert!(matches!(events.last(), Some(ClaudeStreamFrame::Result(_))));
+    }
+
+    #[test]
+    fn control_errors_do_not_debug_sensitive_payloads() {
+        let response = scripted(&[json!({"type":"control_response","response":{
+            "subtype":"error","request_id":"req-1","error":"secret","response":{"token":"secret"}
+        }})])
+        .next_frame()
+        .expect("response");
+        assert!(!format!("{response:?}").contains("secret"));
+        let error = client_with_raw_input("{\"token\":\"secret\"\n")
+            .next_frame()
+            .expect_err("malformed");
+        assert!(!format!("{error:?}").contains("secret"));
+        assert!(!error.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn unsupported_control_requests_are_answered_without_echoing_subtype() {
+        struct Deny;
+        impl ClaudeControlHandler for Deny {}
+        let mut client = scripted(&[
+            json!({"type":"control_request","request_id":"incoming","request":{"subtype":"secret"}}),
+            json!({"type":"control_response","response":{"subtype":"success","request_id":"req-1","response":{}}}),
+        ]);
+        client
+            .reconnect_mcp_server(
+                "browser",
+                Instant::now() + std::time::Duration::from_secs(5),
+                &mut Deny,
+                &mut |_| {},
+            )
+            .expect("reconnect");
+        let messages = written_messages(client.writer());
+        assert_eq!(messages[1]["response"]["subtype"], "error");
+        assert!(!messages[1].to_string().contains("secret"));
     }
 
     #[test]

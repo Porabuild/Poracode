@@ -22,6 +22,172 @@ fn encode_json(value: &Value) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string().as_bytes())
 }
 
+#[test]
+fn scoped_launch_ignores_other_inherited_envelopes() {
+    let dir = launch_fixture();
+    let selected = dir.join("config");
+    let config = encode_json(&json!({
+        "version": 1,
+        "server": { "transport": { "type": "stdio", "command": RELAY_BIN, "args": ["--hello"] } }
+    }));
+    std::fs::write(&selected, config).expect("write config");
+    let output = Command::new(RELAY_BIN)
+        .arg("--launch-file")
+        .arg(&selected)
+        .env("PORACODE_MCP_FILTER_CONFIG_V3", "invalid-inherited-filter")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run scoped launcher");
+    assert!(output.status.success());
+    let hello: Value = serde_json::from_slice(&output.stdout).expect("hello json");
+    assert_eq!(hello["helper"], "poracode-mcp-relay");
+    std::fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn invalid_scoped_launch_does_not_fall_back_or_print_configuration() {
+    let dir = launch_fixture();
+    let selected = dir.join("config");
+    std::fs::write(&selected, "private-invalid-config").expect("write config");
+    let output = Command::new(RELAY_BIN)
+        .arg("--launch-file")
+        .arg(&selected)
+        .env("PORACODE_MCP_STDIO_CONFIG", "invalid-inherited-config")
+        .output()
+        .expect("run invalid scoped launcher");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        "Invalid MCP launch configuration"
+    );
+    std::fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+fn launch_fixture() -> std::path::PathBuf {
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .expect("temporary directory");
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = root.join(format!(
+        "poracode-mcp-launch-{}-{nonce}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&dir).expect("create fixture");
+    dir
+}
+
+#[test]
+fn scoped_http_relay_preserves_initialization_and_image_content() {
+    let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    let init_result = json!({
+        "protocolVersion":"2025-03-26",
+        "capabilities":{"tools":{}},
+        "serverInfo":{"name":"synthetic","version":"1"},
+        "instructions":"Synthetic server instructions",
+        "_meta":{"synthetic":"initialize"}
+    });
+    let tool_result = json!({
+        "content":[{"type":"image","mimeType":"image/png","data":image}],
+        "_meta":{"synthetic":"tool-result"},
+        "isError":false
+    });
+    let init_reply = init_result.clone();
+    let tool_reply = tool_result.clone();
+    let server = MockServer::start(Arc::new(move |request, mut stream| {
+        let body = request.json_body();
+        let result = match body["method"].as_str() {
+            Some("initialize") => &init_reply,
+            Some("tools/call") => &tool_reply,
+            _ => return respond_json(&mut stream, 400, "{}"),
+        };
+        let response = json!({"jsonrpc":"2.0","id":body["id"],"result":result});
+        respond_json(&mut stream, 200, &response.to_string());
+    }));
+    let dir = launch_fixture();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let file = dir.join("config");
+    let config = encode_json(&json!({
+        "version":1,"kind":"httpRelay","url":server.url(),
+        "headers":{"x-synthetic":"fixture"},"timeoutMs":5000,"disabledTools":[]
+    }));
+    std::fs::write(&file, config).unwrap();
+    let mut relay = RelayProcess::spawn_launch_file(
+        &file,
+        &[
+            ("PORACODE_MCP_FILTER_CONFIG_V3", "invalid-inherited-filter"),
+            ("PORACODE_MCP_HTTP_RELAY_CONFIG", "invalid-inherited-relay"),
+            ("PORACODE_MCP_STDIO_CONFIG", "invalid-inherited-stdio"),
+        ],
+    );
+    let init_params = json!({
+        "protocolVersion":"2025-03-26","capabilities":{},
+        "clientInfo":{"name":"synthetic","version":"1"},
+        "_meta":{"synthetic":"init-request"}
+    });
+    relay.send(
+        &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":init_params}).to_string(),
+    );
+    let init: Value =
+        serde_json::from_str(&relay.recv(TIMEOUT).expect("initialize reply")).unwrap();
+    assert_eq!(init["result"], init_result);
+    let call_params = json!({
+        "name":"synthetic-image","arguments":{"value":"fixture"},
+        "_meta":{"synthetic":"call-request"}
+    });
+    relay.send(
+        &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":call_params}).to_string(),
+    );
+    let reply: Value = serde_json::from_str(&relay.recv(TIMEOUT).expect("tool reply")).unwrap();
+    assert_eq!(reply["result"], tool_result);
+    let requests = server.wait_for_requests(2, TIMEOUT);
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].json_body()["params"], init_params);
+    assert_eq!(requests[1].json_body()["params"], call_params);
+    for request in requests {
+        assert_eq!(request.header("x-synthetic"), Some("fixture"));
+    }
+    relay.close_stdin();
+    assert!(
+        relay
+            .wait_exit(TIMEOUT)
+            .is_some_and(|status| status.success())
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn scoped_launch_rejects_relative_oversized_and_linked_files() {
+    let dir = launch_fixture();
+    let file = dir.join("config");
+    std::fs::write(&file, vec![b'A'; 1024 * 1024 + 1]).expect("write oversized config");
+    assert!(poracode_mcp_relay::config::load_launch_file(std::path::Path::new("config")).is_err());
+    assert!(poracode_mcp_relay::config::load_launch_file(&file).is_err());
+    let valid = encode_json(&json!({
+        "version": 1,
+        "server": { "transport": { "type": "stdio", "command": "test" } }
+    }));
+    std::fs::write(&file, valid).expect("write valid config");
+    assert!(poracode_mcp_relay::config::load_launch_file(&file).is_ok());
+    #[cfg(unix)]
+    {
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&file, &link).expect("create link");
+        assert!(poracode_mcp_relay::config::load_launch_file(&link).is_err());
+        let parent = dir.join("parent");
+        std::os::unix::fs::symlink(&dir, &parent).expect("create parent link");
+        assert!(poracode_mcp_relay::config::load_launch_file(&parent.join("config")).is_err());
+    }
+    std::fs::remove_dir_all(dir).expect("remove fixture");
+}
+
 fn recv_json(proc: &RelayProcess) -> Value {
     let line = proc.recv(TIMEOUT).expect("expected stdout line");
     serde_json::from_str(&line).expect("expected json line")

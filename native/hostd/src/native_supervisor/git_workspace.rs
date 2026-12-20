@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
 
+use super::binary_exec::{ChildWaitError, wait_child_with_timeout};
 use super::git_admission::{
     GitProcessClass, GitProcessEnvironment, classify_git_process, first_git_subcommand_token,
     global_git_admission, is_git_admission_error,
@@ -38,7 +39,6 @@ const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(600);
 const GIT_HOOK_TIMEOUT: Duration = Duration::from_secs(300);
 const GIT_WORKTREE_ADD_TIMEOUT: Duration = Duration::from_secs(240);
 const GIT_WORKTREE_REMOVE_TIMEOUT: Duration = Duration::from_secs(600);
-const HELPER_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const CHECKPOINT_TIMEOUT_MS: u64 = 60_000;
 
 const MAX_GIT_STDOUT_BYTES: usize = 50 * 1024 * 1024;
@@ -536,16 +536,34 @@ fn normalize_worktree_path(location: &ProjectLocation, path: &str) -> String {
 
 fn lexical_normalize(path: &str) -> String {
     let forward = to_forward_slash(path);
-    let is_abs = forward.starts_with('/');
+    let (prefix, rest) = if let Some(rest) = forward.strip_prefix("//?/UNC/") {
+        ("//?/UNC/", rest)
+    } else if let Some(rest) = forward.strip_prefix("//?/") {
+        ("//?/", rest)
+    } else if let Some(rest) = forward.strip_prefix("//") {
+        ("//", rest)
+    } else if let Some(rest) = forward.strip_prefix('/') {
+        ("/", rest)
+    } else {
+        ("", forward.as_str())
+    };
     let mut parts: Vec<&str> = Vec::new();
-    for seg in forward.split('/') {
+    let rooted = !prefix.is_empty() || rest.as_bytes().get(1) == Some(&b':');
+    let protected = if prefix == "//" || prefix == "//?/UNC/" {
+        2
+    } else if rooted && (rest.as_bytes().get(1) == Some(&b':')) {
+        1
+    } else {
+        0
+    };
+    for seg in rest.split('/') {
         if seg.is_empty() || seg == "." {
             continue;
         }
         if seg == ".." {
-            if !parts.is_empty() && parts.last().copied() != Some("..") {
+            if parts.len() > protected && parts.last().copied() != Some("..") {
                 parts.pop();
-            } else if !is_abs {
+            } else if !rooted {
                 parts.push("..");
             }
         } else {
@@ -553,12 +571,16 @@ fn lexical_normalize(path: &str) -> String {
         }
     }
     let joined = parts.join("/");
-    if is_abs {
-        format!("/{joined}")
-    } else if joined.is_empty() {
-        ".".to_owned()
+    if joined.is_empty() {
+        if prefix.is_empty() {
+            ".".to_owned()
+        } else {
+            prefix.to_owned()
+        }
+    } else if protected == 1 && parts.len() == 1 {
+        format!("{prefix}{joined}/")
     } else {
-        joined
+        format!("{prefix}{joined}")
     }
 }
 
@@ -677,169 +699,6 @@ fn read_bounded_stream<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u
         out.extend_from_slice(&buf[..n]);
     }
     Ok(out)
-}
-
-fn signal_child_process_tree(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        let pid = child.id();
-        if pid > 0
-            && let Ok(pgid) = libc::pid_t::try_from(pid)
-        {
-            // SAFETY: `cmd.process_group(0)` placed this child in its own
-            // process group whose pgid equals `pid`, and `child` has not been
-            // waited/reaped yet so the pgid is still valid.
-            unsafe {
-                libc::killpg(pgid, libc::SIGKILL);
-            }
-        }
-    }
-    #[cfg(windows)]
-    {
-        let pid = child.id();
-        if pid > 0 {
-            let _ = Command::new("taskkill")
-                .args(["/T", "/F", "/PID", &pid.to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
-    }
-    let _ = child.kill();
-}
-
-fn kill_child(child: &mut Child, kill_tree: bool) {
-    if kill_tree {
-        signal_child_process_tree(child);
-    } else {
-        let _ = child.kill();
-    }
-}
-
-enum ChildWaitError {
-    TimedOut,
-    Failed(String),
-}
-
-fn wait_child_with_timeout(
-    child: &mut Child,
-    timeout: Duration,
-    kill_tree: bool,
-) -> Result<ExitStatus, ChildWaitError> {
-    match child.try_wait() {
-        Ok(Some(status)) => return Ok(status),
-        Ok(None) => {}
-        Err(err) => {
-            kill_child(child, kill_tree);
-            let _ = child.wait();
-            return Err(ChildWaitError::Failed(err.to_string()));
-        }
-    }
-
-    #[cfg(unix)]
-    {
-        let pid = child.id();
-        let pair = Arc::new((Mutex::new(false), Condvar::new()));
-        let pair_bg = Arc::clone(&pair);
-        let waiter = thread::Builder::new()
-            .name("poracode-git-wait".to_owned())
-            .stack_size(512 * 1024)
-            .spawn(move || {
-                let raw_pid = libc::id_t::from(pid);
-                loop {
-                    // SAFETY: `siginfo_t` is plain C POD; zeroing before `waitid` is standard.
-                    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-                    // SAFETY: `raw_pid` is an unreaped direct child of this process; `WNOWAIT`
-                    // blocks until exit without reaping so the caller can safely kill or reap.
-                    let rc = unsafe {
-                        libc::waitid(
-                            libc::P_PID,
-                            raw_pid,
-                            &mut info,
-                            libc::WEXITED | libc::WNOWAIT,
-                        )
-                    };
-                    if rc == 0 {
-                        break;
-                    }
-                    if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-                        break;
-                    }
-                }
-                let mut done = pair_bg.0.lock().unwrap_or_else(|p| p.into_inner());
-                *done = true;
-                pair_bg.1.notify_all();
-            });
-
-        match waiter {
-            Ok(waiter_handle) => {
-                let deadline = Instant::now() + timeout;
-                let timed_out = {
-                    let mut done = pair.0.lock().unwrap_or_else(|p| p.into_inner());
-                    while !*done {
-                        let remaining = deadline.saturating_duration_since(Instant::now());
-                        if remaining.is_zero() {
-                            break;
-                        }
-                        let (guard, _) = pair
-                            .1
-                            .wait_timeout(done, remaining)
-                            .unwrap_or_else(|p| p.into_inner());
-                        done = guard;
-                    }
-                    !*done
-                };
-                if timed_out {
-                    kill_child(child, kill_tree);
-                    let _ = waiter_handle.join();
-                    let _ = child.wait();
-                    return Err(ChildWaitError::TimedOut);
-                }
-                let _ = waiter_handle.join();
-                child
-                    .wait()
-                    .map_err(|err| ChildWaitError::Failed(err.to_string()))
-            }
-            Err(err) => {
-                kill_child(child, kill_tree);
-                let _ = child.wait();
-                Err(ChildWaitError::Failed(format!(
-                    "failed to spawn wait thread: {err}"
-                )))
-            }
-        }
-    }
-
-    #[cfg(not(unix))]
-    {
-        let deadline = Instant::now() + timeout;
-        let sleep_pair = (Mutex::new(()), Condvar::new());
-        let mut slice_ms = 1u64;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return Ok(status),
-                Ok(None) => {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        kill_child(child, kill_tree);
-                        let _ = child.wait();
-                        return Err(ChildWaitError::TimedOut);
-                    }
-                    let remaining = deadline.saturating_duration_since(now);
-                    let wait_dur = Duration::from_millis(slice_ms).min(remaining);
-                    let guard = sleep_pair.0.lock().unwrap_or_else(|p| p.into_inner());
-                    let _ = sleep_pair.1.wait_timeout(guard, wait_dur);
-                    slice_ms = (slice_ms * 2).min(50);
-                }
-                Err(err) => {
-                    kill_child(child, kill_tree);
-                    let _ = child.wait();
-                    return Err(ChildWaitError::Failed(err.to_string()));
-                }
-            }
-        }
-    }
 }
 
 fn run_command_bounded(
@@ -1103,6 +962,19 @@ fn git_helper_target_id() -> Option<&'static str> {
     }
 }
 
+fn packaged_wsl_helpers(exe: &Path) -> Option<PathBuf> {
+    let target = exe.parent()?;
+    let hostd = target.parent()?;
+    let resources = hostd.parent()?;
+    if target.file_name()? != git_helper_target_id()?
+        || hostd.file_name()? != "hostd"
+        || resources.file_name()? != "resources"
+    {
+        return None;
+    }
+    Some(resources.join("wsl-helpers"))
+}
+
 fn discover_git_helper_binary(base_dir: &Path) -> Option<PathBuf> {
     if let Ok(override_path) = std::env::var("PORACODE_GIT_HELPER_BIN") {
         let trimmed = override_path.trim();
@@ -1130,6 +1002,9 @@ fn discover_git_helper_binary(base_dir: &Path) -> Option<PathBuf> {
     {
         candidates.push(exe_dir.join(&exe_name));
         if let Some(target_id) = git_helper_target_id() {
+            if let Some(helpers) = packaged_wsl_helpers(&exe) {
+                candidates.push(helpers.join("git-helper").join(target_id).join(&exe_name));
+            }
             candidates.push(
                 exe_dir
                     .join("resources")
@@ -1166,31 +1041,13 @@ fn discover_git_helper_binary(base_dir: &Path) -> Option<PathBuf> {
 }
 
 fn verify_git_helper_hello(path: &Path) -> bool {
-    let Ok(mut child) = Command::new(path)
-        .arg("--hello")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
+    let Ok(output) = poracode_hello::probe(path, 16 * 1024) else {
         return false;
     };
-    let stdout_pipe = child.stdout.take();
-    let stdout_handle = thread::spawn(move || -> Vec<u8> {
-        match stdout_pipe {
-            Some(pipe) => read_bounded_stream(pipe, 16 * 1024).unwrap_or_default(),
-            None => Vec::new(),
-        }
-    });
-    let Ok(status) = wait_child_with_timeout(&mut child, HELPER_HELLO_TIMEOUT, false) else {
-        let _ = stdout_handle.join();
-        return false;
-    };
-    let stdout_bytes = stdout_handle.join().unwrap_or_default();
-    if !status.success() {
+    if !output.status.success() {
         return false;
     }
-    let text = String::from_utf8_lossy(&stdout_bytes);
+    let text = String::from_utf8_lossy(&output.stdout);
     let line = text.lines().next().unwrap_or("").trim();
     let Ok(parsed) = serde_json::from_str::<Value>(line) else {
         return false;
@@ -7590,7 +7447,7 @@ fn relative_watch_name(base: &Path, path: &Path) -> Option<String> {
         let path_str = to_forward_slash(&path_clean.to_string_lossy());
         let base_trim = base_str.trim_end_matches('/');
         if path_str.len() > base_trim.len()
-            && path_str[..base_trim.len()].eq_ignore_ascii_case(base_trim)
+            && path_str.as_bytes()[..base_trim.len()].eq_ignore_ascii_case(base_trim.as_bytes())
             && path_str.as_bytes()[base_trim.len()] == b'/'
         {
             let rest = &path_str[base_trim.len() + 1..];
@@ -7621,7 +7478,7 @@ fn path_starts_with_norm(path: &Path, parent: &Path) -> bool {
         let par_trim = par_str.trim_end_matches('/');
         p_str.eq_ignore_ascii_case(par_trim)
             || (p_str.len() > par_trim.len()
-                && p_str[..par_trim.len()].eq_ignore_ascii_case(par_trim)
+                && p_str.as_bytes()[..par_trim.len()].eq_ignore_ascii_case(par_trim.as_bytes())
                 && p_str.as_bytes()[par_trim.len()] == b'/')
     }
 }
@@ -7689,12 +7546,25 @@ fn publish_notify_event(
     }
 }
 
+fn watch_route(path: &Path) -> PathBuf {
+    let path = strip_windows_verbatim(path);
+    #[cfg(windows)]
+    let path = PathBuf::from(path.as_os_str().to_ascii_lowercase());
+    path
+}
+
 struct WatcherActor {
     events: Arc<EventBus>,
     watcher: RecommendedWatcher,
     targets: HashMap<WatchTargetKey, WatchedTarget>,
     path_refs: HashMap<PathBuf, usize>,
+    routes: HashMap<PathBuf, Vec<WatchTargetKey>>,
+    pending_at: Option<Instant>,
+    paths_dirty: bool,
     registered: HashSet<PathBuf>,
+    retry_at: Option<Instant>,
+    retry_delay: Duration,
+    rebuild: bool,
 }
 
 impl WatcherActor {
@@ -7704,61 +7574,140 @@ impl WatcherActor {
             watcher,
             targets: HashMap::new(),
             path_refs: HashMap::new(),
+            routes: HashMap::new(),
+            pending_at: None,
+            paths_dirty: false,
             registered: HashSet::new(),
+            retry_at: None,
+            retry_delay: Duration::from_millis(250),
+            rebuild: false,
         }
     }
 
-    fn add_path(&mut self, path: &Path) -> bool {
+    fn add_path(&mut self, path: &Path, key: &WatchTargetKey) {
+        self.routes
+            .entry(watch_route(path))
+            .or_default()
+            .push(key.clone());
         if let Some(count) = self.path_refs.get_mut(path) {
             *count += 1;
-            return true;
+            return;
         }
         self.path_refs.insert(path.to_path_buf(), 1);
-        if self.sync_paths().is_err() {
-            self.path_refs.remove(path);
-            let _ = self.sync_paths();
-            return false;
-        }
-        true
+        self.paths_dirty = true;
     }
 
-    fn remove_path(&mut self, path: &Path) {
+    fn remove_path(&mut self, path: &Path, key: &WatchTargetKey) {
+        let route = watch_route(path);
+        if let Some(keys) = self.routes.get_mut(&route) {
+            if let Some(index) = keys.iter().position(|k| k == key) {
+                keys.swap_remove(index);
+            }
+            if keys.is_empty() {
+                self.routes.remove(&route);
+            }
+        }
         let Some(count) = self.path_refs.get_mut(path) else {
             return;
         };
         *count -= 1;
         if *count == 0 {
             self.path_refs.remove(path);
-            let _ = self.sync_paths();
+            self.paths_dirty = true;
         }
     }
 
-    fn sync_paths(&mut self) -> notify::Result<()> {
+    fn schedule_retry(&mut self) {
+        if !self.path_refs.is_empty() {
+            self.retry_at
+                .get_or_insert_with(|| Instant::now() + self.retry_delay);
+        }
+    }
+
+    fn request_rebuild(&mut self) {
+        self.rebuild = true;
+        self.schedule_retry();
+    }
+
+    fn retry_due(&mut self) {
+        if !self.retry_at.is_some_and(|at| at <= Instant::now()) {
+            return;
+        }
+        self.retry_at = None;
+        self.retry_delay = (self.retry_delay * 2).min(Duration::from_secs(30));
+        if self.rebuild {
+            self.rebuild = false;
+            for path in self.registered.drain() {
+                let _ = self.watcher.unwatch(&path);
+            }
+        }
+        if self.sync_paths() {
+            self.mark_targets_dirty();
+        }
+    }
+
+    fn sync_paths(&mut self) -> bool {
+        self.paths_dirty = false;
+        // Roots are canonical and stripped of Windows verbatim prefixes at insertion.
+        #[cfg(windows)]
+        let folded: HashSet<PathBuf> = self
+            .path_refs
+            .keys()
+            .cloned()
+            .map(|mut path| {
+                path.as_mut_os_str().make_ascii_lowercase();
+                path
+            })
+            .collect();
         let desired: HashSet<PathBuf> = self
             .path_refs
             .keys()
             .filter(|path| {
-                !self
-                    .path_refs
-                    .keys()
-                    .any(|parent| *parent != **path && path_starts_with_norm(path, parent))
+                #[cfg(windows)]
+                {
+                    let mut key = (*path).clone();
+                    key.as_mut_os_str().make_ascii_lowercase();
+                    !key.ancestors()
+                        .skip(1)
+                        .any(|parent| folded.contains(parent))
+                }
+                #[cfg(not(windows))]
+                {
+                    !path
+                        .ancestors()
+                        .skip(1)
+                        .any(|parent| self.path_refs.contains_key(parent))
+                }
             })
             .cloned()
             .collect();
-        let added: Vec<PathBuf> = desired.difference(&self.registered).cloned().collect();
-        for path in added {
-            if !path.is_dir() {
-                continue;
-            }
-            self.watcher.watch(&path, RecursiveMode::Recursive)?;
-            self.registered.insert(path);
-        }
         let removed: Vec<PathBuf> = self.registered.difference(&desired).cloned().collect();
         for path in &removed {
             let _ = self.watcher.unwatch(path);
             self.registered.remove(path);
         }
-        Ok(())
+        let added: Vec<PathBuf> = desired.difference(&self.registered).cloned().collect();
+        let mut registered_any = false;
+        for path in added {
+            if path.is_dir() && self.watcher.watch(&path, RecursiveMode::Recursive).is_ok() {
+                self.registered.insert(path);
+                registered_any = true;
+            } else {
+                // A recursive watch can fail after registering some descendants.
+                let _ = self.watcher.unwatch(&path);
+            }
+        }
+        if desired.is_empty() {
+            self.retry_at = None;
+            self.rebuild = false;
+            self.retry_delay = Duration::from_millis(250);
+        } else if self.registered != desired || self.rebuild {
+            self.schedule_retry();
+        } else {
+            self.retry_at = None;
+            self.retry_delay = Duration::from_millis(250);
+        }
+        registered_any
     }
 
     fn insert_target(
@@ -7783,11 +7732,8 @@ impl WatcherActor {
                 .filter(|dir| !path_starts_with_norm(dir, &root))
                 .cloned(),
         );
-        let mut watched_paths = HashSet::new();
-        for p in paths {
-            if self.add_path(&p) {
-                watched_paths.insert(p);
-            }
+        for p in &paths {
+            self.add_path(p, &key);
         }
         self.targets.insert(
             key.clone(),
@@ -7797,7 +7743,7 @@ impl WatcherActor {
                 worktree_path,
                 root,
                 git_dirs,
-                paths: watched_paths,
+                paths,
                 pending: HashMap::new(),
             },
         );
@@ -7805,8 +7751,11 @@ impl WatcherActor {
 
     fn remove_target(&mut self, key: &WatchTargetKey) {
         if let Some(target) = self.targets.remove(key) {
+            if self.targets.is_empty() {
+                self.pending_at = None;
+            }
             for p in &target.paths {
-                self.remove_path(p);
+                self.remove_path(p, key);
             }
         }
     }
@@ -7827,10 +7776,10 @@ impl WatcherActor {
         );
         let old = target.paths.clone();
         for p in desired.difference(&old) {
-            self.add_path(p);
+            self.add_path(p, key);
         }
         for p in old.difference(&desired) {
-            self.remove_path(p);
+            self.remove_path(p, key);
         }
         if let Some(target) = self.targets.get_mut(key) {
             target.git_dirs = dirs;
@@ -7840,7 +7789,7 @@ impl WatcherActor {
     }
 
     fn handle_command(&mut self, cmd: WatcherCommand) -> bool {
-        match cmd {
+        let ack = match cmd {
             WatcherCommand::WatchProject {
                 project_id,
                 location,
@@ -7853,8 +7802,7 @@ impl WatcherActor {
                     let fs_path = PathBuf::from(location.fs_path());
                     self.insert_target(key, project_id, None, &fs_path);
                 }
-                let _ = ack.send(());
-                false
+                Some(ack)
             }
             WatcherCommand::WatchWorktrees {
                 project_id,
@@ -7891,8 +7839,7 @@ impl WatcherActor {
                         );
                     }
                 }
-                let _ = ack.send(());
-                false
+                Some(ack)
             }
             WatcherCommand::UnwatchProject { project_id } => {
                 let to_remove: Vec<WatchTargetKey> = self
@@ -7904,7 +7851,7 @@ impl WatcherActor {
                 for k in to_remove {
                     self.remove_target(&k);
                 }
-                false
+                None
             }
             WatcherCommand::UnwatchWorktree { path } => {
                 let target_norm = to_forward_slash(&path).to_lowercase();
@@ -7921,29 +7868,60 @@ impl WatcherActor {
                 for k in to_remove {
                     self.remove_target(&k);
                 }
-                false
+                None
             }
-            WatcherCommand::Shutdown => true,
+            WatcherCommand::Shutdown => return true,
+        };
+        if self.paths_dirty {
+            self.sync_paths();
         }
+        if let Some(ack) = ack {
+            let _ = ack.send(());
+        }
+        false
     }
 
     fn handle_event(&mut self, event: Event) {
         if matches!(event.kind, EventKind::Access(_)) && !event.need_rescan() {
             return;
         }
-        let now = Instant::now();
-        let deadline = now + WATCHER_DEBOUNCE;
+        if event.need_rescan() {
+            self.mark_all_rescan();
+            for key in self.targets.keys().cloned().collect::<Vec<_>>() {
+                self.refresh_target_metadata(&key);
+            }
+            if self.paths_dirty {
+                self.sync_paths();
+            }
+            return;
+        }
+        let deadline = Instant::now() + WATCHER_DEBOUNCE;
         let mut refresh_keys: Vec<WatchTargetKey> = Vec::new();
         let mut dirty: Vec<(WatchTargetKey, WatchScope)> = Vec::new();
-
-        for target in self.targets.values() {
-            if event.need_rescan() {
-                dirty.push((target.key.clone(), WatchScope::Git));
-                dirty.push((target.key.clone(), WatchScope::Tree));
-                refresh_keys.push(target.key.clone());
-                continue;
+        let mut rebuild = false;
+        let mut candidates: HashSet<&WatchTargetKey> = HashSet::new();
+        for path in &event.paths {
+            let route = watch_route(path);
+            if matches!(
+                event.kind,
+                EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
+            ) && self.routes.contains_key(&route)
+                && self
+                    .registered
+                    .iter()
+                    .any(|root| watch_route(root) == route)
+            {
+                rebuild = true;
             }
-            for path in &event.paths {
+            for ancestor in route.ancestors() {
+                if let Some(keys) = self.routes.get(ancestor) {
+                    candidates.extend(keys.iter());
+                }
+            }
+            for key in candidates.drain() {
+                let Some(target) = self.targets.get(key) else {
+                    continue;
+                };
                 if let Some(name) = relative_watch_name(&target.root, path) {
                     if name == ".git" {
                         refresh_keys.push(target.key.clone());
@@ -7982,36 +7960,52 @@ impl WatcherActor {
             }
         }
 
+        if rebuild {
+            self.mark_all_rescan();
+        }
         for key in refresh_keys {
             if self.refresh_target_metadata(&key) {
                 dirty.push((key, WatchScope::Git));
             }
         }
+        if self.paths_dirty {
+            self.sync_paths();
+        }
         for (key, scope) in dirty {
             if let Some(target) = self.targets.get_mut(&key) {
                 target.pending.entry(scope).or_insert(deadline);
+                self.pending_at.get_or_insert(deadline);
             }
         }
     }
 
     fn mark_all_rescan(&mut self) {
+        self.request_rebuild();
+        self.mark_targets_dirty();
+    }
+
+    fn mark_targets_dirty(&mut self) {
         let deadline = Instant::now() + WATCHER_DEBOUNCE;
         for target in self.targets.values_mut() {
             target.pending.entry(WatchScope::Git).or_insert(deadline);
             target.pending.entry(WatchScope::Tree).or_insert(deadline);
+            self.pending_at.get_or_insert(deadline);
         }
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        self.targets
-            .values()
-            .flat_map(|t| t.pending.values())
-            .min()
-            .copied()
+        self.pending_at.into_iter().chain(self.retry_at).min()
     }
 
     fn flush_due(&mut self) {
+        let Some(deadline) = self.pending_at else {
+            return;
+        };
         let now = Instant::now();
+        if deadline > now {
+            return;
+        }
+        self.pending_at = None;
         let mut emit_events: Vec<Value> = Vec::new();
         for target in self.targets.values_mut() {
             let due: Vec<WatchScope> = target
@@ -8020,6 +8014,9 @@ impl WatcherActor {
                 .filter(|(_, ts)| **ts <= now)
                 .map(|(scope, _)| *scope)
                 .collect();
+            for &at in target.pending.values().filter(|&&at| at > now) {
+                self.pending_at = Some(self.pending_at.map_or(at, |previous| previous.min(at)));
+            }
             for scope in due {
                 target.pending.remove(&scope);
                 let event_type = match scope {
@@ -8041,7 +8038,224 @@ impl WatcherActor {
     }
 }
 
+// Select the guest architecture inside WSL and exec the watcher on the same
+// pipes. Its existing handshake deadline and cancellation cover staging too.
+const WSL_WATCH_START: &str = r#"
+set -eu
+umask 077
+PATH=/usr/bin:/bin
+case "$(uname -m)" in
+    x86_64) src=$1; hash=$2 ;;
+    aarch64) src=$3; hash=$4 ;;
+    *) exit 1 ;;
+esac
+[ -n "$hash" ]
+case "$HOME" in /*) ;; *) exit 1 ;; esac
+base=$HOME/.poracode/wsl-helpers
+dir=$base/$hash
+dst=$dir/poracode-wslexec
+[ ! -L "$base" ] && [ ! -L "$dir" ] && [ ! -L "$dst" ] || exit 1
+mkdir -p "$dir"
+if [ -e "$dst" ]; then
+    [ -f "$dst" ] || exit 1
+    if [ -x "$dst" ] && [ -r "$dst" ]; then
+        exec 3< "$dst"
+        digest=$(sha256sum < /proc/self/fd/3)
+        if [ "${digest%% *}" = "$hash" ]; then exec /proc/self/fd/3 --watch-v1; fi
+    fi
+fi
+tmp=$(mktemp "$dir/.wslexec.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+source_path=$(wslpath -a -u "$src")
+cp -- "$source_path" "$tmp"
+chmod 700 "$tmp"
+exec 3< "$tmp"
+digest=$(sha256sum < /proc/self/fd/3)
+[ "${digest%% *}" = "$hash" ]
+mv -fT -- "$tmp" "$dst"
+exec /proc/self/fd/3 --watch-v1
+
+"#;
+
+fn wsl_watch_command(distro: &str) -> Result<Command, String> {
+    super::wsl::validate_distro_name(distro)?;
+    let base = std::env::var_os("PORACODE_WSL_HELPERS_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe().ok().and_then(|p| {
+                packaged_wsl_helpers(&p)
+                    .or_else(|| p.parent().map(|d| d.join("resources/wsl-helpers")))
+            })
+        })
+        .ok_or("WSL helpers unavailable")?;
+    let mut command = super::wsl::command_from_wsl_spec(&super::wsl::WslCommandSpec {
+        program: "wsl.exe".into(),
+        args: Vec::new(),
+    });
+    command.args([
+        "-d",
+        distro,
+        "--exec",
+        "/bin/sh",
+        "-c",
+        WSL_WATCH_START,
+        "poracode-watch",
+    ]);
+    let mut available = false;
+    for target in ["linux-x64", "linux-arm64"] {
+        let binary = base.join("wslexec").join(target).join("poracode-wslexec");
+        if binary.is_file() {
+            let (_, hash) = super::wsl::sha256_file_hex(&binary)?;
+            command.arg(binary).arg(hash);
+            available = true;
+        } else {
+            command.args(["", ""]);
+        }
+    }
+    if !available {
+        return Err("WSL watch helper unavailable".into());
+    }
+    Ok(command)
+}
+
+struct WslProjectWatch {
+    distro: String,
+    stopped: Arc<AtomicBool>,
+    wakeup: Arc<(Mutex<()>, Condvar)>,
+    child: Arc<Mutex<Option<Child>>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl WslProjectWatch {
+    fn start(
+        events: Arc<EventBus>,
+        project_id: String,
+        distro: String,
+        root: String,
+        worktree_path: Option<String>,
+    ) -> Self {
+        let watch_distro = distro.clone();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let wakeup = Arc::new((Mutex::new(()), Condvar::new()));
+        let wait = Arc::clone(&wakeup);
+        let child = Arc::new(Mutex::new(None));
+        let stop = Arc::clone(&stopped);
+        let process = Arc::clone(&child);
+        let worker = thread::Builder::new().name("poracode-wsl-watch".into()).spawn(move || {
+            let publish = |scope: &str, ready: bool| {
+                let mut event = json!({
+                    "type": if scope == "git" { "git-changed" } else { "project-tree-changed" },
+                    "projectId": project_id,
+                });
+                if let Some(path) = &worktree_path {
+                    event["worktreePath"] = json!(path);
+                }
+                if scope != "git" {
+                    event["wslWatch"] = json!(if ready && !root.starts_with("/mnt/") { "native-v1" } else { "unavailable" });
+                }
+                events.publish(event);
+            };
+            let mut retry_delay = 1u64;
+            while !stop.load(Ordering::Acquire) {
+                let result = (|| -> Result<(), String> {
+                    let mut cmd = wsl_watch_command(&distro)?;
+
+                    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+                    let mut proc = cmd.spawn().map_err(|e| e.to_string())?;
+                    let mut stdin = proc.stdin.take().ok_or("missing WSL watch input")?;
+                    let stdout = proc.stdout.take().ok_or("missing WSL watch output")?;
+                    {
+                        let mut guard = process.lock().unwrap_or_else(|p| p.into_inner());
+                        if stop.load(Ordering::Acquire) { let _ = proc.kill(); let _ = proc.wait(); return Ok(()); }
+                        *guard = Some(proc);
+                    }
+                    let (hello_tx, hello_rx) = mpsc::sync_channel(1);
+                    thread::spawn(move || {
+                        let mut reader = BufReader::new(stdout);
+                        let mut line = String::new();
+                        let result = reader.by_ref().take(4096).read_line(&mut line).map(|_| (reader, line));
+                        let _ = hello_tx.send(result);
+                    });
+                    let (mut reader, hello) = hello_rx.recv_timeout(Duration::from_secs(10))
+                        .map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+                    let hello: Value = serde_json::from_str(&hello).map_err(|e| e.to_string())?;
+                    if hello.get("mode").and_then(Value::as_str) != Some("watch")
+                        || hello.get("protocolVersion").and_then(Value::as_u64) != Some(1)
+                    {
+                        return Err("Invalid WSL watch helper handshake".into());
+                    }
+                    // Older staged v1 helpers filter out Git index changes.
+                    let git_index_events = hello["gitIndexEvents"] == true;
+                    let subscription = json!({"id":"subscribe","op":"/v1/watch/subscribe","body":{
+                        "subscriptionId":project_id,"projectRoot":root,
+                        "paths":[{"path":root,"scope":"worktree"}]
+                    }});
+                    writeln!(stdin, "{subscription}").map_err(|e| e.to_string())?;
+                    stdin.flush().map_err(|e| e.to_string())?;
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        let count = reader.by_ref().take(256 * 1024).read_line(&mut line).map_err(|e| e.to_string())?;
+                        if count == 0 { break; }
+                        if !line.ends_with('\n') { return Err("Invalid WSL watch frame".into()); }
+                        let frame = serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())?;
+                        if frame.get("id").and_then(Value::as_str) == Some("subscribe")
+                            && frame.get("ok").and_then(Value::as_bool) == Some(false)
+                        {
+                            return Err("WSL watch subscription failed".into());
+                        }
+                        if frame.get("type").and_then(Value::as_str) == Some("watch") {
+                            retry_delay = 1;
+                            publish(frame.get("scope").and_then(Value::as_str).unwrap_or("worktree"), git_index_events);
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Some(mut proc) = process.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    let _ = proc.kill();
+                    let _ = proc.wait();
+                }
+                if stop.load(Ordering::Acquire) { break; }
+                let _ = result;
+                publish("git", false);
+                publish("worktree", false);
+                let guard = wait.0.lock().unwrap_or_else(|p| p.into_inner());
+                let _ = wait.1.wait_timeout_while(guard, Duration::from_secs(retry_delay), |_| {
+                    !stop.load(Ordering::Acquire)
+                });
+                retry_delay = (retry_delay * 2).min(30);
+            }
+        }).ok();
+        Self {
+            distro: watch_distro,
+            stopped,
+            wakeup,
+            child,
+            worker,
+        }
+    }
+}
+
+impl Drop for WslProjectWatch {
+    fn drop(&mut self) {
+        {
+            let _guard = self.wakeup.0.lock().unwrap_or_else(|p| p.into_inner());
+            self.stopped.store(true, Ordering::Release);
+            self.wakeup.1.notify_all();
+        }
+        if let Some(mut child) = self.child.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 struct WatcherCoordinator {
+    wsl_watches: Mutex<HashMap<String, WslProjectWatch>>,
+    wsl_worktrees: Mutex<HashMap<(String, String), WslProjectWatch>>,
     events: Arc<EventBus>,
     stopped: AtomicBool,
     commands: Mutex<VecDeque<WatcherCommand>>,
@@ -8052,6 +8266,8 @@ struct WatcherCoordinator {
 impl WatcherCoordinator {
     fn new(events: Arc<EventBus>) -> Arc<Self> {
         Arc::new(Self {
+            wsl_watches: Mutex::new(HashMap::new()),
+            wsl_worktrees: Mutex::new(HashMap::new()),
             events,
             stopped: AtomicBool::new(false),
             commands: Mutex::new(VecDeque::new()),
@@ -8107,8 +8323,25 @@ impl WatcherCoordinator {
     }
 
     fn watch_project(self: &Arc<Self>, project_id: &str, location: ProjectLocation) {
-        if location.is_wsl() {
+        if let ProjectLocation::Wsl {
+            distro, linux_path, ..
+        } = location
+        {
+            if !cfg!(windows) {
+                return;
+            }
             self.unwatch_project(project_id);
+            let watch = WslProjectWatch::start(
+                Arc::clone(&self.events),
+                project_id.to_owned(),
+                distro,
+                linux_path,
+                None,
+            );
+            self.wsl_watches
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(project_id.to_owned(), watch);
             return;
         }
         if self.ensure_started().is_some() {
@@ -8123,6 +8356,40 @@ impl WatcherCoordinator {
     }
 
     fn watch_worktrees(self: &Arc<Self>, project_id: &str, worktree_paths: Vec<String>) {
+        let distro = self
+            .wsl_watches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(project_id)
+            .map(|watch| watch.distro.clone());
+        if let Some(distro) = distro {
+            let mut watches = self.wsl_worktrees.lock().unwrap_or_else(|p| p.into_inner());
+            watches.retain(|(id, path), _| id != project_id || worktree_paths.contains(path));
+            for path in worktree_paths {
+                let key = (project_id.to_owned(), path.clone());
+                if let std::collections::hash_map::Entry::Vacant(slot) = watches.entry(key) {
+                    let forward = to_forward_slash(&path);
+                    let unc_prefix = format!("//wsl.localhost/{distro}/");
+                    let legacy_prefix = format!("//wsl$/{distro}/");
+                    let linux = forward
+                        .strip_prefix(&unc_prefix)
+                        .or_else(|| forward.strip_prefix(&legacy_prefix))
+                        .map(|p| format!("/{p}"))
+                        .unwrap_or(forward);
+                    if !linux.starts_with('/') {
+                        continue;
+                    }
+                    slot.insert(WslProjectWatch::start(
+                        Arc::clone(&self.events),
+                        project_id.to_owned(),
+                        distro.clone(),
+                        linux,
+                        Some(path),
+                    ));
+                }
+            }
+            return;
+        }
         if worktree_paths.is_empty()
             && self
                 .sender
@@ -8144,6 +8411,14 @@ impl WatcherCoordinator {
     }
 
     fn unwatch_project(&self, project_id: &str) {
+        self.wsl_worktrees
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|(id, _), _| id != project_id);
+        self.wsl_watches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(project_id);
         if self
             .sender
             .lock()
@@ -8157,6 +8432,10 @@ impl WatcherCoordinator {
     }
 
     fn unwatch_worktree(&self, path: &str) {
+        self.wsl_worktrees
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|(_, p), _| p != path);
         if self
             .sender
             .lock()
@@ -8170,6 +8449,14 @@ impl WatcherCoordinator {
     }
 
     fn shutdown(&self) {
+        self.wsl_worktrees
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.wsl_watches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         self.stopped.store(true, Ordering::Release);
         self.enqueue(WatcherCommand::Shutdown);
         if let Some(join) = self.handle.lock().unwrap_or_else(|p| p.into_inner()).take() {
@@ -8205,6 +8492,7 @@ impl WatcherCoordinator {
             if overflow.swap(0, Ordering::Relaxed) != 0 {
                 actor.mark_all_rescan();
             }
+            actor.retry_due();
             actor.flush_due();
 
             let msg = match actor.next_deadline() {
@@ -8287,7 +8575,7 @@ struct HostDirectoryEntry {
 
 struct CachedSearchEntry<T> {
     created_at: Instant,
-    entries: Vec<T>,
+    entries: Arc<[T]>,
 }
 
 struct SearchIndexCache<T> {
@@ -8296,7 +8584,7 @@ struct SearchIndexCache<T> {
     slots: HashMap<String, CachedSearchEntry<T>>,
 }
 
-impl<T: Clone> SearchIndexCache<T> {
+impl<T> SearchIndexCache<T> {
     fn new(ttl: Duration) -> Self {
         Self {
             ttl,
@@ -8305,7 +8593,7 @@ impl<T: Clone> SearchIndexCache<T> {
         }
     }
 
-    fn get(&mut self, key: &str) -> Option<Vec<T>> {
+    fn get(&mut self, key: &str) -> Option<Arc<[T]>> {
         let now = Instant::now();
         let valid = self
             .slots
@@ -8321,7 +8609,7 @@ impl<T: Clone> SearchIndexCache<T> {
         self.slots.get(key).map(|e| e.entries.clone())
     }
 
-    fn insert(&mut self, key: String, entries: Vec<T>) {
+    fn insert(&mut self, key: String, entries: Arc<[T]>) {
         if self.slots.contains_key(&key) {
             self.order.retain(|k| k != &key);
         } else if self.slots.len() >= MAX_SEARCH_CACHE_ENTRIES
@@ -8348,6 +8636,18 @@ impl<T: Clone> SearchIndexCache<T> {
         self.slots.clear();
         self.order.clear();
     }
+}
+
+fn select_ranked<T>(
+    scored: &mut Vec<T>,
+    limit: usize,
+    compare: impl Fn(&T, &T) -> std::cmp::Ordering,
+) {
+    if scored.len() > limit {
+        scored.select_nth_unstable_by(limit, &compare);
+        scored.truncate(limit);
+    }
+    scored.sort_by(compare);
 }
 
 fn natural_cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
@@ -9043,11 +9343,24 @@ impl GitWorkspaceService {
         };
 
         if target == "::drives::" {
+            let entries: Vec<HostDirectoryEntry> = if cfg!(windows) {
+                (b'A'..=b'Z')
+                    .map(|letter| format!("{}:\\", char::from(letter)))
+                    .filter(|root| Path::new(root).is_dir())
+                    .map(|root| HostDirectoryEntry {
+                        name: root.clone(),
+                        path: root,
+                        entry_type: "directory".to_owned(),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             return Ok(json!({
                 "path": target,
                 "parentPath": Value::Null,
                 "homePath": home_str,
-                "entries": [],
+                "entries": entries,
                 "truncated": false,
             }));
         }
@@ -9260,8 +9573,9 @@ impl GitWorkspaceService {
         let entries = match index {
             Some(cached) => cached,
             None => {
-                let built =
-                    self.build_tree_search_index(&location, use_ignore_files, &exclude_patterns);
+                let built: Arc<[ProjectTreeEntry]> = self
+                    .build_tree_search_index(&location, use_ignore_files, &exclude_patterns)
+                    .into();
                 let mut cache = self
                     .tree_search_cache
                     .lock()
@@ -9273,18 +9587,18 @@ impl GitWorkspaceService {
 
         let folded_query = fold_search_text(raw_query);
         let terms: Vec<&str> = folded_query.split_whitespace().collect();
-        let mut scored: Vec<(ProjectTreeEntry, f64)> = Vec::new();
-        for entry in entries {
+        let mut scored: Vec<(&ProjectTreeEntry, f64, usize)> = Vec::new();
+        for (index, entry) in entries.iter().enumerate() {
             if let Some(et) = entry_type
                 && entry.entry_type != et
             {
                 continue;
             }
-            if let Some(score) = score_file_search_entry(&entry, &folded_query, &terms) {
-                scored.push((entry, score));
+            if let Some(score) = score_file_search_entry(entry, &folded_query, &terms) {
+                scored.push((entry, score, index));
             }
         }
-        scored.sort_by(|a, b| {
+        let compare = |a: &(&ProjectTreeEntry, f64, usize), b: &(&ProjectTreeEntry, f64, usize)| {
             b.1.total_cmp(&a.1)
                 .then_with(|| {
                     if a.0.entry_type == b.0.entry_type {
@@ -9297,9 +9611,11 @@ impl GitWorkspaceService {
                 })
                 .then_with(|| a.0.path.len().cmp(&b.0.path.len()))
                 .then_with(|| natural_cmp_ignore_case(&a.0.path, &b.0.path))
-        });
+                .then_with(|| a.2.cmp(&b.2))
+        };
+        select_ranked(&mut scored, limit, compare);
 
-        let out: Vec<ProjectTreeEntry> = scored.into_iter().take(limit).map(|(e, _)| e).collect();
+        let out: Vec<&ProjectTreeEntry> = scored.into_iter().map(|(e, _, _)| e).collect();
         Ok(json!({ "entries": out }))
     }
 
@@ -9380,8 +9696,9 @@ impl GitWorkspaceService {
         let entries = match cached {
             Some(c) => c,
             None => {
-                let built =
-                    self.build_file_search_index(&location, use_ignore_files, &exclude_patterns);
+                let built: Arc<[FileEntry]> = self
+                    .build_file_search_index(&location, use_ignore_files, &exclude_patterns)
+                    .into();
                 let mut cache = self
                     .file_search_cache
                     .lock()
@@ -9392,7 +9709,7 @@ impl GitWorkspaceService {
         };
         let total_indexed = entries.len();
         if query.is_empty() {
-            let sliced: Vec<FileEntry> = entries.into_iter().take(limit).collect();
+            let sliced: Vec<&FileEntry> = entries.iter().take(limit).collect();
             return Ok(json!({
                 "entries": sliced,
                 "totalIndexed": total_indexed,
@@ -9400,8 +9717,8 @@ impl GitWorkspaceService {
         }
 
         let q_lower = query.to_lowercase();
-        let mut scored: Vec<(FileEntry, u8)> = Vec::new();
-        for entry in entries {
+        let mut scored: Vec<(&FileEntry, u8, usize)> = Vec::new();
+        for (index, entry) in entries.iter().enumerate() {
             let name_l = entry.name.to_lowercase();
             let path_l = entry.path.to_lowercase();
             let score = if name_l.starts_with(&q_lower) {
@@ -9414,10 +9731,10 @@ impl GitWorkspaceService {
                 0
             };
             if score > 0 {
-                scored.push((entry, score));
+                scored.push((entry, score, index));
             }
         }
-        scored.sort_by(|a, b| {
+        let compare = |a: &(&FileEntry, u8, usize), b: &(&FileEntry, u8, usize)| {
             b.1.cmp(&a.1)
                 .then_with(|| {
                     if a.0.entry_type == b.0.entry_type {
@@ -9430,9 +9747,11 @@ impl GitWorkspaceService {
                 })
                 .then_with(|| a.0.path.len().cmp(&b.0.path.len()))
                 .then_with(|| natural_cmp_ignore_case(&a.0.path, &b.0.path))
-        });
+                .then_with(|| a.2.cmp(&b.2))
+        };
+        select_ranked(&mut scored, limit, compare);
 
-        let out: Vec<FileEntry> = scored.into_iter().take(limit).map(|(e, _)| e).collect();
+        let out: Vec<&FileEntry> = scored.into_iter().map(|(e, _, _)| e).collect();
         Ok(json!({
             "entries": out,
             "totalIndexed": total_indexed,
@@ -9698,6 +10017,22 @@ fn parse_search_config(payload: &Value) -> (bool, Vec<String>) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
+    #[test]
+    fn lexical_normalize_preserves_windows_roots() {
+        assert_eq!(super::lexical_normalize(r"C:\"), "C:/");
+        assert_eq!(super::lexical_normalize(r"C:\folder\.."), "C:/");
+        assert_eq!(
+            super::lexical_normalize(r"\\server\share\folder"),
+            "//server/share/folder"
+        );
+        assert_eq!(
+            super::lexical_normalize(r"\\server\share\.."),
+            "//server/share"
+        );
+        assert_eq!(super::lexical_normalize(r"\\?\C:\folder"), "//?/C:/folder");
+        assert_eq!(super::lexical_normalize("/a/../b"), "/b");
+    }
+
     use super::*;
     use crate::events::BusMessage;
     use tempfile::TempDir;
@@ -10008,6 +10343,63 @@ mod tests {
     }
 
     #[test]
+    fn search_snapshots_share_storage_and_survive_invalidation() {
+        let mut cache = SearchIndexCache::new(Duration::from_secs(60));
+        let snapshot: Arc<[FileEntry]> = vec![FileEntry {
+            path: "src/a.rs".to_owned(),
+            name: "a.rs".to_owned(),
+            entry_type: "file".to_owned(),
+        }]
+        .into();
+        cache.insert("project|files".to_owned(), Arc::clone(&snapshot));
+        let Some(hit) = cache.get("project|files") else {
+            panic!("missing cached snapshot");
+        };
+        assert!(Arc::ptr_eq(&snapshot, &hit));
+        cache.invalidate_prefix("project|");
+        assert!(cache.get("project|files").is_none());
+        assert_eq!(hit[0].path, "src/a.rs");
+    }
+
+    #[test]
+    fn ranked_selection_matches_stable_full_sort() {
+        let scored: Vec<(usize, usize)> = (0..1000).map(|index| (index % 7, index)).collect();
+        let compare =
+            |a: &(usize, usize), b: &(usize, usize)| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1));
+        let mut expected = scored.clone();
+        expected.sort_by(compare);
+        for limit in [0, 1, 50, 200, 1000, 1001] {
+            let mut selected = scored.clone();
+            select_ranked(&mut selected, limit, compare);
+            assert_eq!(selected, expected[..limit.min(expected.len())]);
+        }
+    }
+
+    #[test]
+    #[ignore = "opt-in synthetic 100k-entry snapshot acquisition benchmark"]
+    fn benchmark_search_snapshot_acquisition() {
+        let entries: Vec<FileEntry> = (0..100_000)
+            .map(|index| FileEntry {
+                path: format!("src/group{}/file{index}.rs", index / 100),
+                name: format!("file{index}.rs"),
+                entry_type: "file".to_owned(),
+            })
+            .collect();
+        let snapshot: Arc<[FileEntry]> = entries.clone().into();
+        let start = Instant::now();
+        for _ in 0..20 {
+            drop(std::hint::black_box(entries.clone()));
+        }
+        let deep_clone = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..20 {
+            drop(std::hint::black_box(Arc::clone(&snapshot)));
+        }
+        let shared = start.elapsed();
+        eprintln!("20 acquisitions of 100k entries: deep clone {deep_clone:?}, shared {shared:?}");
+    }
+
+    #[test]
     fn project_tree_search_write_read_and_traversal_rejection() {
         let tmp = TempDir::new().unwrap();
         let repo = tmp.path().join("repo");
@@ -10135,6 +10527,516 @@ mod tests {
             .unwrap();
         assert_eq!(setup_cargo["setupScript"], json!("cargo fetch"));
         svc.clean_shutdown();
+    }
+
+    #[test]
+    fn packaged_host_finds_sibling_helpers_only_in_the_installed_layout() {
+        let Some(target) = git_helper_target_id() else {
+            return;
+        };
+        let resources = Path::new("release").join("resources");
+        let binary = Path::new(target).join("poracode-hostd");
+        assert_eq!(
+            packaged_wsl_helpers(&resources.join("hostd").join(&binary)),
+            Some(resources.join("wsl-helpers"))
+        );
+        assert!(packaged_wsl_helpers(&resources.join("other").join(&binary)).is_none());
+        assert!(packaged_wsl_helpers(&Path::new("target").join("hostd").join(binary)).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn watcher_unrelated_unicode_paths_do_not_split_utf8() {
+        let base = Path::new(r"C:\a");
+        let other = Path::new(r"C:\é\file");
+        assert_eq!(relative_watch_name(base, other), None);
+        assert!(!path_starts_with_norm(other, base));
+        assert_eq!(
+            relative_watch_name(base, Path::new(r"c:\A\é")),
+            Some("é".into())
+        );
+    }
+
+    #[test]
+    fn watcher_routes_nested_and_shared_paths_until_last_unwatch() {
+        let tmp = TempDir::new().unwrap();
+        let base = strip_windows_verbatim(&fs::canonicalize(tmp.path()).unwrap());
+        let root = base.join("root");
+        let nested = root.join("nested");
+        let external = base.join("external");
+        let replacement = base.join("replacement");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir(&external).unwrap();
+        fs::create_dir(&replacement).unwrap();
+        for path in [&root, &nested] {
+            fs::write(path.join(".git"), format!("gitdir: {}", external.display())).unwrap();
+        }
+        let mut actor = WatcherActor::new(
+            Arc::new(EventBus::new()),
+            notify::recommended_watcher(|_| {}).unwrap(),
+        );
+        let parent = WatchTargetKey::Project("parent".into());
+        let child = WatchTargetKey::Project("child".into());
+        actor.insert_target(parent.clone(), "parent".into(), None, &root);
+        actor.insert_target(child.clone(), "child".into(), None, &nested);
+        actor.sync_paths();
+        let change =
+            |path| Event::new(EventKind::Modify(notify::event::ModifyKind::Any)).add_path(path);
+        actor.handle_event(change(nested.join("node_modules/pkg/file")));
+        assert!(actor.next_deadline().is_none());
+        let source = nested.join("src/file");
+        #[cfg(windows)]
+        let source = PathBuf::from(source.as_os_str().to_ascii_uppercase());
+        actor.handle_event(change(source));
+        let first = actor.next_deadline().unwrap();
+        actor.handle_event(change(external.join("HEAD")));
+        for key in [&parent, &child] {
+            let pending = &actor.targets[key].pending;
+            assert_eq!(pending[&WatchScope::Tree], first);
+            assert!(pending.contains_key(&WatchScope::Git));
+        }
+        fs::write(
+            nested.join(".git"),
+            format!("gitdir: {}", replacement.display()),
+        )
+        .unwrap();
+        actor.handle_event(change(nested.join(".git")));
+        assert_eq!(actor.routes[&watch_route(&external)], vec![parent.clone()]);
+        assert_eq!(
+            actor.routes[&watch_route(&replacement)],
+            vec![child.clone()]
+        );
+        actor.remove_target(&parent);
+        assert!(!actor.routes.contains_key(&watch_route(&external)));
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        let pending = &mut actor.targets.get_mut(&child).unwrap().pending;
+        pending.insert(WatchScope::Tree, now);
+        pending.insert(WatchScope::Git, later);
+        actor.pending_at = Some(now);
+        actor.flush_due();
+        assert_eq!(actor.next_deadline(), Some(later));
+        assert_eq!(actor.targets[&child].pending.len(), 1);
+        assert_eq!(actor.targets[&child].pending[&WatchScope::Git], later);
+        actor.remove_target(&child);
+        assert!(actor.routes.is_empty());
+        assert!(actor.next_deadline().is_none());
+    }
+
+    #[test]
+    #[ignore = "manual watcher hot-path microbenchmark"]
+    fn watcher_event_routing_microbenchmark() {
+        let tmp = TempDir::new().unwrap();
+        let base = strip_windows_verbatim(&fs::canonicalize(tmp.path()).unwrap());
+        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+        let mut ignored = Vec::new();
+        let mut normal = Vec::new();
+        let mut external_git = Vec::new();
+        let event =
+            |path| Event::new(EventKind::Modify(notify::event::ModifyKind::Any)).add_path(path);
+        for index in 0..128 {
+            let parent = base.join(format!("project-{}", index / 2));
+            let root = if index % 2 == 0 {
+                parent
+            } else {
+                parent.join("nested")
+            };
+            let common = base.join(format!("git-{index}"));
+            let git_dir = common.join("worktrees").join("work");
+            fs::create_dir_all(&root).unwrap();
+            fs::create_dir_all(&git_dir).unwrap();
+            fs::write(root.join(".git"), format!("gitdir: {}", git_dir.display())).unwrap();
+            fs::write(git_dir.join("commondir"), "../..").unwrap();
+            let id = format!("project-{index}");
+            actor.insert_target(WatchTargetKey::Project(id.clone()), id, None, &root);
+            ignored.push(event(
+                root.join("node_modules").join("pkg").join("index.js"),
+            ));
+            normal.push(event(root.join("src").join("main.rs")));
+            external_git.push(event(common.join("refs").join("heads").join("main")));
+        }
+        assert_eq!(actor.targets.len(), 128);
+        assert!(
+            actor
+                .targets
+                .values()
+                .all(|target| target.git_dirs.len() == 2)
+        );
+        actor.sync_paths();
+        for (name, events) in [
+            ("ignored", ignored),
+            ("normal", normal),
+            ("external-git", external_git),
+        ] {
+            let count = events.len();
+            let start = Instant::now();
+            for event in events {
+                actor.handle_event(event);
+                actor.flush_due();
+                std::hint::black_box(actor.next_deadline());
+            }
+            eprintln!("128 targets, {count} {name} events: {:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn watcher_batch_worktrees_promote_and_demote_roots() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        let child = root.join("child");
+        fs::create_dir_all(&child).unwrap();
+        let root = strip_windows_verbatim(&fs::canonicalize(root).unwrap());
+        let child = strip_windows_verbatim(&fs::canonicalize(child).unwrap());
+        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+        let parent_key = WatchTargetKey::Project("parent".into());
+        actor.insert_target(parent_key.clone(), "parent".into(), None, &root);
+        actor.insert_target(
+            WatchTargetKey::Project("child".into()),
+            "child".into(),
+            None,
+            &child,
+        );
+        actor.sync_paths();
+        assert!(actor.registered.contains(&root));
+        assert!(!actor.registered.contains(&child));
+        actor.remove_target(&parent_key);
+        actor.sync_paths();
+        assert!(actor.registered.contains(&child));
+        actor.insert_target(parent_key.clone(), "parent".into(), None, &root);
+        actor.sync_paths();
+        assert!(actor.registered.contains(&root));
+        assert!(!actor.registered.contains(&child));
+        actor.remove_target(&parent_key);
+        actor.remove_target(&WatchTargetKey::Project("child".into()));
+
+        let paths: Vec<String> = (0..128)
+            .map(|index| {
+                let path = tmp.path().join(format!("worktree-{index}"));
+                fs::create_dir(&path).unwrap();
+                strip_windows_verbatim(&fs::canonicalize(path).unwrap())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        let (ack, received) = mpsc::sync_channel(1);
+        let start = Instant::now();
+        actor.handle_command(WatcherCommand::WatchWorktrees {
+            project_id: "batch".into(),
+            worktree_paths: paths,
+            ack,
+        });
+        let add = start.elapsed();
+        received.recv().unwrap();
+        assert_eq!(actor.targets.len(), 128);
+        assert_eq!(actor.registered.len(), 128);
+        let start = Instant::now();
+        actor.handle_command(WatcherCommand::UnwatchProject {
+            project_id: "batch".into(),
+        });
+        let remove = start.elapsed();
+        assert!(actor.targets.is_empty());
+        assert!(actor.registered.is_empty());
+        assert!(actor.path_refs.is_empty());
+        assert!(actor.retry_at.is_none());
+        eprintln!("128 worktrees: add {add:?}, remove {remove:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wsl_watch_staging_rejects_changed_source_and_cache() {
+        let home = tempfile::tempdir().expect("home");
+        let binary = home.path().join("source with spaces");
+        fs::write(&binary, "#!/bin/sh\nprintf '%s' \"$1\"\n").expect("watch helper");
+        let (_, digest) = super::super::wsl::sha256_file_hex(&binary).expect("hash");
+        let run = || {
+            Command::new("/bin/sh")
+                .env("HOME", home.path())
+                .arg("-c")
+                .arg(format!(
+                    "wslpath() {{ printf '%s' \"$3\"; }}\n{}",
+                    super::WSL_WATCH_START
+                ))
+                .arg("watch-test")
+                .arg(&binary)
+                .arg(&digest)
+                .arg(&binary)
+                .arg(&digest)
+                .output()
+                .expect("launch")
+        };
+        let cache = home
+            .path()
+            .join(".poracode/wsl-helpers")
+            .join(&digest)
+            .join("poracode-wslexec");
+        let first = run();
+        assert!(
+            first.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        assert_eq!(first.stdout, b"--watch-v1");
+        fs::write(&binary, "#!/bin/sh\necho changed\n").expect("change source");
+        assert_eq!(run().stdout, b"--watch-v1");
+        fs::write(&cache, "#!/bin/sh\necho changed\n").expect("change cache");
+        assert!(!run().status.success());
+        fs::remove_file(&cache).expect("remove fixture cache");
+        assert!(!run().status.success());
+        assert!(!cache.exists());
+        fs::write(&binary, "#!/bin/sh\nprintf '%s' \"$1\"\n").expect("restore source");
+        fs::write(&cache, "damaged").expect("bad cached copy");
+        assert_eq!(run().stdout, b"--watch-v1");
+        assert_eq!(
+            fs::read(&cache).expect("cache"),
+            fs::read(&binary).expect("source")
+        );
+        fs::remove_file(&cache).expect("remove cache");
+        std::os::unix::fs::symlink(&binary, &cache).expect("aliased cache");
+        assert!(!run().status.success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires Ubuntu WSL and PORACODE_WSL_HELPERS_DIR with a Linux wslexec helper"]
+    fn wsl_watcher_large_project_and_external_worktree() {
+        struct Fixture(String);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = Command::new("wsl.exe")
+                    .args([
+                        "-d",
+                        "Ubuntu",
+                        "--exec",
+                        "python3",
+                        "-c",
+                        "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)",
+                        &self.0,
+                    ])
+                    .status();
+            }
+        }
+        let fixture = Fixture(format!("/tmp/poracode-watch-test-{}", Uuid::new_v4()));
+        let root = format!("{}/project", fixture.0);
+        let worktree = format!("{}/external", fixture.0);
+        let script = "import os,sys,time; base=sys.argv[1]; root=base+'/project'; os.makedirs(root); os.makedirs(base+'/external'); t=time.monotonic(); [os.makedirs(root+'/d'+str(i)) for i in range(100)]; [(open(root+'/d'+str(i//1000)+'/f'+str(i),'w').close()) for i in range(100000)]; print('fixture seconds',time.monotonic()-t)";
+        let output = Command::new("wsl.exe")
+            .args([
+                "-d", "Ubuntu", "--exec", "python3", "-c", script, &fixture.0,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        eprintln!("{}", String::from_utf8_lossy(&output.stdout));
+        let bus = Arc::new(EventBus::new());
+        let (_, rx) = bus.subscribe_v3(true);
+        let watcher = super::WatcherCoordinator::new(bus);
+        watcher.watch_project(
+            "wsl-test",
+            super::ProjectLocation::Wsl {
+                distro: "Ubuntu".into(),
+                linux_path: root.clone(),
+                unc_path: format!(r"\\wsl.localhost\Ubuntu{}", root.replace('/', r"\")),
+                remote_server_id: None,
+            },
+        );
+        watcher.watch_worktrees("wsl-test", vec![worktree.clone()]);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut project_ready = false;
+        let mut worktree_ready = false;
+        while Instant::now() < deadline && !(project_ready && worktree_ready) {
+            if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(200))
+                && ev["type"] == json!("project-tree-changed")
+                && ev["wslWatch"] == "native-v1"
+            {
+                if ev.get("worktreePath").is_some() {
+                    worktree_ready = ev["worktreePath"] == worktree;
+                } else {
+                    project_ready = true;
+                }
+            }
+        }
+        assert!(
+            project_ready && worktree_ready,
+            "WSL watches did not initialize"
+        );
+        for (path, is_worktree) in [
+            (format!("{root}/d20/f20999"), false),
+            (format!("{root}/d99/f99999"), false),
+            (format!("{worktree}/changed"), true),
+        ] {
+            let start = Instant::now();
+            let status = Command::new("wsl.exe")
+                .args([
+                    "-d",
+                    "Ubuntu",
+                    "--exec",
+                    "python3",
+                    "-c",
+                    "import sys; open(sys.argv[1],'a').write('change')",
+                    &path,
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let mut found = false;
+            while Instant::now() < deadline {
+                if let Ok(BusMessage::Desktop(_, ev)) = rx.recv_timeout(Duration::from_millis(200))
+                    && ev["type"] == json!("project-tree-changed")
+                    && ev["wslWatch"] == "native-v1"
+                    && ev.get("worktreePath").is_some() == is_worktree
+                {
+                    found = true;
+                    break;
+                }
+            }
+            assert!(found, "missing change for {path}");
+            eprintln!("change {path}: {:?}", start.elapsed());
+        }
+        {
+            let watches = watcher.wsl_watches.lock().unwrap();
+            let project = watches.get("wsl-test").unwrap();
+            project
+                .child
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .kill()
+                .unwrap();
+        }
+        for expected in ["unavailable", "native-v1"] {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let message = rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("WSL watcher recovery");
+                if let BusMessage::Desktop(_, event) = message
+                    && event["type"] == "project-tree-changed"
+                    && event.get("worktreePath").is_none()
+                    && event["wslWatch"] == expected
+                {
+                    break;
+                }
+            }
+        }
+        let start = Instant::now();
+        watcher.shutdown();
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "shutdown took {:?}",
+            start.elapsed()
+        );
+        eprintln!("shutdown: {:?}", start.elapsed());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn watcher_reattaches_recreated_root_and_releases_it() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let watcher = notify::recommended_watcher(move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+        let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+        let key = WatchTargetKey::Project("project".into());
+        actor.insert_target(key.clone(), "project".into(), None, &root);
+        actor.sync_paths();
+        assert!(actor.registered.contains(&root));
+
+        fs::rename(&root, tmp.path().join("moved")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while actor.retry_at.is_none() {
+            let event: notify::Result<Event> = rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            actor.handle_event(event.unwrap());
+        }
+        actor.retry_at = Some(Instant::now());
+        actor.retry_due();
+        assert!(actor.retry_at.is_some());
+        fs::create_dir(&root).unwrap();
+        actor.retry_at = Some(Instant::now());
+        actor.retry_due();
+        assert!(actor.registered.contains(&root));
+        assert!(actor.retry_at.is_none());
+
+        let file = root.join("new.txt");
+        fs::write(&file, "new").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let event: notify::Result<Event> = rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if event.unwrap().paths.contains(&file) {
+                break;
+            }
+        }
+        actor.remove_target(&key);
+        actor.sync_paths();
+        assert!(actor.registered.is_empty());
+        assert!(actor.path_refs.is_empty());
+        assert!(actor.retry_at.is_none());
+    }
+
+    #[test]
+    fn watcher_retries_failed_registration_only_while_referenced() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("missing");
+        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+        let key = WatchTargetKey::Project("missing".into());
+        actor.add_path(&root, &key);
+        actor.sync_paths();
+        assert!(actor.retry_at.is_some());
+        fs::create_dir(&root).unwrap();
+        actor.retry_at = Some(Instant::now());
+        actor.retry_due();
+        assert!(actor.registered.contains(&root));
+        assert!(actor.retry_at.is_none());
+        actor.remove_path(&root, &key);
+        actor.sync_paths();
+        assert!(actor.registered.is_empty());
+        assert!(actor.retry_at.is_none());
+    }
+
+    #[test]
+    fn watcher_rescans_recovered_roots_even_while_another_root_is_missing() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let root = strip_windows_verbatim(&fs::canonicalize(root).unwrap());
+        let missing = tmp.path().join("missing");
+        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+        let key = WatchTargetKey::Project("project".into());
+        actor.insert_target(key.clone(), "project".into(), None, &root);
+        actor.add_path(&missing, &key);
+        actor.request_rebuild();
+        actor.retry_at = Some(Instant::now());
+        actor.retry_due();
+        assert!(actor.registered.contains(&root));
+        assert!(actor.retry_at.is_some());
+        assert!(!actor.targets.get(&key).unwrap().pending.is_empty());
+
+        actor.targets.get_mut(&key).unwrap().pending.clear();
+        actor.retry_at = Some(Instant::now());
+        actor.retry_due();
+        assert!(actor.targets.get(&key).unwrap().pending.is_empty());
+        actor.remove_path(&missing, &key);
+        actor.sync_paths();
+        assert!(actor.retry_at.is_none());
+        assert_eq!(actor.retry_delay, Duration::from_millis(250));
     }
 
     #[test]
@@ -10550,6 +11452,26 @@ mod tests {
         )
         .unwrap();
         svc.clean_shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_git_wait_reports_exit_and_reaps_timed_out_child() {
+        let mut quick = Command::new("cmd.exe")
+            .args(["/d", "/c", "exit 7"])
+            .spawn()
+            .unwrap();
+        let status = super::wait_child_with_timeout(&mut quick, Duration::from_secs(10), false);
+        assert!(matches!(status, Ok(status) if status.code() == Some(7)));
+
+        let mut slow = Command::new("ping.exe")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let result = super::wait_child_with_timeout(&mut slow, Duration::from_millis(50), false);
+        assert!(matches!(result, Err(super::ChildWaitError::TimedOut)));
+        assert!(slow.try_wait().unwrap().is_some());
     }
 
     #[cfg(unix)]

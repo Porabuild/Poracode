@@ -200,8 +200,9 @@ pub struct V3Response {
     pub status: u16,
     pub content_type: String,
     pub body: Vec<u8>,
+    pub file: Option<std::sync::Arc<std::fs::File>>,
     pub content_length: Option<usize>,
-    pub cache_control: Option<String>,
+    pub cache_control: Option<Box<str>>,
     pub headers: Vec<(String, String)>,
 }
 
@@ -212,8 +213,9 @@ impl V3Response {
             status,
             content_type: "application/json".to_owned(),
             body: value.to_string().into_bytes(),
+            file: None,
             content_length: None,
-            cache_control: Some("no-store".to_owned()),
+            cache_control: Some("no-store".into()),
             headers: Vec::new(),
         }
     }
@@ -231,8 +233,9 @@ impl V3Response {
             status,
             content_type: content_type.to_owned(),
             body,
+            file: None,
             content_length: Some(len),
-            cache_control: cache_control.map(str::to_owned),
+            cache_control: cache_control.map(Box::from),
             headers,
         }
     }
@@ -243,8 +246,9 @@ impl V3Response {
             status,
             content_type: "text/html; charset=utf-8".to_owned(),
             body: html.into_bytes(),
+            file: None,
             content_length: None,
-            cache_control: Some("no-store".to_owned()),
+            cache_control: Some("no-store".into()),
             headers: Vec::new(),
         }
     }
@@ -255,8 +259,9 @@ impl V3Response {
             status: 302,
             content_type: "text/plain; charset=utf-8".to_owned(),
             body: Vec::new(),
+            file: None,
             content_length: Some(0),
-            cache_control: Some("no-store".to_owned()),
+            cache_control: Some("no-store".into()),
             headers: vec![
                 ("location".to_owned(), location.to_owned()),
                 ("referrer-policy".to_owned(), "no-referrer".to_owned()),
@@ -323,6 +328,8 @@ pub struct V3DispatchContext<'a> {
     pub direct_loopback_peer: bool,
     pub db: Option<&'a EmbeddedDb>,
     pub auth: Option<&'a AuthStore>,
+    pub forwards: Option<&'a crate::forward_registry::ForwardRegistry>,
+    pub environments: Option<&'a crate::environment_proxy::EnvironmentRuntime>,
     pub settings: Option<&'a crate::settings_authority::SettingsAuthority>,
     pub events: &'a EventBus,
     pub native_supervisor: Option<&'a crate::native_supervisor::NativeSupervisor>,
@@ -346,6 +353,15 @@ pub struct V3DispatchContext<'a> {
 }
 
 impl<'a> V3DispatchContext<'a> {
+    pub(crate) fn forward_origin(&self, req: &V3Request<'_>, id: &str) -> Option<String> {
+        let forwards = self.forwards?;
+        if req.header("x-poracode-relay-request").is_some() {
+            forwards.origin(id)
+        } else {
+            forwards.direct_origin(id)
+        }
+    }
+
     /// Require the embedded host database or return `500 database_not_configured`.
     pub fn require_db(&self) -> Result<&'a EmbeddedDb, V3Response> {
         self.db.ok_or_else(|| {
@@ -416,6 +432,13 @@ impl<'a> V3DispatchContext<'a> {
     /// Forward a command/query to `NativeSupervisor` first, falling back to
     /// the supervisor bridge when unmigrated, and map failures.
     pub fn call_supervisor(&self, method: &str, payload: Value) -> Result<Value, V3Response> {
+        if has_untrusted_launch_overrides(method, &payload) {
+            return Err(V3Response::error(
+                400,
+                "invalid_request",
+                "Process launch overrides are not allowed.",
+            ));
+        }
         if let Some(native) = self.native_supervisor
             && let Some(outcome) = native.try_dispatch(method, &payload)
         {
@@ -490,6 +513,13 @@ impl<'a> V3DispatchContext<'a> {
         method: &str,
         payload: Value,
     ) -> Option<Result<Value, V3Response>> {
+        if has_untrusted_launch_overrides(method, &payload) {
+            return Some(Err(V3Response::error(
+                400,
+                "invalid_request",
+                "Process launch overrides are not allowed.",
+            )));
+        }
         if let Some(native) = self.native_supervisor
             && let Some(outcome) = native.try_dispatch(method, &payload)
         {
@@ -554,7 +584,7 @@ const TERM_OP: &[&str] = &["terminal:operate"];
 const REQ_RESOLVE: &[&str] = &["requests:resolve"];
 const PROJ_MANAGE: &[&str] = &["projects:manage"];
 const PORTS_FWD: &[&str] = &["ports:forward"];
-const ENV_USE: &[&str] = &["session:operate", "ports:forward"];
+pub(crate) const ENV_USE: &[&str] = &["session:operate", "ports:forward"];
 const ENV_MANAGE: &[&str] = &["projects:manage", "session:operate", "ports:forward"];
 const NONE: &[&str] = &[];
 
@@ -1904,6 +1934,21 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+/// Reject process-launch fields reserved for trusted host callers.
+pub(crate) fn has_untrusted_launch_overrides(method: &str, payload: &Value) -> bool {
+    let launch = match method {
+        "startThread" | "ensureThreadRunning" => payload,
+        "controlThreadExecution" => match payload.get("launch") {
+            Some(launch) => launch,
+            None => return false,
+        },
+        _ => return false,
+    };
+    ["commandOverride", "argsOverride", "env", "extra"]
+        .iter()
+        .any(|key| launch.get(*key).is_some())
+}
+
 /// Primary Remote-v3 API dispatcher.
 ///
 /// Enforces route matching, bearer auth + scope checks, and
@@ -1996,6 +2041,8 @@ mod tests {
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",
             direct_loopback_peer: true,
+            forwards: None,
+            environments: None,
             db: Some(db),
             auth: Some(auth),
             settings: None,
@@ -2041,6 +2088,120 @@ mod tests {
             .as_str()
             .expect("access token")
             .to_owned()
+    }
+
+    #[test]
+    fn untrusted_launch_overrides_are_rejected_at_each_launch_boundary() {
+        for key in ["commandOverride", "argsOverride", "env", "extra"] {
+            let launch = json!({(key): null, "threadId": "t"});
+            assert!(has_untrusted_launch_overrides("startThread", &launch));
+            assert!(has_untrusted_launch_overrides(
+                "ensureThreadRunning",
+                &launch
+            ));
+            assert!(has_untrusted_launch_overrides(
+                "controlThreadExecution",
+                &json!({"action":"start", "launch":launch}),
+            ));
+            assert!(!has_untrusted_launch_overrides("sendThreadInput", &launch));
+        }
+        assert!(!has_untrusted_launch_overrides(
+            "startThread",
+            &json!({"threadId":"t","config":{"env":{"SAFE":"value"}}}),
+        ));
+    }
+
+    #[test]
+    fn forwarding_requires_authorization_and_a_configured_registry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&dir.path().join("auth.json"));
+        let events = EventBus::new();
+        let ctx = test_ctx(&db, &auth, &events);
+        let body = br#"{"targetPort":3000}"#;
+        let request = V3Request {
+            method: "POST",
+            path: "/api/ports/forward",
+            query: &[],
+            headers: &[],
+            body,
+        };
+        assert_eq!(dispatch_v3_api(&request, &ctx).expect("route").status, 401);
+        let token = mint_token(&auth, &["ports:forward"]);
+        let headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+        let request = V3Request {
+            headers: &headers,
+            ..request
+        };
+        assert_eq!(dispatch_v3_api(&request, &ctx).expect("route").status, 503);
+        let enter = V3Request {
+            method: "GET",
+            path: "/forward/01234567-89ab-4cde-8f01-23456789abcd/enter",
+            query: &[],
+            headers: &[],
+            body: &[],
+        };
+        assert_eq!(dispatch_v3_api(&enter, &ctx).expect("route").status, 503);
+        let query = vec![("fwt".to_owned(), "invalid".to_owned())];
+        let enter = V3Request {
+            query: &query,
+            ..enter
+        };
+        assert_eq!(dispatch_v3_api(&enter, &ctx).expect("route").status, 503);
+    }
+
+    #[test]
+    fn browser_forward_capability_and_entry_availability_follow_registry_and_ingress() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+        let auth = std::sync::Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+        let events = EventBus::new();
+        let forwards = crate::forward_registry::ForwardRegistry::new(
+            std::sync::Arc::clone(&auth),
+            std::net::SocketAddr::from(([127, 0, 0, 1], 8080)),
+        )
+        .expect("registry");
+        let mut ctx = test_ctx(&db, &auth, &events);
+        assert!(
+            session::build_environment_descriptor(&ctx)["capabilities"]
+                .get("browserForward")
+                .is_none()
+        );
+        ctx.forwards = Some(&forwards);
+        assert_eq!(
+            session::build_environment_descriptor(&ctx)["capabilities"]["browserForward"]["versions"],
+            json!([1])
+        );
+        let request = V3Request {
+            method: "GET",
+            path: "/forward/01234567-89ab-4cde-8f01-23456789abcd/enter",
+            query: &[],
+            headers: &[],
+            body: &[],
+        };
+        assert_eq!(dispatch_v3_api(&request, &ctx).expect("route").status, 503);
+        forwards
+            .set_direct_origin(Some(crate::relay_client::RelayForwardOrigin {
+                base_url: "https://apps.example.test".to_owned(),
+                owner_id: "a".repeat(24),
+            }))
+            .expect("origin");
+        assert_eq!(dispatch_v3_api(&request, &ctx).expect("route").status, 400);
+        let headers = vec![("x-poracode-relay-request".to_owned(), "1".to_owned())];
+        let relay_request = V3Request {
+            headers: &headers,
+            ..request
+        };
+        assert_eq!(
+            dispatch_v3_api(&relay_request, &ctx).expect("route").status,
+            503
+        );
     }
 
     #[test]

@@ -4,14 +4,84 @@ use super::input::InputChunk;
 use crate::protocol::Request;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::WAIT_FAILED;
 use windows::Win32::System::IO::CancelSynchronousIo;
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
+use windows::core::PCWSTR;
 
 const OUTPUT_CHUNK: usize = 48 * 1024;
+
+// Acknowledgements may free the shared retention budget for any execution.
+// Check predicates under the same lock used for notifications.
+static OUTPUT_READY: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+static OUTPUT_QUEUE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+pub(super) fn notify_output_queue() {
+    let _guard = OUTPUT_QUEUE.0.lock().unwrap_or_else(|e| e.into_inner());
+    OUTPUT_QUEUE.1.notify_all();
+}
+
+pub(super) fn notify_output_workers() {
+    let mut generation = OUTPUT_READY.0.lock().unwrap_or_else(|e| e.into_inner());
+    *generation = generation.wrapping_add(1);
+    OUTPUT_READY.1.notify_all();
+    drop(generation);
+    notify_output_queue();
+}
+
+pub(super) struct StopOutputOnDrop(pub Arc<AtomicBool>);
+
+impl Drop for StopOutputOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+        notify_output_workers();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Wake(Option<OwnedHandle>);
+
+impl Wake {
+    pub(super) fn new() -> Self {
+        let handle = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
+            .ok()
+            .map(|handle| unsafe { OwnedHandle::from_raw_handle(handle.0) });
+        Self(handle)
+    }
+
+    pub(super) fn signal(&self) {
+        if let Some(handle) = &self.0 {
+            unsafe {
+                let _ = SetEvent(HANDLE(handle.as_raw_handle()));
+            }
+        }
+    }
+
+    pub(super) fn wait(&self, process: Option<HANDLE>) {
+        let Some(handle) = &self.0 else {
+            thread::sleep(POLL);
+            return;
+        };
+        let handles = [HANDLE(handle.as_raw_handle()), process.unwrap_or_default()];
+        let count = if process.is_some() { 2 } else { 1 };
+        if unsafe { WaitForMultipleObjects(&handles[..count], false, u32::MAX) } == WAIT_FAILED {
+            thread::sleep(POLL);
+        }
+    }
+}
+
+struct WakeOnDrop(Arc<Wake>);
+
+impl Drop for WakeOnDrop {
+    fn drop(&mut self) {
+        self.0.signal();
+    }
+}
 
 pub(super) fn cancel<T>(thread: &JoinHandle<T>) {
     // Cancels the thread's synchronous ReadFile/WriteFile without closing a
@@ -48,17 +118,31 @@ pub(super) fn output_thread(
     paused: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     tracking: super::retention::OutputTracking,
+    wake: Arc<Wake>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
+        let _wake_on_exit = WakeOnDrop(wake.clone());
         let mut buffer = vec![0; OUTPUT_CHUNK];
         loop {
             // Reads suspend while the user paused output or the unacknowledged
             // retention budget is full: the child then blocks on its kernel
             // pipe buffer, an honest backpressure state that never loses bytes.
-            while (paused.load(Ordering::Acquire) || tracking.suspended())
-                && !stop.load(Ordering::Acquire)
-            {
-                thread::sleep(POLL);
+            loop {
+                let generation = *OUTPUT_READY.0.lock().unwrap_or_else(|e| e.into_inner());
+                if !(paused.load(Ordering::Acquire) || tracking.suspended())
+                    || stop.load(Ordering::Acquire)
+                {
+                    break;
+                }
+                let guard = OUTPUT_READY.0.lock().unwrap_or_else(|e| e.into_inner());
+                if *guard == generation {
+                    drop(
+                        OUTPUT_READY
+                            .1
+                            .wait(guard)
+                            .unwrap_or_else(|e| e.into_inner()),
+                    );
+                }
             }
             if stop.load(Ordering::Acquire) {
                 break;
@@ -77,19 +161,27 @@ pub(super) fn output_thread(
             };
             let terminal = !matches!(item, Output::Data { .. });
             let mut item = item;
+            let mut guard = OUTPUT_QUEUE.0.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 match tx.try_send(item) {
-                    Ok(()) => break,
+                    Ok(()) => {
+                        wake.signal();
+                        break;
+                    }
                     Err(mpsc::TrySendError::Disconnected(_)) => return,
                     Err(mpsc::TrySendError::Full(i)) => {
                         item = i;
                         if stop.load(Ordering::Acquire) {
                             return;
                         }
-                        thread::sleep(POLL);
+                        guard = OUTPUT_QUEUE
+                            .1
+                            .wait(guard)
+                            .unwrap_or_else(|e| e.into_inner());
                     }
                 }
             }
+            drop(guard);
             if terminal {
                 break;
             }
@@ -102,14 +194,17 @@ pub(super) fn input_thread(
     stop: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
     active_connection: Arc<AtomicU64>,
+    wake: Arc<Wake>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
+        let _wake_on_exit = WakeOnDrop(wake.clone());
         while !stop.load(Ordering::Acquire) {
-            match rx.recv_timeout(POLL) {
+            match rx.recv() {
                 Ok(chunk) => {
                     if chunk.connection != active_connection.load(Ordering::Acquire) {
                         continue;
                     }
+                    wake.signal();
                     if output.write_all(&chunk.bytes).is_err() {
                         if !stop.load(Ordering::Acquire) {
                             failed.store(true, Ordering::Release);
@@ -117,19 +212,19 @@ pub(super) fn input_thread(
                         break;
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => (),
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(_) => break,
             }
         }
     })
 }
 pub(super) fn pipe_writer_thread(
-    output: File,
+    output: super::transport::PipeFile,
     rx: mpsc::Receiver<WriteItem>,
     failed: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     completion_tx: mpsc::Sender<String>,
+    events: mpsc::SyncSender<super::transport::PipeEvent>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut output = super::transport::PipeOutput {
@@ -137,6 +232,7 @@ pub(super) fn pipe_writer_thread(
             stop: stop.clone(),
         };
         write_loop(&mut output, rx, failed, done, stop, completion_tx);
+        let _ = events.try_send(super::transport::PipeEvent::Wake);
     })
 }
 
@@ -204,6 +300,53 @@ mod tests {
             self.release.recv().unwrap();
             Ok(())
         }
+    }
+
+    #[test]
+    fn paused_output_resumes_and_stops_without_polling() {
+        let paused = Arc::new(AtomicBool::new(true));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::sync_channel(4);
+        let tracking = super::super::retention::OutputTracking {
+            active: Arc::new(AtomicU64::new(1)),
+            owner: Arc::new(AtomicU64::new(1)),
+            cursor: Arc::new(AtomicU64::new(0)),
+            state: Arc::new(Mutex::new(Default::default())),
+            budget: Arc::new(Mutex::new(Default::default())),
+            fence: Arc::new(Mutex::new(())),
+        };
+        let worker = output_thread(
+            File::open(std::env::current_exe().unwrap()).unwrap(),
+            tx,
+            paused.clone(),
+            stop.clone(),
+            tracking,
+            Arc::new(Wake::new()),
+        );
+        assert!(rx.try_recv().is_err());
+        paused.store(false, Ordering::Release);
+        notify_output_workers();
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok());
+        stop.store(true, Ordering::Release);
+        notify_output_workers();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn wake_preserves_a_signal_before_wait_and_wakes_an_idle_waiter() {
+        let wake = Arc::new(Wake::new());
+        assert!(wake.0.is_some());
+        wake.signal();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker_wake = wake.clone();
+        let worker = thread::spawn(move || {
+            worker_wake.wait(None);
+            done_tx.send(()).unwrap();
+            worker_wake.wait(None);
+        });
+        done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        wake.signal();
+        worker.join().unwrap();
     }
 
     #[test]

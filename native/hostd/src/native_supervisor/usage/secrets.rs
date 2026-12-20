@@ -2,7 +2,6 @@
 //! and native OS credential vault access (Windows Credential Manager / macOS Keychain).
 
 use std::collections::BTreeMap;
-use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -60,19 +59,8 @@ impl UsageSecretStore {
         {
             return Ok(key);
         }
-        if let Ok(env_b64) = env::var("PORACODE_SECRET_STORAGE_KEY") {
-            let trimmed = env_b64.trim();
-            if !trimmed.is_empty() {
-                let decoded = STANDARD
-                    .decode(trimmed)
-                    .map_err(|_| "PORACODE_SECRET_STORAGE_KEY is not valid base64.".to_owned())?;
-                if decoded.len() != 32 {
-                    return Err("PORACODE_SECRET_STORAGE_KEY must decode to 32 bytes.".to_owned());
-                }
-                let mut key = [0u8; 32];
-                key.copy_from_slice(&decoded);
-                return Ok(key);
-            }
+        if let Some(key) = crate::managed_secret::configured_storage_key()? {
+            return Ok(key);
         }
         let key_path = self.base_dir.join("secret-key.headless");
         if let Ok(raw) = fs::read_to_string(&key_path) {

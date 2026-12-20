@@ -28,7 +28,7 @@ const mocks = vi.hoisted(() => ({
   devicePreviewBaseUrl: () => "https://device-fixture.example/bound-preview",
 }));
 const liveFixture = vi.hoisted(() => ({
-  status: "streaming" as "connecting" | "streaming" | "reconnecting" | "closed",
+  status: "streaming" as "connecting" | "streaming" | "reconnecting" | "closed" | "error",
   pressButton: null as ((button: "home" | "back" | "recents") => void) | null,
 }));
 const popupIframes: HTMLIFrameElement[] = [];
@@ -43,7 +43,9 @@ vi.mock("./LiveDevicePreview", async () => {
     }: {
       control: boolean;
       framed?: boolean;
-      onStatusChange?: (status: "connecting" | "streaming" | "reconnecting" | "closed") => void;
+      onStatusChange?: (
+        status: "connecting" | "streaming" | "reconnecting" | "closed" | "error",
+      ) => void;
       onLivePressButtonChange?: (
         pressButton: ((button: "home" | "back" | "recents") => void) | null,
       ) => void;
@@ -1189,6 +1191,124 @@ describe("device workspace UI", () => {
       "Live preview is unavailable. Retry or use snapshots.",
     );
     expect(screen.getByRole("button", { name: "Retry live" })).toBeTruthy();
+    await waitFor(() => expect(mocks.deviceFrame).toHaveBeenCalled());
+    expect(mocks.openDevicePreview).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Retry live" }));
+    expect(await screen.findByRole("button", { name: "Fixture live input" })).toBeTruthy();
+    expect(mocks.openDevicePreview).toHaveBeenCalledTimes(2);
+  });
+
+  it("retires failed live media, resumes snapshots and permits an explicit retry", async () => {
+    setup();
+    mocks.environment.mockResolvedValue({
+      capabilities: {
+        deviceWorkspace: { versions: [1], livePreview: { versions: [1], modes: ["h264"] } },
+      },
+    });
+    let count = 0;
+    mocks.openDevicePreview.mockImplementation(async () => ({
+      version: 1,
+      id: `preview-${++count}`,
+      sessionId: "lease-1",
+      generation,
+      platform: "android",
+      clientDeviceId: "emulator-5554",
+      access: "control",
+      mode: "h264",
+      expiresAt: Date.now() + 60000,
+    }));
+    const view = render(<Workspace />);
+    await attachControl();
+    await screen.findByRole("button", { name: "Fixture live input" });
+    liveFixture.status = "error";
+    view.rerender(<Workspace />);
+    await screen.findByRole("alert");
+    await waitFor(() => expect(mocks.closeDevicePreview).toHaveBeenCalledOnce());
+    await waitFor(() => expect(mocks.deviceFrame).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: "Fixture live input" })).toBeNull();
+    expect(mocks.openDevicePreview).toHaveBeenCalledOnce();
+    liveFixture.status = "streaming";
+    fireEvent.click(screen.getByRole("button", { name: "Retry live" }));
+    await screen.findByRole("button", { name: "Fixture live input" });
+    expect(mocks.openDevicePreview).toHaveBeenCalledTimes(2);
+  });
+
+  it("retires a stalled reconnect instead of holding the preview indefinitely", async () => {
+    setup();
+    mocks.environment.mockResolvedValue({
+      capabilities: {
+        deviceWorkspace: { versions: [1], livePreview: { versions: [1], modes: ["h264"] } },
+      },
+    });
+    mocks.openDevicePreview.mockResolvedValue({
+      version: 1,
+      id: "preview-stalled",
+      sessionId: "lease-1",
+      generation,
+      platform: "android",
+      clientDeviceId: "emulator-5554",
+      access: "control",
+      mode: "h264",
+      expiresAt: Date.now() + 60000,
+    });
+    const view = render(<Workspace />);
+    await attachControl();
+    await screen.findByRole("button", { name: "Fixture live input" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      liveFixture.status = "reconnecting";
+      view.rerender(<Workspace />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    await screen.findByRole("alert");
+    await waitFor(() => expect(mocks.closeDevicePreview).toHaveBeenCalledOnce());
+    await waitFor(() => expect(mocks.deviceFrame).toHaveBeenCalled());
+    expect(mocks.openDevicePreview).toHaveBeenCalledOnce();
+  });
+
+  it("does not read fold pose while the document is hidden", async () => {
+    setupDuo();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      render(<Workspace />);
+      await attachControl();
+      await waitFor(() => expect(mocks.deviceAction).toHaveBeenCalled());
+      hidden.mockReturnValue(true);
+      fireEvent(document, new Event("visibilitychange"));
+      const reads = mocks.deviceAction.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(mocks.deviceAction).toHaveBeenCalledTimes(reads);
+      hidden.mockReturnValue(false);
+      fireEvent(document, new Event("visibilitychange"));
+      await waitFor(() => expect(mocks.deviceAction).toHaveBeenCalledTimes(reads + 1));
+    } finally {
+      vi.useRealTimers();
+      hidden.mockRestore();
+    }
+  });
+
+  it("keeps explicitly selected snapshots after live startup fails", async () => {
+    setup();
+    mocks.environment.mockResolvedValue({
+      capabilities: {
+        deviceWorkspace: { versions: [1], livePreview: { versions: [1], modes: ["h264"] } },
+      },
+    });
+    mocks.openDevicePreview.mockRejectedValueOnce(
+      new RemoteClientError("Unavailable", 501, "device_preview_unavailable"),
+    );
+    render(<Workspace />);
+    await attachControl();
+    await screen.findByRole("alert");
+    await waitFor(() => expect(mocks.deviceFrame).toHaveBeenCalled());
+    expect(mocks.openDevicePreview).toHaveBeenCalledOnce();
     const fallbackButtons = screen.getAllByRole("button", { name: "Use snapshots" });
     fireEvent.click(fallbackButtons[fallbackButtons.length - 1]!);
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());

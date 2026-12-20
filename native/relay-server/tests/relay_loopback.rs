@@ -492,9 +492,12 @@ fn streaming_responses_reach_the_visitor_chunked() {
         .to_string(),
     );
     host.send_text(&json!({"t": "res-chunk", "id": id, "body": base64(b"hello ")}).to_string());
+    // The visitor must receive data while the host response is still open.
+    let mut wire = visitor.read_until(b"\r\nhello \r\n");
     host.send_text(&json!({"t": "res-chunk", "id": id, "body": base64(b"world")}).to_string());
     host.send_text(&json!({"t": "res-end", "id": id}).to_string());
-    let response = parse_response(&visitor.read_to_end());
+    wire.extend(visitor.read_to_end());
+    let response = parse_response(&wire);
     assert_eq!(response.status, 200);
     assert_eq!(response.body, b"hello world");
     assert_eq!(

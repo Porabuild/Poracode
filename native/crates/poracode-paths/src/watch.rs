@@ -53,7 +53,7 @@ pub fn ignored_tree(name: &str) -> bool {
 }
 
 pub fn git_noise(name: &str) -> bool {
-    if matches!(name, "FETCH_HEAD" | "index" | "index.lock")
+    if matches!(name, "FETCH_HEAD" | "index.lock")
         || name.starts_with(".watchman-cookie-")
         || name.starts_with("logs/")
         || name.starts_with("objects/")
@@ -64,4 +64,16 @@ pub fn git_noise(name: &str) -> bool {
     parts.first() == Some(&"worktrees")
         && parts.get(1).is_some_and(|name| !name.is_empty())
         && (parts.len() == 2 || (parts.len() == 3 && matches!(parts[2], "index" | "index.lock")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::git_noise;
+
+    #[test]
+    fn index_changes_are_observable_but_lock_files_are_noise() {
+        assert!(!git_noise("index"));
+        assert!(git_noise("index.lock"));
+        assert!(!git_noise("HEAD"));
+    }
 }

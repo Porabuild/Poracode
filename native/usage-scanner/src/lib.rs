@@ -20,7 +20,7 @@ pub mod fields;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -39,11 +39,7 @@ pub const MAX_REQUEST_BYTES: u64 = 8 * 1024 * 1024;
 const PREFIX_BYTES: u64 = 256;
 /// Caps concurrent parser threads so a scan stays bounded on many-core hosts.
 const MAX_SCAN_THREADS: usize = 8;
-/// First `seen_keys` element marking the lifetime-totals cache layout whose
-/// dedup keys are plain strings and whose per-key contributions live in a
-/// sidecar. Entries without it come from an older scanner whose totals were
-/// already deduped across files, so they are rescanned instead of trusted.
-const SEEN_KEYS_MARKER: &str = "\u{0}poracode-usage-scanner-v2";
+
 /// Version of the per-file keyed-contribution sidecars written next to the
 /// main cache. A sidecar is read only when a key collides across files or a
 /// file is appended to, so warm scans stay close to the old cache cost.
@@ -91,14 +87,36 @@ struct KeyedRecord {
     tokens: TokenTotals,
 }
 
-/// Lifetime per-file accumulator over every accepted record, regardless of the
-/// request window. The cache stays reusable when the requested window shifts.
+#[derive(Debug, Clone, Default)]
+struct RecordTotals {
+    per_model_tokens: BTreeMap<String, TokenTotals>,
+    keyed: BTreeMap<String, KeyedRecord>,
+}
+
+impl RecordTotals {
+    fn add(&mut self, record: ParsedRecord) {
+        if let Some(key) = record.dedup_key {
+            let std::collections::btree_map::Entry::Vacant(slot) = self.keyed.entry(key) else {
+                return;
+            };
+            slot.insert(KeyedRecord {
+                model: record.model.clone(),
+                tokens: record.tokens,
+            });
+        }
+        self.per_model_tokens
+            .entry(record.model)
+            .or_default()
+            .add(&record.tokens);
+    }
+}
+
+/// Lifetime totals stay reusable as the requested window shifts. The window
+/// shares them until the first record outside that window.
 #[derive(Debug, Default)]
 struct FileAccumulator {
-    per_model_tokens: BTreeMap<String, TokenTotals>,
-    /// First record seen for each dedup key. Kept per file so cached entries
-    /// can be deduped across files again without re-reading them.
-    keyed: BTreeMap<String, KeyedRecord>,
+    lifetime: RecordTotals,
+    window: Option<RecordTotals>,
     has_untimed: bool,
     /// Min/max timestamp across every accepted timestamped record, not only the
     /// ones inside the current request window.
@@ -108,23 +126,14 @@ struct FileAccumulator {
     bytes_read: u64,
 }
 
-/// Records inside the requested window, used for this scan's contribution.
-#[derive(Debug, Default)]
-struct WindowAccumulator {
-    per_model_tokens: BTreeMap<String, TokenTotals>,
-    keyed: BTreeMap<String, KeyedRecord>,
-}
-
 #[derive(Debug)]
 struct FileResult {
     /// Lifetime entry persisted in the cache.
     entry: CachedFile,
     /// Lifetime keyed contributions persisted in the entry's sidecar.
     entry_keyed: BTreeMap<String, KeyedRecord>,
-    /// Windowed totals contributed to this scan.
-    totals: BTreeMap<String, TokenTotals>,
-    /// Windowed unique keyed records for cross-file dedup.
-    keyed: BTreeMap<String, KeyedRecord>,
+    /// Window totals when they differ from the lifetime entry.
+    window: Option<RecordTotals>,
     bytes_read: u64,
 }
 
@@ -138,7 +147,7 @@ struct CacheEntry {
 
 /// Per-file keyed-contribution sidecar. The file name is derived from the main
 /// entry's identity, so the sidecar is never reused for a changed file. Entries
-/// align with `CachedFile.seen_keys[1..]`; the model name is stored once per
+/// align with `CachedFile.seen_keys`; the model name is stored once per
 /// sidecar and entries carry its index.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -163,13 +172,6 @@ enum WindowState {
     Invalid,
 }
 
-#[derive(Debug)]
-struct ScanTask {
-    index: usize,
-    file: FileInfo,
-    cached: Option<CachedFile>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlanKind {
     /// Reuse the cached entry without reading the file.
@@ -185,11 +187,11 @@ struct FilePlan {
     file: FileInfo,
     cached: Option<CachedFile>,
     kind: PlanKind,
+    result: Option<Box<FileResult>>,
 }
 
 /// Scan the requested roots and aggregate per-model token totals.
-#[must_use]
-pub fn scan(request: &ScanRequest) -> ScanResponse {
+pub fn scan(request: &ScanRequest) -> io::Result<ScanResponse> {
     let mut response = ScanResponse {
         signature: String::new(),
         unchanged: false,
@@ -226,13 +228,13 @@ pub fn scan(request: &ScanRequest) -> ScanResponse {
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
 
-    response.signature = inventory_signature(request, &files);
+    response.signature = inventory_signature(request, &files)?;
     if request.previous_signature.as_deref() == Some(response.signature.as_str()) {
         response.unchanged = true;
-        return response;
+        return Ok(response);
     }
     if request.since_ms > request.now_ms {
-        return response;
+        return Ok(response);
     }
 
     let cached_files = request
@@ -240,6 +242,7 @@ pub fn scan(request: &ScanRequest) -> ScanResponse {
         .as_deref()
         .map(Path::new)
         .map(cache::load)
+        .filter(|cache| cache.field_spec.as_ref() == Some(&request.field_spec))
         .unwrap_or_default();
     let mut previous: BTreeMap<PathBuf, CachedFile> = cached_files
         .files
@@ -251,78 +254,76 @@ pub fn scan(request: &ScanRequest) -> ScanResponse {
     for file in files {
         let cached = previous.remove(&file.path);
         let kind = plan_kind(&file, cached.as_ref(), request);
-        plans.push(FilePlan { file, cached, kind });
+        plans.push(FilePlan {
+            file,
+            cached,
+            kind,
+            result: None,
+        });
     }
 
-    let tasks: Vec<ScanTask> = plans
+    run_tasks(&mut plans, request)?;
+    let key_count = plans
         .iter()
-        .enumerate()
-        .filter(|(_, plan)| plan.kind == PlanKind::Scan)
-        .map(|(index, plan)| ScanTask {
-            index,
-            file: plan.file.clone(),
-            cached: plan.cached.clone(),
+        .map(|plan| {
+            if let Some(result) = &plan.result {
+                result
+                    .window
+                    .as_ref()
+                    .map_or(result.entry_keyed.len(), |window| window.keyed.len())
+            } else if plan.kind == PlanKind::Cached {
+                plan.cached
+                    .as_ref()
+                    .map_or(0, |entry| entry.seen_keys.iter().len())
+            } else {
+                0
+            }
+        })
+        .sum();
+    let mut seen = HashSet::with_capacity(key_count);
+    let cache_path = request.cache_path.as_deref().map(Path::new);
+    // Keep entries alive across the merge so that the dedup set can borrow
+    // their keys instead of allocating another copy of every key.
+    for plan in &mut plans {
+        if plan.kind == PlanKind::Expired {
+            response.files_cached += 1;
+            continue;
+        }
+        if plan.kind == PlanKind::Cached {
+            if let (Some(entry), Some(path)) = (&plan.cached, cache_path)
+                && merge_cached_entry(&mut response.per_model, &mut seen, entry, path).is_ok()
+            {
+                response.files_cached += 1;
+                continue;
+            }
+            // A missing or unreadable keyed sidecar cannot be trusted.
+            plan.result = Some(Box::new(rescan_file(&plan.file, request)?));
+        }
+        let result = plan
+            .result
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing scan result"))?;
+        response.files_scanned += 1;
+        response.bytes_read += result.bytes_read;
+        merge_changed(&mut response.per_model, &mut seen, result);
+    }
+    drop(seen);
+    let Some(path) = cache_path else {
+        return Ok(response);
+    };
+    let mut next_entries: Vec<_> = plans
+        .into_iter()
+        .filter_map(|plan| {
+            if let Some(result) = plan.result {
+                Some(CacheEntry {
+                    file: result.entry,
+                    keyed: Some(result.entry_keyed),
+                })
+            } else {
+                plan.cached.map(|file| CacheEntry { file, keyed: None })
+            }
         })
         .collect();
-    let mut results = run_tasks(tasks, request);
-
-    let mut next_entries: Vec<CacheEntry> = Vec::with_capacity(plans.len());
-    let mut seen = HashSet::new();
-    let cache_path = request.cache_path.as_deref().map(Path::new);
-    for (index, plan) in plans.into_iter().enumerate() {
-        match plan.kind {
-            PlanKind::Cached => {
-                if let Some(entry) = plan.cached {
-                    let merged = cache_path.map_or_else(
-                        || Err(()),
-                        |cache_path| {
-                            merge_cached_entry(
-                                &mut response.per_model,
-                                &mut seen,
-                                &entry,
-                                cache_path,
-                            )
-                        },
-                    );
-                    if merged.is_ok() {
-                        response.files_cached += 1;
-                        next_entries.push(CacheEntry {
-                            file: entry,
-                            keyed: None,
-                        });
-                    } else {
-                        // Defensive: an entry whose keyed sidecar cannot be read
-                        // is rescanned rather than trusted.
-                        let result = process_scan_task(&plan.file, Some(entry), request);
-                        response.files_scanned += 1;
-                        response.bytes_read += result.bytes_read;
-                        next_entries.push(merge_changed(
-                            &mut response.per_model,
-                            &mut seen,
-                            result,
-                        ));
-                    }
-                }
-            }
-            PlanKind::Expired => {
-                response.files_cached += 1;
-                if let Some(entry) = plan.cached {
-                    next_entries.push(CacheEntry {
-                        file: entry,
-                        keyed: None,
-                    });
-                }
-            }
-            PlanKind::Scan => {
-                let result = results
-                    .remove(&index)
-                    .unwrap_or_else(|| process_scan_task(&plan.file, plan.cached, request));
-                response.files_scanned += 1;
-                response.bytes_read += result.bytes_read;
-                next_entries.push(merge_changed(&mut response.per_model, &mut seen, result));
-            }
-        }
-    }
 
     // Keep cached entries from roots this scan did not cover (for example a
     // second Claude profile). Entries under a covered root that disappeared are
@@ -336,10 +337,8 @@ pub fn scan(request: &ScanRequest) -> ScanResponse {
         }
     }
 
-    if let Some(path) = cache_path {
-        save_cache(path, &next_entries);
-    }
-    response
+    save_cache(path, next_entries, &request.field_spec);
+    Ok(response)
 }
 
 /// Persist the main cache and the per-file keyed sidecars it references.
@@ -348,81 +347,93 @@ pub fn scan(request: &ScanRequest) -> ScanResponse {
 /// therefore rescanned) entries rather than stale ones. Only entries rewritten
 /// by this scan are written; unchanged entries keep their identity-named
 /// sidecar.
-fn save_cache(cache_path: &Path, entries: &[CacheEntry]) {
-    let directory = sidecar_dir(cache_path);
-    let mut expected = BTreeSet::new();
-    if let Some(directory) = &directory
-        && fs::create_dir_all(directory).is_ok()
+fn save_cache(cache_path: &Path, entries: Vec<CacheEntry>, spec: &FieldSpec) {
+    let Some(directory) = sidecar_dir(cache_path) else {
+        return;
+    };
+    if fs::create_dir_all(&directory).is_err()
+        || !fs::symlink_metadata(&directory).is_ok_and(|meta| meta.is_dir())
     {
-        let mut writes: Vec<(PathBuf, &BTreeMap<String, KeyedRecord>)> = Vec::new();
-        for entry in entries {
-            let Some(file_name) = sidecar_file_name(&entry.file) else {
-                continue;
-            };
-            expected.insert(file_name.clone());
-            if let Some(keyed) = &entry.keyed {
-                writes.push((directory.join(&file_name), keyed));
-            }
-        }
-        write_sidecars(&writes);
+        return;
     }
-
+    let mut expected = BTreeSet::new();
+    let mut writes = Vec::new();
+    let mut files = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let file_name = sidecar_file_name(&entry.file);
+        if let Some(keyed) = entry.keyed {
+            writes.push(SidecarWrite {
+                path: directory.join(&file_name),
+                keyed,
+                created: false,
+            });
+        }
+        files.push(entry.file);
+        expected.insert(file_name);
+    }
     let cache = cache::CacheFile {
         version: CACHE_VERSION,
-        files: entries.iter().map(|entry| entry.file.clone()).collect(),
+        field_spec: Some(spec.clone()),
+        files,
     };
-    cache::save(cache_path, &cache);
-
-    if let Some(directory) = &directory {
-        prune_sidecars(directory, &expected);
+    if write_sidecars(&mut writes)
+        .and_then(|()| cache::write_json(cache_path, &cache))
+        .is_ok()
+    {
+        prune_sidecars(&directory, &expected);
+    } else {
+        for write in writes {
+            if write.created {
+                let _ = fs::remove_file(write.path);
+            }
+        }
     }
 }
 
-/// Write sidecars concurrently; each file is independent and atomic.
-fn write_sidecars(writes: &[(PathBuf, &BTreeMap<String, KeyedRecord>)]) {
-    fn write_one(path: &Path, keyed: &BTreeMap<String, KeyedRecord>) {
-        let sidecar = encode_sidecar(keyed);
-        if write_sidecar(path, &sidecar).is_err() {
-            // The next scan sees no sidecar and rescans the file.
-            let _ = fs::remove_file(path);
+struct SidecarWrite {
+    path: PathBuf,
+    keyed: BTreeMap<String, KeyedRecord>,
+    created: bool,
+}
+
+/// New sidecars become visible only when the main cache is replaced.
+fn write_sidecars(writes: &mut [SidecarWrite]) -> io::Result<()> {
+    fn write_chunk(chunk: &mut [SidecarWrite]) -> io::Result<()> {
+        for SidecarWrite {
+            path,
+            keyed,
+            created,
+        } in chunk
+        {
+            let file = File::create_new(path)?;
+            *created = true;
+            let mut writer = io::BufWriter::with_capacity(64 * 1024, file);
+            serde_json::to_writer(&mut writer, &encode_sidecar(keyed))?;
+            writer.flush()?;
+            keyed.clear();
         }
+        Ok(())
     }
     if writes.len() <= 1 {
-        for (path, keyed) in writes {
-            write_one(path, keyed);
-        }
-        return;
+        return write_chunk(writes);
     }
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
-        .min(8)
+        .min(MAX_SCAN_THREADS)
         .min(writes.len());
     let chunk_size = writes.len().div_ceil(threads);
     std::thread::scope(|scope| {
-        for chunk in writes.chunks(chunk_size) {
-            scope.spawn(move || {
-                for (path, keyed) in chunk {
-                    write_one(path, keyed);
-                }
-            });
+        let handles: Vec<_> = writes
+            .chunks_mut(chunk_size)
+            .map(|chunk| scope.spawn(move || write_chunk(chunk)))
+            .collect();
+        for handle in handles {
+            handle
+                .join()
+                .map_err(|_| io::Error::other("sidecar worker failed"))??;
         }
-    });
-}
-
-fn write_sidecar(path: &Path, sidecar: &KeyedSidecar) -> Result<(), ()> {
-    let bytes = serde_json::to_vec(sidecar).map_err(|_| ())?;
-    let file_name = path.file_name().and_then(|name| name.to_str()).ok_or(())?;
-    let temporary = path.with_file_name(format!("{file_name}.tmp-{}", std::process::id()));
-    fs::write(&temporary, bytes).map_err(|_| ())?;
-    if fs::rename(&temporary, path).is_err() {
-        // Windows cannot replace an existing destination with rename.
-        let _ = fs::remove_file(path);
-        if fs::rename(&temporary, path).is_err() {
-            let _ = fs::remove_file(&temporary);
-            return Err(());
-        }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn prune_sidecars(directory: &Path, expected: &BTreeSet<String>) {
@@ -434,7 +445,10 @@ fn prune_sidecars(directory: &Path, expected: &BTreeSet<String>) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        if !expected.contains(name) {
+        if name.strip_suffix(".json").is_some_and(|stem| {
+            stem.len() == 16 && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }) && !expected.contains(name)
+        {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -445,30 +459,15 @@ fn sidecar_dir(cache_path: &Path) -> Option<PathBuf> {
     Some(cache_path.with_file_name(format!("{file_name}.keyed")))
 }
 
-/// Sidecar names include the entry's path, size, and committed offset, so a
-/// changed file never reuses a stale contribution list. `mtime_ms` is excluded:
-/// JSON double round-trips can perturb its low bits, and a file that changed
-/// without growing is already rescanned by `plan_kind`.
-fn sidecar_file_name(entry: &CachedFile) -> Option<String> {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    let mut feed = |bytes: &[u8]| {
-        for byte in bytes {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    };
-    feed(entry.path.as_bytes());
-    feed(&[0]);
-    feed(&entry.size.to_le_bytes());
-    feed(&entry.offset.to_le_bytes());
-    Some(format!("{hash:016x}.json"))
+fn sidecar_file_name(entry: &CachedFile) -> String {
+    format!("{:016x}.json", entry.sidecar_id)
 }
 
 fn sidecar_path(cache_path: &Path, entry: &CachedFile) -> Option<PathBuf> {
-    Some(sidecar_dir(cache_path)?.join(sidecar_file_name(entry)?))
+    Some(sidecar_dir(cache_path)?.join(sidecar_file_name(entry)))
 }
 
-/// Load a cache entry's contributions, aligned with `entry.seen_keys[1..]`.
+/// Load a cache entry's contributions, aligned with `entry.seen_keys`.
 fn load_sidecar(cache_path: &Path, entry: &CachedFile) -> Option<Vec<KeyedRecord>> {
     let path = sidecar_path(cache_path, entry)?;
     let bytes = fs::read(path).ok()?;
@@ -476,7 +475,7 @@ fn load_sidecar(cache_path: &Path, entry: &CachedFile) -> Option<Vec<KeyedRecord
     if sidecar.version != KEYED_SIDECAR_VERSION {
         return None;
     }
-    let keys = entry.seen_keys.len().checked_sub(1)?;
+    let keys = entry.seen_keys.iter().len();
     if sidecar.keyed.len() != keys {
         return None;
     }
@@ -500,11 +499,7 @@ fn plan_kind(file: &FileInfo, cached: Option<&CachedFile>, request: &ScanRequest
     let Some(cached) = cached else {
         return PlanKind::Scan;
     };
-    // Entries from the older scanner layout store cross-file-deduped,
-    // window-filtered totals and plain keys; they cannot be reused safely.
-    if !cache_entry_is_current(cached) {
-        return PlanKind::Scan;
-    }
+
     if cached.size == file.size && (cached.mtime_ms - file.mtime_ms).abs() < 0.001 {
         return match window_state(cached, request) {
             WindowState::Valid => {
@@ -528,64 +523,51 @@ fn plan_kind(file: &FileInfo, cached: Option<&CachedFile>, request: &ScanRequest
     PlanKind::Scan
 }
 
-fn run_tasks(tasks: Vec<ScanTask>, request: &ScanRequest) -> BTreeMap<usize, FileResult> {
-    let mut results = BTreeMap::new();
+fn run_tasks(plans: &mut [FilePlan], request: &ScanRequest) -> io::Result<()> {
+    let mut tasks: Vec<_> = plans
+        .iter_mut()
+        .filter(|plan| plan.kind == PlanKind::Scan)
+        .collect();
     if tasks.is_empty() {
-        return results;
+        return Ok(());
     }
+    let scan_chunk = |chunk: &mut [&mut FilePlan]| -> io::Result<()> {
+        for plan in chunk {
+            plan.result = Some(Box::new(process_scan_task(
+                &plan.file,
+                plan.cached.take(),
+                request,
+            )?));
+        }
+        Ok(())
+    };
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(MAX_SCAN_THREADS)
         .min(tasks.len());
-    if threads <= 1 {
-        for task in tasks {
-            results.insert(
-                task.index,
-                process_scan_task(&task.file, task.cached, request),
-            );
-        }
-        return results;
+    if threads == 1 {
+        return scan_chunk(&mut tasks);
     }
-
     let chunk_size = tasks.len().div_ceil(threads);
-    let collected: Vec<Vec<(usize, FileResult)>> = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let handles: Vec<_> = tasks
-            .chunks(chunk_size)
-            .map(|chunk| {
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .map(|task| {
-                            (
-                                task.index,
-                                process_scan_task(&task.file, task.cached.clone(), request),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
+            .chunks_mut(chunk_size)
+            .map(|chunk| scope.spawn(move || scan_chunk(chunk)))
             .collect();
-        let mut collected = Vec::with_capacity(handles.len());
         for handle in handles {
-            if let Ok(values) = handle.join() {
-                collected.push(values);
-            }
+            handle
+                .join()
+                .map_err(|_| io::Error::other("scan worker failed"))??;
         }
-        collected
-    });
-    for values in collected {
-        for (index, result) in values {
-            results.insert(index, result);
-        }
-    }
-    results
+        Ok(())
+    })
 }
 
 fn process_scan_task(
     file: &FileInfo,
     cached: Option<CachedFile>,
     request: &ScanRequest,
-) -> FileResult {
+) -> io::Result<FileResult> {
     if let Some(cached) = cached {
         let window = window_state(&cached, request);
         let can_append = cached.size < file.size
@@ -600,41 +582,24 @@ fn process_scan_task(
     rescan_file(file, request)
 }
 
-fn rescan_file(file: &FileInfo, request: &ScanRequest) -> FileResult {
-    let mut lifetime = FileAccumulator::default();
-    let mut window = WindowAccumulator::default();
-    if read_file(&file.path, &mut lifetime, &mut window, request).is_none() {
-        // The file disappeared between stat and open; return an empty entry so
-        // the totals never include stale data.
-        return FileResult {
-            entry: empty_entry(file),
-            entry_keyed: BTreeMap::new(),
-            totals: BTreeMap::new(),
-            keyed: BTreeMap::new(),
-            bytes_read: 0,
-        };
-    }
-    let bytes_read = lifetime.bytes_read;
-    let (entry, entry_keyed) = entry_from_accumulator(file, lifetime);
-    FileResult {
-        entry,
-        entry_keyed,
-        totals: window.per_model_tokens,
-        keyed: window.keyed,
-        bytes_read,
-    }
+fn rescan_file(file: &FileInfo, request: &ScanRequest) -> io::Result<FileResult> {
+    let lifetime = FileAccumulator::default();
+    read_file_from(file, lifetime, request)
 }
 
-fn append_file(file: &FileInfo, cached: CachedFile, request: &ScanRequest) -> FileResult {
+fn append_file(
+    file: &FileInfo,
+    cached: CachedFile,
+    request: &ScanRequest,
+) -> io::Result<FileResult> {
     let Some(cached_keyed) = request
         .cache_path
         .as_deref()
         .and_then(|cache_path| load_sidecar(Path::new(cache_path), &cached))
         .and_then(|records| {
-            let keys = cached.seen_keys.get(1..)?;
+            let keys = cached.seen_keys.iter();
             (keys.len() == records.len()).then(|| {
-                keys.iter()
-                    .cloned()
+                keys.map(str::to_owned)
                     .zip(records)
                     .collect::<BTreeMap<_, _>>()
             })
@@ -642,101 +607,110 @@ fn append_file(file: &FileInfo, cached: CachedFile, request: &ScanRequest) -> Fi
     else {
         return rescan_file(file, request);
     };
-    let mut lifetime = FileAccumulator {
-        per_model_tokens: cached.per_model_tokens.clone(),
-        keyed: cached_keyed.clone(),
+    let lifetime = FileAccumulator {
+        lifetime: RecordTotals {
+            per_model_tokens: cached.per_model_tokens,
+            keyed: cached_keyed,
+        },
+        window: None,
         has_untimed: cached.has_untimed,
         min_ts_ms: cached.min_ts_ms,
         max_ts_ms: cached.max_ts_ms,
         offset: cached.offset,
         bytes_read: 0,
     };
-    // Seed the window accumulator with the cached keys: every cached record is
-    // inside the valid window, so appended duplicates are self-deduped, and the
-    // response can suppress keys already owned by earlier files.
-    let mut window = WindowAccumulator {
-        per_model_tokens: BTreeMap::new(),
-        keyed: cached_keyed,
-    };
-    if read_file_from(
-        &file.path,
-        cached.offset,
-        &mut lifetime,
-        &mut window,
-        request,
-    )
-    .is_none()
-    {
-        return rescan_file(file, request);
-    }
-    let bytes_read = lifetime.bytes_read;
-    // The cached window state was valid, so every cached record belongs to the
-    // requested window; only the appended bytes need window filtering.
-    let mut totals = cached.per_model_tokens;
-    for (model, tokens) in window.per_model_tokens {
-        totals.entry(model).or_default().add(&tokens);
-    }
-    let (entry, entry_keyed) = entry_from_accumulator(file, lifetime);
-    FileResult {
-        entry,
-        entry_keyed,
-        totals,
-        keyed: window.keyed,
-        bytes_read,
-    }
+    // The cached records are all inside the valid window, so the two totals
+    // remain shared until an out-of-window record is encountered.
+    read_file_from(file, lifetime, request)
 }
 
-/// Read from the start. Returns the base offset used (always `0`).
-fn read_file(
-    path: &Path,
-    accumulator: &mut FileAccumulator,
-    window: &mut WindowAccumulator,
-    request: &ScanRequest,
-) -> Option<u64> {
-    read_file_from(path, 0, accumulator, window, request)
-}
-
-/// Read complete lines from `offset`. Returns the offset the read started at.
-///
-/// Every accepted record updates the lifetime accumulator (the cache) and the
-/// file's all-record timestamp range. Only records inside the request window
-/// update the window accumulator used for this scan's totals.
+// Read exactly the stat snapshot. A concurrent append belongs to the next
+// scan. A short read or read failure must never publish a partial cache.
 fn read_file_from(
-    path: &Path,
-    offset: u64,
-    accumulator: &mut FileAccumulator,
-    window: &mut WindowAccumulator,
+    info: &FileInfo,
+    mut accumulator: FileAccumulator,
     request: &ScanRequest,
-) -> Option<u64> {
-    let mut file = File::open(path).ok()?;
-    file.seek(SeekFrom::Start(offset)).ok()?;
-    let mut reader = BufReader::new(file);
+) -> io::Result<FileResult> {
+    let mut file = File::open(&info.path)?;
+    file.seek(SeekFrom::Start(accumulator.offset))?;
+    let mut reader = BufReader::new(file).take(info.size - accumulator.offset);
     let mut line = Vec::new();
-    loop {
+    while reader.limit() > 0 {
         line.clear();
-        let read = match reader.read_until(b'\n', &mut line) {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(_) => break,
+        // Keep a single corrupt line from consuming the entire log's size
+        // per worker. There is no cap on the number of records or file size.
+        const MAX_LINE_BYTES: u64 = 16 * 1024 * 1024;
+        let before = reader.limit();
+        let read = (&mut reader)
+            .take(MAX_LINE_BYTES)
+            .read_until(b'\n', &mut line)?;
+        let record = if line.last() != Some(&b'\n') && read as u64 == MAX_LINE_BYTES {
+            line = Vec::new();
+            // Consume the remainder without retaining the line. An incomplete
+            // tail is retried at the same offset on the next scan.
+            let mut length = before - reader.limit();
+            let complete = loop {
+                let buffer = reader.fill_buf()?;
+                if buffer.is_empty() {
+                    if reader.limit() != 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "usage log truncated during scan",
+                        ));
+                    }
+                    break false;
+                }
+                let newline = buffer.iter().position(|byte| *byte == b'\n');
+                let consumed = newline.map_or(buffer.len(), |index| index + 1);
+                length += consumed as u64;
+                reader.consume(consumed);
+                if newline.is_some() {
+                    break true;
+                }
+            };
+            if !complete {
+                break;
+            }
+            // Seek on the same handle so rotation cannot splice in a new log.
+            let file = reader.get_mut();
+            file.seek(SeekFrom::Start(accumulator.offset))?;
+            let mut stream = file.take(length);
+            let parsed = fields::parse_record_stream(&mut stream, &request.field_spec);
+            if let Err(error) = &parsed
+                && error.is_io()
+            {
+                return Err(io::Error::other(error.to_string()));
+            }
+            io::copy(&mut stream, &mut io::sink())?;
+            if stream.limit() != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "usage log truncated during scan",
+                ));
+            }
+            accumulator.bytes_read += length;
+            accumulator.offset += length;
+            parsed.ok().flatten()
+        } else {
+            if line.last() != Some(&b'\n') {
+                if reader.limit() != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "usage log truncated during scan",
+                    ));
+                }
+                break;
+            }
+            accumulator.bytes_read += read as u64;
+            accumulator.offset += read as u64;
+            std::str::from_utf8(&line)
+                .ok()
+                .map(str::trim)
+                .filter(|text| text.starts_with('{'))
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .and_then(|value| fields::parse_record(&value, &request.field_spec))
         };
-        // A trailing fragment without its newline belongs to the next scan:
-        // the writer may still be appending it.
-        if line.last() != Some(&b'\n') {
-            break;
-        }
-        accumulator.bytes_read += read as u64;
-        accumulator.offset += read as u64;
-        let Ok(text) = std::str::from_utf8(&line) else {
-            continue;
-        };
-        let text = text.trim();
-        if text.is_empty() || !text.starts_with('{') {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(text) else {
-            continue;
-        };
-        let Some(record) = fields::parse_record(&value, &request.field_spec) else {
+        let Some(record) = record else {
             continue;
         };
         let in_window = match record.timestamp_ms {
@@ -759,88 +733,49 @@ fn read_file_from(
             }
         };
 
-        let new_lifetime_record = match &record.dedup_key {
-            Some(key) if accumulator.keyed.contains_key(key) => false,
-            Some(key) => {
-                accumulator.keyed.insert(
-                    key.clone(),
-                    KeyedRecord {
-                        model: record.model.clone(),
-                        tokens: record.tokens,
-                    },
-                );
-                true
-            }
-            None => true,
-        };
-        if new_lifetime_record {
-            accumulator
-                .per_model_tokens
-                .entry(record.model.clone())
-                .or_default()
-                .add(&record.tokens);
+        if !in_window && accumulator.window.is_none() {
+            accumulator.window = Some(accumulator.lifetime.clone());
         }
-
-        if in_window {
-            let new_window_record = match &record.dedup_key {
-                Some(key) if window.keyed.contains_key(key) => false,
-                Some(key) => {
-                    window.keyed.insert(
-                        key.clone(),
-                        KeyedRecord {
-                            model: record.model.clone(),
-                            tokens: record.tokens,
-                        },
-                    );
-                    true
-                }
-                None => true,
-            };
-            if new_window_record {
-                window
-                    .per_model_tokens
-                    .entry(record.model)
-                    .or_default()
-                    .add(&record.tokens);
-            }
+        if in_window && let Some(window) = &mut accumulator.window {
+            window.add(record.clone());
         }
+        accumulator.lifetime.add(record);
     }
-    Some(offset)
+    let bytes_read = accumulator.bytes_read;
+    let window = accumulator.window.take();
+    let (entry, entry_keyed) = entry_from_accumulator(info, accumulator);
+    Ok(FileResult {
+        entry,
+        entry_keyed,
+        window,
+        bytes_read,
+    })
 }
 
 fn entry_from_accumulator(
     file: &FileInfo,
     accumulator: FileAccumulator,
 ) -> (CachedFile, BTreeMap<String, KeyedRecord>) {
-    let seen_keys = encode_seen_keys(&accumulator.keyed);
+    let seen_keys = accumulator
+        .lifetime
+        .keyed
+        .keys()
+        .map(String::as_str)
+        .collect();
     let entry = CachedFile {
         path: path_text(&file.path),
         mtime_ms: file.mtime_ms,
         size: file.size,
         offset: accumulator.offset,
-        per_model_tokens: accumulator.per_model_tokens,
+        per_model_tokens: accumulator.lifetime.per_model_tokens,
         seen_keys,
+        sidecar_id: RandomState::new().hash_one(&file.path),
         has_untimed: accumulator.has_untimed,
         min_ts_ms: accumulator.min_ts_ms,
         max_ts_ms: accumulator.max_ts_ms,
         prefix_hash: file_prefix_hash(&file.path, file.size.min(PREFIX_BYTES)).unwrap_or_default(),
     };
-    (entry, accumulator.keyed)
-}
-
-fn empty_entry(file: &FileInfo) -> CachedFile {
-    CachedFile {
-        path: path_text(&file.path),
-        mtime_ms: file.mtime_ms,
-        size: file.size,
-        offset: 0,
-        per_model_tokens: BTreeMap::new(),
-        seen_keys: encode_seen_keys(&BTreeMap::new()),
-        has_untimed: false,
-        min_ts_ms: None,
-        max_ts_ms: None,
-        prefix_hash: String::new(),
-    }
+    (entry, accumulator.lifetime.keyed)
 }
 
 fn encode_sidecar(keyed: &BTreeMap<String, KeyedRecord>) -> KeyedSidecar {
@@ -849,7 +784,7 @@ fn encode_sidecar(keyed: &BTreeMap<String, KeyedRecord>) -> KeyedSidecar {
     let mut entries = Vec::with_capacity(keyed.len());
     for record in keyed.values() {
         let index = *model_indices
-            .entry(record.model.clone())
+            .entry(record.model.as_str())
             .or_insert_with(|| {
                 models.push(record.model.clone());
                 (models.len() - 1) as u64
@@ -869,95 +804,75 @@ fn encode_sidecar(keyed: &BTreeMap<String, KeyedRecord>) -> KeyedSidecar {
     }
 }
 
-/// The main cache keeps only the dedup keys, so membership stays cheap.
-fn encode_seen_keys(keyed: &BTreeMap<String, KeyedRecord>) -> Vec<String> {
-    let mut seen = Vec::with_capacity(keyed.len() + 1);
-    seen.push(SEEN_KEYS_MARKER.to_owned());
-    seen.extend(keyed.keys().cloned());
-    seen
-}
-
-/// Cheap structural check for a cache entry written by this scanner. The full
-/// entry is validated transactionally in `merge_cached_entry`, so this only
-/// checks the layout marker.
-fn cache_entry_is_current(entry: &CachedFile) -> bool {
-    entry
-        .seen_keys
-        .first()
-        .is_some_and(|marker| marker == SEEN_KEYS_MARKER)
-}
-
 /// Merge a cached entry whose whole file lies inside the request window.
 ///
 /// Cached totals cover every record in the file. Its sidecar supplies per-key
 /// contributions, but it is read only when one of those keys collides with an
 /// earlier file, so an unchanged warm scan does no sidecar I/O. `Err` means the
-/// entry cannot be trusted and the caller must rescan it; errors are detected
-/// before the target or `seen` is modified.
-fn merge_cached_entry(
+/// entry cannot be trusted and the caller must rescan it; errors leave
+/// both the target and `seen` unchanged.
+fn merge_cached_entry<'a>(
     target: &mut BTreeMap<String, TokenTotals>,
-    seen: &mut HashSet<String>,
-    entry: &CachedFile,
+    seen: &mut HashSet<&'a str>,
+    entry: &'a CachedFile,
     cache_path: &Path,
 ) -> Result<(), ()> {
-    let (marker, keys) = entry.seen_keys.split_first().ok_or(())?;
-    if marker != SEEN_KEYS_MARKER {
-        return Err(());
-    }
-    let collisions: Vec<usize> = keys
-        .iter()
-        .enumerate()
-        .filter(|(_, key)| seen.contains(key.as_str()))
-        .map(|(index, _)| index)
-        .collect();
-    let duplicates = if collisions.is_empty() {
-        Vec::new()
-    } else {
-        let records = load_sidecar(cache_path, entry).ok_or(())?;
-        let mut duplicates = Vec::with_capacity(collisions.len());
-        for index in collisions {
-            duplicates.push(records.get(index).ok_or(())?.clone());
+    let mut duplicates = Vec::new();
+    let mut records = None;
+    for (index, key) in entry.seen_keys.iter().enumerate() {
+        if !seen.insert(key) {
+            if records.is_none() {
+                let Some(sidecar) = load_sidecar(cache_path, entry) else {
+                    // This is the first collision, so the prefix was entirely new.
+                    for inserted in entry.seen_keys.iter().take(index) {
+                        seen.remove(inserted);
+                    }
+                    return Err(());
+                };
+                records = Some(sidecar);
+            }
+            duplicates.push(index);
         }
-        duplicates
-    };
+    }
 
     for (model, tokens) in &entry.per_model_tokens {
         target.entry(model.clone()).or_default().add(tokens);
     }
-    for record in duplicates {
-        if let Some(tokens) = target.get_mut(&record.model) {
-            tokens.subtract(&record.tokens);
+    if let Some(records) = records {
+        for index in duplicates {
+            let record = &records[index];
+            if let Some(tokens) = target.get_mut(&record.model) {
+                tokens.subtract(&record.tokens);
+            }
         }
     }
-    seen.extend(keys.iter().cloned());
     Ok(())
 }
 
-/// Merge one changed file in path order and return its lifetime cache entry.
+/// Merge one changed file in path order.
 ///
 /// `totals` and `keyed` describe only records inside the request window. A key
 /// already owned by an earlier file is suppressed here; the cached entry keeps
 /// its full self-deduped totals and keyed sidecar so a later scan can dedup
 /// again when the earlier file changes or disappears.
-fn merge_changed(
+fn merge_changed<'a>(
     target: &mut BTreeMap<String, TokenTotals>,
-    seen: &mut HashSet<String>,
-    result: FileResult,
-) -> CacheEntry {
-    for (model, tokens) in &result.totals {
+    seen: &mut HashSet<&'a str>,
+    result: &'a FileResult,
+) {
+    let (totals, keyed) = result.window.as_ref().map_or(
+        (&result.entry.per_model_tokens, &result.entry_keyed),
+        |window| (&window.per_model_tokens, &window.keyed),
+    );
+    for (model, tokens) in totals {
         target.entry(model.clone()).or_default().add(tokens);
     }
-    for (key, record) in &result.keyed {
-        if seen.contains(key)
+    for (key, record) in keyed {
+        if !seen.insert(key.as_str())
             && let Some(tokens) = target.get_mut(&record.model)
         {
             tokens.subtract(&record.tokens);
         }
-    }
-    seen.extend(result.keyed.keys().cloned());
-    CacheEntry {
-        file: result.entry,
-        keyed: Some(result.entry_keyed),
     }
 }
 
@@ -994,20 +909,23 @@ fn window_state(cached: &CachedFile, request: &ScanRequest) -> WindowState {
 }
 
 fn collect_jsonl(directory: &Path, out: &mut BTreeSet<PathBuf>) {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
+    let mut pending = vec![directory.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        let Ok(entries) = fs::read_dir(directory) else {
             continue;
         };
-        let path = entry.path();
-        if file_type.is_dir() {
-            collect_jsonl(&path, out);
-        } else if file_type.is_file()
-            && path.extension().and_then(|extension| extension.to_str()) == Some("jsonl")
-        {
-            out.insert(path);
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if file_type.is_dir() {
+                pending.push(path);
+            } else if file_type.is_file()
+                && path.extension().and_then(|extension| extension.to_str()) == Some("jsonl")
+            {
+                out.insert(path);
+            }
         }
     }
 }
@@ -1015,13 +933,18 @@ fn collect_jsonl(directory: &Path, out: &mut BTreeSet<PathBuf>) {
 /// Hash roots and metadata for the recent, sorted inventory. The signature is
 /// process-local memo identity rather than persistent cache identity; changing
 /// Rust versions restarts the caller and discards its memo.
-fn inventory_signature(request: &ScanRequest, files: &[FileInfo]) -> String {
+fn inventory_signature(request: &ScanRequest, files: &[FileInfo]) -> io::Result<String> {
     let mut first = DefaultHasher::new();
     let mut second = DefaultHasher::new();
     "poracode-usage-inventory-v2:first".hash(&mut first);
     "poracode-usage-inventory-v2:second".hash(&mut second);
-    request.roots.hash(&mut first);
-    request.roots.hash(&mut second);
+    let spec = serde_json::to_vec(&request.field_spec)?;
+    for hasher in [&mut first, &mut second] {
+        request.roots.hash(hasher);
+        request.since_ms.hash(hasher);
+        request.now_ms.hash(hasher);
+        spec.hash(hasher);
+    }
     for file in files {
         path_text(&file.path).hash(&mut first);
         file.mtime_ms.to_bits().hash(&mut first);
@@ -1030,7 +953,7 @@ fn inventory_signature(request: &ScanRequest, files: &[FileInfo]) -> String {
         file.mtime_ms.to_bits().hash(&mut second);
         file.size.hash(&mut second);
     }
-    format!("{:016x}{:016x}", first.finish(), second.finish())
+    Ok(format!("{:016x}{:016x}", first.finish(), second.finish()))
 }
 
 fn metadata_mtime_ms(metadata: &fs::Metadata) -> f64 {
@@ -1118,7 +1041,13 @@ pub fn run<R: Read, W: Write, E: Write>(
             return 2;
         }
     };
-    let response = scan(&request);
+    let response = match scan(&request) {
+        Ok(response) => response,
+        Err(_) => {
+            let _ = writeln!(stderr, "could not read complete usage logs");
+            return 2;
+        }
+    };
     match serde_json::to_writer(&mut *stdout, &response) {
         Ok(()) => {
             let _ = stdout.write_all(b"\n");

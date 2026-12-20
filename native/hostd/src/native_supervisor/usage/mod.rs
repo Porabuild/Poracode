@@ -6,6 +6,7 @@
 //! OS credential vaults, persists `usage-cache.json` (v21), computes
 //! `ringLayouts`, and emits `provider-usage` / `provider-usage-all` events.
 
+mod claude_cost;
 pub mod collectors;
 pub mod ring_layouts;
 pub mod secrets;
@@ -16,8 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::auth::sha256_hex;
 use poracode_forge_http::tls_config;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -42,14 +44,102 @@ const DEFAULT_RATE_LIMIT_COOLDOWN_MS: u64 = 5 * 60_000;
 struct UsageCacheFile {
     version: u32,
     snapshots: Vec<Value>,
+    #[serde(default, rename = "claudeProfileScopes")]
+    claude_profile_scopes: BTreeMap<String, String>,
     #[serde(default, rename = "rateLimitAttempts")]
     rate_limit_attempts: BTreeMap<String, u32>,
+}
+
+struct CachedUsage {
+    value: Value,
+    scope: Option<String>,
+}
+
+impl CachedUsage {
+    fn for_provider(&self, id: &str, scope: &Option<String>) -> Option<&Value> {
+        if (id.contains(':') && self.scope.is_none()) || &self.scope != scope {
+            return None;
+        }
+        Some(&self.value)
+    }
+}
+
+fn profile_scope(id: &str, settings: &Value) -> Option<String> {
+    if id == "gemini" {
+        return Some(sha256_hex(
+            &collectors::default_gemini_credential_generation()
+                .unwrap_or_else(|| "unavailable".into()),
+        ));
+    }
+    if id == "claude" {
+        return std::env::var("CLAUDE_CONFIG_DIR")
+            .ok()
+            .map(|dir| dir.trim().to_owned())
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| sha256_hex(&dir));
+    }
+    id.split_once(':')?;
+    let profiles = settings.get("agentInstances")?.as_object()?;
+    let (_, instance) = profiles.iter().rev().find(|(key, instance)| {
+        collectors::profile_identity(key, instance).is_some_and(|(key, _)| key == id)
+    })?;
+    match collectors::profile_credential_generation(id, instance) {
+        Some(generation) => Some(sha256_hex(
+            &serde_json::to_string(&(instance, generation)).ok()?,
+        )),
+        None => Some(sha256_hex(&instance.to_string())),
+    }
+}
+
+fn configured_cache_ids(settings: &Value) -> Option<BTreeSet<String>> {
+    let settings = settings.as_object()?;
+    let mut ids: BTreeSet<String> = BUILTIN_COLLECTORS
+        .iter()
+        .map(|spec| spec.id.to_owned())
+        .collect();
+    if let Some(instances) = settings.get("agentInstances") {
+        for (key, instance) in instances.as_object()? {
+            let driver = instance
+                .get("driver")
+                .or_else(|| instance.get("kind"))?
+                .as_str()?
+                .trim();
+            let raw_id = instance
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .unwrap_or(key);
+            ids.insert(if raw_id.starts_with(&format!("{driver}:")) {
+                raw_id.to_owned()
+            } else {
+                format!("{driver}:{raw_id}")
+            });
+        }
+    }
+    Some(ids)
+}
+
+fn estimates_enabled(settings: &Value) -> bool {
+    settings
+        .pointer("/usage/showEstimatedCost")
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+fn apply_cost_visibility(snap: &mut Value, settings: &Value) {
+    if !estimates_enabled(settings)
+        && snap["cost"]["estimated"] == true
+        && let Some(obj) = snap.as_object_mut()
+    {
+        obj.remove("cost");
+    }
 }
 
 #[derive(Default)]
 struct InFlightState {
     finished: bool,
-    response: Option<Value>,
+    completed_ids: Option<Vec<String>>,
 }
 
 struct InFlightEntry {
@@ -65,6 +155,37 @@ struct CollectionTarget {
     isolated_home: bool,
 }
 
+#[derive(Default)]
+struct RefreshState {
+    reschedule: bool,
+    all: bool,
+    pending: BTreeSet<String>,
+}
+
+impl RefreshState {
+    fn request(&mut self, ids: Option<Vec<String>>, settings: &Value) {
+        if let Some(ids) = ids {
+            if !self.all {
+                // Keep queued demand bounded by configured providers even if a
+                // client sends arbitrary IDs while a slow refresh is running.
+                let profiles = settings.get("agentInstances").and_then(Value::as_object);
+                self.pending.extend(ids.into_iter().filter(|id| {
+                    BUILTIN_COLLECTORS.iter().any(|spec| spec.id == id)
+                        || profiles.is_some_and(|profiles| {
+                            profiles.iter().any(|(key, instance)| {
+                                collectors::profile_identity(key, instance)
+                                    .is_some_and(|(key, _)| &key == id)
+                            })
+                        })
+                }));
+            }
+        } else {
+            self.all = true;
+            self.pending.clear();
+        }
+    }
+}
+
 struct UsageInner {
     base_dir: PathBuf,
     db: Arc<EmbeddedDb>,
@@ -72,13 +193,14 @@ struct UsageInner {
     events: Arc<EventBus>,
     secrets: Arc<UsageSecretStore>,
     http_agent: ureq::Agent,
-    snapshots: Mutex<HashMap<String, Value>>,
+    snapshots: Mutex<HashMap<String, CachedUsage>>,
+    cost_scan: Mutex<()>,
+    cancel_scan: tokio::sync::Notify,
     rate_limit_attempts: Mutex<HashMap<String, u32>>,
     in_flight: Mutex<HashMap<String, Arc<InFlightEntry>>>,
     shutdown: AtomicBool,
     timer_wakeup: Condvar,
-    timer_lock: Mutex<()>,
-    timer_started: AtomicBool,
+    timer_lock: Mutex<RefreshState>,
 }
 
 pub struct UsageService {
@@ -117,14 +239,40 @@ impl UsageService {
             secrets,
             http_agent,
             snapshots: Mutex::new(HashMap::new()),
+            cost_scan: Mutex::new(()),
+            cancel_scan: tokio::sync::Notify::new(),
             rate_limit_attempts: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashMap::new()),
             shutdown: AtomicBool::new(false),
             timer_wakeup: Condvar::new(),
-            timer_lock: Mutex::new(()),
-            timer_started: AtomicBool::new(false),
+            timer_lock: Mutex::new(RefreshState::default()),
         });
+        if let Some(authority) = &inner.settings {
+            let weak = Arc::downgrade(&inner);
+            authority.add_commit_listener(Arc::new(move |commit| {
+                if commit.changes.iter().any(|change| {
+                    matches!(change.subject.top_level_field(), "usage" | "agentInstances")
+                }) && let Some(inner) = weak.upgrade()
+                {
+                    let mut state = inner
+                        .timer_lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    state.reschedule = true;
+                    inner.timer_wakeup.notify_one();
+                    drop(state);
+                    if commit
+                        .changes
+                        .iter()
+                        .any(|change| change.subject.top_level_field() == "agentInstances")
+                    {
+                        inner.read_settings_and_prune_cache();
+                    }
+                }
+            }));
+        }
         inner.load_cache_from_disk();
+        inner.read_settings_and_prune_cache();
         Self {
             inner,
             timer_thread: Mutex::new(None),
@@ -152,6 +300,7 @@ impl UsageService {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.inner.shutdown.store(true, Ordering::SeqCst);
             self.inner.timer_wakeup.notify_all();
+            self.inner.cancel_scan.notify_one();
             thread_guard.take()
         };
         let active: Vec<Arc<InFlightEntry>> = self
@@ -161,6 +310,10 @@ impl UsageService {
             .map(|map| map.values().cloned().collect())
             .unwrap_or_default();
         for entry in active {
+            let _guard = entry
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             entry.cv.notify_all();
         }
         if let Some(thread_handle) = handle.take() {
@@ -176,15 +329,10 @@ impl UsageService {
             .timer_thread
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.inner.shutdown.load(Ordering::Acquire)
-            || self
-                .inner
-                .timer_started
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-        {
+        if self.inner.shutdown.load(Ordering::Acquire) || guard.is_some() {
             return;
         }
+
         let inner = Arc::clone(&self.inner);
         if let Ok(handle) = thread::Builder::new()
             .name("poracode-usage-refresh".to_owned())
@@ -196,17 +344,21 @@ impl UsageService {
 
     pub fn get_provider_usage(&self, params: &Value) -> Result<Value, String> {
         self.ensure_auto_refresh_started();
-        if self.inner.snapshots.lock().is_ok_and(|g| g.is_empty()) {
+        let settings_doc = if self.inner.snapshots.lock().is_ok_and(|g| g.is_empty()) {
             self.inner.load_cache_from_disk();
-        }
+            self.inner.read_settings_and_prune_cache()
+        } else {
+            self.inner.read_settings_doc()
+        };
         let requested_ids = parse_requested_provider_ids(params);
-        let settings_doc = self.inner.read_settings_doc();
         let selected_ring_groups = selected_ring_groups_from_settings(&settings_doc);
         let selected_ids = self
             .inner
             .resolve_target_ids(&settings_doc, requested_ids.as_deref());
 
-        let snapshots = self.inner.cached_snapshots_for(&selected_ids);
+        let snapshots = self
+            .inner
+            .cached_snapshots_for(&selected_ids, &settings_doc);
         let ring_layouts = compute_ring_layouts(&snapshots, &selected_ring_groups);
 
         if !is_mock_agents_mode()
@@ -215,12 +367,13 @@ impl UsageService {
                 .inner
                 .needs_background_refresh(&settings_doc, &selected_ids)
         {
-            let inner = Arc::clone(&self.inner);
-            let _ = thread::Builder::new()
-                .name("poracode-usage-bg-fetch".to_owned())
-                .spawn(move || {
-                    let _ = inner.collect_and_publish(requested_ids.as_deref(), false);
-                });
+            let mut state = self
+                .inner
+                .timer_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.request(requested_ids, &settings_doc);
+            self.inner.timer_wakeup.notify_one();
         }
 
         Ok(build_usage_response(snapshots, true, ring_layouts))
@@ -235,15 +388,23 @@ impl UsageService {
             let selected_ids = self
                 .inner
                 .resolve_target_ids(&settings_doc, requested_ids.as_deref());
-            let snapshots = self.inner.cached_snapshots_for(&selected_ids);
+            let snapshots = self
+                .inner
+                .cached_snapshots_for(&selected_ids, &settings_doc);
             let ring_layouts = compute_ring_layouts(
                 &snapshots,
                 &selected_ring_groups_from_settings(&settings_doc),
             );
             return Ok(build_usage_response(snapshots, true, ring_layouts));
         }
-        self.inner
-            .collect_and_publish(requested_ids.as_deref(), force)
+        if requested_ids.is_none() {
+            let doc = self.inner.read_settings_doc();
+            let ids = self.inner.resolve_target_ids(&doc, None);
+            self.inner.collect_and_publish(Some(&ids), force, false)
+        } else {
+            self.inner
+                .collect_and_publish(requested_ids.as_deref(), force, false)
+        }
     }
 }
 
@@ -271,7 +432,13 @@ impl UsageInner {
         if let Ok(mut guard) = self.snapshots.lock() {
             for snap in cache.snapshots {
                 if let Some(id) = snap["providerId"].as_str() {
-                    guard.insert(id.to_owned(), snap);
+                    guard.insert(
+                        id.to_owned(),
+                        CachedUsage {
+                            scope: cache.claude_profile_scopes.get(id).cloned(),
+                            value: snap,
+                        },
+                    );
                 }
             }
         }
@@ -283,11 +450,19 @@ impl UsageInner {
     }
 
     fn write_cache_to_disk(&self) {
-        let snapshots: Vec<Value> = self
-            .snapshots
-            .lock()
-            .map(|g| g.values().cloned().collect())
-            .unwrap_or_default();
+        let (snapshots, claude_profile_scopes) = {
+            let Ok(entries) = self.snapshots.lock() else {
+                return;
+            };
+            let scopes = entries
+                .iter()
+                .filter_map(|(id, entry)| Some((id.clone(), entry.scope.clone()?)))
+                .collect();
+            (
+                entries.values().map(|entry| entry.value.clone()).collect(),
+                scopes,
+            )
+        };
         let attempts: BTreeMap<String, u32> = self
             .rate_limit_attempts
             .lock()
@@ -296,6 +471,7 @@ impl UsageInner {
         let cache = UsageCacheFile {
             version: USAGE_CACHE_VERSION,
             snapshots,
+            claude_profile_scopes,
             rate_limit_attempts: attempts,
         };
         let path = self.cache_path();
@@ -308,6 +484,30 @@ impl UsageInner {
                 let _ = fs::rename(&tmp, &path);
             }
         }
+    }
+
+    fn read_settings_and_prune_cache(&self) -> Value {
+        // Hold both caches while reading settings so an older read cannot
+        // remove entries published by a newer configuration.
+        let mut snapshots = self
+            .snapshots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut attempts = self
+            .rate_limit_attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Ok((settings, _)) = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(&self.db),
+        ) else {
+            return Value::Object(Map::new());
+        };
+        if let Some(ids) = configured_cache_ids(&settings) {
+            snapshots.retain(|id, _| ids.contains(id));
+            attempts.retain(|id, _| ids.contains(id));
+        }
+        settings
     }
 
     fn read_settings_doc(&self) -> Value {
@@ -338,6 +538,9 @@ impl UsageInner {
             );
         }
         for prof in profile_targets {
+            if prof.spec.id == "claude" && !prof.isolated_home {
+                continue;
+            }
             by_id.insert(
                 prof.provider_id.clone(),
                 CollectionTarget {
@@ -354,13 +557,6 @@ impl UsageInner {
             for id in req {
                 if let Some(t) = by_id.get(id) {
                     out.push(t.clone());
-                } else if let Some(spec) = find_collector_spec(id) {
-                    out.push(CollectionTarget {
-                        provider_id: id.clone(),
-                        spec,
-                        env_overrides: BTreeMap::new(),
-                        isolated_home: false,
-                    });
                 }
             }
             out
@@ -386,72 +582,127 @@ impl UsageInner {
         }
         let mut ids: Vec<String> = BUILTIN_COLLECTORS.iter().map(|c| c.id.to_owned()).collect();
         for prof in extract_profile_targets(settings_doc, &self.secrets) {
-            if !ids.contains(&prof.provider_id) {
+            if !(prof.spec.id == "claude" && !prof.isolated_home)
+                && !ids.contains(&prof.provider_id)
+            {
                 ids.push(prof.provider_id);
             }
         }
+        ids.retain(|id| usage_provider_enabled(settings_doc, id));
         ids
     }
 
-    fn cached_snapshots_for(&self, selected_ids: &[String]) -> Vec<Value> {
+    fn cached_snapshots_for(&self, selected_ids: &[String], settings: &Value) -> Vec<Value> {
+        let scopes: Vec<_> = selected_ids
+            .iter()
+            .map(|id| (id, profile_scope(id, settings)))
+            .collect();
         let guard = self
             .snapshots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let selected: BTreeSet<&str> = selected_ids.iter().map(String::as_str).collect();
-        let mut out: Vec<Value> = if selected.is_empty() {
-            guard.values().cloned().collect()
-        } else {
-            selected_ids
-                .iter()
-                .filter_map(|id| guard.get(id).cloned())
-                .collect()
-        };
-        if selected.is_empty() {
-            out.sort_by(|a, b| {
-                a["providerId"]
-                    .as_str()
-                    .unwrap_or("")
-                    .cmp(b["providerId"].as_str().unwrap_or(""))
-            });
+        let mut out: Vec<Value> = scopes
+            .iter()
+            .filter_map(|(id, scope)| guard.get(*id)?.for_provider(id, scope).cloned())
+            .collect();
+        for snap in &mut out {
+            apply_cost_visibility(snap, settings);
         }
         out
     }
 
     fn needs_background_refresh(&self, settings_doc: &Value, selected_ids: &[String]) -> bool {
+        !self.due_provider_ids(settings_doc, selected_ids).is_empty()
+    }
+
+    fn due_provider_ids(&self, settings_doc: &Value, selected_ids: &[String]) -> Vec<String> {
+        if !usage_auto_refresh_enabled(settings_doc) {
+            return Vec::new();
+        }
         let now_ms = epoch_ms_now();
-        let interval_ms = usage_refresh_interval_ms(settings_doc);
+        let scopes: Vec<_> = selected_ids
+            .iter()
+            .map(|id| (id, profile_scope(id, settings_doc)))
+            .collect();
         let guard = self
             .snapshots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for id in selected_ids {
-            let Some(snap) = guard.get(id) else {
-                return true;
-            };
-            if let Some(until) = snap["rateLimitedUntil"].as_u64()
-                && until > now_ms
-            {
-                continue;
-            }
-            let effective_interval = find_collector_spec(id)
-                .filter(|s| s.default_interval_minutes > 0)
-                .map_or(interval_ms, |s| {
-                    interval_ms.max(s.default_interval_minutes * 60_000)
-                });
-            let fetched_at = snap["fetchedAt"].as_u64().unwrap_or(0);
-            if now_ms.saturating_sub(fetched_at) >= effective_interval {
-                return true;
-            }
-        }
-        false
+        scopes
+            .iter()
+            .filter(|(id, scope)| {
+                if !usage_provider_enabled(settings_doc, id) {
+                    return false;
+                }
+                let Some(snap) = guard
+                    .get(*id)
+                    .and_then(|entry| entry.for_provider(id, scope))
+                else {
+                    return true;
+                };
+                if let Some(until) = snap["rateLimitedUntil"].as_u64()
+                    && until > now_ms
+                {
+                    return false;
+                }
+                let fetched_at = snap["fetchedAt"].as_u64().unwrap_or(0);
+                now_ms.saturating_sub(fetched_at) >= provider_refresh_interval_ms(settings_doc, id)
+            })
+            .map(|(id, _)| (*id).clone())
+            .collect()
+    }
+
+    fn next_refresh_delay_ms(
+        &self,
+        settings_doc: &Value,
+        ids: &[String],
+        now_ms: u64,
+        last_tick_ms: u64,
+    ) -> u64 {
+        let scopes: Vec<_> = ids
+            .iter()
+            .map(|id| (id, profile_scope(id, settings_doc)))
+            .collect();
+        let guard = self
+            .snapshots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        scopes
+            .iter()
+            .filter(|(id, _)| usage_provider_enabled(settings_doc, id))
+            .map(|(id, scope)| {
+                let interval = provider_refresh_interval_ms(settings_doc, id);
+                let snap = guard
+                    .get(*id)
+                    .and_then(|entry| entry.for_provider(id, scope));
+                let fetched_at = snap
+                    .and_then(|s| s["fetchedAt"].as_u64())
+                    .unwrap_or(last_tick_ms);
+                let due_at = fetched_at.saturating_add(interval).max(
+                    snap.and_then(|s| s["rateLimitedUntil"].as_u64())
+                        .unwrap_or(0),
+                );
+                // A failed collection must not spin on an already-expired snapshot.
+                if due_at > now_ms {
+                    due_at - now_ms
+                } else {
+                    last_tick_ms
+                        .saturating_add(MIN_REFRESH_INTERVAL_MS)
+                        .saturating_sub(now_ms)
+                        .max(1)
+                }
+            })
+            .min()
+            .unwrap_or_else(|| usage_refresh_interval_ms(settings_doc))
     }
 
     fn collect_and_publish(
         &self,
         requested_ids: Option<&[String]>,
         force: bool,
+        background: bool,
     ) -> Result<Value, String> {
+        let settings_doc = self.read_settings_doc();
         let key = requested_ids.map_or_else(
             || "__all__".to_owned(),
             |ids| {
@@ -460,6 +711,20 @@ impl UsageInner {
                 sorted.dedup();
                 sorted.join(",")
             },
+        );
+        let mut scope_ids = requested_ids.map_or_else(
+            || self.resolve_target_ids(&settings_doc, None),
+            <[String]>::to_vec,
+        );
+        scope_ids.sort();
+        scope_ids.dedup();
+        let scopes: Vec<_> = scope_ids
+            .iter()
+            .map(|id| (id, profile_scope(id, &settings_doc)))
+            .collect();
+        let key = format!(
+            "{key}:{background}:{}",
+            sha256_hex(&serde_json::to_string(&scopes).unwrap_or_default())
         );
 
         if self.shutdown.load(Ordering::Acquire) {
@@ -499,8 +764,13 @@ impl UsageInner {
                 if self.shutdown.load(Ordering::Acquire) {
                     return Err("UsageService shut down".to_owned());
                 }
-                if !force && let Some(res) = guard.response.as_ref() {
-                    return Ok(res.clone());
+                if !force && let Some(ids) = guard.completed_ids.clone() {
+                    drop(guard);
+                    let doc = self.read_settings_doc();
+                    let snapshots = self.cached_snapshots_for(&ids, &doc);
+                    let rings =
+                        compute_ring_layouts(&snapshots, &selected_ring_groups_from_settings(&doc));
+                    return Ok(build_usage_response(snapshots, false, rings));
                 }
             }
         };
@@ -509,7 +779,7 @@ impl UsageInner {
             in_flight: &'a Mutex<HashMap<String, Arc<InFlightEntry>>>,
             key: &'a str,
             entry: Arc<InFlightEntry>,
-            response: Option<Value>,
+            completed_ids: Option<Vec<String>>,
         }
         impl Drop for InFlightCleanup<'_> {
             fn drop(&mut self) {
@@ -522,9 +792,7 @@ impl UsageInner {
                 }
                 if let Ok(mut state) = self.entry.state.lock() {
                     state.finished = true;
-                    if let Some(res) = self.response.take() {
-                        state.response = Some(res);
-                    }
+                    state.completed_ids = self.completed_ids.take();
                 }
                 self.entry.cv.notify_all();
             }
@@ -533,17 +801,15 @@ impl UsageInner {
             in_flight: &self.in_flight,
             key: &key,
             entry,
-            response: None,
+            completed_ids: None,
         };
 
-        let settings_doc = self.read_settings_doc();
-        let selected_ring_groups = selected_ring_groups_from_settings(&settings_doc);
         let targets = self.build_targets(&settings_doc, requested_ids);
         let now_ms = epoch_ms_now();
 
         let worker_count = targets.len().clamp(1, 6);
         let next_idx = AtomicUsize::new(0);
-        let results: Mutex<Vec<Option<Value>>> = Mutex::new(vec![None; targets.len()]);
+        let results: Mutex<Vec<Option<String>>> = Mutex::new(vec![None; targets.len()]);
 
         thread::scope(|s| {
             for _ in 0..worker_count {
@@ -557,11 +823,12 @@ impl UsageInner {
                             break;
                         };
 
-                        let prev_snap = self
-                            .snapshots
-                            .lock()
-                            .ok()
-                            .and_then(|g| g.get(&target.provider_id).cloned());
+                        let scope = profile_scope(&target.provider_id, &settings_doc);
+                        let prev_snap = self.snapshots.lock().ok().and_then(|g| {
+                            g.get(&target.provider_id)?
+                                .for_provider(&target.provider_id, &scope)
+                                .cloned()
+                        });
 
                         if !force
                             && let Some(ref prev) = prev_snap
@@ -569,7 +836,7 @@ impl UsageInner {
                             && until > now_ms
                         {
                             if let Ok(mut r) = results.lock() {
-                                r[idx] = Some(prev.clone());
+                                r[idx] = Some(target.provider_id.clone());
                             }
                             continue;
                         }
@@ -618,39 +885,89 @@ impl UsageInner {
                             map.remove(&target.provider_id);
                         }
 
-                        // Retain last displayable usage if transient error occurred, preserving original `fetchedAt`.
-                        let final_snap = if let Some(prev) = prev_snap
-                            && snap["status"].as_str() == Some("error")
-                            && has_displayable_usage(&prev)
-                            && !has_displayable_usage(&snap)
-                        {
-                            merge_transient_error_snapshot(prev, snap)
-                        } else {
-                            snap
-                        };
-
-                        if let Ok(mut guard) = self.snapshots.lock() {
-                            guard.insert(target.provider_id.clone(), final_snap.clone());
+                        let mut final_snap = retain_on_transient_failure(prev_snap, snap);
+                        if target.spec.id == "claude" && estimates_enabled(&settings_doc) {
+                            // A scanner already runs bounded parallel workers. Avoid multiplying
+                            // their memory footprint across concurrent profile refreshes.
+                            let _scan = self
+                                .cost_scan
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if self.shutdown.load(Ordering::Acquire) {
+                                break;
+                            }
+                            let current = self.read_settings_doc();
+                            if estimates_enabled(&current)
+                                && scope == profile_scope(&target.provider_id, &current)
+                            {
+                                claude_cost::enrich(
+                                    &mut final_snap,
+                                    &ctx,
+                                    &self.base_dir,
+                                    &self.cancel_scan,
+                                );
+                            }
                         }
+
+                        if self.shutdown.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let latest = (background
+                            || target.spec.id == "claude"
+                            || target.provider_id.contains(':'))
+                        .then(|| self.read_settings_doc());
+                        let current = latest.as_ref().unwrap_or(&settings_doc);
+                        if background
+                            && (!usage_auto_refresh_enabled(current)
+                                || !usage_provider_enabled(current, &target.provider_id))
+                        {
+                            continue;
+                        }
+                        if (target.provider_id.contains(':') && scope.is_none())
+                            || ((target.provider_id == "gemini"
+                                || target.provider_id.contains(':'))
+                                && scope != profile_scope(&target.provider_id, current))
+                        {
+                            continue;
+                        }
+                        if let Ok(mut guard) = self.snapshots.lock() {
+                            guard.insert(
+                                target.provider_id.clone(),
+                                CachedUsage {
+                                    value: final_snap.clone(),
+                                    scope,
+                                },
+                            );
+                        }
+                        apply_cost_visibility(&mut final_snap, current);
                         self.events.publish(json!({
                             "type": "provider-usage",
                             "snapshot": final_snap,
                         }));
                         if let Ok(mut r) = results.lock() {
-                            r[idx] = Some(final_snap);
+                            r[idx] = Some(target.provider_id.clone());
                         }
                     }
                 });
             }
         });
 
-        let collected: Vec<Value> = results
+        let mut completed_ids: Vec<String> = results
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .into_iter()
             .flatten()
             .collect();
 
+        // A slow peer can outlive a profile change or an opt-out. Recheck
+        // visibility before publishing the group or returning to a waiter.
+        let current = self.read_settings_and_prune_cache();
+        if background {
+            completed_ids.retain(|id| {
+                usage_auto_refresh_enabled(&current) && usage_provider_enabled(&current, id)
+            });
+        }
+        let collected = self.cached_snapshots_for(&completed_ids, &current);
         if !self.shutdown.load(Ordering::Acquire) {
             self.write_cache_to_disk();
             self.events.publish(json!({
@@ -659,47 +976,117 @@ impl UsageInner {
             }));
         }
 
-        let ring_layouts = compute_ring_layouts(&collected, &selected_ring_groups);
-        let response = build_usage_response(collected, false, ring_layouts);
-        _cleanup.response = Some(response.clone());
-        Ok(response)
+        let ring_layouts =
+            compute_ring_layouts(&collected, &selected_ring_groups_from_settings(&current));
+        _cleanup.completed_ids = Some(completed_ids);
+        Ok(build_usage_response(collected, false, ring_layouts))
     }
 }
 
-fn merge_transient_error_snapshot(prev: Value, snap: Value) -> Value {
-    let mut merged = prev;
+fn retain_on_transient_failure(prev: Option<Value>, snap: Value) -> Value {
+    let status = snap["status"].as_str();
+    let claude = snap["providerId"]
+        .as_str()
+        .is_some_and(|id| id == "claude" || id.starts_with("claude:"));
+    if !(matches!(status, Some("error" | "rate-limited"))
+        || (claude && status == Some("auth-missing")))
+    {
+        return snap;
+    }
+    let Some(mut merged) = prev.filter(has_displayable_usage) else {
+        return snap;
+    };
     if let Some(obj) = merged.as_object_mut() {
-        obj.insert("status".into(), json!("error"));
+        obj.insert("status".into(), snap["status"].clone());
+        obj.remove("error");
+        obj.remove("rateLimitedUntil");
         if let Some(err) = snap.get("error") {
             obj.insert("error".into(), err.clone());
+        }
+        if status == Some("rate-limited") {
+            let until = snap["rateLimitedUntil"].as_u64().unwrap_or_else(|| {
+                snap["fetchedAt"]
+                    .as_u64()
+                    .unwrap_or_default()
+                    .saturating_add(DEFAULT_RATE_LIMIT_COOLDOWN_MS)
+            });
+            obj.insert("rateLimitedUntil".into(), json!(until));
         }
     }
     merged
 }
-
 fn auto_refresh_loop(inner: &Arc<UsageInner>) {
+    let mut deadline = None;
+    let mut reschedule = true;
+    let mut last_tick_ms = epoch_ms_now();
     loop {
-        let settings_doc = inner.read_settings_doc();
-        let interval_ms = usage_refresh_interval_ms(&settings_doc);
+        if reschedule {
+            let doc = inner.read_settings_doc();
+            // The legacy SQLite-only host has no settings commit listener.
+            deadline = if inner.settings.is_some() && !usage_auto_refresh_enabled(&doc) {
+                None
+            } else {
+                let ids = inner.resolve_target_ids(&doc, None);
+                let interval =
+                    inner.next_refresh_delay_ms(&doc, &ids, epoch_ms_now(), last_tick_ms);
+                Instant::now().checked_add(Duration::from_millis(interval))
+            };
+        }
+        let mut state = inner
+            .timer_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !state.reschedule
+            && !state.all
+            && state.pending.is_empty()
+            && !inner.shutdown.load(Ordering::Acquire)
         {
-            let guard = inner
-                .timer_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let _ = inner
-                .timer_wakeup
-                .wait_timeout_while(guard, Duration::from_millis(interval_ms), |_| {
-                    !inner.shutdown.load(Ordering::Acquire)
-                })
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state = if let Some(at) = deadline {
+                let Some(delay) = at.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                inner
+                    .timer_wakeup
+                    .wait_timeout(state, delay)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0
+            } else {
+                inner
+                    .timer_wakeup
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            };
         }
         if inner.shutdown.load(Ordering::Acquire) {
             break;
         }
-        let doc = inner.read_settings_doc();
-        if usage_auto_refresh_enabled(&doc) {
-            let _ = inner.collect_and_publish(None, false);
+        if std::mem::take(&mut state.reschedule) {
+            reschedule = true;
+            continue;
         }
+        let due = deadline.is_some_and(|at| Instant::now() >= at);
+        let all = std::mem::take(&mut state.all);
+        let pending: Vec<_> = std::mem::take(&mut state.pending).into_iter().collect();
+        drop(state);
+        let doc = inner.read_settings_doc();
+        if due && usage_auto_refresh_enabled(&doc) {
+            let ids = inner.resolve_target_ids(&doc, None);
+            let due_ids = inner.due_provider_ids(&doc, &ids);
+            if !due_ids.is_empty() {
+                let _ = inner.collect_and_publish(Some(&due_ids), false, true);
+            }
+        } else {
+            let requested = (!all).then_some(pending.as_slice());
+            let targets = inner.resolve_target_ids(&doc, requested);
+            let due_ids = inner.due_provider_ids(&doc, &targets);
+            if !due_ids.is_empty() {
+                let _ = inner.collect_and_publish(Some(&due_ids), false, true);
+            }
+        }
+        if due {
+            last_tick_ms = epoch_ms_now();
+        }
+        reschedule = due;
     }
 }
 
@@ -710,12 +1097,40 @@ fn usage_auto_refresh_enabled(settings_doc: &Value) -> bool {
         .unwrap_or(true)
 }
 
+fn usage_provider_enabled(settings_doc: &Value, id: &str) -> bool {
+    let Some(disabled) = settings_doc
+        .pointer("/usage/disabledProviders")
+        .and_then(Value::as_array)
+    else {
+        return true;
+    };
+    !disabled
+        .iter()
+        .filter_map(Value::as_str)
+        .any(|disabled| disabled == id)
+}
+
 fn usage_refresh_interval_ms(settings_doc: &Value) -> u64 {
     settings_doc
-        .pointer("/usage/intervalMinutes")
+        .pointer("/usage/refreshIntervalMinutes")
         .and_then(Value::as_u64)
-        .map(|m| (m * 60_000).max(MIN_REFRESH_INTERVAL_MS))
+        .map(|m| m.clamp(2, 120) * 60_000)
         .unwrap_or(DEFAULT_REFRESH_INTERVAL_MS)
+}
+
+fn provider_refresh_interval_ms(settings_doc: &Value, id: &str) -> u64 {
+    let spec = find_collector_spec(id);
+    let overrides = settings_doc
+        .pointer("/usage/providerRefreshIntervals")
+        .and_then(Value::as_object);
+    let override_minutes = overrides
+        .and_then(|values| values.get(id))
+        .and_then(Value::as_u64);
+    if let Some(minutes) = override_minutes {
+        return minutes.clamp(2, 120) * 60_000;
+    }
+    usage_refresh_interval_ms(settings_doc)
+        .max(spec.map_or(0, |s| s.default_interval_minutes * 60_000))
 }
 
 fn selected_ring_groups_from_settings(settings_doc: &Value) -> Map<String, Value> {
@@ -790,6 +1205,92 @@ mod tests {
         let events = Arc::new(EventBus::new());
         let svc = UsageService::new(dir.path().to_path_buf(), db, None, events);
         (dir, svc)
+    }
+
+    #[test]
+    fn usage_cache_pruning_keeps_configured_and_disabled_profiles() {
+        let (_dir, svc) = test_usage_service();
+        let settings = json!({"agentInstances": {
+            "work": {"driver": "claude", "enabled": false},
+            "other": {"driver": "codex", "id": "codex:other"}
+        }});
+        let ids = configured_cache_ids(&settings).expect("configured IDs");
+        assert!(ids.contains("claude:work"));
+        assert!(ids.contains("codex:other"));
+        assert!(ids.contains("claude"));
+        assert!(!ids.contains("claude:removed"));
+        assert!(configured_cache_ids(&json!({"agentInstances": null})).is_none());
+        assert!(configured_cache_ids(&json!({"agentInstances": {"work": {}}})).is_none());
+        {
+            let mut snapshots = svc.inner.snapshots.lock().expect("snapshots");
+            for id in ["claude:work", "claude:removed"] {
+                snapshots.insert(
+                    id.to_owned(),
+                    CachedUsage {
+                        value: json!({}),
+                        scope: None,
+                    },
+                );
+            }
+        }
+        {
+            let mut attempts = svc.inner.rate_limit_attempts.lock().expect("attempts");
+            attempts.insert("claude:work".to_owned(), 3);
+            attempts.insert("claude:removed".to_owned(), 2);
+        }
+        svc.inner
+            .db
+            .update_shared_settings(&settings, Some(0), &EventBus::new())
+            .expect("settings");
+        svc.inner.read_settings_and_prune_cache();
+        let snapshots = svc.inner.snapshots.lock().expect("snapshots");
+        assert!(snapshots.contains_key("claude:work"));
+        assert!(!snapshots.contains_key("claude:removed"));
+        let attempts = svc.inner.rate_limit_attempts.lock().expect("attempts");
+        assert_eq!(attempts.get("claude:work"), Some(&3));
+        assert!(!attempts.contains_key("claude:removed"));
+    }
+
+    #[test]
+    fn usage_cache_pruning_reads_settings_after_acquiring_cache_locks() {
+        let (_dir, svc) = test_usage_service();
+        let mut snapshots = svc.inner.snapshots.lock().expect("snapshots");
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        thread::scope(|scope| {
+            let inner = &svc.inner;
+            scope.spawn(move || {
+                started_tx.send(()).expect("started");
+                inner.read_settings_and_prune_cache();
+                done_tx.send(()).expect("done");
+            });
+            started_rx.recv().expect("started");
+            assert!(done_rx.recv_timeout(Duration::from_millis(50)).is_err());
+            svc.inner
+                .db
+                .update_shared_settings(
+                    &json!({"agentInstances": {"work": {"driver": "claude"}}}),
+                    Some(0),
+                    &EventBus::new(),
+                )
+                .expect("settings");
+            snapshots.insert(
+                "claude:work".to_owned(),
+                CachedUsage {
+                    value: json!({}),
+                    scope: None,
+                },
+            );
+            drop(snapshots);
+            done_rx.recv_timeout(Duration::from_secs(5)).expect("done");
+        });
+        assert!(
+            svc.inner
+                .snapshots
+                .lock()
+                .expect("snapshots")
+                .contains_key("claude:work")
+        );
     }
 
     #[test]
@@ -996,6 +1497,256 @@ mod tests {
     }
 
     #[test]
+    fn refresh_requests_coalesce_and_usage_commits_wake_the_worker() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+        let settings = Arc::new(SettingsAuthority::open(dir.path()).expect("authority"));
+        let svc = UsageService::new(
+            dir.path().to_path_buf(),
+            db,
+            Some(settings.clone()),
+            Arc::new(EventBus::new()),
+        );
+        let mut state = svc.inner.timer_lock.lock().unwrap();
+        for _ in 0..100 {
+            state.request(
+                Some(vec![
+                    "claude".into(),
+                    "codex".into(),
+                    "claude:unknown".into(),
+                ]),
+                &Value::Null,
+            );
+        }
+        assert_eq!(state.pending.len(), 2);
+        state.request(None, &Value::Null);
+        state.request(Some(vec!["codex".into()]), &Value::Null);
+        assert!(state.all && state.pending.is_empty());
+        state.all = false;
+        assert!(!state.reschedule);
+        drop(state);
+        settings
+            .patch(
+                Map::from_iter([("usage".to_owned(), json!({"autoRefresh": false}))]),
+                None,
+                crate::settings_authority::SettingsWriteOptions::user_ui(),
+            )
+            .expect("disable auto refresh");
+        assert!(svc.inner.timer_lock.lock().unwrap().reschedule);
+        assert!(!usage_auto_refresh_enabled(&svc.inner.read_settings_doc()));
+        assert_eq!(
+            usage_refresh_interval_ms(&json!({"usage":{"refreshIntervalMinutes":15}})),
+            15 * 60_000
+        );
+        assert_eq!(
+            usage_refresh_interval_ms(&json!({"usage":{"refreshIntervalMinutes":u64::MAX}})),
+            120 * 60_000
+        );
+        assert_eq!(
+            usage_refresh_interval_ms(&json!({"usage":{"refreshIntervalMinutes":1}})),
+            MIN_REFRESH_INTERVAL_MS
+        );
+        assert_eq!(
+            usage_refresh_interval_ms(&Value::Null),
+            DEFAULT_REFRESH_INTERVAL_MS
+        );
+        let inner = Arc::clone(&svc.inner);
+        let worker = thread::spawn(move || auto_refresh_loop(&inner));
+        svc.clean_shutdown();
+        worker.join().expect("refresh worker");
+    }
+
+    #[test]
+    fn provider_refresh_intervals_override_global_and_profile_defaults() {
+        let settings = json!({"usage": {
+            "refreshIntervalMinutes": 10,
+            "providerRefreshIntervals": {"muse": 3, "muse:work": 7, "codex": 120}
+        }});
+        assert_eq!(provider_refresh_interval_ms(&settings, "muse"), 3 * 60_000);
+        assert_eq!(
+            provider_refresh_interval_ms(&settings, "muse:work"),
+            7 * 60_000
+        );
+        assert_eq!(
+            provider_refresh_interval_ms(&settings, "muse:other"),
+            15 * 60_000
+        );
+        assert_eq!(
+            provider_refresh_interval_ms(&settings, "codex"),
+            120 * 60_000
+        );
+        assert_eq!(
+            provider_refresh_interval_ms(&settings, "antigravity"),
+            15 * 60_000
+        );
+        assert_eq!(
+            provider_refresh_interval_ms(&settings, "claude"),
+            10 * 60_000
+        );
+    }
+
+    #[test]
+    fn refresh_deadlines_follow_each_provider_and_respect_opt_outs() {
+        let (_dir, svc) = test_usage_service();
+        let settings = json!({"usage": {"refreshIntervalMinutes": 5,
+            "providerRefreshIntervals": {"codex": 2, "muse": 5}, "disabledProviders": ["claude"]},
+            "agentInstances": {"work": {"id": "work", "driver": "codex"}}});
+        let ids = vec!["codex".to_owned(), "muse".to_owned(), "claude".to_owned()];
+        let start = 1_000_000;
+        let mut snapshots = svc.inner.snapshots.lock().unwrap();
+        for id in &ids {
+            snapshots.insert(
+                id.clone(),
+                CachedUsage {
+                    value: json!({"providerId": id, "fetchedAt": start}),
+                    scope: None,
+                },
+            );
+        }
+        drop(snapshots);
+        assert_eq!(
+            svc.inner
+                .next_refresh_delay_ms(&settings, &ids, start, start),
+            120_000
+        );
+        for minute in [2, 4] {
+            svc.inner
+                .snapshots
+                .lock()
+                .unwrap()
+                .get_mut("codex")
+                .unwrap()
+                .value["fetchedAt"] = json!(start + minute * 60_000);
+            let now = start + minute * 60_000;
+            assert_eq!(
+                svc.inner.next_refresh_delay_ms(&settings, &ids, now, now),
+                if minute == 2 { 120_000 } else { 60_000 }
+            );
+        }
+        assert!(!usage_provider_enabled(&settings, "claude"));
+        assert!(usage_provider_enabled(&settings, "codex:work"));
+        assert!(
+            !svc.inner
+                .resolve_target_ids(&settings, None)
+                .contains(&"claude".to_owned())
+        );
+        assert_eq!(
+            svc.inner
+                .resolve_target_ids(&settings, Some(&["claude".to_owned()])),
+            ["claude"]
+        );
+    }
+
+    #[test]
+    fn configured_profiles_require_matching_cache_scope() {
+        let (_dir, svc) = test_usage_service();
+        let homes = tempfile::tempdir().unwrap();
+        let id = "codex:work";
+        let settings = json!({"agentInstances": {"work": {"driver": "codex", "config": {"homeDir": homes.path().join("work")}}}});
+        let changed = json!({"agentInstances": {"work": {"driver": "codex", "config": {"homeDir": homes.path().join("other")}}}});
+        let ids = [id.to_owned()];
+        assert!(svc.inner.build_targets(&json!({}), Some(&ids)).is_empty());
+        let disabled = json!({"agentInstances": {"work": {"driver": "codex", "enabled": false}}});
+        assert!(svc.inner.build_targets(&disabled, Some(&ids)).is_empty());
+        let scope = profile_scope(id, &settings);
+        svc.inner.snapshots.lock().unwrap().insert(
+            id.into(),
+            CachedUsage {
+                value: json!({"providerId": id}),
+                scope,
+            },
+        );
+        assert_eq!(svc.inner.cached_snapshots_for(&ids, &settings).len(), 1);
+        assert!(svc.inner.cached_snapshots_for(&ids, &changed).is_empty());
+        assert!(svc.inner.cached_snapshots_for(&ids, &disabled).is_empty());
+    }
+
+    #[test]
+    fn same_home_credential_rotation_and_removal_invalidate_profile_cache() {
+        let (_dir, svc) = test_usage_service();
+        let home = tempfile::tempdir().unwrap();
+        for (driver, field, relative) in [
+            ("claude", "configDir", ".credentials.json"),
+            ("codex", "homeDir", "auth.json"),
+            ("gemini", "homeDir", ".gemini/oauth_creds.json"),
+        ] {
+            let profile_home = home.path().join(driver);
+            let credential = profile_home.join(relative);
+            fs::create_dir_all(credential.parent().unwrap()).unwrap();
+            fs::write(&credential, b"old").unwrap();
+            let settings = json!({"agentInstances": {"work": {"driver": driver, "config": {(field): profile_home}}}});
+            let id = format!("{driver}:work");
+            let ids = [id.clone()];
+            let original_scope = profile_scope(&id, &settings);
+            svc.inner.snapshots.lock().unwrap().insert(
+                id.clone(),
+                CachedUsage {
+                    value: json!({"providerId": id, "fetchedAt": epoch_ms_now()}),
+                    scope: original_scope.clone(),
+                },
+            );
+            assert_eq!(svc.inner.cached_snapshots_for(&ids, &settings).len(), 1);
+            let replacement = credential.with_extension("replacement");
+            fs::write(&replacement, b"new").unwrap();
+            fs::remove_file(&credential).unwrap();
+            fs::rename(&replacement, &credential).unwrap();
+            assert_ne!(profile_scope(&id, &settings), original_scope);
+            assert!(svc.inner.cached_snapshots_for(&ids, &settings).is_empty());
+            fs::remove_file(&credential).unwrap();
+            assert!(svc.inner.cached_snapshots_for(&ids, &settings).is_empty());
+        }
+    }
+
+    #[test]
+    fn builtin_gemini_cache_rejects_rotated_or_removed_credentials() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".gemini");
+        fs::create_dir(&dir).unwrap();
+        let credential = dir.join("oauth_creds.json");
+        fs::write(&credential, b"old").unwrap();
+        let scope = || {
+            Some(sha256_hex(&collectors::gemini_credential_generation(
+                home.path(),
+            )))
+        };
+        let cached = CachedUsage {
+            value: json!({"providerId": "gemini"}),
+            scope: scope(),
+        };
+        assert!(cached.for_provider("gemini", &scope()).is_some());
+        let replacement = dir.join("replacement");
+        fs::write(&replacement, b"new").unwrap();
+        fs::remove_file(&credential).unwrap();
+        fs::rename(replacement, &credential).unwrap();
+        assert!(cached.for_provider("gemini", &scope()).is_none());
+        fs::remove_file(credential).unwrap();
+        assert!(cached.for_provider("gemini", &scope()).is_none());
+    }
+
+    #[test]
+    fn scoped_profiles_require_their_configured_home() {
+        let (_dir, svc) = test_usage_service();
+        for (driver, field) in [
+            ("claude", "configDir"),
+            ("codex", "homeDir"),
+            ("gemini", "homeDir"),
+        ] {
+            let id = format!("{driver}:work");
+            let ids = [id.clone()];
+            let mut settings =
+                json!({"agentInstances": {"work": {"driver": driver, "config": {}}}});
+            assert!(svc.inner.build_targets(&settings, Some(&ids)).is_empty());
+            assert!(!svc.inner.resolve_target_ids(&settings, None).contains(&id));
+            settings["agentInstances"]["work"]["config"][field] = json!(" ");
+            assert!(svc.inner.build_targets(&settings, Some(&ids)).is_empty());
+            settings["agentInstances"]["work"]["config"][field] = json!("~/isolated");
+            let targets = svc.inner.build_targets(&settings, Some(&ids));
+            assert_eq!(targets.len(), 1);
+            assert!(targets[0].isolated_home);
+        }
+    }
+
+    #[test]
     fn get_provider_usage_returns_cache_with_ring_layouts_and_clean_shutdown() {
         let (dir, svc) = test_usage_service();
         let cache_path = dir.path().join("cache/usage-cache.json");
@@ -1054,11 +1805,65 @@ mod tests {
             Some("HTTP 503"),
             None,
         );
-        let merged = merge_transient_error_snapshot(prev, transient_err);
+        let merged = retain_on_transient_failure(Some(prev), transient_err);
         assert_eq!(merged["status"], json!("error"));
         assert_eq!(merged["error"], json!("HTTP 503"));
         assert_eq!(merged["fetchedAt"], json!(1_700_000_000_000u64));
         assert_eq!(merged["windows"][0]["usedPercent"], json!(22.0));
+    }
+
+    #[test]
+    fn preserves_claude_quota_during_auth_miss_and_respects_cooldown() {
+        let prev = json!({
+            "providerId": "claude:work", "fetchedAt": 5, "status": "ok",
+            "windows": [{"id":"weekly"}], "error":"stale", "rateLimitedUntil":9
+        });
+        let missing = simple_snapshot("claude:work", "auth-missing", 11, None, None);
+        let retained = retain_on_transient_failure(Some(prev.clone()), missing.clone());
+        assert_eq!(retained["status"], "auth-missing");
+        assert_eq!(retained["windows"], prev["windows"]);
+        assert_eq!(retained["fetchedAt"], 5);
+        assert!(retained.get("rateLimitedUntil").is_none());
+        assert!(retained.get("error").is_none());
+        assert_eq!(retain_on_transient_failure(None, missing.clone()), missing);
+        let limited = simple_snapshot("claude:work", "rate-limited", 11, None, Some(99));
+        let retained = retain_on_transient_failure(Some(prev), limited);
+        assert_eq!(retained["rateLimitedUntil"], 99);
+        assert_eq!(retained["fetchedAt"], 5);
+    }
+
+    #[test]
+    fn cached_profile_estimates_require_the_same_profile_and_opt_in() {
+        let (dir, svc) = test_usage_service();
+        let id = "claude:work";
+        let mut settings = json!({
+            "agentInstances": {"work": {"id":"work", "driver":"claude", "config":{"configDir":dir.path().join("work")}}}
+        });
+        let ids = [id.to_owned()];
+        let legacy = json!({"agentInstances":{"work":{"id":" work ", "kind":"claude","config":{"configDir":dir.path().join("work")}}}});
+        assert!(profile_scope(id, &legacy).is_some());
+        assert_eq!(svc.inner.build_targets(&legacy, Some(&ids)).len(), 1);
+        assert!(svc.inner.cached_snapshots_for(&[], &settings).is_empty());
+        assert!(svc.inner.build_targets(&json!({}), Some(&ids)).is_empty());
+        assert_eq!(svc.inner.build_targets(&settings, Some(&ids)).len(), 1);
+        svc.inner.snapshots.lock().unwrap().insert(id.into(), CachedUsage {
+            value:json!({"providerId":id, "cost":{"estimated":true, "amount":4}, "tokens":{"total":10}}),
+            scope:profile_scope(id, &settings)
+        });
+        svc.inner.write_cache_to_disk();
+        svc.inner.snapshots.lock().unwrap().clear();
+        svc.inner.load_cache_from_disk();
+        let hidden = svc.inner.cached_snapshots_for(&ids, &settings);
+        assert!(hidden[0].get("cost").is_none());
+        assert_eq!(hidden[0]["tokens"]["total"], 10);
+        settings["usage"] = json!({"showEstimatedCost":true});
+        assert_eq!(
+            svc.inner.cached_snapshots_for(&ids, &settings)[0]["cost"]["amount"],
+            4
+        );
+        settings["agentInstances"]["work"]["config"]["configDir"] = json!(dir.path().join("other"));
+        assert!(svc.inner.cached_snapshots_for(&ids, &settings).is_empty());
+        assert!(svc.inner.cached_snapshots_for(&ids, &json!({})).is_empty());
     }
 
     #[test]

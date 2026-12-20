@@ -133,16 +133,26 @@ export function composeHostServices(
   const applyBrowserAllowFlags = (settings?: SharedSettings): void => {
     let allowEval = false;
     let allowDataAccess = false;
+    let browserDisabled = true;
+    let chromeDisabled = true;
+    let browserTools: readonly string[] = [];
+    let chromeTools: readonly string[] = [];
     try {
       const s = settings ?? core.getSharedSettings();
       allowEval = s.browser?.allowEval === true;
       allowDataAccess = s.browser?.allowDataAccess === true;
+      browserDisabled = s.disabledBuiltInMcpServers?.browser === true;
+      chromeDisabled = s.disabledBuiltInMcpServers?.chrome === true;
+      browserTools = s.disabledBuiltInMcpTools?.browser ?? [];
+      chromeTools = s.disabledBuiltInMcpTools?.chrome ?? [];
     } catch {
       allowEval = false;
       allowDataAccess = false;
     }
     // The embedded browser and the external Chrome bridge share the same
     // eval / data-access gates from browser settings.
+    browserMcpIngress?.setToolRestrictions(browserDisabled, browserTools);
+    chromeMcpIngress.setToolRestrictions(chromeDisabled, chromeTools);
     browserMcpIngress?.setAllowEval(allowEval);
     browserMcpIngress?.setAllowDataAccess(allowDataAccess);
     chromeMcpIngress.setAllowEval(allowEval);

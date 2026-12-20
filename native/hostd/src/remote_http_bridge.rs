@@ -928,7 +928,7 @@ async fn connect_domain_parallel(domain: &str, port: u16) -> Result<TcpStream, R
     ))
 }
 
-fn build_unpinned_tls_config(
+pub(crate) fn build_unpinned_tls_config(
     provider: Arc<rustls::crypto::CryptoProvider>,
 ) -> Result<Arc<ClientConfig>, String> {
     let mut roots = RootCertStore::empty();

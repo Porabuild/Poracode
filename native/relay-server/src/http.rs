@@ -38,7 +38,7 @@ impl From<io::Error> for ReadError {
 /// Read one request head (and any bytes already read past it). `None` means
 /// the peer closed before sending anything.
 pub(crate) fn read_request_head(
-    stream: &mut TcpStream,
+    stream: &mut impl Read,
 ) -> Result<Option<(RequestHead, Vec<u8>)>, ReadError> {
     let mut buffer = Vec::with_capacity(1024);
     let mut chunk = [0u8; 4096];
@@ -176,7 +176,7 @@ fn is_token_byte(byte: u8) -> bool {
 /// A bounded reader over the connection that retains bytes read past the
 /// request head. Used for bodies and for the WebSocket reader's leftover.
 pub(crate) struct BodyReader<'a> {
-    stream: &'a mut TcpStream,
+    stream: &'a mut dyn Read,
     buffer: Vec<u8>,
     position: usize,
     max: usize,
@@ -184,7 +184,7 @@ pub(crate) struct BodyReader<'a> {
 }
 
 impl<'a> BodyReader<'a> {
-    pub(crate) fn new(stream: &'a mut TcpStream, leftover: Vec<u8>, max: usize) -> Self {
+    pub(crate) fn new(stream: &'a mut dyn Read, leftover: Vec<u8>, max: usize) -> Self {
         Self {
             stream,
             buffer: leftover,
@@ -441,7 +441,7 @@ pub(crate) fn write_response(
 }
 
 pub(crate) fn write_stream_head(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     status: u16,
     headers: &HeaderMap,
     set_cookies: &[String],
@@ -467,7 +467,7 @@ pub(crate) fn write_stream_head(
     stream.flush()
 }
 
-pub(crate) fn write_chunk(stream: &mut TcpStream, body: &[u8]) -> io::Result<()> {
+pub(crate) fn write_chunk(stream: &mut impl Write, body: &[u8]) -> io::Result<()> {
     if body.is_empty() {
         return Ok(());
     }
@@ -477,7 +477,7 @@ pub(crate) fn write_chunk(stream: &mut TcpStream, body: &[u8]) -> io::Result<()>
     stream.flush()
 }
 
-pub(crate) fn write_stream_end(stream: &mut TcpStream) -> io::Result<()> {
+pub(crate) fn write_stream_end(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(b"0\r\n\r\n")?;
     stream.flush()
 }

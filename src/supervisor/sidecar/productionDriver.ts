@@ -1,7 +1,11 @@
 import {
   DEFAULT_MAX_CONCURRENT_SESSIONS,
+  isScopedWslMcpServer,
+  isSidecarWslRelayPath,
+  parseSidecarWslLocation,
   SIDECAR_CANCELLED_STOP_REASON,
   type SidecarCancelRequest,
+  type SidecarEndSessionRequest,
   type SidecarCreateRevertAnchorRequest,
   type SidecarEvent,
   type SidecarResolveServerRequest,
@@ -23,6 +27,7 @@ import type {
   ThreadConfig,
   ThreadServerRequestId,
 } from "@/shared/contracts";
+import { parseWslUncPath, toWslUncPath } from "@/shared/wsl";
 import type { CreateStructuredSessionInput, StructuredSessionHandle } from "../agents/base";
 
 const CLAUDE_MODULE_SPECIFIER = "@/supervisor/agents/claude/sdkSession";
@@ -38,9 +43,11 @@ const TOOL_ITEM_TYPES = new Set<string>([
 ]);
 
 /** Factory that constructs a Class 3 structured session handle for one request. */
-export type Class3SessionFactory = (
-  input: CreateStructuredSessionInput,
-) => Promise<StructuredSessionHandle>;
+export interface Class3SessionFactory {
+  (input: CreateStructuredSessionInput): Promise<StructuredSessionHandle>;
+  readonly supportsWsl?: boolean;
+  readonly supportsWslMcp?: boolean;
+}
 
 /** Configuration for {@link createProductionSidecarDriver}. */
 export interface ProductionSidecarDriverOptions {
@@ -63,9 +70,15 @@ interface ActiveTurnState {
 }
 
 interface ManagedSession {
+  readonly hasProfileEnv: boolean;
+  readonly isWsl: boolean;
+  readonly supportsWslMcp: boolean;
+  relayPath?: string;
   readonly sessionId: string;
-  readonly config: ThreadConfig;
+  readonly launchConfig: ThreadConfig;
+  config: ThreadConfig;
   handle: StructuredSessionHandle | null;
+  disposal: Promise<void> | null;
   activeTurn: ActiveTurnState | null;
   disposed: boolean;
 }
@@ -139,7 +152,7 @@ async function createClaudeSession(
   input: CreateStructuredSessionInput,
 ): Promise<StructuredSessionHandle> {
   const { ClaudeSdkSession } = await import("@/supervisor/agents/claude/sdkSession");
-  return ClaudeSdkSession.create(input);
+  return ClaudeSdkSession.createSidecar(input);
 }
 
 async function createCursorSession(
@@ -151,8 +164,14 @@ async function createCursorSession(
 
 function createDefaultLoaders(): ReadonlyMap<string, Class3SessionFactory> {
   return new Map<string, Class3SessionFactory>([
-    [providerIdFromSpecifier(CLAUDE_MODULE_SPECIFIER), createClaudeSession],
-    [providerIdFromSpecifier(CURSOR_MODULE_SPECIFIER), createCursorSession],
+    [
+      providerIdFromSpecifier(CLAUDE_MODULE_SPECIFIER),
+      Object.assign(createClaudeSession, { supportsWsl: true, supportsWslMcp: true }),
+    ],
+    [
+      providerIdFromSpecifier(CURSOR_MODULE_SPECIFIER),
+      Object.assign(createCursorSession, { supportsWsl: true }),
+    ],
   ]);
 }
 
@@ -183,6 +202,23 @@ export function createProductionSidecarDriver(
   const sessions = new Map<string, ManagedSession>();
   let shuttingDown = false;
   let globalEmit: ((event: SidecarEvent) => void) | undefined;
+
+  const disposeSession = (session: ManagedSession): Promise<void> => {
+    if (session.disposal) return session.disposal;
+    const handle = session.handle;
+    if (!handle) return Promise.resolve();
+    const disposal = Promise.resolve()
+      .then(() => handle.dispose())
+      .then(() => {
+        session.handle = null;
+        if (sessions.get(session.sessionId) === session) sessions.delete(session.sessionId);
+      })
+      .finally(() => {
+        session.disposal = null;
+      });
+    session.disposal = disposal;
+    return disposal;
+  };
 
   const emitSessionEvent = (session: ManagedSession, event: SidecarEvent): void => {
     if (session.activeTurn && !session.activeTurn.settled) {
@@ -226,6 +262,16 @@ export function createProductionSidecarDriver(
   };
 
   const handleRuntimeEvent = (session: ManagedSession, event: RuntimeEvent): void => {
+    if (session.disposed) return;
+    if (event.type === "warning" && event.presentation === "notice") {
+      emitSessionEvent(session, {
+        type: "session_warning",
+        sessionId: session.sessionId,
+        message: session.hasProfileEnv ? "Sidecar provider reported a warning." : event.message,
+        presentation: "notice",
+      });
+      return;
+    }
     if (event.type === "request.opened") {
       emitSessionEvent(session, {
         type: "request_opened",
@@ -257,7 +303,24 @@ export function createProductionSidecarDriver(
             turnId: turn.turnId,
             delta: event.delta,
           });
+        } else if (event.stream === "reasoning_text" && event.delta.length > 0) {
+          emitTurnEvent(turn, {
+            type: "runtime_event",
+            sessionId: session.sessionId,
+            turnId: turn.turnId,
+            event,
+          });
         }
+        return;
+      }
+      case "usage.spent":
+      case "context.updated": {
+        emitTurnEvent(turn, {
+          type: "runtime_event",
+          sessionId: session.sessionId,
+          turnId: turn.turnId,
+          event,
+        });
         return;
       }
       case "item.started": {
@@ -286,6 +349,9 @@ export function createProductionSidecarDriver(
           toolCallId: event.itemId,
           name: trackedName,
           status: mapToolStatus(event.payload, "running"),
+          ...(isRecord(event.payload) && event.payload.result !== undefined
+            ? { result: event.payload.result }
+            : {}),
         });
         return;
       }
@@ -300,16 +366,20 @@ export function createProductionSidecarDriver(
           toolCallId: event.itemId,
           name: trackedName,
           status: mapToolStatus(event.payload, "completed"),
+          ...(isRecord(event.payload) && event.payload.result !== undefined
+            ? { result: event.payload.result }
+            : {}),
         });
         return;
       }
       case "error": {
-        turn.lastError = event.message;
+        const message = session.hasProfileEnv ? "Sidecar provider turn failed." : event.message;
+        turn.lastError = message;
         emitTurnEvent(turn, {
           type: "error",
           sessionId: session.sessionId,
-          code: event.reason ?? "provider_error",
-          message: event.message,
+          code: session.hasProfileEnv ? "provider_error" : (event.reason ?? "provider_error"),
+          message,
           fatal: false,
         });
         return;
@@ -347,17 +417,52 @@ export function createProductionSidecarDriver(
         throw new Error(`Sidecar session limit of ${maxConcurrentSessions} is reached.`);
       }
       const factory = loaders.get(request.providerId);
+      const wslLocation =
+        request.wslLocation === undefined
+          ? undefined
+          : parseSidecarWslLocation(request.wslLocation, request.cwd);
+      if (
+        wslLocation === null ||
+        (wslLocation !== undefined &&
+          (!factory?.supportsWsl ||
+            request.profileEnv !== undefined ||
+            ((request.mcpServers?.length ?? 0) > 0 &&
+              (!factory?.supportsWslMcp ||
+                request.mcpServers!.some(
+                  (server) => !isScopedWslMcpServer(server, wslLocation.relayPath),
+                ))))) ||
+        (wslLocation === undefined && parseWslUncPath(request.cwd) !== null)
+      ) {
+        throw new Error("Invalid sidecar WSL location or options.");
+      }
       if (!factory) {
         throw new Error(`Unsupported sidecar provider: ${request.providerId}`);
+      }
+      if (
+        request.profileEnv !== undefined &&
+        request.providerId !== providerIdFromSpecifier(CLAUDE_MODULE_SPECIFIER) &&
+        request.providerId !== providerIdFromSpecifier(CURSOR_MODULE_SPECIFIER)
+      ) {
+        throw new Error("This sidecar provider does not support a profile environment.");
+      }
+      if (request.mcpServers?.some((server) => server.disabledTools?.length)) {
+        throw new Error("This sidecar provider cannot enforce the requested MCP configuration.");
       }
 
       const config: ThreadConfig = {
         model: request.model ?? "auto",
+        ...(request.contextSize !== undefined ? { contextSize: request.contextSize } : {}),
       };
       const session: ManagedSession = {
+        hasProfileEnv: request.profileEnv !== undefined,
+        isWsl: wslLocation !== undefined,
+        supportsWslMcp: factory?.supportsWslMcp === true,
+        ...(wslLocation?.relayPath ? { relayPath: wslLocation.relayPath } : {}),
         sessionId: request.sessionId,
+        launchConfig: config,
         config,
         handle: null,
+        disposal: null,
         activeTurn: null,
         disposed: false,
       };
@@ -376,17 +481,25 @@ export function createProductionSidecarDriver(
       try {
         handle = await factory({
           threadId: request.threadId,
-          projectLocation: toProjectLocation(request.cwd),
+          projectLocation: wslLocation
+            ? {
+                kind: "wsl",
+                distro: wslLocation.distro,
+                linuxPath: wslLocation.linuxPath,
+                uncPath: toWslUncPath(wslLocation.distro, wslLocation.linuxPath),
+              }
+            : toProjectLocation(request.cwd),
           config,
           presentationMode: "gui",
+          ...(request.profileEnv !== undefined ? { env: { ...request.profileEnv } } : {}),
+          ...(request.mcpServers?.length ? { mcpServers: request.mcpServers } : {}),
           ...(sessionRef ? { sessionRef } : {}),
         });
+        session.handle = handle;
         if (shuttingDown || session.disposed) {
-          await handle.dispose().catch(() => {});
           throw new Error("Sidecar session was shut down before activation.");
         }
         const activeHandle = handle;
-        session.handle = activeHandle;
         activeHandle.setListener({
           onUpdate: (update) => {
             if (session.disposed) return;
@@ -404,7 +517,10 @@ export function createProductionSidecarDriver(
             }
           },
           onError: (errorMessage) => {
-            settleTurnFailure(session, new Error(errorMessage));
+            settleTurnFailure(
+              session,
+              new Error(session.hasProfileEnv ? "Sidecar provider turn failed." : errorMessage),
+            );
           },
           onClose: () => {
             if (session.activeTurn?.context.signal.aborted) {
@@ -429,10 +545,11 @@ export function createProductionSidecarDriver(
           throw new Error("Sidecar session was shut down while opening thread.");
         }
       } catch (error) {
-        sessions.delete(request.sessionId);
         session.disposed = true;
-        if (handle) {
-          await handle.dispose().catch(() => {});
+        if (session.handle) {
+          await disposeSession(session).catch(() => {});
+        } else if (sessions.get(request.sessionId) === session) {
+          sessions.delete(request.sessionId);
         }
         throw error;
       }
@@ -453,7 +570,33 @@ export function createProductionSidecarDriver(
         throw new Error("Provider session does not support startTurn.");
       }
 
+      if (
+        request.relayPath !== undefined &&
+        (!session.isWsl ||
+          !isSidecarWslRelayPath(request.relayPath) ||
+          (session.relayPath !== undefined && session.relayPath !== request.relayPath))
+      ) {
+        throw new Error("Invalid sidecar MCP relay identity.");
+      }
+      const relayPath = request.relayPath ?? session.relayPath;
+      if (
+        session.isWsl &&
+        (request.mcpServers?.length ?? 0) > 0 &&
+        (!session.supportsWslMcp ||
+          request.mcpServers!.some((server) => !isScopedWslMcpServer(server, relayPath)))
+      ) {
+        throw new Error("This sidecar provider cannot configure MCP in WSL.");
+      }
+      if (
+        request.mcpServers !== undefined &&
+        (!session.handle.updateMcpServers ||
+          request.mcpServers.some((server) => server.disabledTools?.length))
+      ) {
+        throw new Error("This sidecar provider cannot enforce the requested MCP configuration.");
+      }
+
       const handle = session.handle;
+      if (relayPath) session.relayPath = relayPath;
       return new Promise<SidecarTurnResult>((resolve, reject) => {
         const activeTurn: ActiveTurnState = {
           turnId: request.turnId,
@@ -480,20 +623,46 @@ export function createProductionSidecarDriver(
         turn.signal.addEventListener("abort", onAbort, { once: true });
 
         void Promise.resolve()
-          .then(() => handle.startTurn?.(request.prompt, session.config))
+          .then(async () => {
+            if (turn.signal.aborted) return;
+            if (request.mcpServers !== undefined)
+              await handle.updateMcpServers!(request.mcpServers);
+            if (turn.signal.aborted) return;
+            session.config = request.config ?? session.launchConfig;
+            return handle.startTurn?.(request.prompt, session.config);
+          })
           .then((result) => {
+            if (session.activeTurn !== activeTurn || turn.signal.aborted) return;
             if (isCompletedWithoutTurnResult(result)) {
               settleTurnSuccess(session, { stopReason: "completed_without_turn" });
             }
           })
           .catch((error: unknown) => {
-            if (turn.signal.aborted) {
-              settleTurnSuccess(session, { stopReason: SIDECAR_CANCELLED_STOP_REASON });
-              return;
-            }
-            settleTurnFailure(session, error instanceof Error ? error : new Error(String(error)));
+            if (session.activeTurn !== activeTurn || turn.signal.aborted) return;
+            settleTurnFailure(
+              session,
+              session.hasProfileEnv
+                ? new Error("Sidecar provider turn failed.")
+                : error instanceof Error
+                  ? error
+                  : new Error(String(error)),
+            );
           });
       });
+    },
+
+    async endSession(request: SidecarEndSessionRequest): Promise<void> {
+      const session = sessions.get(request.sessionId);
+      if (!session || session.disposed) return;
+      session.disposed = true;
+      settleTurnSuccess(session, { stopReason: SIDECAR_CANCELLED_STOP_REASON });
+      try {
+        await disposeSession(session);
+      } catch {
+        // A failed disposal retains the handle and its slot. Retry once while
+        // the session is still owned, without stopping unrelated sessions.
+        await disposeSession(session);
+      }
     },
 
     async cancel(request: SidecarCancelRequest): Promise<void> {
@@ -532,7 +701,7 @@ export function createProductionSidecarDriver(
       if (!session.handle.steerTurn) {
         throw new Error("Provider session does not support native steerTurn.");
       }
-      await session.handle.steerTurn(request.prompt, session.config, undefined, {
+      await session.handle.steerTurn(request.prompt, request.config ?? session.config, undefined, {
         userMessageItemId: request.turnId,
       });
     },
@@ -576,14 +745,19 @@ export function createProductionSidecarDriver(
     async shutdown(): Promise<void> {
       shuttingDown = true;
       const liveSessions = [...sessions.values()];
-      sessions.clear();
       for (const session of liveSessions) {
         session.disposed = true;
         settleTurnSuccess(session, { stopReason: SIDECAR_CANCELLED_STOP_REASON });
       }
-      await Promise.allSettled(
-        liveSessions.map((session) => session.handle?.dispose() ?? Promise.resolve()),
+      const results = await Promise.allSettled(
+        liveSessions.map(async (session) => {
+          await session.disposal?.catch(() => {});
+          await disposeSession(session);
+        }),
       );
+      if (results.some((result) => result.status === "rejected")) {
+        throw new Error("Sidecar provider session cleanup failed.");
+      }
     },
   };
 }

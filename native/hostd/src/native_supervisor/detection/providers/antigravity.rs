@@ -4,20 +4,15 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::native_supervisor::detection::acp_probe::{AcpProbeOptions, probe_acp_capabilities};
-use crate::native_supervisor::detection::binary::{
-    parse_semver_triplet, run_command_with_timeout, user_home_dir,
-};
+use crate::native_supervisor::detection::binary::{parse_semver_triplet, user_home_dir};
 use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, base_cap_json, capitalize_word, make_model_option,
-    resolve_unrestricted_permission_config, strip_ansi,
+    strip_ansi,
 };
 
-const ANTIGRAVITY_ENV_KEY: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
 const DEFAULT_EFFORT_SLUGS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const EFFORT_ORDER: &[&str] = &["Low", "Medium", "High", "XHigh", "Max"];
 const ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION: (u32, u32, u32) = (1, 5, 4);
@@ -651,22 +646,32 @@ pub fn probe_antigravity(
     version: Option<&str>,
     instance_env: Option<&BTreeMap<String, String>>,
 ) -> ProviderStatusOverlay {
-    let mut env = instance_env.cloned().unwrap_or_default();
-    env.insert(ANTIGRAVITY_ENV_KEY.to_owned(), "true".to_owned());
-
-    let auth_state_cli = user_home_dir()
-        .map(|h| h.join(".gemini/antigravity-cli").is_dir())
-        .map(|exists| {
-            if exists {
+    let has_api_key = instance_env
+        .and_then(|env| env.get("AGY_API_KEY").cloned())
+        .or_else(|| std::env::var("AGY_API_KEY").ok())
+        .is_some_and(|key| !key.trim().is_empty());
+    let auth_state_cli = if has_api_key {
+        Some("authenticated".to_owned())
+    } else {
+        user_home_dir().map(|home| {
+            if [".gemini/antigravity/auth.json", ".agy/auth.json"]
+                .iter()
+                .any(|path| {
+                    home.join(path)
+                        .metadata()
+                        .is_ok_and(|meta| meta.is_file() && meta.len() > 2)
+                })
+            {
                 "authenticated".to_owned()
+            } else if home.join(".gemini/antigravity-cli").is_dir() {
+                "unknown".to_owned()
             } else {
                 "missing".to_owned()
             }
-        });
+        })
+    };
 
     let mut cli_caps = ProbedCapabilities {
-        models: Vec::new(),
-        efforts: Some(Vec::new()),
         modes: Some(vec!["agent".to_owned(), "plan".to_owned()]),
         approval_policies: Some(cli_approval_policies()),
         default_approval_policy: Some("yolo".to_owned()),
@@ -684,14 +689,46 @@ pub fn probe_antigravity(
         ..ProbedCapabilities::default()
     };
 
-    let mut acp_installed = false;
-    let mut acp_auth_state: Option<String> = None;
-    let mut acp_session_established = None;
-    let mut acp_provider_metadata: Option<Value> = None;
+    // These are known model selections. Discovery must never start agy or ACP.
+    let effort_slugs: Vec<String> = DEFAULT_EFFORT_SLUGS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    if bin.is_some() {
+        let variants: Vec<_> = [
+            "gemini-3.6-flash-medium",
+            "gemini-3.6-flash-high",
+            "gemini-3.6-flash-low",
+            "gemini-3.5-flash-medium",
+            "gemini-3.5-flash-high",
+            "gemini-3.5-flash-low",
+            "gemini-3.1-pro-low",
+            "gemini-3.1-pro-high",
+            "claude-sonnet-4-6",
+            "claude-opus-4-6-thinking",
+            "gpt-oss-120b-medium",
+        ]
+        .iter()
+        .filter_map(|id| split_cli_model(id, None, &effort_slugs, None))
+        .collect();
+        let models = build_antigravity_model_capabilities(&variants);
+        cli_caps.models = models.models;
+        cli_caps.efforts = models.efforts;
+        cli_caps.default_effort = models.default_effort;
+        cli_caps.model_efforts = models.model_efforts;
+    }
+
+    let acp_installed = bin.is_some()
+        && version
+            .and_then(parse_semver_triplet)
+            .is_some_and(|v| v >= ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION);
     let mut gui_caps = ProbedCapabilities {
         runtime_label: Some("ACP".to_owned()),
         show_runtime_label_in_picker: Some(false),
         modes: Some(vec!["agent".to_owned(), "plan".to_owned()]),
+        approval_policies: Some(vec![json!({ "id": "never", "label": "Trusted" })]),
+        default_approval_policy: Some("never".to_owned()),
+        bypass_permissions: Some(json!({ "approvalPolicy": "never" })),
         supports_resume: Some(true),
         supports_one_shot: Some(false),
         supports_direct_input: Some(true),
@@ -702,96 +739,34 @@ pub fn probe_antigravity(
         thread_title_commands: Some(thread_title_commands()),
         ..ProbedCapabilities::default()
     };
-
-    if let Some(exe) = bin {
-        let help_out =
-            run_command_with_timeout(exe, &["--help"], &env, None, Duration::from_secs(10));
-        let models_out =
-            run_command_with_timeout(exe, &["models"], &env, None, Duration::from_secs(15));
-        let help_raw = format!("{}\n{}", help_out.stdout, help_out.stderr);
-        let probed_efforts = parse_antigravity_efforts_help(&help_raw);
-        let effort_slugs: Vec<String> = if probed_efforts.is_empty() {
-            DEFAULT_EFFORT_SLUGS
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect()
-        } else {
-            probed_efforts
-        };
-        if models_out.ok {
-            let models_raw = if !models_out.stdout.trim().is_empty() {
-                &models_out.stdout
-            } else {
-                &models_out.stderr
-            };
-            let variants = parse_antigravity_model_variants_output(models_raw, &effort_slugs);
-            if !variants.is_empty() {
-                let parsed = build_antigravity_model_capabilities(&variants);
-                cli_caps.models = parsed.models;
-                cli_caps.efforts = parsed.efforts;
-                cli_caps.default_effort = parsed.default_effort;
-                cli_caps.model_efforts = parsed.model_efforts;
-            }
-        }
-
-        let supports_builtin_acp = version
-            .and_then(parse_semver_triplet)
-            .is_none_or(|t| t >= ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION);
-        if supports_builtin_acp {
-            let opts = AcpProbeOptions {
-                args: &["acp", "--app-data-dir", "antigravity-acp"],
-                env: env.clone(),
-                timeout: Duration::from_secs(20),
-                preserve_empty_model_efforts: true,
-                ..AcpProbeOptions::default()
-            };
-            if let Some(acp) = probe_acp_capabilities(exe, &opts) {
-                acp_installed = acp.session_established
-                    || acp.auth_state.as_deref() == Some("authenticated")
-                    || acp.auth_state.as_deref() == Some("missing");
-                acp_auth_state = acp.auth_state;
-                acp_session_established = Some(acp.session_established);
-                if !acp.models.is_empty() {
-                    let collapsed = build_antigravity_acp_model_capabilities(&acp.models);
-                    gui_caps.models = collapsed.models;
-                    gui_caps.efforts = collapsed.efforts;
-                    gui_caps.default_effort = collapsed.default_effort;
-                    gui_caps.model_efforts = collapsed.model_efforts;
-                }
-                if !acp.modes.is_empty() {
-                    gui_caps.modes = Some(acp.modes);
-                }
-                let mut pols = acp.approval_policies;
-                if !pols.iter().any(|p| p["id"].as_str() == Some("never")) {
-                    pols.push(json!({ "id": "never", "label": "Trusted" }));
-                }
-                let (def_pol, bypass) = resolve_unrestricted_permission_config(&pols);
-                gui_caps.default_approval_policy = def_pol.or_else(|| Some("never".to_owned()));
-                gui_caps.bypass_permissions =
-                    bypass.or_else(|| Some(json!({ "approvalPolicy": "never" })));
-                if pols.iter().any(|p| p["id"].as_str() == Some("auto")) {
-                    gui_caps.auto_approval = Some(json!({ "approvalPolicy": "auto" }));
-                }
-                gui_caps.approval_policies = Some(pols);
-                if !acp.slash_commands.is_empty() {
-                    gui_caps.slash_commands = Some(acp.slash_commands);
-                }
-                gui_caps.supports_resume = Some(acp.supports_resume);
-                if let Some(tier_name) = acp
-                    .acp_meta
-                    .as_ref()
-                    .and_then(|m| m["antigravity"]["tier"]["name"].as_str())
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    acp_provider_metadata = Some(json!({ "plan": tier_name.trim() }));
-                }
-            }
-        }
-    }
-
     if acp_installed {
-        cli_caps.presentation_modes = Some(vec!["terminal".to_owned(), "gui".to_owned()]);
-        cli_caps.mcp_scope = Some(json!({ "terminal": "none", "gui": "launch" }));
+        let models: Vec<Value> = [
+            "gemini-4-argon-high",
+            "gemini-4-argon-medium",
+            "gemini-4-argon-low",
+            "gemini-3.8-flash-high",
+            "gemini-3.8-flash-medium",
+            "gemini-3.8-flash-low",
+            "gemini-3.7-flash-high",
+            "gemini-3.7-flash-medium",
+            "gemini-3.7-flash-low",
+            "gemini-3.6-flash-high",
+            "gemini-3.6-flash-medium",
+            "gemini-3.6-flash-low",
+            "gemini-3-flash-agent",
+            "gemini-3.5-flash-low",
+            "gemini-3.5-flash-extra-low",
+            "gemini-pro-agent",
+            "gemini-3.1-pro-low",
+        ]
+        .iter()
+        .map(|id| json!({ "id": id }))
+        .collect();
+        let models = build_antigravity_acp_model_capabilities(&models);
+        gui_caps.models = models.models;
+        gui_caps.efforts = models.efforts;
+        gui_caps.default_effort = models.default_effort;
+        gui_caps.model_efforts = models.model_efforts;
     }
 
     let mut cli_cap_obj = base_cap_json(&cli_caps);
@@ -819,29 +794,25 @@ pub fn probe_antigravity(
         }),
     );
     if acp_installed {
-        let mut acp_var = json!({
+        let acp_var = json!({
             "presentationMode": "gui",
             "installed": true,
-            "authState": acp_auth_state.as_deref().unwrap_or("unknown"),
+            "authState": "unknown",
             "authUsesProviderLogin": true,
             "loginCommand": "agy",
             "capabilities": gui_cap_obj,
         });
-        if let Some(ref meta) = acp_provider_metadata {
-            acp_var["providerMetadata"] = meta.clone();
-        }
         runtime_variants.insert("acp".into(), acp_var);
     }
 
     let mut pres_auth_states = Map::new();
     pres_auth_states.insert("terminal".into(), json!(cli_auth));
-    if acp_installed && let Some(ref ga) = acp_auth_state {
-        pres_auth_states.insert("gui".into(), json!(ga));
+    if acp_installed {
+        pres_auth_states.insert("gui".into(), json!("unknown"));
     }
 
     ProviderStatusOverlay {
         auth_state: auth_state_cli,
-        acp_session_established,
         login_command: Some("agy".to_owned()),
         auth_methods: Some(vec![json!({
             "type": "terminal",
@@ -849,7 +820,6 @@ pub fn probe_antigravity(
             "name": "Antigravity login",
             "args": [],
         })]),
-        provider_metadata: acp_provider_metadata,
         update: Some(json!({
             "builtIn": { "binary": "agy", "args": ["update"] },
             "latestVersionUrls": [
@@ -868,6 +838,40 @@ pub fn probe_antigravity(
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passive_detection_never_invokes_the_cli() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = dir
+            .path()
+            .join(if cfg!(windows) { "agy.cmd" } else { "agy" });
+        #[cfg(windows)]
+        std::fs::write(&binary, "@echo off\r\necho invoked > \"%~dp0invoked\"\r\n")
+            .expect("fake agy");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&binary, "#!/bin/sh\ntouch \"$(dirname \"$0\")/invoked\"\n")
+                .expect("fake agy");
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
+                .expect("executable");
+        }
+        let current = probe_antigravity(Some(&binary), Some("1.5.4"), None);
+        let variants = current.runtime_variants.as_ref().expect("variants");
+        assert_eq!(variants["acp"]["installed"], true);
+        assert_eq!(variants["acp"]["authState"], "unknown");
+        assert!(!current.capabilities.models.is_empty());
+        assert!(current.acp_session_established.is_none());
+        let old = probe_antigravity(Some(&binary), Some("1.5.3"), None);
+        assert!(
+            old.runtime_variants
+                .as_ref()
+                .expect("variants")
+                .get("acp")
+                .is_none()
+        );
+        assert!(!dir.path().join("invoked").exists());
+    }
 
     #[test]
     fn parses_agy_models_tab_table_and_propagates_orchestrator_efforts() {

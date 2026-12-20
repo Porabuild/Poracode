@@ -49,8 +49,17 @@ afterEach(() => {
   for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function stubHello(dir, payload) {
-  const path = join(dir, "stub-helper");
+function stubHello(dir, payload, name = "stub-helper") {
+  if (process.platform === "win32") {
+    // Windows CreateProcess cannot launch a shebang script as a helper.
+    const path = join(dir, name + ".exe");
+    execFileSync("rustc", ["--crate-name", "stub", "-o", path, "-"], {
+      cwd: dir,
+      input: `fn main() { assert_eq!(std::env::args().nth(1).as_deref(), Some("--hello")); print!("{}", r#"${JSON.stringify(payload)}"#); }`,
+    });
+    return path;
+  }
+  const path = join(dir, name);
   writeFileSync(path, `#!/bin/sh\nprintf '%s' '${JSON.stringify(payload)}'\n`);
   chmodSync(path, 0o755);
   return path;
@@ -450,23 +459,61 @@ void describe("--hello handshake and manifest verify", () => {
     const dir = tempDir();
     const hello = {
       helper: "poracode-mcp-relay",
-      helperVersion: "0.1.0",
+      helperVersion: "0.4.0",
       relayConfigVersion: relaySpec.expectedVersion(),
       probe: true,
+      scopedLaunch: true,
+      httpRelay: true,
       platform: "darwin",
       arch: "x64",
     };
     const parsed = readHello(stubHello(dir, hello), relaySpec, relaySpec.expectedVersion());
-    assert.equal(parsed.helperVersion, "0.1.0");
-    const bad = join(dir, "bad-helper");
-    writeFileSync(
-      bad,
-      `#!/bin/sh\nprintf '%s' '${JSON.stringify({ ...hello, relayConfigVersion: 99 })}'\n`,
-    );
-    chmodSync(bad, 0o755);
+    assert.equal(parsed.helperVersion, "0.4.0");
+    const bad = stubHello(dir, { ...hello, relayConfigVersion: 99 }, "bad-helper");
+
     assert.throws(
       () => readHello(bad, relaySpec, relaySpec.expectedVersion()),
       /invalid or incompatible --hello payload/u,
+    );
+  });
+
+  void it("rejects stale relay scoped launch capabilities", () => {
+    const version = relaySpec.expectedVersion();
+    const hello = {
+      helper: "poracode-mcp-relay",
+      helperVersion: "0.4.0",
+      relayConfigVersion: version,
+      probe: true,
+      scopedLaunch: true,
+      httpRelay: true,
+      platform: "darwin",
+      arch: "x64",
+    };
+    assert.doesNotThrow(() => relaySpec.validateHello(hello, "fixture", version));
+    assert.throws(
+      () => relaySpec.validateHello({ ...hello, scopedLaunch: false }, "fixture", version),
+      /invalid or incompatible --hello payload/u,
+    );
+    const manifest = relaySpec.manifestFields(hello, version);
+    assert.throws(
+      () => relaySpec.validateHello({ ...hello, httpRelay: false }, "fixture", version),
+      /invalid or incompatible --hello payload/u,
+    );
+    assert.equal(manifest.httpRelay, true);
+    assert.equal(relaySpec.manifestMatchesHello({ ...manifest, httpRelay: false }, hello), false);
+    assert.throws(
+      () => relaySpec.verifyManifest({ ...manifest, httpRelay: false }, version),
+      /manifest is incompatible/u,
+    );
+    assert.equal(manifest.scopedLaunch, true);
+    assert.equal(relaySpec.manifestMatchesHello(manifest, hello), true);
+    assert.equal(
+      relaySpec.manifestMatchesHello({ ...manifest, scopedLaunch: false }, hello),
+      false,
+    );
+    assert.throws(
+      () => relaySpec.verifyManifest({ ...manifest, scopedLaunch: false }, version),
+      /manifest is incompatible/u,
     );
   });
 
@@ -603,6 +650,7 @@ void describe("--hello handshake and manifest verify", () => {
     "remote-http-bridge-v1",
     "local-image-thumb-v1",
     "ssh-environment-v1",
+    "upgrade-admission-v1",
   ]) {
     void it("rejects hostd binaries without " + capability, () => {
       const version = hostdSpec.expectedVersion();
@@ -651,6 +699,7 @@ void describe("--hello handshake and manifest verify", () => {
           "remote-http-bridge-v1",
           "local-image-thumb-v1",
           "ssh-environment-v1",
+          "upgrade-admission-v1",
         ],
       };
       assert.doesNotThrow(() => hostdSpec.validateHello(hello, "poracode-hostd", version));
@@ -706,6 +755,8 @@ void describe("--hello handshake and manifest verify", () => {
       relayConfigVersion: version,
       clientRelayConfigVersion: version,
       probe: true,
+      scopedLaunch: true,
+      httpRelay: true,
       targets: ["linux-x64"],
       builtAt: new Date().toISOString(),
       gitSha: null,

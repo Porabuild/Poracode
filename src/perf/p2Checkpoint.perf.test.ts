@@ -10,7 +10,13 @@
  * strictly faster. Historical baseline (RESULTS.md, 13,300 tracked files):
  * 1,695 ms in 8 processes, dominated by `add -A` (1,329 ms).
  */
-import { execFile, execFileSync, spawn, type ChildProcessByStdio } from "node:child_process";
+import {
+  execFile,
+  spawn,
+  spawnSync,
+  type ChildProcess,
+  type ChildProcessByStdio,
+} from "node:child_process";
 import {
   copyFileSync as copyFile,
   existsSync,
@@ -24,9 +30,15 @@ import { join, resolve as resolvePath } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
-import { measureAsync, perfReps, report } from "./benchUtil";
+import { perfReps, report, stats } from "./benchUtil";
 
 const GIT_HELPER_PROTOCOL_VERSION = 6;
+// The helper refuses inherited Git overrides. Give both paths the same clean fixture.
+const gitEnv = Object.fromEntries(
+  Object.entries(process.env).filter(
+    ([key]) => !/^GIT_(CONFIG|INDEX_FILE|DIR|WORK_TREE)/iu.test(key),
+  ),
+);
 const CHECKPOINT_FALLBACK_IDENT_ENV: Record<string, string> = {
   GIT_AUTHOR_NAME: "Poracode",
   GIT_AUTHOR_EMAIL: "checkpoints@poracode.local",
@@ -85,6 +97,36 @@ const helperPending = new Map<
   { resolve: (res: Record<string, unknown>) => void; reject: (err: Error) => void }
 >();
 let helperStdoutBuffer = "";
+let stopping = false;
+const children = new Map<ChildProcess, Promise<void>>();
+
+function trackChild(child: ChildProcess): void {
+  const closed = new Promise<void>((resolve) => {
+    child.once("close", () => {
+      children.delete(child);
+      resolve();
+    });
+  });
+  children.set(child, closed);
+}
+
+function ensureRunning(): void {
+  if (stopping) throw new Error("Checkpoint benchmark is stopping");
+}
+
+async function waitForClose(closed: Promise<void>, timeoutMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      closed.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function queryNativeCheckpoint(args: {
   rootPath: string;
@@ -92,6 +134,7 @@ async function queryNativeCheckpoint(args: {
   message: string;
   timeoutMs: number;
 }): Promise<{ commit: string; tree: string } | null> {
+  ensureRunning();
   const target = nativeGitHelperTargetId();
   const exe = process.platform === "win32" ? "poracode-git-helper.exe" : "poracode-git-helper";
   const bin =
@@ -102,9 +145,11 @@ async function queryNativeCheckpoint(args: {
   if (!bin || !existsSync(bin)) return null;
   if (!helperProc || helperProc.exitCode !== null || helperProc.killed) {
     const child = spawn(bin, ["--serve-v3"], {
+      env: gitEnv,
       stdio: ["pipe", "pipe", "ignore"],
       windowsHide: true,
     });
+    trackChild(child);
     helperProc = child;
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
@@ -158,6 +203,7 @@ async function queryNativeCheckpoint(args: {
       })}\n`,
     );
   });
+  if (res.error) throw new Error(JSON.stringify(res.error));
   return typeof res.commit === "string" && typeof res.tree === "string"
     ? { commit: res.commit, tree: res.tree }
     : null;
@@ -185,12 +231,15 @@ if (stagedTarget) {
 }
 
 async function git(cwd: string, args: string[], env?: Record<string, string>): Promise<string> {
-  const { stdout } = await execFileAsync("git", withQuotePathDisabled(args), {
+  ensureRunning();
+  const operation = execFileAsync("git", withQuotePathDisabled(args), {
     cwd,
-    ...(env ? { env: { ...process.env, ...env } } : {}),
+    env: { ...gitEnv, ...env },
     maxBuffer: 64 * 1024 * 1024,
     windowsHide: true,
   });
+  trackChild(operation.child);
+  const { stdout } = await operation;
   return stdout;
 }
 
@@ -224,7 +273,7 @@ function mutateRepo(): void {
   }
 }
 
-/** Original multi-process checkpoint sequence, ending before `update-ref`. */
+/** Original multi-process checkpoint sequence, including the same ref update as the helper. */
 async function checkpointSequence(
   run: number,
   seeded: boolean,
@@ -252,7 +301,7 @@ async function checkpointSequence(
       threadId: "perf",
       checkpointItemId: `perf-${run}`,
       capturedAt: new Date().toISOString(),
-      ref: "refs/poracode/checkpoints/perf/not-written",
+      ref: CHECKPOINT_REF,
     });
     const commit = await commitTree(tempIndex, commitInput.args, commitInput.input).catch(
       async (error: unknown) => {
@@ -265,9 +314,11 @@ async function checkpointSequence(
         );
       },
     );
-    return { commit: commit.trim(), tree };
+    const commitId = commit.trim();
+    await git(repoRoot, ["update-ref", CHECKPOINT_REF, commitId]);
+    return { commit: commitId, tree };
   } finally {
-    rmSync(tempIndex, { force: true });
+    if (!stopping) rmSync(tempIndex, { force: true });
   }
 }
 
@@ -298,6 +349,7 @@ function commitTree(
   input: string,
   extraEnv: Record<string, string> = {},
 ): Promise<string> {
+  ensureRunning();
   return new Promise<string>((resolve, reject) => {
     const child = execFile(
       "git",
@@ -305,7 +357,7 @@ function commitTree(
       {
         cwd: repoRoot,
         env: {
-          ...process.env,
+          ...gitEnv,
           GIT_INDEX_FILE: tempIndex,
           LC_ALL: "C",
           ...extraEnv,
@@ -314,20 +366,37 @@ function commitTree(
       },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
+    trackChild(child);
     child.stdin?.end(input);
   });
 }
 
-afterAll(() => {
-  try {
-    execFileSync("git", ["update-ref", "-d", CHECKPOINT_REF], {
-      cwd: repoRoot,
-      stdio: "ignore",
-    });
-  } catch {
-    // The repository is removed below anyway.
-  }
-  helperProc?.kill();
+afterAll(async () => {
+  stopping = true;
+  const active = [...children];
+  await Promise.all(
+    active.map(async ([child, closed]) => {
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        if (process.platform === "win32" && child !== helperProc && !child.killed) {
+          // Keep the child process handle open while taskkill uses its PID.
+          spawnSync(
+            join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"),
+            ["/PID", String(child.pid), "/T", "/F"],
+            { stdio: "ignore", windowsHide: true, timeout: 3_000 },
+          );
+        }
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+      }
+      if (!(await waitForClose(closed, 5_000))) {
+        child.stdin?.destroy();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        if (!(await waitForClose(closed, 1_000))) {
+          throw new Error("Checkpoint child did not close");
+        }
+      }
+    }),
+  );
   helperProc = null;
   rmSync(repoRoot, { recursive: true, force: true });
 });
@@ -352,22 +421,33 @@ describe("P2 pre-launch checkpoint", () => {
     );
     expect((await git(repoRoot, ["rev-parse", `${helperProbe.commit}^`])).trim()).toBe(headBefore);
 
-    let baselineRun = 3000;
-    const legacyTiming = await measureAsync(async () => {
-      const result = await checkpointSequence(baselineRun++, false);
-      expect(result.tree).toBe(baseline.tree);
-    }, runs);
-    let seededRun = 4000;
-    const seededTiming = await measureAsync(async () => {
-      const result = await checkpointSequence(seededRun++, true);
-      expect(result.tree).toBe(baseline.tree);
-    }, runs);
-    let nativeRun = 5000;
-    const helperTiming = await measureAsync(async () => {
-      const result = await nativeCheckpoint(nativeRun++);
-      expect(result.tree).toBe(baseline.tree);
-    }, runs);
-
+    // Rotate the order so filesystem and object caches are shared across all
+    // paths. Every path writes the same tree and updates the same ref.
+    const legacy: number[] = [];
+    const seededSamples: number[] = [];
+    const helper: number[] = [];
+    const paths = [
+      { samples: legacy, capture: (id: number) => checkpointSequence(id, false) },
+      { samples: seededSamples, capture: (id: number) => checkpointSequence(id, true) },
+      { samples: helper, capture: nativeCheckpoint },
+    ];
+    let run = 3000;
+    for (let round = 0; round < runs; round += 1) {
+      for (let offset = 0; offset < paths.length; offset += 1) {
+        const { samples, capture } = paths[(round + offset) % paths.length]!;
+        const start = performance.now();
+        const result = await capture(run++);
+        samples.push(performance.now() - start);
+        expect(result.tree).toBe(baseline.tree);
+        expect((await git(repoRoot, ["rev-parse", `${CHECKPOINT_REF}^{commit}`])).trim()).toBe(
+          result.commit,
+        );
+        expect((await git(repoRoot, ["rev-parse", `${result.commit}^`])).trim()).toBe(headBefore);
+      }
+    }
+    const legacyTiming = stats(legacy);
+    const seededTiming = stats(seededSamples);
+    const helperTiming = stats(helper);
     expect((await git(repoRoot, ["rev-parse", "HEAD"])).trim()).toBe(headBefore);
 
     report("p2-checkpoint", {

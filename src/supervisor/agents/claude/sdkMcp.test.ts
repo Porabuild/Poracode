@@ -107,6 +107,7 @@ function createQuery() {
   });
   const reconnectMcpServer = vi.fn<Query["reconnectMcpServer"]>().mockResolvedValue(undefined);
   const mcpServerStatus = vi.fn<Query["mcpServerStatus"]>().mockResolvedValue([]);
+  const close = vi.fn<Query["close"]>();
   toggles.push(toggleMcpServer);
   return {
     query: {
@@ -114,11 +115,13 @@ function createQuery() {
       toggleMcpServer,
       reconnectMcpServer,
       mcpServerStatus,
+      close,
     } as unknown as Query,
     setMcpServers,
     toggleMcpServer,
     reconnectMcpServer,
     mcpServerStatus,
+    close,
   };
 }
 
@@ -648,5 +651,40 @@ describe("Claude SDK MCP updates after spawn", () => {
       expect(h.mcp.spawnSet(initial)).toBe(initial);
       expect(late.mcp.spawnSet(initial)).toBe(initial);
     });
+  });
+
+  it("retires a cancelled hung control without blocking the next query", async () => {
+    const h = createQuery();
+    const replacement = createQuery();
+    const stalled = Promise.withResolvers<SetResult>();
+    h.setMcpServers.mockReturnValueOnce(stalled.promise);
+    const mcp = new ClaudeSdkMcpServers(async () => [docs]);
+    const abort = new AbortController();
+    mcp.initialize(h.query, buildClaudeMcpServers([chrome]));
+    const syncing = mcp.sync(h.query, turn, () => !abort.signal.aborted, abort.signal);
+    await vi.waitFor(() => expect(h.setMcpServers).toHaveBeenCalledOnce());
+    abort.abort();
+    await syncing;
+    expect(h.close).toHaveBeenCalledOnce();
+    expect(mcp.isUnsafe(h.query)).toBe(true);
+    expect(mcp.spawnSet(buildClaudeMcpServers([chrome]))).toEqual({});
+    await expect(mcp.sync(h.query, turn, () => true)).rejects.toThrow("must be restarted");
+    mcp.initialize(replacement.query, {});
+    await mcp.sync(replacement.query, turn, () => true);
+    stalled.resolve({ added: [], removed: [], errors: {} });
+    await Promise.resolve();
+    expect(h.setMcpServers).toHaveBeenCalledOnce();
+    expect(replacement.setMcpServers).toHaveBeenCalledExactlyOnceWith(servers(docs));
+  });
+
+  it("redacts control errors for managed MCP synchronization", async () => {
+    const h = createQuery();
+    h.setMcpServers.mockRejectedValueOnce(new Error("secret-value"));
+    const mcp = new ClaudeSdkMcpServers(async () => [docs], true);
+    mcp.initialize(h.query, {});
+    await expect(mcp.sync(h.query, turn, () => true)).rejects.toThrow(
+      "Claude MCP synchronization failed.",
+    );
+    expect(sent(h)).toEqual([servers(docs)]);
   });
 });

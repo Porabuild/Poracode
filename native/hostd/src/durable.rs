@@ -69,7 +69,7 @@ const MAX_CONTROL_RECEIPTS: usize = 64;
 /// Retention window for mutating control receipts (`RECEIPT_WINDOW_MS`, 60s).
 const CONTROL_RECEIPT_WINDOW_MS: u64 = 60_000;
 
-const SCHEDULE_TICK_INTERVAL: Duration = Duration::from_secs(15);
+const SCHEDULE_RETRY_MS: u64 = 15_000;
 const PR_WATCH_TICK_INTERVAL: Duration = Duration::from_secs(30);
 const MEMORY_TICK_INTERVAL: Duration = Duration::from_secs(20);
 const DEFAULT_MEMORY_SETTLE_MS: i64 = 60_000;
@@ -292,6 +292,8 @@ pub type AdmitCallback = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 #[derive(Clone, Debug)]
 pub struct ControlRuntimeState {
+    changed: Arc<Condvar>,
+    upgrade_configuration: Option<String>,
     pub state: String,
     pub admission: String,
     pub endpoint: Option<String>,
@@ -310,6 +312,8 @@ pub struct DurableServices {
     git_cache: Mutex<GitStateCache>,
     memory_state: Mutex<MemoryLoopState>,
     schedule_state: Mutex<ScheduleLoopState>,
+    schedule_tick: Mutex<()>,
+    schedule_observer_subscription: Mutex<Option<String>>,
     shutdown: Arc<ShutdownSignal>,
     workers: Mutex<Vec<JoinHandle<()>>>,
     control: Mutex<Option<HostControlServer>>,
@@ -352,10 +356,14 @@ impl DurableServices {
             )),
             memory_state: Mutex::new(MemoryLoopState::default()),
             schedule_state: Mutex::new(ScheduleLoopState::default()),
+            schedule_tick: Mutex::new(()),
+            schedule_observer_subscription: Mutex::new(None),
             shutdown: Arc::new(ShutdownSignal::new()),
             workers: Mutex::new(Vec::new()),
             control: Mutex::new(None),
             control_runtime: Arc::new(Mutex::new(ControlRuntimeState {
+                changed: Arc::new(Condvar::new()),
+                upgrade_configuration: None,
                 state: initial_state.to_owned(),
                 admission: initial_admission.to_owned(),
                 endpoint: initial_endpoint,
@@ -418,11 +426,16 @@ impl DurableServices {
         Value::Object(map)
     }
 
+    pub fn set_upgrade_configuration(&self, digest: Option<String>) {
+        lock_unpoisoned(&self.control_runtime).upgrade_configuration = digest;
+    }
+
     /// Mark the control surface ready and publish its bound HTTP endpoint.
     pub fn set_control_ready(&self, http_base_url: Option<String>) {
         {
             let mut rt = lock_unpoisoned(&self.control_runtime);
             rt.state = "ready".to_owned();
+            rt.changed.notify_all();
             if let Some(ep) = &http_base_url {
                 rt.endpoint = Some(ep.clone());
             }
@@ -492,14 +505,8 @@ impl DurableServices {
         if !workers.is_empty() {
             return Ok(());
         }
-        workers.push(spawn_loop(
-            "hostd-schedules",
-            Arc::clone(self),
-            SCHEDULE_TICK_INTERVAL,
-            |svc| {
-                let _ = svc.tick_schedules_once(now_ms());
-            },
-        )?);
+        workers.push(spawn_schedule_observer(Arc::clone(self))?);
+        workers.push(spawn_schedule_timer(Arc::clone(self))?);
         workers.push(spawn_loop(
             "hostd-pr-watches",
             Arc::clone(self),
@@ -516,16 +523,20 @@ impl DurableServices {
                 let _ = svc.run_memory_capture_pass(now_ms());
             },
         )?);
-        workers.push(spawn_schedule_observer(Arc::clone(self))?);
         Ok(())
     }
 
     /// Stop background loops and shut down `HostControlServer`, removing `host-control.json`.
     pub fn shutdown(&self) {
         self.shutdown.trigger();
+        self.db.wake_schedules();
+        if let Some(id) = lock_unpoisoned(&self.schedule_observer_subscription).take() {
+            self.events.unsubscribe(&id);
+        }
         {
             let mut rt = lock_unpoisoned(&self.control_runtime);
             rt.state = "stopping".to_owned();
+            rt.changed.notify_all();
         }
         if let Some(admin) = lock_unpoisoned(&self.admin_service).as_ref() {
             admin.dispose();
@@ -544,6 +555,7 @@ impl DurableServices {
 
     /// Immediately trigger a scheduled task by id (backing `runScheduleNow`).
     pub fn run_schedule_now(&self, schedule_id: &str) -> Result<Value, String> {
+        let _tick = lock_unpoisoned(&self.schedule_tick);
         let schedules_doc = self.db.schedules()?;
         let Some(schedules) = schedules_doc.get("schedules").and_then(Value::as_array) else {
             return Err("No schedules registered.".to_owned());
@@ -556,7 +568,8 @@ impl DurableServices {
         };
         let now_ms_val = now_ms();
         let now_iso = format_iso_ms(now_ms_val);
-        let launched = self.execute_schedule_attempt(task, schedule_id, &now_iso, &now_iso)?;
+        let launched =
+            self.execute_schedule_attempt(task, schedule_id, &now_iso, &now_iso, false)?;
         let refreshed = self
             .db
             .schedules()
@@ -622,13 +635,15 @@ impl DurableServices {
             .to_owned();
 
         if !schedule_id.is_empty() {
-            let mut st = lock_unpoisoned(&self.schedule_state);
-            if st
-                .in_flight
-                .get(&schedule_id)
-                .is_some_and(|active| active.run_id == trimmed)
             {
-                st.in_flight.remove(&schedule_id);
+                let mut st = lock_unpoisoned(&self.schedule_state);
+                if st
+                    .in_flight
+                    .get(&schedule_id)
+                    .is_some_and(|active| active.run_id == trimmed)
+                {
+                    st.in_flight.remove(&schedule_id);
+                }
             }
             let _ = self.db.execute_op(
                 "patch_schedule_runtime",
@@ -667,16 +682,28 @@ impl DurableServices {
 
     /// Observe runtime thread completion events and transition any matching
     /// active scheduled run to `"succeeded"` or `"failed"`.
+    #[cfg(test)]
     pub(crate) fn handle_schedule_bus_event(&self, event: &Value) {
         let Some((thread_id, outcome, error_msg)) = extract_thread_completion(event) else {
             return;
         };
+        let run_id = lock_unpoisoned(&self.schedule_state)
+            .in_flight
+            .values()
+            .find(|run| run.thread_id == thread_id)
+            .map(|run| run.run_id.clone());
+        if let Some(run_id) = run_id {
+            self.finish_scheduled_run(run_id, outcome, error_msg);
+        }
+    }
+
+    fn finish_scheduled_run(&self, run_id: String, outcome: bool, error_msg: Option<String>) {
         let matched = {
             let mut st = lock_unpoisoned(&self.schedule_state);
             let schedule_key = st
                 .in_flight
                 .iter()
-                .find(|(_, active)| active.thread_id == thread_id)
+                .find(|(_, active)| active.run_id == run_id)
                 .map(|(k, _)| k.clone());
             schedule_key.and_then(|k| st.in_flight.remove(&k).map(|active| (k, active)))
         };
@@ -722,6 +749,8 @@ impl DurableServices {
     /// attempt BEFORE dispatching to `SupervisorBridgeClient`, then records run
     /// outcome and publishes updates onto `EventBus`.
     pub fn tick_schedules_once(&self, now_ms_val: u64) -> Result<ScheduleTickStats, String> {
+        // A manual run-now can race the timer after its committed wakeup.
+        let _tick = lock_unpoisoned(&self.schedule_tick);
         if self.shutdown.is_triggered() {
             return Ok(ScheduleTickStats::default());
         }
@@ -766,7 +795,8 @@ impl DurableServices {
                 stats.skipped += 1;
                 continue;
             }
-            match self.execute_schedule_attempt(task, schedule_id, next_run_at, &now_iso_str) {
+            match self.execute_schedule_attempt(task, schedule_id, next_run_at, &now_iso_str, true)
+            {
                 Ok(true) => stats.launched += 1,
                 Ok(false) => stats.skipped += 1,
                 Err(_) => stats.failed += 1,
@@ -781,10 +811,15 @@ impl DurableServices {
         schedule_id: &str,
         scheduled_for: &str,
         started_at: &str,
+        scheduled: bool,
     ) -> Result<bool, String> {
+        let mut admission_params = json!({ "task": task });
+        if scheduled {
+            admission_params["scheduledFor"] = json!(scheduled_for);
+        }
         let admission = self
             .db
-            .execute_op("admit_schedule_execution", &json!({ "task": task }))
+            .execute_op("admit_schedule_execution", &admission_params)
             .map_err(|e| e.message)?;
         if admission.as_str() != Some("accepted") {
             return Ok(false);
@@ -796,14 +831,6 @@ impl DurableServices {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-
-        lock_unpoisoned(&self.schedule_state).in_flight.insert(
-            schedule_id.to_owned(),
-            ActiveScheduleRun {
-                run_id: run_id.clone(),
-                thread_id: thread_id.clone(),
-            },
-        );
 
         // Step 1: Enforce durable run record BEFORE launching via supervisor.
         let insert_res = self.db.execute_op(
@@ -828,11 +855,71 @@ impl DurableServices {
             }),
         );
         if let Err(err) = insert_res {
-            lock_unpoisoned(&self.schedule_state)
-                .in_flight
-                .remove(schedule_id);
             return Err(err.message);
         }
+
+        // Advance the schedule before dispatch so a fast completion cannot
+        // invalidate the edit guard and leave this occurrence due.
+        let advanced_ms = now_ms();
+        let advanced_at = format_iso_ms(advanced_ms);
+        let next_run_at = compute_next_run_iso(task, advanced_ms);
+        let advance = self.db.execute_op(
+            "patch_schedule_runtime",
+            &json!({
+                "id": schedule_id,
+                "expected": {
+                    "nextRunAt": task["nextRunAt"],
+                    "enabled": task["enabled"],
+                    "updatedAt": task["updatedAt"],
+                },
+                "patch": {
+                    "lastRunAt": started_at,
+                    "lastStatus": "running",
+                    "lastError": null,
+                    "nextRunAt": next_run_at,
+                    "updatedAt": advanced_at,
+                }
+            }),
+        );
+
+        if !matches!(advance, Ok(Value::Bool(true))) {
+            let (status, error) = match &advance {
+                Err(err) => ("failed", err.message.clone()),
+                _ => ("cancelled", "Schedule changed before dispatch.".to_owned()),
+            };
+            let _ = self.db.execute_op(
+                "update_schedule_run",
+                &json!({
+                    "id": run_id,
+                    "patch": {
+                        "status": status,
+                        "completedAt": advanced_at,
+                        "error": error,
+                    }
+                }),
+            );
+            return match advance {
+                Err(err) => Err(err.message),
+                _ => Ok(false),
+            };
+        }
+
+        lock_unpoisoned(&self.schedule_state).in_flight.insert(
+            schedule_id.to_owned(),
+            ActiveScheduleRun {
+                run_id: run_id.clone(),
+                thread_id: thread_id.clone(),
+            },
+        );
+
+        self.events.publish(json!({
+            "type": "schedule-run-updated",
+            "kind": "schedule-run-updated",
+            "scheduleId": schedule_id,
+            "runId": run_id,
+            "threadId": thread_id,
+            "status": "running",
+        }));
 
         let project_id_val = task.get("projectId").cloned().unwrap_or(Value::Null);
         let project_location = project_id_val
@@ -870,47 +957,58 @@ impl DurableServices {
         )
         .map_err(|e| e.to_string());
 
-        let finished_at = format_iso_ms(now_ms());
-        let (final_status, error_msg) = match &launch_result {
-            Ok(_) => ("running", None),
-            Err(err) => ("failed", Some(err.clone())),
-        };
-        let _ = self.db.execute_op(
-            "update_schedule_run",
-            &json!({
-                "id": run_id,
-                "patch": {
-                    "status": final_status,
-                    "completedAt": if final_status == "failed" { json!(finished_at) } else { Value::Null },
-                    "error": error_msg,
+        if let Err(err) = &launch_result {
+            let active = {
+                let mut state = lock_unpoisoned(&self.schedule_state);
+                if state
+                    .in_flight
+                    .get(schedule_id)
+                    .is_some_and(|run| run.run_id == run_id)
+                {
+                    state.in_flight.remove(schedule_id);
+                    true
+                } else {
+                    false
                 }
-            }),
-        );
-        let _ = self.db.execute_op(
-            "patch_schedule_runtime",
-            &json!({
-                "id": schedule_id,
-                "patch": {
-                    "lastRunAt": started_at,
-                    "lastStatus": final_status,
-                    "lastError": error_msg,
-                    "nextRunAt": compute_next_run_iso(task, now_ms()),
-                    "updatedAt": finished_at,
-                }
-            }),
-        );
-        self.events.publish(json!({
-            "type": "schedule-run-updated",
-            "kind": "schedule-run-updated",
-            "scheduleId": schedule_id,
-            "runId": run_id,
-            "threadId": thread_id,
-            "status": final_status,
-        }));
-        if final_status == "failed" {
-            lock_unpoisoned(&self.schedule_state)
-                .in_flight
-                .remove(schedule_id);
+            };
+            if active {
+                let finished_at = format_iso_ms(now_ms());
+                let _ = self.db.execute_op(
+                    "update_schedule_run",
+                    &json!({
+                        "id": run_id,
+                        "patch": {
+                            "status": "failed",
+                            "completedAt": finished_at,
+                            "error": err,
+                        }
+                    }),
+                );
+                let _ = self.db.execute_op(
+                    "patch_schedule_runtime",
+                    &json!({
+                        "id": schedule_id,
+                        "expected": {
+                            "nextRunAt": next_run_at,
+                            "enabled": task["enabled"],
+                            "updatedAt": advanced_at,
+                        },
+                        "patch": {
+                            "lastStatus": "failed",
+                            "lastError": err,
+                            "updatedAt": finished_at,
+                        }
+                    }),
+                );
+                self.events.publish(json!({
+                    "type": "schedule-run-updated",
+                    "kind": "schedule-run-updated",
+                    "scheduleId": schedule_id,
+                    "runId": run_id,
+                    "threadId": thread_id,
+                    "status": "failed",
+                }));
+            }
         }
         match launch_result {
             Ok(_) => Ok(true),
@@ -1644,7 +1742,7 @@ fn validate_control_request(raw: &Value, body_len: usize) -> Option<ParsedContro
     let payload = obj.get("payload")?.clone();
     let payload_obj = payload.as_object()?;
     match operation {
-        "describe" | "status" | "shutdown" => {
+        "describe" | "status" | "upgrade-status" | "shutdown" => {
             if !payload_obj.is_empty() {
                 return None;
             }
@@ -1778,7 +1876,7 @@ fn dispatch_control_operation(
     };
 
     let is_readonly = match parsed.operation.as_str() {
-        "describe" | "status" | "shutdown" => true,
+        "describe" | "status" | "upgrade-status" | "shutdown" => true,
         "admin" => HostAdminService::is_readonly_request(&parsed.payload),
         _ => false,
     };
@@ -1808,10 +1906,35 @@ fn dispatch_control_operation(
                     false,
                 )
             }
+            "upgrade-status" => {
+                // Control discovery can precede listener binding on any launch.
+                // Keep one authenticated request pending for that transition.
+                let rt = lock_unpoisoned(runtime_state);
+                let changed = Arc::clone(&rt.changed);
+                let (rt, _) = changed
+                    .wait_timeout_while(rt, Duration::from_secs(10), |rt| {
+                        rt.admission == "open" && rt.state == "starting"
+                    })
+                    .unwrap_or_else(|e| e.into_inner());
+                let mut status = build_status_result(config, &rt);
+                status["launchSha256"] = json!(rt.upgrade_configuration);
+                drop(rt);
+                let default_path = config.base_dir.join("state.sqlite");
+                let uses_default = match (
+                    std::fs::canonicalize(&config.database_path),
+                    std::fs::canonicalize(default_path),
+                ) {
+                    (Ok(actual), Ok(default)) => actual == default,
+                    _ => false,
+                };
+                status["usesDefaultDatabase"] = json!(uses_default);
+                (json!({ "ok": true, "result": status }), false, false)
+            }
             "shutdown" => {
                 {
                     let mut rt = lock_unpoisoned(runtime_state);
                     rt.state = "stopping".to_owned();
+                    rt.changed.notify_all();
                 }
                 (
                     json!({ "ok": true, "result": { "accepted": true } }),
@@ -2196,6 +2319,67 @@ fn write_control_status(stream: &mut TcpStream, status: u16) {
     let _ = stream.flush();
 }
 
+fn next_schedule_deadline(entries: &[Value], retry: Option<(u64, u64)>) -> Option<u64> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let task = entry.get("task").unwrap_or(entry);
+            let enabled = task
+                .get("enabled")
+                .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)))
+                .unwrap_or(false);
+            if !enabled {
+                return None;
+            }
+            task.get("nextRunAt")
+                .and_then(Value::as_str)
+                .and_then(parse_iso_ms)
+                .map(|due| match retry {
+                    Some((tick_at, retry_at)) if due <= tick_at => retry_at,
+                    _ => due,
+                })
+        })
+        .min()
+}
+
+fn spawn_schedule_timer(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, String> {
+    thread::Builder::new()
+        .name("hostd-schedules".to_owned())
+        .spawn(move || {
+            while !svc.shutdown.is_triggered() {
+                // Capture before the read so a commit racing the read cannot be lost.
+                let mut revision = svc.db.schedule_revision();
+                let read_deadline = |retry| {
+                    svc.db
+                        .execute_op("read_schedules", &json!({}))
+                        .ok()
+                        .and_then(|rows| {
+                            rows.as_array()
+                                .map(|rows| next_schedule_deadline(rows, retry))
+                        })
+                };
+                let deadline = match read_deadline(None) {
+                    Some(Some(due)) if due <= now_ms() => {
+                        let tick_at = now_ms();
+                        let _ = svc.tick_schedules_once(tick_at);
+                        // Consume our own runtime writes before reading the next deadline.
+                        revision = svc.db.schedule_revision();
+                        let retry_at = now_ms().saturating_add(SCHEDULE_RETRY_MS);
+                        match read_deadline(Some((tick_at, retry_at))) {
+                            Some(next) => next,
+                            None => Some(now_ms().saturating_add(SCHEDULE_RETRY_MS)),
+                        }
+                    }
+                    Some(next) => next,
+                    None => Some(now_ms().saturating_add(SCHEDULE_RETRY_MS)),
+                };
+                svc.db
+                    .wait_for_schedules(revision, deadline, svc.shutdown.flag());
+            }
+        })
+        .map_err(|e| format!("failed to spawn hostd-schedules: {e}"))
+}
+
 fn spawn_loop(
     name: &str,
     svc: Arc<DurableServices>,
@@ -2291,32 +2475,72 @@ fn parse_iso_ms(raw: &str) -> Option<u64> {
 }
 
 fn spawn_schedule_observer(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, String> {
-    std::thread::Builder::new()
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pending = Arc::new(Mutex::new(std::collections::HashSet::new()));
+    let pending_sink = Arc::clone(&pending);
+    let weak_svc = Arc::downgrade(&svc);
+    let sink = Arc::new(move |message: &crate::events::BusMessage| {
+        let crate::events::BusMessage::Shared(_, event) = message else {
+            return;
+        };
+        let Some((thread_id, outcome, error)) = extract_thread_completion(event) else {
+            return;
+        };
+        let Some(svc) = weak_svc.upgrade() else {
+            return;
+        };
+        if svc.shutdown.is_triggered() {
+            return;
+        }
+        let run_id = lock_unpoisoned(&svc.schedule_state)
+            .in_flight
+            .values()
+            .find(|run| run.thread_id == thread_id)
+            .map(|run| run.run_id.clone());
+        let Some(run_id) = run_id else {
+            return;
+        };
+        if lock_unpoisoned(&pending_sink).insert(run_id.clone()) {
+            let _ = tx.send((run_id, outcome, error));
+        }
+    });
+    let sub_id = {
+        let mut subscription = lock_unpoisoned(&svc.schedule_observer_subscription);
+        if svc.shutdown.is_triggered() {
+            return Err("durable services are shutting down".to_owned());
+        }
+        let id = svc
+            .events
+            .subscribe_v3_sink_and_plan(false, None, None, None, sink)
+            .connection_id;
+        *subscription = Some(id.clone());
+        id
+    };
+    let worker_svc = Arc::clone(&svc);
+    let worker_id = sub_id.clone();
+    let result = std::thread::Builder::new()
         .name("hostd-schedule-observer".to_owned())
         .spawn(move || {
-            let (sub_id, rx) = svc.events.subscribe();
-            loop {
+            let svc = worker_svc;
+            while let Ok((run_id, outcome, error)) = rx.recv() {
                 if svc.shutdown.is_triggered() {
-                    svc.events.unsubscribe(&sub_id);
-                    return;
+                    break;
                 }
-                match rx.recv_timeout(Duration::from_millis(200)) {
-                    Ok((_, raw)) => {
-                        if let Ok(event) = serde_json::from_str::<Value>(&raw) {
-                            svc.handle_schedule_bus_event(&event);
-                        }
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        svc.events.unsubscribe(&sub_id);
-                        return;
-                    }
-                }
+                svc.finish_scheduled_run(run_id.clone(), outcome, error);
+                lock_unpoisoned(&pending).remove(&run_id);
             }
-        })
-        .map_err(|e| format!("failed to start hostd-schedule-observer: {e}"))
+            svc.events.unsubscribe(&worker_id);
+            let mut subscription = lock_unpoisoned(&svc.schedule_observer_subscription);
+            if subscription.as_ref() == Some(&worker_id) {
+                subscription.take();
+            }
+        });
+    if result.is_err() {
+        svc.events.unsubscribe(&sub_id);
+        lock_unpoisoned(&svc.schedule_observer_subscription).take();
+    }
+    result.map_err(|e| format!("failed to start hostd-schedule-observer: {e}"))
 }
-
 fn extract_thread_completion(event: &Value) -> Option<(String, bool, Option<String>)> {
     let ev_type = event.get("type").and_then(Value::as_str).unwrap_or("");
     let thread_id = event.get("threadId").and_then(Value::as_str)?;
@@ -2499,6 +2723,168 @@ mod tests {
 
     fn test_services(dir: &Path) -> (Arc<DurableServices>, OwnerLease) {
         test_services_with_options(dir, false)
+    }
+
+    #[test]
+    fn schedule_timer_wakes_for_committed_due_task_and_shutdown() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = test_services(tmp.path());
+        let (subscription, events) = svc.events.subscribe();
+        let worker = spawn_schedule_timer(Arc::clone(&svc)).expect("start schedule timer");
+        let revision = svc.db.schedule_revision();
+        svc.db
+            .upsert_schedule(
+                &json!({
+                    "id": "wake-test", "name": "Wake test", "enabled": true,
+                    "prompt": "Check status", "agentKind": "codex", "config": {},
+                    "recurrence": { "kind": "interval", "everyMinutes": 60 },
+                    "nextRunAt": "2020-01-01T00:00:00.000Z",
+                    "createdAt": "2020-01-01T00:00:00.000Z", "updatedAt": "2020-01-01T00:00:00.000Z"
+                }),
+                &svc.events,
+            )
+            .expect("upsert schedule");
+        assert_ne!(svc.db.schedule_revision(), revision);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut ran = false;
+        while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
+            let Ok((_, raw)) = events.recv_timeout(remaining) else {
+                break;
+            };
+            if serde_json::from_str::<Value>(&raw).is_ok_and(|frame| {
+                frame["event"]["type"] == "schedule-run-updated"
+                    && frame["event"]["scheduleId"] == "wake-test"
+            }) {
+                ran = true;
+                break;
+            }
+        }
+        svc.shutdown.trigger();
+        svc.db.wake_schedules();
+        worker.join().expect("schedule timer shutdown");
+        svc.events.unsubscribe(&subscription);
+        assert!(ran, "committed due schedule must wake the timer");
+    }
+
+    #[test]
+    fn schedule_deadline_ignores_disabled_and_invalid_entries() {
+        assert_eq!(next_schedule_deadline(&[], None), None);
+        assert_eq!(
+            next_schedule_deadline(
+                &[
+                    json!({"enabled": false, "nextRunAt": "2020-01-01T00:00:00.000Z"}),
+                    json!({"enabled": true, "nextRunAt": "invalid"}),
+                    json!({"task": {"enabled": true, "nextRunAt": "2020-01-02T00:00:00.000Z"}}),
+                    json!({"enabled": true, "nextRunAt": "2020-01-01T00:00:00.000Z"}),
+                ],
+                None
+            ),
+            parse_iso_ms("2020-01-01T00:00:00.000Z")
+        );
+    }
+
+    #[test]
+    fn schedule_retry_does_not_delay_other_deadlines() {
+        let now = parse_iso_ms("2020-01-01T00:00:00.000Z").expect("valid date");
+        let entries = [
+            json!({"task": {"enabled": true, "nextRunAt": "2019-12-31T23:59:00.000Z"}}),
+            json!({"task": {"enabled": true, "nextRunAt": "2020-01-01T00:00:02.000Z"}}),
+        ];
+        assert_eq!(
+            next_schedule_deadline(&entries, Some((now, now + SCHEDULE_RETRY_MS))),
+            Some(now + 2_000)
+        );
+        assert_eq!(
+            next_schedule_deadline(&entries[..1], Some((now, now + SCHEDULE_RETRY_MS))),
+            Some(now + SCHEDULE_RETRY_MS)
+        );
+        assert_eq!(
+            next_schedule_deadline(&entries, Some((now, now + 30_000))),
+            Some(now + 2_000)
+        );
+    }
+
+    #[test]
+    fn stale_schedule_completion_does_not_finish_reused_thread() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = test_services(tmp.path());
+        lock_unpoisoned(&svc.schedule_state).in_flight.insert(
+            "schedule".to_owned(),
+            ActiveScheduleRun {
+                run_id: "new-run".to_owned(),
+                thread_id: "reused-thread".to_owned(),
+            },
+        );
+        svc.finish_scheduled_run("old-run".to_owned(), true, None);
+        assert_eq!(
+            lock_unpoisoned(&svc.schedule_state).in_flight["schedule"].run_id,
+            "new-run"
+        );
+    }
+
+    #[test]
+    fn schedule_observer_survives_unrelated_bus_overflow() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = test_services(tmp.path());
+        let worker = spawn_schedule_observer(Arc::clone(&svc)).expect("start observer");
+        for _ in 0..=crate::events::SUBSCRIBER_CHANNEL_CAPACITY {
+            svc.events.publish(json!({"type":"unrelated"}));
+        }
+        assert_eq!(svc.events.subscriber_count(), 1);
+        lock_unpoisoned(&svc.schedule_state).in_flight.insert(
+            "schedule".to_owned(),
+            ActiveScheduleRun {
+                run_id: "run".to_owned(),
+                thread_id: "thread".to_owned(),
+            },
+        );
+        svc.events
+            .publish(json!({"type":"thread-state", "threadId":"thread", "status":"idle"}));
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !lock_unpoisoned(&svc.schedule_state).in_flight.is_empty()
+            && std::time::Instant::now() < deadline
+        {
+            thread::yield_now();
+        }
+        assert!(lock_unpoisoned(&svc.schedule_state).in_flight.is_empty());
+        svc.shutdown();
+        worker.join().expect("stop observer");
+        assert_eq!(svc.events.subscriber_count(), 0);
+    }
+
+    #[test]
+    fn schedule_observer_wakes_when_shutdown_unsubscribes() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = test_services(tmp.path());
+        let worker = spawn_schedule_observer(Arc::clone(&svc)).expect("start observer");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while svc.events.subscriber_count() == 0 && std::time::Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert_eq!(svc.events.subscriber_count(), 1);
+        svc.shutdown();
+        worker.join().expect("stop observer");
+        assert_eq!(svc.events.subscriber_count(), 0);
+    }
+    #[test]
+    fn schedule_wait_observes_shutdown_even_after_revision_was_read() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = test_services(tmp.path());
+        svc.shutdown.trigger();
+        svc.db.wake_schedules();
+        let revision = svc.db.schedule_revision();
+        let (done, rx) = std::sync::mpsc::channel();
+        let worker_svc = Arc::clone(&svc);
+        let worker = thread::spawn(move || {
+            worker_svc
+                .db
+                .wait_for_schedules(revision, None, worker_svc.shutdown.flag());
+            let _ = done.send(());
+        });
+        let stopped = rx.recv_timeout(Duration::from_secs(2)).is_ok();
+        svc.db.wake_schedules();
+        worker.join().expect("schedule waiter");
+        assert!(stopped, "shutdown must prevent an indefinite wait");
     }
 
     fn test_services_with_options(dir: &Path, staging: bool) -> (Arc<DurableServices>, OwnerLease) {
@@ -2711,6 +3097,97 @@ mod tests {
         );
         assert!(stats2.bytes_inspected <= MEMORY_CAPTURE_MAX_BYTES_PER_PASS);
 
+        lease.release();
+    }
+
+    #[test]
+    fn schedule_advances_before_fast_completion() {
+        use crate::supervisor_bridge::SupervisorBridgeAddress;
+        use poracode_framing::{FrameLimit, encode_json_frame};
+        use std::io::{Read, Write};
+
+        fn read_frame(stream: &mut TcpStream) -> Value {
+            let mut size = [0; 4];
+            stream.read_exact(&mut size).expect("frame size");
+            let mut kind = [0];
+            stream.read_exact(&mut kind).expect("frame kind");
+            assert_eq!(kind[0], 1);
+            let mut payload = vec![0; u32::from_be_bytes(size) as usize];
+            stream.read_exact(&mut payload).expect("frame payload");
+            serde_json::from_slice(&payload).expect("frame JSON")
+        }
+
+        fn write_frame(stream: &mut TcpStream, value: &Value) {
+            let frame = encode_json_frame(FrameLimit::new(1_000_000), value.to_string().as_bytes())
+                .expect("encode frame");
+            stream.write_all(&frame).expect("write frame");
+        }
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (mut svc, mut lease) = test_services(tmp.path());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind supervisor");
+        let address = listener.local_addr().expect("supervisor address");
+        let (send_service, receive_service) = std::sync::mpsc::channel::<Arc<DurableServices>>();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept supervisor");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("read timeout");
+            let _hello = read_frame(&mut stream);
+            write_frame(
+                &mut stream,
+                &json!({
+                    "kind": "hello", "protocolVersion": 1, "role": "supervisor"
+                }),
+            );
+            let request = read_frame(&mut stream);
+            assert_eq!(request["type"], "startThread");
+            let thread_id = request["payload"]["threadId"].as_str().expect("thread id");
+            let service = receive_service.recv().expect("service");
+            service.handle_schedule_bus_event(&json!({
+                "type": "thread-runtime-events", "threadId": thread_id,
+                "events": [{"type": "turn.completed"}]
+            }));
+            write_frame(
+                &mut stream,
+                &json!({"replyTo": request["id"], "ok": true, "data": {}}),
+            );
+        });
+        let bridge = SupervisorBridgeClient::connect(SupervisorBridgeAddress::Tcp(address), "test")
+            .expect("connect supervisor");
+        Arc::get_mut(&mut svc)
+            .expect("unique service")
+            .supervisor_bridge = Some(Arc::new(bridge));
+        send_service.send(Arc::clone(&svc)).expect("send service");
+        let due = "2020-01-01T00:00:00.000Z";
+        svc.db
+            .upsert_schedule(
+                &json!({
+                    "id": "fast", "name": "Fast", "prompt": "Run", "agentKind": "codex",
+                    "config": {}, "recurrence": {"kind": "interval", "everyMinutes": 60},
+                    "enabled": true, "nextRunAt": due, "createdAt": due, "updatedAt": due
+                }),
+                &svc.events,
+            )
+            .expect("save schedule");
+        let tick = svc.tick_schedules_once(now_ms()).expect("tick");
+        assert_eq!(tick.launched, 1);
+        server.join().expect("supervisor");
+        let schedules = svc.db.schedules().expect("schedules");
+        let task = &schedules["schedules"][0];
+        assert_eq!(task["lastStatus"], "succeeded");
+        assert!(task["nextRunAt"].as_str().is_some_and(|next| next > due));
+        assert_eq!(
+            svc.tick_schedules_once(now_ms())
+                .expect("second tick")
+                .launched,
+            0
+        );
+        let runs = svc
+            .db
+            .execute_op("read_schedule_inbox", &json!({"filter": "all"}))
+            .expect("read runs");
+        assert_eq!(runs[0]["status"], "succeeded");
         lease.release();
     }
 
@@ -2965,6 +3442,65 @@ mod tests {
         svc.shutdown();
         assert!(!discovery_path.exists());
         lease.release();
+    }
+
+    #[test]
+    fn non_staging_upgrade_status_waits_for_listener_ready() {
+        use std::sync::mpsc::{self, RecvTimeoutError};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, mut lease) = test_services(tmp.path());
+        {
+            let mut runtime = lock_unpoisoned(&svc.control_runtime);
+            runtime.state = "starting".to_owned();
+            runtime.endpoint = None;
+        }
+        let addr = svc.start_host_control(None).expect("start control");
+        let discovery: Value = serde_json::from_slice(
+            &std::fs::read(tmp.path().join(HOST_CONTROL_DISCOVERY_FILE)).expect("read"),
+        )
+        .expect("parse");
+        let secret = URL_SAFE_NO_PAD
+            .decode(discovery["token"].as_str().expect("token"))
+            .expect("decode");
+        let request = json!({
+            "version": 2,
+            "requestId": Uuid::new_v4().to_string(),
+            "ownerGeneration": lease.generation(),
+            "operation": "upgrade-status",
+            "payload": {}
+        });
+        let (started, start_rx) = mpsc::channel();
+        let (done, done_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            started.send(()).expect("started");
+            let _ = done.send(send_control_http(addr, &secret, &request));
+        });
+        start_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("request started");
+        let early = done_rx.recv_timeout(Duration::from_millis(250));
+        svc.set_control_ready(Some("http://127.0.0.1:9999".to_owned()));
+        let waited = matches!(early, Err(RecvTimeoutError::Timeout));
+        let reply = match early {
+            Ok(reply) => Some(reply),
+            Err(_) => done_rx.recv_timeout(Duration::from_secs(3)).ok(),
+        };
+        svc.shutdown();
+        lease.release();
+        if reply.is_some() {
+            worker.join().expect("control request");
+        }
+        assert!(waited, "upgrade status must wait for the listener");
+        let (code, response) = reply.expect("upgrade status after listener ready");
+        assert_eq!(code, 200);
+        let response = response.expect("upgrade status");
+        assert_eq!(response["result"]["state"], json!("ready"));
+        assert_eq!(response["result"]["admission"], json!("open"));
+        assert_eq!(
+            response["result"]["endpoint"],
+            json!("http://127.0.0.1:9999")
+        );
     }
 
     #[test]

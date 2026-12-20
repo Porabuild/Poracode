@@ -79,6 +79,7 @@ export interface BrowserMcpIngress {
   setAgentVision?(vision: AgentVisionTarget): void;
   setManagerAccessor(getter: () => BrowserPanelManager | null): void;
   setResolvePooledIdentity?(resolver: PooledMcpIdentityResolver | undefined): void;
+  setToolRestrictions(disabled: boolean, tools: readonly string[]): void;
   setAllowEval(allow: boolean): void;
   setAllowDataAccess(allow: boolean): void;
   start(): Promise<BrowserMcpIngressInfo>;

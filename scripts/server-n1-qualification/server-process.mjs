@@ -9,12 +9,14 @@ import { spawnSync } from "node:child_process";
 import { createServer } from "node:net";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { forceStopChild, stopQualificationChild } from "../server-install-qualification.mjs";
 import { redactSecrets } from "./redaction.mjs";
 
 /** Run an installed-server CLI command; every failure output is redacted. */
 export function runServerCli(entry, args, env, { timeoutMs = 300_000 } = {}) {
   const run = spawnSync(process.execPath, [entry, ...args], {
     encoding: "utf8",
+    cwd: env.HOME,
     env,
     timeout: timeoutMs,
     maxBuffer: 64 * 1024 * 1024,
@@ -82,31 +84,66 @@ export function serverEnv(profile, port) {
   };
 }
 
-export function waitForText(stream, needle, timeoutMs) {
-  return new Promise((resolveWait, reject) => {
-    let buffer = "";
-    const timer = setTimeout(() => reject(new Error(`timed out waiting for ${needle}`)), timeoutMs);
+export function waitForDaemonReady(daemon, port, timeoutMs) {
+  return new Promise((resolveReady, reject) => {
+    const marker = "listening at:";
+    const controller = new AbortController();
+    let overlap = "";
+    let finished = false;
+    const finish = (error, signal) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(deadline);
+      clearTimeout(probeTimer);
+      controller.abort();
+      daemon.stdout.off("data", onData);
+      daemon.off("exit", onExit);
+      daemon.off("error", onError);
+      if (error) reject(error);
+      else resolveReady(signal);
+    };
     const onData = (chunk) => {
-      buffer += chunk.toString("utf8");
-      if (buffer.includes(needle)) {
-        clearTimeout(timer);
-        stream.off("data", onData);
-        resolveWait(buffer);
+      const input = overlap + chunk.toString("utf8");
+      if (input.includes(marker)) {
+        finish(null, "stdout");
+        return;
+      }
+      overlap = "";
+      for (let length = marker.length - 1; length > 0; length -= 1) {
+        if (input.endsWith(marker.slice(0, length))) {
+          overlap = marker.slice(0, length);
+          break;
+        }
       }
     };
-    stream.on("data", onData);
+    const onExit = (code, signal) =>
+      finish(new Error(`N-1 daemon exited before listening (code ${code}, signal ${signal})`));
+    const onError = () => finish(new Error("N-1 daemon failed to start"));
+    const probe = async () => {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/healthz`, {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(2_000)]),
+        });
+        if (response.ok || response.status === 401) {
+          finish(null, "health");
+          return;
+        }
+      } catch {
+        // The listener may not have started yet.
+      }
+      if (!finished) probeTimer = setTimeout(() => void probe(), 500);
+    };
+    const deadline = setTimeout(
+      () => finish(new Error("N-1 daemon never started listening")),
+      timeoutMs,
+    );
+    let probeTimer = setTimeout(() => void probe(), 500);
+    daemon.stdout.on("data", onData);
+    daemon.once("exit", onExit);
+    daemon.once("error", onError);
+    if (daemon.exitCode !== null || daemon.signalCode !== null)
+      onExit(daemon.exitCode, daemon.signalCode);
   });
-}
-
-export async function healthOk(port) {
-  try {
-    const response = await fetch(`http://127.0.0.1:${port}/healthz`, {
-      signal: AbortSignal.timeout(2_000),
-    });
-    return response.ok || response.status === 401;
-  } catch {
-    return false;
-  }
 }
 
 export function startPtyWatch(wsUrl, shellId) {
@@ -161,19 +198,18 @@ export function startPtyWatch(wsUrl, shellId) {
   };
 }
 
-export async function stopChild(child) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  child.kill("SIGTERM");
-  await new Promise((resolveExit) => {
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      resolveExit();
-    }, 20_000);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      resolveExit();
-    });
-  });
+export async function stopChild(child, entry, env) {
+  await stopQualificationChild(
+    child,
+    () => {
+      if (process.platform === "win32") {
+        runServerCli(entry, ["stop"], env, { timeoutMs: 60_000 });
+      } else {
+        child.kill("SIGTERM");
+      }
+    },
+    () => forceStopChild(child),
+  );
 }
 
 function readOwnerRecord(profile) {
@@ -211,16 +247,23 @@ export async function waitForOwnerPhase(profile, phase, timeoutMs) {
  * `<prefix>/poracode-server.pid`. Without this the respawned daemon would
  * outlive the gate still holding the lease and the port.
  */
-export async function stopPidFileDaemon(prefix, profile) {
+export async function stopPidFileDaemon(prefix, profile, env) {
   const pidPath = join(prefix, "poracode-server.pid");
   if (!existsSync(pidPath)) return;
-  const pid = Number(readFileSync(pidPath, "utf8").trim());
-  if (Number.isSafeInteger(pid) && pid > 0) {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      // already gone
-    }
+  const owner = readOwnerRecord(profile);
+  if (owner?.phase !== "stopped") {
+    // The PID marker can identify the Node launcher. The authenticated stop
+    // command checks the profile owner, which can be its native host child.
+    const pid = owner?.pid;
+    if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("invalid daemon owner PID");
+    runServerCli(
+      join(prefix, "current", "lib", "server.cjs"),
+      ["stop", "--if-pid", String(pid)],
+      env,
+      {
+        timeoutMs: 60_000,
+      },
+    );
   }
   await waitForOwnerPhase(profile, "stopped", 30_000);
 }

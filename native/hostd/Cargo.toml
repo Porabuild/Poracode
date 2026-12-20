@@ -54,11 +54,13 @@ notify = "=9.0.0"
 rusqlite = { workspace = true, features = ["backup", "functions"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 rustls-pki-types = "1"
 rustls-native-certs = "0.8"
 rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
 webpki-roots = "1"
 sha2.workspace = true
+unicode-normalization.workspace = true
 uuid = { version = "1", features = ["v4"] }
 ureq = { version = "=3.6.0", default-features = false, features = [
   "rustls",
@@ -72,12 +74,18 @@ url = "2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+poracode-terminal = { version = "0.1.0", path = "../crates/poracode-terminal" }
+
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 windows = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Security_Credentials",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
   "Win32_System_Threading",
   "Win32_System_Registry",
   "Win32_Storage_FileSystem",

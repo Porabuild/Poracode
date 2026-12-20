@@ -16,11 +16,13 @@
 
 use std::hint::black_box;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::net::Shutdown;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use poracode_framing::{
     FRAME_KIND_PTY_OUTPUT, Frame, FrameDecoder, FrameError, FrameLimit, encode_json_frame,
@@ -43,8 +45,8 @@ pub const FRAMED_IPC_ROLE_SUPERVISOR: &str = "supervisor";
 
 const FRAME_LIMIT: FrameLimit = FrameLimit::new(FRAMED_IPC_MAX_FRAME_BYTES);
 const IO_THREAD_STACK_BYTES: usize = 512 * 1024;
-#[cfg(not(unix))]
-const READ_POLL: Duration = Duration::from_millis(100);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_HELLO_BYTES: usize = 16 * 1024;
 
 /// First frame on every framed channel.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -197,33 +199,39 @@ fn write_json(stream: &mut TcpStream, value: &Value) -> Result<(), FramedIpcErro
 /// The caller owns the stream; this function returns after EOF, a clean
 /// shutdown, or the first protocol violation. The peer's hello, including
 /// the session token, is verified before the first request reaches `handler`.
-pub fn serve_connection(
+fn serve_connection(
     mut stream: TcpStream,
     handler: Arc<FramedIpcHandler>,
     session_token: Arc<str>,
-    shutdown: Arc<AtomicBool>,
+    shutdown: Arc<crate::shutdown::ListenerStop>,
 ) -> Result<(), FramedIpcError> {
     let _ = stream.set_nodelay(true);
-    #[cfg(unix)]
-    let _ = stream.set_read_timeout(None);
-    #[cfg(not(unix))]
-    stream.set_read_timeout(Some(READ_POLL))?;
+    stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    let handshake_deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let mut hello_bytes = 0usize;
     write_json(&mut stream, &serde_json::to_value(FramedIpcHello::host())?)?;
 
     let mut decoder = FrameDecoder::new(FRAME_LIMIT);
     let mut handshake_complete = false;
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
-        if shutdown.load(Ordering::SeqCst) {
+        if shutdown.is_triggered() {
             return Ok(());
         }
+        if !handshake_complete && Instant::now() >= handshake_deadline {
+            return Err(FramedIpcError::Handshake("hello timed out".to_owned()));
+        }
         while let Some(frame) = decoder.next()? {
+            if shutdown.is_triggered() {
+                return Ok(());
+            }
             match frame {
                 Frame::Json(payload) => {
                     let value: Value = serde_json::from_slice(payload)?;
                     if !handshake_complete {
                         parse_peer_hello(&value, &session_token)?;
                         handshake_complete = true;
+                        stream.set_write_timeout(None)?;
                         continue;
                     }
                     if is_framed_ipc_hello(&value) {
@@ -239,9 +247,28 @@ pub fn serve_connection(
                 }
             }
         }
-        match stream.read(&mut buffer) {
+        let deadline = (!handshake_complete).then_some(handshake_deadline);
+        if !handshake_complete && hello_bytes >= MAX_HELLO_BYTES {
+            return Err(FramedIpcError::Handshake(
+                "hello exceeded the size limit".to_owned(),
+            ));
+        }
+        if !shutdown.wait_readable(&stream, deadline) {
+            return Ok(());
+        }
+        let read_limit = if handshake_complete {
+            buffer.len()
+        } else {
+            (MAX_HELLO_BYTES - hello_bytes).min(4096)
+        };
+        match stream.read(&mut buffer[..read_limit]) {
             Ok(0) => return Ok(()),
-            Ok(count) => decoder.push(&buffer[..count]),
+            Ok(count) => {
+                if !handshake_complete {
+                    hello_bytes += count;
+                }
+                decoder.push(&buffer[..count]);
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error)
                 if error.kind() == io::ErrorKind::WouldBlock
@@ -254,7 +281,7 @@ pub fn serve_connection(
 /// A loopback listener that accepts supervisor connections until shutdown.
 pub struct FramedIpcListener {
     addr: SocketAddr,
-    shutdown: Arc<AtomicBool>,
+    shutdown: Arc<crate::shutdown::ListenerStop>,
     accept_thread: Option<JoinHandle<()>>,
 }
 
@@ -275,9 +302,8 @@ impl FramedIpcListener {
             ));
         }
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
-        listener.set_nonblocking(false)?;
         let addr = listener.local_addr()?;
-        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown = crate::shutdown::ListenerStop::new(&listener)?;
         let accept_shutdown = Arc::clone(&shutdown);
         let accept_thread = thread::Builder::new()
             .name("hostd-framed-ipc-accept".to_owned())
@@ -302,13 +328,7 @@ impl FramedIpcListener {
         let Some(handle) = self.accept_thread.take() else {
             return;
         };
-        self.shutdown.store(true, Ordering::SeqCst);
-        if !handle.is_finished() {
-            let _ = TcpStream::connect_timeout(
-                &crate::shutdown::wake_addr_for(self.addr),
-                Duration::from_millis(200),
-            );
-        }
+        self.shutdown.trigger();
         let _ = handle.join();
     }
 }
@@ -323,63 +343,55 @@ fn accept_loop(
     listener: TcpListener,
     handler: Arc<FramedIpcHandler>,
     session_token: Arc<str>,
-    shutdown: Arc<AtomicBool>,
+    shutdown: Arc<crate::shutdown::ListenerStop>,
 ) {
-    type ConnectionSlot = Arc<Mutex<Option<TcpStream>>>;
-    let _ = listener.set_nonblocking(false);
-    let mut connections: Vec<(JoinHandle<()>, ConnectionSlot)> = Vec::new();
+    let incoming = crate::shutdown::IncomingSockets::default();
+    let mut connections: Vec<JoinHandle<()>> = Vec::new();
+    let mut backoff = crate::shutdown::AcceptBackoff::default();
     loop {
-        if shutdown.load(Ordering::SeqCst) {
-            break;
-        }
-        connections.retain(|(handle, _)| !handle.is_finished());
-        match listener.accept() {
-            Ok((stream, _peer)) => {
-                if shutdown.load(Ordering::SeqCst) {
+        let stream = match shutdown.accept(&listener) {
+            Ok(Some((stream, _))) => stream,
+            Ok(None) => break,
+            Err(error) => {
+                let delay = backoff.retry(&error, "framed IPC accept");
+                if shutdown.wait_timeout(delay) {
                     break;
                 }
-                let wake_slot = Arc::new(Mutex::new(stream.try_clone().ok()));
-                let thread_slot = Arc::clone(&wake_slot);
-                let handler = Arc::clone(&handler);
-                let token = Arc::clone(&session_token);
-                let connection_shutdown = Arc::clone(&shutdown);
-                if let Ok(handle) = thread::Builder::new()
-                    .name("hostd-framed-ipc-conn".to_owned())
-                    .spawn(move || {
-                        let _ = serve_connection(stream, handler, token, connection_shutdown);
-                        if let Some(wake) =
-                            thread_slot.lock().unwrap_or_else(|p| p.into_inner()).take()
-                        {
-                            let _ = wake.shutdown(Shutdown::Both);
-                        }
-                    })
-                {
-                    connections.push((handle, wake_slot));
+                continue;
+            }
+        };
+        connections.retain(|handle| !handle.is_finished());
+        let connection = (|| -> io::Result<Option<JoinHandle<()>>> {
+            let Some(slot) = incoming.track(&stream)? else {
+                return Ok(None);
+            };
+            let handler = Arc::clone(&handler);
+            let token = Arc::clone(&session_token);
+            let connection_shutdown = Arc::clone(&shutdown);
+            thread::Builder::new()
+                .name("hostd-framed-ipc-conn".to_owned())
+                .spawn(move || {
+                    let _slot = slot;
+                    let _ = serve_connection(stream, handler, token, connection_shutdown);
+                })
+                .map(Some)
+        })();
+        match connection {
+            Ok(Some(connection)) => {
+                backoff.reset();
+                connections.push(connection);
+            }
+            Ok(None) => continue,
+            Err(error) => {
+                let delay = backoff.retry(&error, "framed IPC connection");
+                if shutdown.wait_timeout(delay) {
+                    break;
                 }
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::Interrupted
-                        | io::ErrorKind::ConnectionAborted
-                        | io::ErrorKind::ConnectionReset
-                ) =>
-            {
-                continue;
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                let _ = listener.set_nonblocking(false);
-                continue;
-            }
-            Err(_) => break,
         }
     }
-    for (_, slot) in &connections {
-        if let Some(stream) = slot.lock().unwrap_or_else(|p| p.into_inner()).take() {
-            let _ = stream.shutdown(Shutdown::Both);
-        }
-    }
-    for (handle, _) in connections {
+    incoming.close_all();
+    for handle in connections {
         let _ = handle.join();
     }
 }
@@ -1038,6 +1050,69 @@ mod tests {
         assert!(
             dispatch_supervisor_operation("db.op", &json!({}), &sessions, &dispatcher).is_none()
         );
+    }
+
+    #[test]
+    fn handshake_timeout_does_not_expire_authenticated_idle_connections() {
+        let (mut listener, mut pending) = spawn_server();
+        pending.expect_server_hello();
+        pending
+            .stream
+            .set_read_timeout(Some(HANDSHAKE_TIMEOUT + Duration::from_secs(3)))
+            .expect("handshake timeout");
+        let mut authenticated = TestClient::connect(&listener);
+        authenticated.expect_server_hello();
+        authenticated.send_hello();
+        authenticated.write_json(&json!({"type": "ping", "id": 1}));
+        assert_eq!(authenticated.read_json()["id"], json!(1));
+
+        pending.expect_closed();
+        authenticated.write_json(&json!({"type": "ping", "id": 2}));
+        assert_eq!(authenticated.read_json()["id"], json!(2));
+        listener.shutdown();
+    }
+
+    #[test]
+    fn listener_refuses_connections_at_the_admission_limit() {
+        let mut listener =
+            FramedIpcListener::bind(test_handler(), TEST_TOKEN).expect("bind listener");
+        let mut clients = Vec::new();
+        for _ in 0..crate::shutdown::MAX_INCOMING_SOCKETS {
+            let mut client = TestClient::connect(&listener);
+            client.expect_server_hello();
+            client.send_hello();
+            client.write_json(&json!({"type": "ping"}));
+            client.read_json();
+            clients.push(client);
+        }
+        let mut refused = TestClient::connect(&listener);
+        refused.expect_closed();
+        listener.shutdown();
+    }
+    #[test]
+    fn shutdown_unblocks_a_peer_that_does_not_read_the_response() {
+        let (entered, received) = std::sync::mpsc::channel();
+        let handler: Arc<FramedIpcHandler> = Arc::new(move |_| {
+            let _ = entered.send(());
+            Ok(json!({"body": "x".repeat(8 * 1024 * 1024)}))
+        });
+        let mut listener = FramedIpcListener::bind(handler, TEST_TOKEN).expect("bind listener");
+        let mut client = TestClient::connect(&listener);
+        client.expect_server_hello();
+        client.send_hello();
+        client.write_json(&json!({"type": "ping"}));
+        received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("handler entered");
+        let (done, finished) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            listener.shutdown();
+            let _ = done.send(());
+        });
+        let stopped = finished.recv_timeout(Duration::from_secs(5));
+        let _ = client.stream.shutdown(Shutdown::Both);
+        worker.join().expect("shutdown worker");
+        assert!(stopped.is_ok(), "shutdown did not interrupt the connection");
     }
 
     #[test]

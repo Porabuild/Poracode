@@ -313,7 +313,18 @@ fn exit_code(status: ExitStatus) -> i32 {
 /// Resolve and run `poracode-hostd --serve ...`.
 pub fn run_serve(options: &ServeOptions) -> i32 {
     let root = options.root.clone().unwrap_or_else(default_host_root);
-    let mut arguments = serve_arguments(options, &root);
+    let resolved = if options.framed_ipc {
+        options.clone()
+    } else {
+        match crate::standalone::saved_serve_options(options, &root) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                eprintln!("poracode-cli: {error}");
+                return 1;
+            }
+        }
+    };
+    let mut arguments = serve_arguments(&resolved, &root);
     let headless = non_empty_env("PORACODE_HEADLESS_SERVER").as_deref() == Some("1");
     let release = release_root();
     let mut extra_env_owned: Vec<(&'static str, OsString)> = Vec::new();
@@ -371,6 +382,15 @@ pub fn run_serve(options: &ServeOptions) -> i32 {
             {
                 arguments.push(flag.into());
                 arguments.push(path.into_os_string());
+            }
+        }
+    }
+    if let Some(dir) = &release {
+        match crate::standalone::installed_staging_args(dir, &root) {
+            Ok(staging) => arguments.extend(staging),
+            Err(error) => {
+                eprintln!("poracode-cli: {error}");
+                return 1;
             }
         }
     }

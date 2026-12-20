@@ -149,13 +149,25 @@ export function DeviceWorkspace({
     element: HTMLButtonElement;
   } | null>(null);
   const imageRef = useRef<HTMLImageElement>(null);
-  const wantsLive = liveAvailable && !snapshotMode && !paused && visible;
-  const live = useDeviceLivePreview(threadId, session, wantsLive, (error, id) => {
+  const liveRequested = liveAvailable && !snapshotMode && !paused && visible;
+  const live = useDeviceLivePreview(threadId, session, liveRequested, (error, id) => {
     if (sessionRef.current?.id === id) report(error);
   });
+  const wantsLive = liveRequested && !live.error;
   const effectiveLiveClientStatus: ConnectionStatus =
     wantsLive && live.state ? liveClientStatus : "idle";
   const effectiveLivePressButton = wantsLive && live.state ? livePressButton : null;
+  const { state: liveState, failMedia } = live;
+  useEffect(() => {
+    if (!wantsLive) return;
+    if (liveState && liveClientStatus === "error") {
+      failMedia();
+      return;
+    }
+    if (liveState && liveClientStatus === "streaming") return;
+    const timer = setTimeout(failMedia, 20_000);
+    return () => clearTimeout(timer);
+  }, [wantsLive, liveState, liveClientStatus, failMedia]);
 
   async function refresh(signal?: AbortSignal, isCurrent?: () => boolean) {
     const result = await withThreadDeviceClient(threadId, async (client) => {
@@ -565,13 +577,13 @@ export function DeviceWorkspace({
       });
   });
   useEffect(() => {
-    if (!session || !visible || session.access !== "control") return;
+    if (!session || paused || !visible || session.access !== "control") return;
     const actions = session.device.controls?.actions;
     if (!actions?.includes("fold") || !actions.includes("read")) return;
     readPoseFromEffect();
     const timer = setInterval(readPoseFromEffect, 5_000);
     return () => clearInterval(timer);
-  }, [session, visible]);
+  }, [session, paused, visible]);
   function captureScreenshot() {
     if (!session) return;
     const activeSession = session;
@@ -826,12 +838,19 @@ export function DeviceWorkspace({
                   size="sm"
                   variant="ghost"
                   className={`${panelHeaderIconButtonClass} min-h-0 min-w-0`}
-                  aria-label={snapshotMode ? t`Use live preview` : t`Use snapshots`}
-                  aria-pressed={!snapshotMode}
+                  aria-label={snapshotMode || live.error ? t`Use live preview` : t`Use snapshots`}
+                  aria-pressed={!snapshotMode && !live.error}
                   isDisabled={busy}
-                  onPress={() => setSnapshotMode((value) => !value)}
+                  onPress={() => {
+                    if (live.error) live.retry();
+                    else setSnapshotMode((value) => !value);
+                  }}
                 >
-                  {snapshotMode ? <Camera className="size-3.5" /> : <Video className="size-3.5" />}
+                  {snapshotMode || live.error ? (
+                    <Camera className="size-3.5" />
+                  ) : (
+                    <Video className="size-3.5" />
+                  )}
                 </Button>
               ) : (
                 <span className="flex p-0.5 text-muted">
@@ -841,7 +860,7 @@ export function DeviceWorkspace({
             </Tooltip.Trigger>
             <Tooltip.Content>
               {liveAvailable
-                ? snapshotMode
+                ? snapshotMode || live.error
                   ? t`Use live preview`
                   : t`Use snapshots`
                 : t`This host provides snapshots. Live streaming is unavailable.`}

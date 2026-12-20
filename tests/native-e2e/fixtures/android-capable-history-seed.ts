@@ -2,17 +2,11 @@
 /**
  * Test-only fixture for the B1 CAPABLE-HOST Android device journey.
  *
- * Modes (forked exactly like `src/host/db/runtimeDurableGap.crashFixture.ts`,
- * under the remote-v3 TypeScript register):
- *
  *   seed   <dbPath> <paramsJson>
- *     Opens the disposable host DB through the production connection, creates
- *     the fixture project and GUI thread, commits the retained canonical
- *     prefix through `dbApplyThreadRuntimeEvents` + `dbFlushThreadRuntimeWrites`,
- *     accepts one further event without flushing it, records an oversized
- *     event refusal through production admission, prints
- *     `CAPABLE_HISTORY_SEED_ARMED`, and stays alive until the parent SIGKILLs
- *     it. The kill loses the unflushed event but preserves the recorded gap.
+ *     Commits the retained prefix through the Rust writer. Seeds an exact
+ *     oversize gap directly in the offline database, then waits for the
+ *     parent to kill the fixture. The gap is synthetic. This fixture tests
+ *     reopen and acknowledgement behavior, not admission or crash detection.
  *
  *   verify <dbPath> <paramsJson>
  *     Read-only reopen: never arms and never writes, so closing it cannot
@@ -105,8 +99,8 @@ async function seedAndWait(dbPath: string, params: CapableHistorySeedParams): Pr
       lostItemId: params.lostItemId,
     })}`,
   );
-  // Stay alive so the parent owns the exact SIGKILL point.
-  setInterval(() => {}, 1_000);
+  // Keep the fork's IPC channel alive until the parent kills us or disappears.
+  process.once("disconnect", () => process.exit(1));
 }
 
 function verify(dbPath: string, params: CapableHistorySeedParams): void {

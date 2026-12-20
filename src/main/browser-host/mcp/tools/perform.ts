@@ -69,6 +69,7 @@ export async function performPageActions(
   let error: string | undefined;
   let failedIndex: number | undefined;
   for (const [index, step] of steps.entries()) {
+    ctx.signal?.throwIfAborted();
     const action = step.action as string;
     try {
       const result = await dispatchPageTool(action, step, { ...ctx, animateCursor: false });
@@ -90,6 +91,7 @@ export async function performPageActions(
       break;
     }
   }
+  ctx.signal?.throwIfAborted();
   let observation: unknown;
   let observationError: string | undefined;
   if (payload.observe !== "none") {

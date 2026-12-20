@@ -34,7 +34,9 @@ const source =
   process.env.PORACODE_DEVICE_HUB_TEST_BEFORE === "1"
     ? upstream
     : new URL(DEVICE_HUB_NATIVE_MODULE_PATH, staged);
-const { startScrcpy } = await import(pathToFileURL(fileURLToPath(source)).href);
+const { poracodeAdbSelector, startScrcpy } = await import(
+  pathToFileURL(fileURLToPath(source)).href
+);
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const jar = Buffer.from("fixture pinned server bytes");
 const fingerprint = hash(jar);
@@ -178,6 +180,23 @@ function fixture(cached, failure) {
   };
 }
 
+void test("ADB transport binding requires the exact selected serial and fails closed", () => {
+  const serial = "emulator-5554";
+  assert.deepEqual(poracodeAdbSelector(serial, {}), ["-s", serial]);
+  const binding = {
+    PORACODE_HUB_ANDROID_TRANSPORT: "42",
+    PORACODE_HUB_ANDROID_SERIAL: serial,
+  };
+  assert.deepEqual(poracodeAdbSelector(serial, binding), ["-t", "42"]);
+  assert.throws(() => poracodeAdbSelector("emulator-5556", binding), /does not match/u);
+  for (const transport of ["", "0", "-1", "1;other", "1.5"]) {
+    assert.throws(() =>
+      poracodeAdbSelector(serial, { ...binding, PORACODE_HUB_ANDROID_TRANSPORT: transport }),
+    );
+  }
+  assert.throws(() => poracodeAdbSelector(serial, { PORACODE_HUB_ANDROID_SERIAL: serial }));
+  assert.throws(() => poracodeAdbSelector(serial, { PORACODE_HUB_ANDROID_TRANSPORT: "42" }));
+});
 void test("pins the pristine source, maintained patch, result and versioned receipt", async () => {
   assert.equal(hash(await readFile(upstream)), DEVICE_HUB_NATIVE_UPSTREAM_SHA256);
   assert.equal(

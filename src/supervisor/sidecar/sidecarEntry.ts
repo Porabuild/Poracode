@@ -13,10 +13,20 @@
  * `Option` fields are omitted rather than sent as `null`.
  */
 import { StringDecoder } from "node:string_decoder";
+import { win32 } from "node:path";
 import type { Readable, Writable } from "node:stream";
+import type { RuntimeEvent } from "@/shared/contracts";
+import { threadConfigSchema, type ThreadConfig } from "@/shared/contracts/config";
+import {
+  BUILT_IN_MCP_SERVER_IDS,
+  BUILT_IN_MCP_SERVER_NAMES,
+  mcpExternalServerCandidateSchema,
+  mcpServerSchema,
+  type McpServer,
+} from "@/shared/contracts/mcpServer";
 
 /** Version of the request/event contract implemented here. */
-export const SIDECAR_PROTOCOL_VERSION = 1;
+export const SIDECAR_PROTOCOL_VERSION = 4;
 
 /** Default sessions one sidecar process may serve at once. */
 export const DEFAULT_MAX_CONCURRENT_SESSIONS = 8;
@@ -65,8 +75,16 @@ export interface SidecarStartSessionRequest {
   readonly threadId: string;
   readonly providerId: string;
   readonly cwd: string;
+  readonly wslLocation?: {
+    readonly distro: string;
+    readonly linuxPath: string;
+    readonly relayPath?: string;
+  };
   readonly model?: string;
+  readonly contextSize?: string;
   readonly resumeSessionId?: string;
+  readonly profileEnv?: Readonly<Record<string, string>>;
+  readonly mcpServers?: readonly McpServer[];
 }
 
 /** Send a user prompt to an existing session. */
@@ -75,13 +93,47 @@ export interface SidecarSendPromptRequest {
   readonly sessionId: string;
   readonly turnId: string;
   readonly prompt: string;
+  readonly config?: SidecarPromptConfig;
+  readonly mcpServers?: readonly McpServer[];
+  readonly relayPath?: string;
 }
+
+const sidecarPromptConfigSchema = threadConfigSchema
+  .pick({
+    model: true,
+    effort: true,
+    contextSize: true,
+    fast: true,
+    mode: true,
+    approvalPolicy: true,
+    approvalsReviewer: true,
+    sandboxMode: true,
+  })
+  .strict();
+
+export type SidecarPromptConfig = Pick<
+  ThreadConfig,
+  | "model"
+  | "effort"
+  | "contextSize"
+  | "fast"
+  | "mode"
+  | "approvalPolicy"
+  | "approvalsReviewer"
+  | "sandboxMode"
+>;
 
 /** Cancel the active turn of a session. */
 export interface SidecarCancelRequest {
   readonly type: "cancel";
   readonly sessionId: string;
   readonly turnId?: string;
+}
+
+/** Release a session and its provider resources. */
+export interface SidecarEndSessionRequest {
+  readonly type: "end_session";
+  readonly sessionId: string;
 }
 
 /** Deliver an interactive reply for a pending server request. */
@@ -100,6 +152,7 @@ export interface SidecarSteerTurnRequest {
   readonly sessionId: string;
   readonly turnId: string;
   readonly prompt: string;
+  readonly config?: SidecarPromptConfig;
 }
 
 /** Roll back conversation history by `numTurns` completed turns. */
@@ -137,6 +190,7 @@ export type SidecarRequest =
   | SidecarStartSessionRequest
   | SidecarSendPromptRequest
   | SidecarCancelRequest
+  | SidecarEndSessionRequest
   | SidecarResolveServerRequest
   | SidecarSteerTurnRequest
   | SidecarRollbackRequest
@@ -165,6 +219,17 @@ export interface SidecarTextDeltaEvent {
   readonly delta: string;
 }
 
+/** Additional canonical streaming and accounting events for one turn. */
+export interface SidecarRuntimeEvent {
+  readonly type: "runtime_event";
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly event: Extract<
+    RuntimeEvent,
+    { type: "content.delta" | "usage.spent" | "context.updated" }
+  >;
+}
+
 /** Phase of one streamed tool call. */
 export type SidecarToolCallStatus = "running" | "completed" | "failed";
 
@@ -177,6 +242,7 @@ export interface SidecarToolCallEvent {
   readonly name: string;
   readonly status: SidecarToolCallStatus;
   readonly input?: unknown;
+  readonly result?: unknown;
 }
 
 /** A turn finished and the session is idle again. */
@@ -201,6 +267,14 @@ export interface SidecarRequestResolvedEvent {
   readonly type: "request_resolved";
   readonly sessionId: string;
   readonly requestId: string;
+}
+
+/** A session notice that may arrive after the final turn result. */
+export interface SidecarSessionWarningEvent {
+  readonly type: "session_warning";
+  readonly sessionId: string;
+  readonly message: string;
+  readonly presentation: "notice";
 }
 
 /** Session-level status, attention, or resume-reference update. */
@@ -236,11 +310,13 @@ export type SidecarEvent =
   | SidecarHelloEvent
   | SidecarSessionStartedEvent
   | SidecarTextDeltaEvent
+  | SidecarRuntimeEvent
   | SidecarToolCallEvent
   | SidecarTurnCompletedEvent
   | SidecarRequestOpenedEvent
   | SidecarRequestResolvedEvent
   | SidecarSessionStatusEvent
+  | SidecarSessionWarningEvent
   | SidecarRpcResultEvent
   | SidecarErrorEvent;
 
@@ -289,6 +365,8 @@ export interface SidecarSessionDriver {
   ): SidecarTurnResult | void | Promise<SidecarTurnResult | void>;
   /** Release the provider state for a cancelled turn. */
   cancel(request: SidecarCancelRequest): void | Promise<void>;
+  /** Release one provider session without stopping other sessions. */
+  endSession?(request: SidecarEndSessionRequest): void | Promise<void>;
   /** Deliver an interactive reply for a pending server request. */
   resolveServerRequest?(request: SidecarResolveServerRequest): void | Promise<void>;
   /** Deliver a mid-turn steer onto an active session without cancelling it. */
@@ -336,16 +414,101 @@ interface ActiveTurn {
 
 interface LiveSession {
   readonly sessionId: string;
+  readonly isWsl: boolean;
+  relayPath?: string;
   start: Promise<void>;
   activeTurn: ActiveTurn | null;
 }
 
 type FrameRecord = Record<string, unknown>;
 
-const MALFORMED_LINE_ECHO_LIMIT = 200;
-
 function isRecord(value: unknown): value is FrameRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function parseSidecarWslLocation(
+  value: unknown,
+  cwd: string,
+): NonNullable<SidecarStartSessionRequest["wslLocation"]> | null {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some((key) => !["distro", "linuxPath", "relayPath"].includes(key)) ||
+    typeof value.distro !== "string" ||
+    typeof value.linuxPath !== "string"
+  )
+    return null;
+  const { distro, linuxPath, relayPath } = value;
+  if (
+    !distro.trim() ||
+    Buffer.byteLength(distro) > 256 ||
+    distro.startsWith("-") ||
+    distro === "." ||
+    distro.includes("..") ||
+    /\p{Cc}/u.test(distro) ||
+    Array.from(distro).some((char) => '/\\:*?"<>|'.includes(char)) ||
+    !linuxPath.startsWith("/") ||
+    /\p{Cc}/u.test(linuxPath) ||
+    linuxPath.includes("\\") ||
+    linuxPath.includes(":") ||
+    (linuxPath !== "/" &&
+      linuxPath
+        .slice(1)
+        .split("/")
+        .some((part) => !part || part === "." || part === "..")) ||
+    cwd !== linuxPath ||
+    (relayPath !== undefined && !isSidecarWslRelayPath(relayPath))
+  )
+    return null;
+  return { distro, linuxPath, ...(relayPath !== undefined ? { relayPath } : {}) };
+}
+
+export function isSidecarWslRelayPath(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    Buffer.byteLength(value) <= 4096 &&
+    value.startsWith("/") &&
+    !/[\p{Cc}\\:]/u.test(value) &&
+    value.toLowerCase().endsWith(".exe") &&
+    value
+      .slice(1)
+      .split("/")
+      .every((part) => part !== "" && part !== "." && part !== "..")
+  );
+}
+
+function isPrivateMcpLaunchFile(value: string): boolean {
+  const ordinary = value.startsWith("\\\\?\\") ? value.slice(4) : value;
+  if (
+    Buffer.byteLength(ordinary) > 4096 ||
+    !/^[a-zA-Z]:\\/u.test(ordinary) ||
+    /[\p{Cc}/:*?"<>|]/u.test(ordinary.slice(2))
+  )
+    return false;
+  const parts = ordinary.slice(3).split("\\");
+  return (
+    parts.length >= 2 &&
+    parts.every((part) => part !== "" && part !== "." && part !== "..") &&
+    /^poracode-mcp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
+      win32.dirname(ordinary).split("\\").at(-1) ?? "",
+    ) &&
+    win32.basename(ordinary).toLowerCase() === "mcp.json"
+  );
+}
+
+export function isScopedWslMcpServer(server: McpServer, relayPath: string | undefined): boolean {
+  const transport = server.transport;
+  return (
+    isSidecarWslRelayPath(relayPath) &&
+    !server.disabledTools?.length &&
+    transport.type === "stdio" &&
+    transport.command === relayPath &&
+    transport.cwd === undefined &&
+    Object.keys(transport.env).length === 0 &&
+    transport.args.length === 2 &&
+    transport.args[0] === "--launch-file" &&
+    typeof transport.args[1] === "string" &&
+    isPrivateMcpLaunchFile(transport.args[1])
+  );
 }
 
 function requiredString(frame: FrameRecord, key: string): string | undefined {
@@ -365,10 +528,54 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function truncateLine(line: string): string {
-  return line.length > MALFORMED_LINE_ECHO_LIMIT
-    ? `${line.slice(0, MALFORMED_LINE_ECHO_LIMIT)}…`
-    : line;
+function parseMcpServers(value: unknown, relayPath?: string): McpServer[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return null;
+  const servers: McpServer[] = [];
+  for (const item of value) {
+    if (
+      isRecord(item) &&
+      BUILT_IN_MCP_SERVER_IDS.some(
+        (id) => item.id === id && item.name === BUILT_IN_MCP_SERVER_NAMES[id],
+      )
+    ) {
+      const parsed = mcpExternalServerCandidateSchema.safeParse(item);
+      if (!parsed.success || !parsed.data.enabled) return null;
+      const server = { ...parsed.data, description: "" };
+      if (server.transport.type === "stdio") {
+        if (!isScopedWslMcpServer(server, relayPath)) return null;
+        servers.push(server);
+        continue;
+      }
+      if (server.transport.type !== "http") return null;
+      const { url, headers } = server.transport;
+      const endpoint = new URL(url);
+      const auth = headers.Authorization;
+      if (
+        endpoint.protocol !== "http:" ||
+        endpoint.href !== url ||
+        endpoint.hostname !== "127.0.0.1" ||
+        endpoint.username ||
+        endpoint.password ||
+        !endpoint.port ||
+        endpoint.pathname !== "/mcp" ||
+        endpoint.search ||
+        endpoint.hash ||
+        Object.keys(headers).length !== 1 ||
+        !auth?.startsWith("Bearer ") ||
+        auth.length <= 7 ||
+        /[\r\n\0]/u.test(auth)
+      )
+        return null;
+      servers.push(server);
+    } else {
+      const parsed = mcpServerSchema.safeParse(item);
+      if (!parsed.success || !parsed.data.enabled) return null;
+      servers.push(parsed.data);
+    }
+  }
+  if (new Set(servers.map((server) => server.name)).size !== servers.length) return null;
+  return servers;
 }
 
 /**
@@ -446,6 +653,7 @@ export async function runSidecarLoop(
 
   const writer = new NdjsonEventWriter(output);
   const sessions = new Map<string, LiveSession>();
+  const endingSessions = new Set<string>();
   const tasks = new Set<Promise<void>>();
   let stopReason: SidecarExitReason | null = null;
   let buffer = "";
@@ -532,12 +740,45 @@ export async function runSidecarLoop(
       return;
     }
     const model = optionalString(frame.model);
+    const contextSize = optionalString(frame.contextSize);
     const resumeSessionId = optionalString(frame.resumeSessionId);
-    if (!model.ok || !resumeSessionId.ok) {
-      failInvalidFrame(frame, "start_session model and resumeSessionId must be non-empty strings");
+    const profileEnv = frame.profileEnv;
+    if (
+      profileEnv !== undefined &&
+      (!isRecord(profileEnv) ||
+        Object.entries(profileEnv).some(
+          ([key, value]) =>
+            !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ||
+            typeof value !== "string" ||
+            value.includes("\0"),
+        ))
+    ) {
+      failInvalidFrame(frame, "start_session profile environment is invalid");
       return;
     }
-    if (sessions.has(sessionId)) {
+    const wslLocation =
+      frame.wslLocation === undefined ? undefined : parseSidecarWslLocation(frame.wslLocation, cwd);
+    if (wslLocation === null || (wslLocation !== undefined && profileEnv !== undefined)) {
+      failInvalidFrame(frame, "start_session WSL location or options are invalid");
+      return;
+    }
+    const mcpServers = parseMcpServers(frame.mcpServers, wslLocation?.relayPath);
+    if (
+      !mcpServers ||
+      (wslLocation &&
+        mcpServers.some((server) => !isScopedWslMcpServer(server, wslLocation.relayPath)))
+    ) {
+      failInvalidFrame(frame, "start_session MCP configuration is invalid");
+      return;
+    }
+    if (!model.ok || !contextSize.ok || !resumeSessionId.ok) {
+      failInvalidFrame(
+        frame,
+        "start_session model, contextSize, and resumeSessionId must be non-empty strings",
+      );
+      return;
+    }
+    if (sessions.has(sessionId) || endingSessions.has(sessionId)) {
       emitError({
         sessionId,
         code: "duplicate_session",
@@ -546,7 +787,7 @@ export async function runSidecarLoop(
       });
       return;
     }
-    if (sessions.size >= policy.maxConcurrentSessions) {
+    if (sessions.size + endingSessions.size >= policy.maxConcurrentSessions) {
       emitError({
         sessionId,
         code: "session_limit",
@@ -562,29 +803,42 @@ export async function runSidecarLoop(
       threadId,
       providerId,
       cwd,
+      ...(wslLocation !== undefined ? { wslLocation } : {}),
       ...(model.value !== undefined ? { model: model.value } : {}),
+      ...(contextSize.value !== undefined ? { contextSize: contextSize.value } : {}),
       ...(resumeSessionId.value !== undefined ? { resumeSessionId: resumeSessionId.value } : {}),
+      ...(profileEnv !== undefined ? { profileEnv: profileEnv as Record<string, string> } : {}),
+      ...(mcpServers.length > 0 ? { mcpServers } : {}),
     };
     const session: LiveSession = {
       sessionId,
+      isWsl: wslLocation !== undefined,
+      ...(wslLocation?.relayPath ? { relayPath: wslLocation.relayPath } : {}),
       start: Promise.resolve(),
       activeTurn: null,
     };
     sessions.set(sessionId, session);
 
     const start = Promise.resolve()
-      .then(() => driver.startSession(request))
+      .then(() => {
+        if (sessions.get(sessionId) !== session) return;
+        return driver.startSession(request);
+      })
       .then(() => {
         if (sessions.get(sessionId) !== session) return;
         emit({ type: "session_started", sessionId });
       })
       .catch((error: unknown) => {
+        if (sessions.get(sessionId) !== session) return;
         sessions.delete(sessionId);
         session.activeTurn = null;
         emitError({
           sessionId,
           code: "session_start_failed",
-          message: errorMessage(error),
+          message:
+            request.mcpServers?.length || request.profileEnv !== undefined
+              ? "Sidecar provider session failed to start."
+              : errorMessage(error),
           fatal: false,
         });
       });
@@ -619,6 +873,36 @@ export async function runSidecarLoop(
       return;
     }
 
+    const incomingRelayPath = frame.relayPath;
+    if (
+      incomingRelayPath !== undefined &&
+      (!session.isWsl ||
+        !isSidecarWslRelayPath(incomingRelayPath) ||
+        (session.relayPath !== undefined && session.relayPath !== incomingRelayPath))
+    ) {
+      emitError({ sessionId, code: "turn_failed", message: "Invalid MCP relay identity." });
+      emit({ type: "turn_completed", sessionId, turnId, stopReason: "failed" });
+      return;
+    }
+    const relayPath = incomingRelayPath ?? session.relayPath;
+    const mcpServers = parseMcpServers(frame.mcpServers, relayPath);
+    const config =
+      frame.config === undefined ? undefined : sidecarPromptConfigSchema.safeParse(frame.config);
+    if (config && !config.success) {
+      emitError({ sessionId, code: "turn_failed", message: "Invalid prompt configuration." });
+      emit({ type: "turn_completed", sessionId, turnId, stopReason: "failed" });
+      return;
+    }
+    if (
+      !mcpServers ||
+      (session.isWsl && mcpServers.some((server) => !isScopedWslMcpServer(server, relayPath)))
+    ) {
+      emitError({ sessionId, code: "turn_failed", message: "Invalid MCP configuration." });
+      emit({ type: "turn_completed", sessionId, turnId, stopReason: "failed" });
+      return;
+    }
+    if (relayPath) session.relayPath = relayPath;
+
     const turn: ActiveTurn = {
       turnId,
       controller: new AbortController(),
@@ -630,6 +914,9 @@ export async function runSidecarLoop(
       sessionId,
       turnId,
       prompt: frame.prompt,
+      ...(config?.success ? { config: config.data } : {}),
+      ...(frame.mcpServers !== undefined ? { mcpServers } : {}),
+      ...(relayPath !== undefined ? { relayPath } : {}),
     };
 
     const task = (async (): Promise<void> => {
@@ -665,11 +952,44 @@ export async function runSidecarLoop(
             message: errorMessage(error),
             fatal: false,
           });
-          settleTurn(session, turn);
+          settleTurn(session, turn, "failed");
         }
       }
     })();
     track(task);
+  };
+
+  const handleEndSession = (frame: FrameRecord): void => {
+    const sessionId = requiredString(frame, "sessionId");
+    if (!sessionId) {
+      failInvalidFrame(frame, "end_session requires sessionId");
+      return;
+    }
+    const session = sessions.get(sessionId);
+    if (!session) return;
+    sessions.delete(sessionId);
+    endingSessions.add(sessionId);
+    if (session.activeTurn) {
+      const turn = session.activeTurn;
+      turn.controller.abort();
+      settleTurn(session, turn, SIDECAR_CANCELLED_STOP_REASON);
+    }
+    const release = async (): Promise<void> => {
+      try {
+        if (!driver.endSession) throw new Error("Sidecar driver cannot release a session.");
+        await driver.endSession({ type: "end_session", sessionId });
+      } catch {
+        emitError({
+          sessionId,
+          code: "session_end_failed",
+          message: "Sidecar session release failed.",
+        });
+      } finally {
+        await session.start;
+        endingSessions.delete(sessionId);
+      }
+    };
+    track(release());
   };
 
   const handleCancel = (frame: FrameRecord): void => {
@@ -811,12 +1131,14 @@ export async function runSidecarLoop(
 
   const handleSteerTurn = (frame: FrameRecord): void => {
     const turnId = requiredString(frame, "turnId");
-    if (!turnId || typeof frame.prompt !== "string") {
+    const config =
+      frame.config === undefined ? undefined : sidecarPromptConfigSchema.safeParse(frame.config);
+    if (!turnId || typeof frame.prompt !== "string" || (config && !config.success)) {
       const rpcId = requiredString(frame, "rpcId");
-      failInvalidFrame(frame, "steer_turn requires turnId and prompt");
+      failInvalidFrame(frame, "steer_turn requires turnId, prompt, and valid configuration");
       if (rpcId) {
         emitRpcResult(rpcId, requiredString(frame, "sessionId") ?? undefined, false, {
-          error: "steer_turn requires turnId and prompt",
+          error: "steer_turn requires turnId, prompt, and valid configuration",
         });
       }
       return;
@@ -831,6 +1153,7 @@ export async function runSidecarLoop(
         sessionId,
         turnId,
         prompt: String(frame.prompt),
+        ...(config?.success ? { config: config.data } : {}),
       });
       return undefined;
     });
@@ -914,10 +1237,10 @@ export async function runSidecarLoop(
     let parsed: unknown;
     try {
       parsed = JSON.parse(line);
-    } catch (error: unknown) {
+    } catch {
       emitError({
         code: "malformed_frame",
-        message: `invalid sidecar NDJSON (${errorMessage(error)}): ${truncateLine(line)}`,
+        message: "invalid sidecar NDJSON",
         fatal: false,
       });
       return;
@@ -943,6 +1266,9 @@ export async function runSidecarLoop(
         return;
       case "cancel":
         handleCancel(parsed);
+        return;
+      case "end_session":
+        handleEndSession(parsed);
         return;
       case "resolve_server_request":
         handleResolveServerRequest(parsed);

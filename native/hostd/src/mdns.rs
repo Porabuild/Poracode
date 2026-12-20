@@ -8,13 +8,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io;
-use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
 
 const MDNS_PORT: u16 = 5353;
 const MDNS_GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
@@ -23,7 +20,6 @@ const SERVICE_TTL: u32 = 4_500;
 const ADDRESS_TTL: u32 = 120;
 const REPEAT_DELAY: Duration = Duration::from_secs(1);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
-const READ_POLL: Duration = Duration::from_millis(200);
 const MAX_PACKET_BYTES: usize = 65_535;
 const MAX_INSTANCE_LABEL_BYTES: usize = 63;
 
@@ -45,7 +41,7 @@ pub struct MdnsAdvertiser {
 }
 
 struct ActiveAdvertisement {
-    stop: Arc<AtomicBool>,
+    stop: oneshot::Sender<()>,
     worker: JoinHandle<()>,
 }
 
@@ -63,8 +59,7 @@ impl MdnsAdvertiser {
                 let packet =
                     build_announcement(&advertisement).map_err(|_| "invalid mDNS advertisement")?;
                 self.stop();
-                let stop = Arc::new(AtomicBool::new(false));
-                let worker_stop = Arc::clone(&stop);
+                let (stop, worker_stop) = oneshot::channel();
                 let worker = thread::Builder::new()
                     .name("hostd-mdns".into())
                     .spawn(move || run_advertiser(packet, worker_stop))
@@ -85,7 +80,7 @@ impl MdnsAdvertiser {
 
     pub fn stop(&mut self) {
         if let Some(active) = self.active.take() {
-            active.stop.store(true, Ordering::Release);
+            let _ = active.stop.send(());
             let _ = active.worker.join();
         }
     }
@@ -97,44 +92,107 @@ impl Drop for MdnsAdvertiser {
     }
 }
 
-fn run_advertiser(packet: Vec<u8>, stop: Arc<AtomicBool>) {
+fn run_advertiser(packet: Vec<u8>, stop: oneshot::Receiver<()>) {
     let Ok(socket) = bind_socket() else {
         return;
     };
-    let multicast = SocketAddrV4::new(MDNS_GROUP, MDNS_PORT);
-    let _ = socket.send_to(&packet, multicast);
+    if socket.set_nonblocking(true).is_err() {
+        return;
+    }
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    runtime.block_on(async move {
+        let Ok(socket) = tokio::net::UdpSocket::from_std(socket) else {
+            return;
+        };
+        advertise(
+            socket,
+            packet,
+            SocketAddrV4::new(MDNS_GROUP, MDNS_PORT).into(),
+            stop,
+        )
+        .await;
+    });
+}
+
+async fn send_or_stop(
+    socket: &tokio::net::UdpSocket,
+    packet: &[u8],
+    target: SocketAddr,
+    stop: &mut oneshot::Receiver<()>,
+) -> bool {
+    tokio::select! {
+        biased;
+        _ = stop => false,
+        _ = socket.send_to(packet, target) => true,
+    }
+}
+
+async fn advertise(
+    socket: tokio::net::UdpSocket,
+    packet: Vec<u8>,
+    multicast: SocketAddr,
+    mut stop: oneshot::Receiver<()>,
+) {
+    if !send_or_stop(&socket, &packet, multicast, &mut stop).await {
+        return;
+    }
     let started = Instant::now();
     let mut next_repeat = Some(started + REPEAT_DELAY);
     let mut next_refresh = started + REFRESH_INTERVAL;
     let mut buffer = vec![0; MAX_PACKET_BYTES];
 
-    while !stop.load(Ordering::Acquire) {
-        let now = Instant::now();
-        if next_repeat.is_some_and(|deadline| now >= deadline) {
-            let _ = socket.send_to(&packet, multicast);
-            next_repeat = None;
-        }
-        if now >= next_refresh {
-            let _ = socket.send_to(&packet, multicast);
-            next_repeat = Some(now + REPEAT_DELAY);
-            next_refresh = now + REFRESH_INTERVAL;
-        }
-        match socket.recv_from(&mut buffer) {
-            Ok((length, remote)) => {
-                if parse_service_query(&buffer[..length]) {
-                    let _ = socket.send_to(&packet, remote);
+    loop {
+        let deadline = next_repeat.unwrap_or(next_refresh).min(next_refresh);
+        tokio::select! {
+            biased;
+            _ = &mut stop => break,
+            _ = tokio::time::sleep_until(deadline.into()) => {
+                let now = Instant::now();
+                if next_repeat.is_some_and(|deadline| now >= deadline) {
+                    if !send_or_stop(&socket, &packet, multicast, &mut stop).await {
+                        break;
+                    }
+                    next_repeat = None;
+                }
+                if now >= next_refresh {
+                    if !send_or_stop(&socket, &packet, multicast, &mut stop).await {
+                        break;
+                    }
+                    next_repeat = Some(now + REPEAT_DELAY);
+                    next_refresh = now + REFRESH_INTERVAL;
                 }
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(_) => break,
+            received = socket.recv_from(&mut buffer) => {
+                match received {
+                    Ok((length, remote)) => {
+                        if parse_service_query(&buffer[..length])
+                            && !send_or_stop(&socket, &packet, remote, &mut stop).await
+                        {
+                            break;
+                        }
+                    }
+                    Err(error) if transient_receive_error(&error) => {}
+                    Err(_) => break,
+                }
+            }
         }
     }
+}
+
+fn transient_receive_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionRefused
+    )
 }
 
 fn bind_socket() -> io::Result<UdpSocket> {
@@ -148,7 +206,6 @@ fn bind_socket() -> io::Result<UdpSocket> {
     socket.set_multicast_loop_v4(false)?;
     socket.set_multicast_ttl_v4(255)?;
     socket.set_broadcast(true)?;
-    socket.set_read_timeout(Some(READ_POLL))?;
     Ok(socket.into())
 }
 
@@ -448,6 +505,60 @@ mod tests {
         assert!(!parse_service_query(&[
             0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 63, 1
         ]));
+    }
+
+    #[test]
+    fn udp_receive_retries_transient_errors_only() {
+        for kind in [
+            io::ErrorKind::Interrupted,
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::ConnectionRefused,
+        ] {
+            assert!(transient_receive_error(&io::Error::from(kind)));
+        }
+        assert!(!transient_receive_error(&io::Error::from(
+            io::ErrorKind::PermissionDenied
+        )));
+        assert!(!transient_receive_error(&io::Error::from(
+            io::ErrorKind::NotConnected
+        )));
+    }
+
+    #[test]
+    fn advertiser_answers_queries_and_stops_without_a_poll_timeout()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let socket = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            let address = socket.local_addr()?;
+            let peer = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            let announcements = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            let (stop, stopped) = oneshot::channel();
+            let packet = vec![1, 2, 3];
+            let worker = tokio::spawn(advertise(
+                socket,
+                packet.clone(),
+                announcements.local_addr()?,
+                stopped,
+            ));
+            let mut buffer = [0; 128];
+            let (length, _) =
+                tokio::time::timeout(Duration::from_secs(2), announcements.recv_from(&mut buffer))
+                    .await??;
+            assert_eq!(&buffer[..length], &packet);
+            peer.send_to(&query(SERVICE_TYPE, 12, 0, 1), address)
+                .await?;
+            let (length, _) =
+                tokio::time::timeout(Duration::from_secs(2), peer.recv_from(&mut buffer)).await??;
+            assert_eq!(&buffer[..length], &packet);
+            stop.send(()).map_err(|_| "advertiser already stopped")?;
+            tokio::time::timeout(Duration::from_secs(2), worker).await??;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        })
     }
 
     #[test]

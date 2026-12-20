@@ -5,14 +5,15 @@
 mod posix_runtime;
 mod protocol;
 mod pty_bridge;
+mod recovery;
 mod store;
 mod terminal_events;
 #[cfg(windows)]
 mod windows_runtime;
 
 use protocol::{
-    Framing, PROTOCOL_VERSION,
-    v3::{CAPABILITIES, Provisioning},
+    Framing, INVENTORY_PROTOCOL_VERSION, PROTOCOL_VERSION,
+    v3::{Provisioning, capabilities},
 };
 use serde_json::json;
 use std::ffi::OsString;
@@ -34,8 +35,8 @@ fn arch() -> &'static str {
         other => other,
     }
 }
-fn hello() -> String {
-    json!({"helper":"poracode-execd", "helperVersion":env!("CARGO_PKG_VERSION"), "protocolVersion":PROTOCOL_VERSION, "platform":platform(), "arch":arch(), "capabilities":CAPABILITIES}).to_string()
+fn hello(version: u64) -> String {
+    json!({"helper":"poracode-execd", "helperVersion":env!("CARGO_PKG_VERSION"), "protocolVersion":version, "platform":platform(), "arch":arch(), "capabilities":capabilities(version)}).to_string()
 }
 /// Remove the opt-in `--binary-framing` flag anywhere in the argument list.
 /// The environment switch is the normal path; the flag exists for manual runs.
@@ -55,7 +56,10 @@ fn run() -> bool {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     let flag = take_binary_framing_flag(&mut args);
     if args.len() == 1 && args[0] == "--hello" {
-        return writeln!(io::stdout().lock(), "{}", hello()).is_ok();
+        return writeln!(io::stdout().lock(), "{}", hello(PROTOCOL_VERSION)).is_ok();
+    }
+    if args.len() == 1 && args[0] == "--hello-v6" {
+        return writeln!(io::stdout().lock(), "{}", hello(INVENTORY_PROTOCOL_VERSION)).is_ok();
     }
     if args.len() == 1 && args[0] == "--pty" {
         return pty_bridge::run();
@@ -73,6 +77,10 @@ fn run() -> bool {
         let _ = writeln!(io::stderr(), "executor: invalid provisioning");
         return false;
     };
+    if let Some(id) = &provisioning.migration_id {
+        protocol::set_migration_id(id);
+    }
+    protocol::set_protocol_version(provisioning.protocol_version);
     drop(frame);
     close_bootstrap_input();
     let framing = if flag || protocol::framing_from_env() == Framing::Binary {
@@ -123,21 +131,31 @@ mod tests {
     use super::*;
     #[test]
     fn hello_contract_is_exact() {
-        assert_eq!(hello(), json!({"helper":"poracode-execd", "helperVersion":"0.5.0", "protocolVersion":5, "platform":platform(), "arch":arch(), "capabilities":CAPABILITIES}).to_string());
+        assert_eq!(hello(PROTOCOL_VERSION), json!({"helper":"poracode-execd", "helperVersion":"0.5.0", "protocolVersion":5, "platform":platform(), "arch":arch(), "capabilities":protocol::v3::CAPABILITIES}).to_string());
+    }
+
+    #[test]
+    fn hello_v6_only_adds_inventory_pages_capability() -> serde_json::Result<()> {
+        let v6: serde_json::Value = serde_json::from_str(&hello(INVENTORY_PROTOCOL_VERSION))?;
+        let mut expected = protocol::v3::CAPABILITIES.to_vec();
+        expected.push("executor-inventory-pages-v1");
+        assert_eq!(v6["protocolVersion"], 6);
+        assert_eq!(v6["capabilities"], json!(expected));
+        Ok(())
     }
 
     #[test]
     fn hello_advertises_pipe_custody_only_where_it_is_implemented() {
-        let hello = hello();
-        #[cfg(unix)]
+        let hello = hello(PROTOCOL_VERSION);
+        #[cfg(any(unix, windows))]
         assert!(
             hello.contains("\"pipe-custody-v1\""),
-            "POSIX hello advertises pipe custody: {hello}"
+            "native hello advertises pipe custody: {hello}"
         );
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         assert!(
             !hello.contains("\"pipe-custody-v1\""),
-            "pipe custody is POSIX-only: {hello}"
+            "unsupported platform advertised pipe custody: {hello}"
         );
     }
 

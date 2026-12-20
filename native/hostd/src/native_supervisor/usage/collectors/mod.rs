@@ -9,8 +9,9 @@ pub mod oauth_providers;
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
+use std::fs;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -235,6 +236,220 @@ pub fn expand_tilde_path(raw: &str) -> String {
     trimmed.to_owned()
 }
 
+pub(super) fn profile_credential_generation(id: &str, instance: &Value) -> Option<String> {
+    let driver = id.split_once(':')?.0;
+    let field = match driver {
+        "claude" => "/config/configDir",
+        "codex" | "gemini" => "/config/homeDir",
+        _ => return None,
+    };
+    let home = instance.pointer(field)?.as_str()?.trim();
+    let home = PathBuf::from(expand_tilde_path(home));
+    let path = if driver == "claude" {
+        home.join(".credentials.json")
+    } else if driver == "codex" {
+        home.join("auth.json")
+    } else {
+        return Some(gemini_credential_generation(&home));
+    };
+    Some(credential_file_generation(&path))
+}
+
+pub(super) fn gemini_credential_generation(home: &Path) -> String {
+    let dir = if home.file_name().is_some_and(|name| name == ".gemini") {
+        home.to_path_buf()
+    } else {
+        home.join(".gemini")
+    };
+    let path = dir.join("oauth_creds.json");
+    format!("{path:?}:{}", credential_file_generation(&path))
+}
+
+pub(super) fn default_gemini_credential_generation() -> Option<String> {
+    let home = ["GEMINI_CLI_HOME", "GEMINI_HOME"]
+        .iter()
+        .find_map(|key| {
+            env::var(key)
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        })
+        .map(PathBuf::from)
+        .or_else(|| user_home_dir().map(|home| home.join(".gemini")))?;
+    Some(gemini_credential_generation(&home))
+}
+
+fn credential_file_generation(path: &Path) -> String {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return "not-file".into(),
+        Err(error) => return format!("metadata-error:{:?}", error.kind()),
+    };
+    let mut generation = format!(
+        "{}:{:?}:{:?}",
+        metadata.len(),
+        metadata.modified().ok(),
+        metadata.created().ok()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        generation.push_str(&format!(
+            ":{}:{}:{}:{}",
+            metadata.dev(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec()
+        ));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let identity = std::fs::OpenOptions::new()
+            .read(true)
+            .access_mode(0)
+            .open(path)
+            .ok()
+            .and_then(|file| crate::windows_file::from_file(&file).ok());
+        generation.push_str(&format!(":{identity:?}"));
+    }
+    generation
+}
+
+fn devin_account_dir(base: &Path, owner: &str) -> Option<PathBuf> {
+    if owner.is_empty() || owner.len() > 256 {
+        return None;
+    }
+    let name: String = owner
+        .encode_utf16()
+        .take(48)
+        .map(|c| match u8::try_from(c) {
+            Ok(c) if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-') => char::from(c),
+            _ => '_',
+        })
+        .collect();
+    let root = base.join(format!("{name}-{}", crate::auth::sha256_hex(owner)));
+    let data = if cfg!(windows) {
+        root.clone()
+    } else {
+        root.join("data")
+    };
+    let config = if cfg!(windows) {
+        root.clone()
+    } else {
+        root.join("config")
+    };
+    let manifest = root.join("poracode-account.json");
+    let dir = data.join("devin");
+    for path in [
+        &root,
+        &data,
+        &config,
+        &dir,
+        &manifest,
+        &dir.join("credentials.toml"),
+    ] {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() => return None,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    if !fs::symlink_metadata(&manifest).ok()?.is_file() {
+        return None;
+    }
+    match fs::symlink_metadata(dir.join("credentials.toml")) {
+        Ok(meta) if !meta.is_file() => return None,
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    let file = fs::File::open(manifest).ok()?;
+    let mut bytes = Vec::new();
+    file.take(64 * 1024 + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 64 * 1024 {
+        return None;
+    }
+    let record: Value = serde_json::from_slice(&bytes).ok()?;
+    if record["format"] != 1 || record["kind"] != "devin-account-root" || record["ownerId"] != owner
+    {
+        return None;
+    }
+    Some(dir)
+}
+
+fn devin_profile_dir(owner: &str) -> Option<PathBuf> {
+    let home = user_home_dir()?;
+    let base = if cfg!(windows) {
+        env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData/Roaming"))
+    } else {
+        env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local/share"))
+    };
+    if !base.is_absolute() {
+        return None;
+    }
+    devin_account_dir(&base.join("Poracode/devin-accounts"), owner)
+}
+
+pub(super) fn profile_identity(
+    map_key: &str,
+    instance: &Value,
+) -> Option<(String, &'static CollectorSpec)> {
+    if instance.get("enabled").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    let driver = instance
+        .get("driver")
+        .or_else(|| instance.get("kind"))?
+        .as_str()?
+        .trim();
+    let spec = find_collector_spec(driver)?;
+    let home_field = match spec.id {
+        "claude" => Some("/config/configDir"),
+        "codex" | "gemini" => Some("/config/homeDir"),
+        _ => None,
+    };
+    if let Some(field) = home_field
+        && instance
+            .pointer(field)
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        return None;
+    }
+    let raw_id = instance
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(map_key);
+    if spec.id == "devin"
+        && (instance
+            .pointer("/config/auth/kind")
+            .and_then(Value::as_str)
+            != Some("isolated-owner")
+            || instance
+                .pointer("/config/format")
+                .is_some_and(|v| v.as_u64().is_none_or(|n| !matches!(n, 1 | 2)))
+            || raw_id.is_empty())
+    {
+        return None;
+    }
+    let provider_id = if raw_id.starts_with(&format!("{driver}:")) {
+        raw_id.to_owned()
+    } else {
+        format!("{driver}:{raw_id}")
+    };
+    Some((provider_id, spec))
+}
+
 pub fn extract_profile_targets(
     settings_doc: &Value,
     secrets: &UsageSecretStore,
@@ -247,33 +462,9 @@ pub fn extract_profile_targets(
     };
     let mut targets = Vec::new();
     for (map_key, instance) in instances {
-        if instance.get("enabled").and_then(Value::as_bool) == Some(false) {
-            continue;
-        }
-        let Some(driver) = instance
-            .get("driver")
-            .or_else(|| instance.get("kind"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
+        let Some((provider_id, spec)) = profile_identity(map_key, instance) else {
             continue;
         };
-        let Some(spec) = find_collector_spec(driver) else {
-            continue;
-        };
-        let raw_id = instance
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(map_key.as_str());
-        let provider_id = if raw_id.starts_with(&format!("{driver}:")) {
-            raw_id.to_owned()
-        } else {
-            format!("{driver}:{raw_id}")
-        };
-
         let mut env_overrides = BTreeMap::new();
         let mut isolated_home = false;
         if let Some(vars) = instance.get("environment").and_then(Value::as_object) {
@@ -294,12 +485,16 @@ pub fn extract_profile_targets(
                 }
             }
         }
-        if let Some(home_dir) = instance
-            .pointer("/config/homeDir")
-            .or_else(|| instance.pointer("/config/configDir"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        if let Some(home_dir) = (if spec.id == "claude" {
+            instance.pointer("/config/configDir")
+        } else {
+            instance
+                .pointer("/config/homeDir")
+                .or_else(|| instance.pointer("/config/configDir"))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
             && let Some(env_key) = spec.home_env_key
         {
             env_overrides.insert(env_key.to_owned(), expand_tilde_path(home_dir));
@@ -308,6 +503,24 @@ pub fn extract_profile_targets(
         if let Some(env_key) = spec.home_env_key
             && env_overrides.get(env_key).is_some_and(|v| !v.is_empty())
         {
+            isolated_home = true;
+        }
+        if spec.id == "devin" {
+            let owner = instance
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(map_key);
+            let Some(dir) = devin_profile_dir(owner) else {
+                continue;
+            };
+            env_overrides.insert(
+                "DEVIN_CONFIG_DIR".into(),
+                dir.to_string_lossy().into_owned(),
+            );
+            env_overrides.insert("WINDSURF_API_KEY".into(), String::new());
+            env_overrides.insert("DEVIN_API_KEY".into(), String::new());
             isolated_home = true;
         }
         targets.push(ProfileUsageTarget {
@@ -521,4 +734,49 @@ pub fn parse_retry_after(headers: &HashMap<String, String>, now_ms: u64) -> Opti
         return Some(now_ms + (secs * 1000.0).round() as u64);
     }
     None
+}
+
+#[cfg(test)]
+mod devin_account_tests {
+    use super::*;
+
+    #[test]
+    fn account_directory_requires_matching_regular_manifest_and_credentials() -> std::io::Result<()>
+    {
+        let fixture = tempfile::tempdir()?;
+        let owner = "work";
+        let root = fixture
+            .path()
+            .join(format!("{owner}-{}", crate::auth::sha256_hex(owner)));
+        let dir = if cfg!(windows) {
+            root.join("devin")
+        } else {
+            root.join("data/devin")
+        };
+        fs::create_dir_all(&dir)?;
+        let manifest = root.join("poracode-account.json");
+        assert!(devin_account_dir(fixture.path(), owner).is_none());
+        fs::write(
+            &manifest,
+            br#"{"format":1,"kind":"devin-account-root","ownerId":"other"}"#,
+        )?;
+        assert!(devin_account_dir(fixture.path(), owner).is_none());
+        fs::write(
+            &manifest,
+            br#"{"format":1,"kind":"devin-account-root","ownerId":"work"}"#,
+        )?;
+        assert_eq!(devin_account_dir(fixture.path(), owner), Some(dir.clone()));
+        fs::create_dir(dir.join("credentials.toml"))?;
+        assert!(devin_account_dir(fixture.path(), owner).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn shared_devin_profiles_are_not_usage_accounts() {
+        for kind in ["native-default", "owner-reference"] {
+            let instance =
+                json!({"driver": "devin", "id": "work", "config": {"auth": {"kind": kind}}});
+            assert!(profile_identity("work", &instance).is_none());
+        }
+    }
 }

@@ -467,20 +467,19 @@ impl SettingsAuthority {
         let persisted_contents = read_settings_file(&settings_path)?;
         let (raw, settings, document_version) = match persisted_contents.as_deref() {
             None => {
-                let mut raw = Map::new();
-                if let Some(database) = legacy_db
-                    && let Ok(doc) = database.settings()
-                    && let Some(existing) = doc
-                        .get("settings")
-                        .and_then(|s| s.get(crate::db::SETTINGS_KEY).or(Some(s)))
-                        .and_then(Value::as_object)
-                {
-                    for (k, v) in existing {
-                        if k != SETTINGS_DOCUMENT_VERSION_KEY && k != crate::db::SETTINGS_KEY {
-                            raw.insert(k.clone(), v.clone());
-                        }
-                    }
-                }
+                let mut raw = match legacy_db {
+                    Some(database) => database
+                        .legacy_shared_settings()
+                        .map_err(|_| SettingsAuthorityError::Io {
+                            message: "Failed to read legacy settings.".to_owned(),
+                        })?
+                        .map(|value| parse_raw_settings_json(&value))
+                        .transpose()?
+                        .unwrap_or_default(),
+                    None => Map::new(),
+                };
+                raw.remove(SETTINGS_DOCUMENT_VERSION_KEY);
+                raw.remove(crate::db::SETTINGS_KEY);
                 let settings = decode_settings_map(&raw)?;
                 let version = settings_document_version_for(&settings);
                 (raw, settings, version)
@@ -628,7 +627,7 @@ impl SettingsAuthority {
 
         let mut next_raw = state.raw.clone();
         apply_subject_to_raw(&mut next_raw, &subject, value.as_ref())?;
-        let next_settings = decode_settings_map(&next_raw)?;
+        let next_settings = decode_settings_update(&next_raw)?;
         assert_only_declared_subjects_changed(
             &state.settings,
             &next_settings,
@@ -749,7 +748,7 @@ impl SettingsAuthority {
             next_raw.insert(key, value);
         }
 
-        let next_settings = decode_settings_map(&next_raw)?;
+        let next_settings = decode_settings_update(&next_raw)?;
         let changed_fields = diff_top_level_fields(&state.settings, &next_settings);
         let prev_subjects = collect_all_subjects(&state.settings)?;
         let next_subjects = collect_all_subjects(&next_settings)?;
@@ -815,7 +814,7 @@ impl SettingsAuthority {
         for (key, value) in patch {
             next_raw.insert(key, value);
         }
-        let next_settings = decode_settings_map(&next_raw)?;
+        let next_settings = decode_settings_update(&next_raw)?;
         let changed_fields = diff_top_level_fields(&state.settings, &next_settings);
         let prev_subjects = collect_all_subjects(&state.settings)?;
         let next_subjects = collect_all_subjects(&next_settings)?;
@@ -849,7 +848,7 @@ impl SettingsAuthority {
             });
         }
         let next_raw = parse_raw_settings_json(contents)?;
-        let next_settings = decode_settings_map(&next_raw)?;
+        let next_settings = decode_settings_update(&next_raw)?;
 
         let mut state = self.lock_state();
         if let Some(expected) = expected_contents
@@ -969,7 +968,7 @@ impl SettingsAuthority {
                     agents.remove(agent_kind);
                 }
             }
-            let next_settings = decode_settings_map(&next_raw)?;
+            let next_settings = decode_settings_update(&next_raw)?;
             assert_only_declared_subjects_changed(
                 &state.settings,
                 &next_settings,
@@ -1007,6 +1006,7 @@ impl SettingsAuthority {
             (wire, committed)
         };
 
+        self.notify_commit_listeners(&commit_for_bus);
         if let Some(bus) = events {
             commit_for_bus.publish_to(bus);
         }
@@ -1585,9 +1585,178 @@ fn parse_raw_settings_json(contents: &str) -> Result<Map<String, Value>, Setting
     Ok(obj.clone())
 }
 
+fn validate_common_settings(settings: &Map<String, Value>) -> Result<(), SettingsAuthorityError> {
+    let strings = [
+        "themePreset",
+        "windowsShellPath",
+        "windowsInternalShellPath",
+        "windowsShellArguments",
+        "commitGenProvider",
+        "commitGenModel",
+        "commitGenEffort",
+        "titleGenProvider",
+        "titleGenModel",
+        "titleGenEffort",
+        "conflictResolverProvider",
+        "conflictResolverModel",
+        "conflictResolverEffort",
+        "experimentJudgeProvider",
+        "experimentJudgeModel",
+        "experimentJudgeEffort",
+        "wslCommitGenProvider",
+        "wslCommitGenModel",
+        "wslCommitGenEffort",
+        "wslTitleGenProvider",
+        "wslTitleGenModel",
+        "wslTitleGenEffort",
+        "wslConflictResolverProvider",
+        "wslConflictResolverModel",
+        "wslConflictResolverEffort",
+        "remoteAccessAdvertisedUrl",
+        "worktreeBasePath",
+        "wslWorktreeBasePath",
+        "crossagentRoutingGuide",
+    ];
+    let booleans = [
+        "commitGenFast",
+        "titleGenFast",
+        "conflictResolverFast",
+        "experimentJudgeFast",
+        "wslCommitGenFast",
+        "wslTitleGenFast",
+        "wslConflictResolverFast",
+        "collapseTerminalComposer",
+        "showAllPermissionModes",
+        "launchAtStartup",
+        "startMinimized",
+        "closeToTray",
+        "remoteAccessEnabled",
+        "remoteAccessLanEnabled",
+        "remoteAccessTailscaleHttps",
+        "autoMarkDoneOnPrMerge",
+        "homeScopeEnabled",
+        "sidebarTranslucency",
+        "colorfulProjectBadges",
+        "newsLineEnabled",
+        "newsLineActivity",
+        "autoShowTerminalPanel",
+        "computerUseLockedUse",
+        "computerUseLockedUseDimDisplay",
+        "editorLspEnabled",
+        "searchUseIgnoreFiles",
+        "notificationsEnabled",
+        "notificationSound",
+        "remotePushEnabled",
+        "remotePushRedactContent",
+        "disableCliHookPlugin",
+    ];
+    for (field, value) in settings {
+        let field = field.as_str();
+        let valid = if strings.contains(&field) {
+            value.is_string()
+                && (field != "windowsShellArguments"
+                    || value
+                        .as_str()
+                        .is_some_and(|s| s.encode_utf16().count() <= 8192))
+        } else if booleans.contains(&field) {
+            value.is_boolean()
+        } else {
+            match field {
+                "locale" => matches!(
+                    value.as_str(),
+                    Some(
+                        "system"
+                            | "en"
+                            | "es"
+                            | "ru"
+                            | "uk"
+                            | "zh-CN"
+                            | "ja"
+                            | "pt-BR"
+                            | "de"
+                            | "fr"
+                            | "ko"
+                            | "pl"
+                            | "vi"
+                            | "tr"
+                    )
+                ),
+                "gitTextLanguage" => matches!(
+                    value.as_str(),
+                    Some(
+                        "match-app"
+                            | "en"
+                            | "es"
+                            | "ru"
+                            | "uk"
+                            | "zh-CN"
+                            | "ja"
+                            | "pt-BR"
+                            | "de"
+                            | "fr"
+                            | "ko"
+                            | "pl"
+                            | "vi"
+                            | "tr"
+                    )
+                ),
+                "themeMode" => matches!(value.as_str(), Some("system" | "light" | "dark")),
+                "terminalPosition" => matches!(value.as_str(), Some("right" | "bottom")),
+                "conflictResolverPresentationMode" | "wslConflictResolverPresentationMode" => {
+                    matches!(value.as_str(), Some("terminal" | "gui"))
+                }
+                "followUpBehavior" => matches!(value.as_str(), Some("steer" | "queue")),
+                "threadDocksPlacement" => matches!(value.as_str(), Some("composer" | "right")),
+                "cliPickerTarget" => {
+                    matches!(value.as_str(), Some("ask" | "terminal" | "composer"))
+                }
+                "threadRemoveAction" => matches!(value.as_str(), Some("archive" | "delete")),
+                "newThreadMode" | "gitReviewMode" => {
+                    matches!(value.as_str(), Some("page" | "panel"))
+                }
+                "worktreeStorageMode" => {
+                    matches!(value.as_str(), Some("global" | "project-relative"))
+                }
+                "prCreateMode" => matches!(value.as_str(), Some("dialog" | "auto")),
+                "prAutomationDefault" => matches!(value.as_str(), Some("off" | "fix" | "merge")),
+                "prMergeMethod" => matches!(value.as_str(), Some("merge" | "squash" | "rebase")),
+                "commitDefaultAction" => matches!(
+                    value.as_str(),
+                    Some("commit" | "commit-push" | "commit-push-pr")
+                ),
+                "notificationFilter" => matches!(value.as_str(), Some("unfocused" | "all")),
+                "usageDisplayMode" => matches!(value.as_str(), Some("used" | "remaining")),
+                "threadDocksOrder" => value.as_array().is_some_and(|items| {
+                    items.iter().all(|item| {
+                        item.as_str()
+                            .is_some_and(|kind| THREAD_DOCK_KINDS.contains(&kind))
+                    })
+                }),
+                _ => true,
+            }
+        };
+        if !valid {
+            return Err(SettingsAuthorityError::corrupt(format!(
+                "Shared settings contain an invalid {field} value."
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn decode_settings_update(
+    raw: &Map<String, Value>,
+) -> Result<Map<String, Value>, SettingsAuthorityError> {
+    decode_settings_map(raw).map_err(|error| match error {
+        SettingsAuthorityError::Corrupt { message } => SettingsAuthorityError::invalid(message),
+        other => other,
+    })
+}
+
 fn decode_settings_map(
     raw: &Map<String, Value>,
 ) -> Result<Map<String, Value>, SettingsAuthorityError> {
+    validate_common_settings(raw)?;
     let mut settings = Map::new();
     for (key, value) in raw {
         if key == SETTINGS_DOCUMENT_VERSION_KEY {
@@ -1666,7 +1835,7 @@ fn normalize_privacy_value(existing: Option<&Value>) -> Result<Value, SettingsAu
             };
             let product_analytics = bool_or_err("productAnalytics")?;
             let crash_reports = bool_or_err("crashReports")?;
-            let native_crash_dumps = crash_reports && bool_or_err("nativeCrashDumps")?;
+            let native_crash_dumps = bool_or_err("nativeCrashDumps")? && crash_reports;
             let consent_decided = bool_or_err("consentDecided")?;
             Ok(json!({
                 "productAnalytics": product_analytics,
@@ -2164,7 +2333,11 @@ pub enum CompatSettingsWriteError {
         message: String,
     },
     Invalid(String),
-    Database(String),
+    Failure {
+        status: u16,
+        code: &'static str,
+        message: &'static str,
+    },
 }
 
 /// Read the authoritative settings document envelope (`{ settings: { "shared-settings": ... }, version, settingsVersion }`),
@@ -2249,6 +2422,42 @@ pub fn write_compat_settings_patch(
             "Settings patch must be a JSON object.".to_owned(),
         ));
     };
+    if check_forbidden_keys {
+        let redacted_mcp = patch_map
+            .get("mcpServers")
+            .and_then(Value::as_array)
+            .is_some_and(|servers| {
+                servers.iter().any(|server| {
+                    server
+                        .get("transport")
+                        .is_some_and(crate::app_controls::contains_mcp_redaction)
+                })
+            });
+        let redacted_instances = patch_map
+            .get("agentInstances")
+            .and_then(Value::as_object)
+            .is_some_and(|instances| {
+                instances.values().any(|instance| {
+                    instance
+                        .get("environment")
+                        .and_then(Value::as_object)
+                        .is_some_and(|environment| {
+                            environment.values().any(|variable| {
+                                variable.as_object().is_some_and(|fields| {
+                                    fields.contains_key("sensitive")
+                                        && !fields.contains_key("value")
+                                })
+                            })
+                        })
+                })
+            });
+        if redacted_mcp || redacted_instances {
+            return Err(CompatSettingsWriteError::Invalid(
+                "Redacted credentials cannot be saved through general settings. Use the dedicated settings controls."
+                    .to_owned(),
+            ));
+        }
+    }
     if check_forbidden_keys && let Some(forbidden) = crate::db::find_forbidden_setting_key(patch) {
         return Err(CompatSettingsWriteError::ForbiddenSettingKey(forbidden));
     }
@@ -2262,25 +2471,9 @@ pub fn write_compat_settings_patch(
             }
             Some(v) => Some(u64::try_from(v).unwrap_or(u64::MAX)),
         };
-        let mut combined = Map::new();
-        if auth.sequence() == 0
-            && auth.persisted_contents().is_none()
-            && let Some(database) = db
-            && let Ok(doc) = database.settings()
-            && let Some(existing) = doc
-                .pointer("/settings/shared-settings")
-                .and_then(Value::as_object)
-        {
-            for (k, v) in existing {
-                combined.insert(k.clone(), v.clone());
-            }
-        }
-        for (k, v) in patch_map {
-            combined.insert(k.clone(), v.clone());
-        }
         let commit = auth
             .patch(
-                combined,
+                patch_map.clone(),
                 expected_u64,
                 SettingsWriteOptions {
                     allow_privacy_write,
@@ -2302,10 +2495,14 @@ pub fn write_compat_settings_patch(
                     field,
                     message,
                 },
-                SettingsAuthorityError::Invalid { message }
-                | SettingsAuthorityError::Corrupt { message }
-                | SettingsAuthorityError::Io { message }
-                | SettingsAuthorityError::Overloaded { message, .. } => {
+                SettingsAuthorityError::Corrupt { .. }
+                | SettingsAuthorityError::Io { .. }
+                | SettingsAuthorityError::Overloaded { .. } => CompatSettingsWriteError::Failure {
+                    status: err.http_status(),
+                    code: err.code(),
+                    message: "The host could not save settings.",
+                },
+                SettingsAuthorityError::Invalid { message } => {
                     CompatSettingsWriteError::Invalid(message)
                 }
                 SettingsAuthorityError::UnsupportedVersion { version } => {
@@ -2325,8 +2522,10 @@ pub fn write_compat_settings_patch(
         return Ok((merged_value, new_version));
     }
 
-    let database = db.ok_or_else(|| {
-        CompatSettingsWriteError::Database("The host database is not configured.".to_owned())
+    let database = db.ok_or(CompatSettingsWriteError::Failure {
+        status: 500,
+        code: "settings_io_error",
+        message: "The host database is not configured.",
     })?;
     database
         .update_shared_settings(patch, expected_version, events)
@@ -2334,6 +2533,11 @@ pub fn write_compat_settings_patch(
             crate::db::SettingsUpdateError::Conflict { current_version } => {
                 CompatSettingsWriteError::Conflict { current_version }
             }
+            crate::db::SettingsUpdateError::Storage => CompatSettingsWriteError::Failure {
+                status: 500,
+                code: "settings_io_error",
+                message: "The host could not save settings.",
+            },
             crate::db::SettingsUpdateError::Invalid(msg) => CompatSettingsWriteError::Invalid(msg),
         })
 }
@@ -2343,6 +2547,43 @@ pub fn write_compat_settings_patch(
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn rejects_invalid_common_settings_on_read_and_write() {
+        for (field, value) in [
+            ("themeMode", json!(42)),
+            ("windowsShellArguments", json!([])),
+            ("remoteAccessEnabled", json!("true")),
+            ("threadDocksOrder", json!(["agents", "unknown"])),
+            (
+                "privacy",
+                json!({"crashReports": false, "nativeCrashDumps": "yes"}),
+            ),
+        ] {
+            let write_dir = tempfile::tempdir().expect("write tempdir");
+            let auth = SettingsAuthority::open(write_dir.path()).expect("open");
+            let error = auth
+                .update_subject(
+                    SettingsSubject::Field {
+                        field: field.to_owned(),
+                    },
+                    Some(value.clone()),
+                    None,
+                    true,
+                )
+                .expect_err("invalid update");
+            assert_eq!(error.http_status(), 400);
+            assert!(!auth.settings_path().exists());
+            let read_dir = tempfile::tempdir().expect("read tempdir");
+            let raw = json!({(field): value});
+            fs::write(read_dir.path().join("settings.json"), raw.to_string())
+                .expect("write fixture");
+            let error = SettingsAuthority::open(read_dir.path())
+                .err()
+                .expect("invalid file");
+            assert_eq!(error.http_status(), 500);
+        }
+    }
 
     #[test]
     fn v3_v4_v5_version_stamping_and_thread_docks_compat() {
@@ -2597,6 +2838,70 @@ mod tests {
     }
 
     #[test]
+    fn transaction_notifies_commit_listeners_only_after_success() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = Arc::new(SettingsAuthority::open(dir.path()).expect("open"));
+        let notifications = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&notifications);
+        let authority = Arc::downgrade(&auth);
+        auth.add_commit_listener(Arc::new(move |commit| {
+            let authority = authority.upgrade().expect("authority");
+            assert_eq!(authority.sequence(), commit.sequence);
+            observed
+                .lock()
+                .expect("notifications")
+                .push(commit.sequence);
+        }));
+        let subject = SettingsSubject::Field {
+            field: "disabledBuiltInMcpServers".to_owned(),
+        };
+        let initial = auth.read_subject(&subject).expect("subject");
+        let mutation = json!({
+            "version": 1,
+            "authorityId": auth.authority_id(),
+            "edits": [{
+                "subject": subject,
+                "expectedRevision": initial.revision,
+                "operation": "set",
+                "value": {"browser": true}
+            }]
+        });
+        let result = auth
+            .mutate_transaction(&mutation, SettingsWriteOptions::user_ui(), None)
+            .expect("commit");
+        assert_eq!(result["status"], "committed");
+        assert_eq!(*notifications.lock().expect("notifications"), vec![1]);
+
+        let conflict = auth
+            .mutate_transaction(&mutation, SettingsWriteOptions::user_ui(), None)
+            .expect("conflict");
+        assert_eq!(conflict["status"], "conflict");
+        assert_eq!(*notifications.lock().expect("notifications"), vec![1]);
+        assert!(
+            auth.mutate_transaction(&json!({}), SettingsWriteOptions::user_ui(), None)
+                .is_err()
+        );
+        assert_eq!(*notifications.lock().expect("notifications"), vec![1]);
+
+        let current = auth.read_subject(&subject).expect("current subject");
+        let unchanged = json!({
+            "version": 1,
+            "authorityId": auth.authority_id(),
+            "edits": [{
+                "subject": subject,
+                "expectedRevision": current.revision,
+                "operation": "set",
+                "value": {"browser": true}
+            }]
+        });
+        let result = auth
+            .mutate_transaction(&unchanged, SettingsWriteOptions::user_ui(), None)
+            .expect("unchanged commit");
+        assert_eq!(result["status"], "committed");
+        assert_eq!(*notifications.lock().expect("notifications"), vec![1, 2]);
+    }
+
+    #[test]
     fn subject_optimistic_concurrency_monotonic_counters_and_events() {
         let dir = tempfile::tempdir().expect("tempdir");
         let auth = Arc::new(SettingsAuthority::open(dir.path()).expect("open"));
@@ -2698,6 +3003,121 @@ mod tests {
     }
 
     #[test]
+    fn compat_settings_storage_failure_keeps_version_and_sends_no_event() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = SettingsAuthority::open(dir.path()).expect("open");
+        let events = crate::events::EventBus::new();
+        let (_, rx) = events.subscribe();
+        std::fs::create_dir(dir.path().join("settings.json")).expect("block file");
+        let result = write_compat_settings_patch(
+            Some(&auth),
+            None,
+            &events,
+            &json!({ "themeMode": "dark" }),
+            Some(0),
+            true,
+            true,
+        );
+        assert!(
+            matches!(
+                result,
+                Err(CompatSettingsWriteError::Failure {
+                    status: 500,
+                    code: "settings_io_error",
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        assert_eq!(auth.sequence(), 0);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn legacy_settings_reject_corrupt_rows_and_exclude_unrelated_app_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+        db.execute_op("set_state", &json!({"key": "other-state", "value": "true"}))
+            .expect("seed");
+        let auth = SettingsAuthority::open_with_legacy_db(dir.path(), Some(&db)).expect("open");
+        assert!(
+            !auth
+                .read_full()
+                .expect("read")
+                .settings
+                .contains_key("other-state")
+        );
+        for value in ["{", "[]", "null"] {
+            db.execute_op(
+                "set_state",
+                &json!({"key": crate::db::SETTINGS_KEY, "value": value}),
+            )
+            .expect("seed");
+            assert!(matches!(
+                SettingsAuthority::open_with_legacy_db(dir.path(), Some(&db)),
+                Err(SettingsAuthorityError::Corrupt { .. })
+            ));
+        }
+        db.execute_op(
+            "set_state",
+            &json!({"key": crate::db::SETTINGS_KEY, "value": json!({(SETTINGS_DOCUMENT_VERSION_KEY): 999}).to_string()}),
+        ).expect("seed unsupported version");
+        assert!(matches!(
+            SettingsAuthority::open_with_legacy_db(dir.path(), Some(&db)),
+            Err(SettingsAuthorityError::UnsupportedVersion { .. })
+        ));
+        assert!(!dir.path().join("settings.json").exists());
+    }
+
+    #[test]
+    fn compat_settings_reject_redacted_credentials_without_persisting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = SettingsAuthority::open(dir.path()).expect("open");
+        let events = crate::events::EventBus::new();
+        let stored = json!({
+            "mcpServers": [{
+                "id": "server", "name": "server",
+                "transport": {
+                    "type": "http", "url": "https://example.com/mcp?token=secret",
+                    "headers": { "Authorization": "Bearer secret" }
+                }
+            }],
+            "agentInstances": {
+                "work": {
+                    "id": "work", "driver": "claude",
+                    "environment": { "TOKEN": { "value": "secret", "sensitive": true } }
+                }
+            }
+        });
+        write_compat_settings_patch(Some(&auth), None, &events, &stored, None, true, false)
+            .expect("trusted seed");
+        let redacted = crate::app_controls::redact_shared_settings(&stored);
+        for field in ["mcpServers", "agentInstances"] {
+            let patch = json!({ (field): redacted[field].clone() });
+            assert!(matches!(
+                write_compat_settings_patch(Some(&auth), None, &events, &patch, None, true, true),
+                Err(CompatSettingsWriteError::Invalid(_))
+            ));
+        }
+        let snapshot = auth.read_full().expect("read");
+        assert_eq!(snapshot.settings["mcpServers"], stored["mcpServers"]);
+        assert_eq!(
+            snapshot.settings["agentInstances"],
+            stored["agentInstances"]
+        );
+        write_compat_settings_patch(
+            Some(&auth),
+            None,
+            &events,
+            &json!({ "themeMode": "dark" }),
+            None,
+            true,
+            true,
+        )
+        .expect("non-secret patch");
+    }
+
+    #[test]
     fn compat_settings_unifies_settings_json_reads_writes_and_cas() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
@@ -2711,7 +3131,7 @@ mod tests {
         )
         .expect("seed db");
 
-        let auth = SettingsAuthority::open(dir.path()).expect("open");
+        let auth = SettingsAuthority::open_with_legacy_db(dir.path(), Some(&db)).expect("open");
         let initial_doc = read_compat_settings_doc(Some(&auth), Some(&db)).expect("read fallback");
         assert_eq!(
             initial_doc["settings"]["shared-settings"]["locale"],

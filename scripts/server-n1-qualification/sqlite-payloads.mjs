@@ -136,7 +136,7 @@ export function fingerprintPayloads({
     // scan is tolerant to payload-shape drift between N-1 and candidate.
     fingerprint.goalItem = database
       .prepare(
-        "SELECT item_id, type, state FROM thread_runtime_items WHERE thread_id = ? AND payload LIKE ?",
+        "SELECT item_id, type, state, payload FROM thread_runtime_items WHERE thread_id = ? AND type = 'goal' AND payload LIKE ?",
       )
       .get(shellId, `%${goalMarker}%`);
   }

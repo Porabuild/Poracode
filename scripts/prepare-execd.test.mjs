@@ -96,6 +96,7 @@ const correctHello = {
     "lease-renewal-v1",
     "execution-readoption-v1",
     "stream-writeback-v1",
+    "pipe-custody-v1",
   ],
 };
 function posixHello(platform, arch = "x64") {
@@ -119,11 +120,20 @@ function posixHello(platform, arch = "x64") {
     ],
   };
 }
+function helloVersion(hello, args) {
+  assert(args.length === 1 && ["--hello", "--hello-v6"].includes(args[0]));
+  return args[0] === "--hello-v6"
+    ? {
+        ...hello,
+        protocolVersion: 6,
+        capabilities: [...hello.capabilities, "executor-inventory-pages-v1"],
+      }
+    : hello;
+}
 function fakeCompiler(command, args, options) {
   if (command !== "cargo") {
-    assert.deepEqual(args, ["--hello"]);
     assert.equal(options.timeout, 5_000);
-    return JSON.stringify(correctHello);
+    return JSON.stringify(helloVersion(correctHello, args));
   }
   assert.equal(args[0], "rustc");
   assert.equal(args[args.indexOf("--package") + 1], "poracode-execd");
@@ -198,7 +208,7 @@ void test("handshakes the host, structurally checks the cross target, and remove
       if (command === "cargo") {
         triples.push(args[args.indexOf("--target") + 1]);
         tempDirs.push(args[args.indexOf("--target-dir") + 1]);
-      } else helloPaths.push(command);
+      } else if (args[0] === "--hello") helloPaths.push(command);
       return fakeCompiler(command, args, options);
     },
   });
@@ -229,9 +239,8 @@ for (const platform of ["darwin", "linux"])
     const helloPaths = [];
     const run = (command, args, options) => {
       if (command === "cargo") return fakeCompiler(command, args, options);
-      assert.deepEqual(args, ["--hello"]);
-      helloPaths.push(command);
-      return JSON.stringify(posixHello(platform));
+      if (args[0] === "--hello") helloPaths.push(command);
+      return JSON.stringify(helloVersion(posixHello(platform), args));
     };
     const options = { hostPlatform: platform, hostOnly: true, run };
     const manifest = build(f, options);
@@ -342,11 +351,17 @@ void test("reuses same-source targets, retries a missing cross target and never 
   const commands = [];
   const full = build(f, {
     run: (command, args, options) => {
-      commands.push(command === "cargo" ? args[args.indexOf("--target") + 1] : "hello");
+      commands.push(
+        command === "cargo"
+          ? args[args.indexOf("--target") + 1]
+          : args[0] === "--hello"
+            ? "hello"
+            : "hello-v6",
+      );
       return fakeCompiler(command, args, options);
     },
   });
-  assert.deepEqual(commands, ["hello", "aarch64-pc-windows-msvc"]);
+  assert.deepEqual(commands, ["hello", "hello-v6", "aarch64-pc-windows-msvc"]);
   assert.deepEqual(full.targets["win32-x64"], first.targets["win32-x64"]);
   const before = stagedFiles(f);
   assert.deepEqual(
@@ -383,7 +398,13 @@ for (const [protocolVersion, hostOnly] of [
     const manifest = build(f, {
       hostOnly,
       run: (command, args, options) => {
-        commands.push(command === "cargo" ? args[args.indexOf("--target") + 1] : "hello");
+        commands.push(
+          command === "cargo"
+            ? args[args.indexOf("--target") + 1]
+            : args[0] === "--hello"
+              ? "hello"
+              : "hello-v6",
+        );
         if (command !== "cargo") assert(!command.startsWith(f.outDir));
         return fakeCompiler(command, args, options);
       },
@@ -397,8 +418,8 @@ for (const [protocolVersion, hostOnly] of [
     assert.deepEqual(
       commands,
       hostOnly
-        ? ["x86_64-pc-windows-msvc", "hello"]
-        : ["x86_64-pc-windows-msvc", "hello", "aarch64-pc-windows-msvc"],
+        ? ["x86_64-pc-windows-msvc", "hello", "hello-v6"]
+        : ["x86_64-pc-windows-msvc", "hello", "hello-v6", "aarch64-pc-windows-msvc"],
     );
     assert.equal(renames, hostOnly ? 2 : 3);
     assert.equal(manifest.sourceSha256, old.sourceSha256);
@@ -423,13 +444,19 @@ void test("rebuilds changed-source v1 staging for an arm64 host", () => {
     hostArch: "arm64",
     hostOnly: true,
     run: (command, args, options) => {
-      commands.push(command === "cargo" ? args[args.indexOf("--target") + 1] : "hello");
+      commands.push(
+        command === "cargo"
+          ? args[args.indexOf("--target") + 1]
+          : args[0] === "--hello"
+            ? "hello"
+            : "hello-v6",
+      );
       return command === "cargo"
         ? fakeCompiler(command, args, options)
-        : JSON.stringify({ ...correctHello, arch: "arm64" });
+        : JSON.stringify(helloVersion({ ...correctHello, arch: "arm64" }, args));
     },
   });
-  assert.deepEqual(commands, ["aarch64-pc-windows-msvc", "hello"]);
+  assert.deepEqual(commands, ["aarch64-pc-windows-msvc", "hello", "hello-v6"]);
   assert.notEqual(manifest.sourceSha256, old.sourceSha256);
   assert.equal(manifest.protocolVersion, 5);
   assert(readExecdArtifact(f.outDir, "win32-arm64"));
@@ -805,6 +832,12 @@ for (const [name, response] of Object.entries({
     ...correctHello,
     capabilities: correctHello.capabilities.slice(1),
   }),
+  missingPipeCustody: JSON.stringify({
+    ...correctHello,
+    capabilities: correctHello.capabilities.filter(
+      (capability) => capability !== "pipe-custody-v1",
+    ),
+  }),
   extraCapability: JSON.stringify({
     ...correctHello,
     capabilities: [...correctHello.capabilities, "future"],
@@ -827,6 +860,20 @@ for (const [name, response] of Object.entries({
     assert.throws(() => build(f, { hostOnly: true, run: wrong }), /--hello/);
   });
 }
+
+void test("rejects incorrect v6 hello for compiled and cached helpers", () => {
+  const f = fixture("invalid-v6");
+  const wrong = (command, args, options) => {
+    if (command === "cargo") return fakeCompiler(command, args, options);
+    if (args[0] === "--hello") return JSON.stringify(correctHello);
+    const v6 = helloVersion(correctHello, args);
+    return JSON.stringify({ ...v6, capabilities: [...v6.capabilities].reverse() });
+  };
+  assert.throws(() => build(f, { hostOnly: true, run: wrong }), /--hello-v6/);
+  assert(!existsSync(f.outDir));
+  build(f, { hostOnly: true });
+  assert.throws(() => build(f, { hostOnly: true, run: wrong }), /--hello-v6/);
+});
 
 void test("bounds a hanging --hello and refuses cached host timeouts too", () => {
   const f = fixture("hello-timeout");

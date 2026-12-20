@@ -11,7 +11,7 @@ pub use package_digest::serve_stdio as serve_plugin_digest;
 mod pi;
 mod relay;
 mod requests;
-mod scanner_file;
+pub(crate) mod scanner_file;
 pub(crate) mod shells;
 mod skills;
 pub mod tailscale;

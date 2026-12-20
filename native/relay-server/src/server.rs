@@ -2,11 +2,15 @@
 //! visitor HTTP/WebSocket tunneling.
 
 use std::collections::HashMap;
-use std::io::{self, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+#[cfg(unix)]
+use std::os::fd::AsRawFd as PollSocket;
+#[cfg(windows)]
+use std::os::windows::io::AsRawSocket as PollSocket;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -90,7 +94,6 @@ impl Relay {
     pub fn start(config: RelayConfig) -> io::Result<RelayHandle> {
         let listener = TcpListener::bind((config.host.as_str(), config.port))?;
         let local_addr = listener.local_addr()?;
-        listener.set_nonblocking(true)?;
         let public_base = match config.public_base_url.as_deref() {
             Some(raw) => normalize_public_base_url(raw).ok_or_else(|| {
                 io::Error::new(
@@ -119,14 +122,17 @@ impl Relay {
                 "Relay API origin must be outside the forward hostname namespace.",
             ));
         }
+        listener.set_nonblocking(true)?;
+        let (wake_reader, wake_writer) = wake_pair()?;
         let shared = Arc::new(Shared::new(&config, public_base, forward_policy));
         let accept_shared = Arc::clone(&shared);
         let accept_thread = thread::Builder::new()
             .name("relay-accept".to_owned())
-            .spawn(move || accept_loop(&accept_shared, listener))?;
+            .spawn(move || accept_loop(&accept_shared, listener, Arc::new(wake_reader)))?;
         Ok(RelayHandle {
             address: local_addr,
             shared,
+            wake: Some(wake_writer),
             accept_thread: Some(accept_thread),
         })
     }
@@ -135,6 +141,7 @@ impl Relay {
 pub struct RelayHandle {
     address: SocketAddr,
     shared: Arc<Shared>,
+    wake: Option<TcpStream>,
     accept_thread: Option<JoinHandle<()>>,
 }
 
@@ -156,6 +163,7 @@ impl RelayHandle {
         self.shared.shutdown.store(true, Ordering::SeqCst);
         self.shared.shutdown_connections();
         self.shared.finish_all();
+        drop(self.wake.take());
         if let Some(handle) = self.accept_thread.take() {
             let _ = handle.join();
         }
@@ -168,40 +176,160 @@ impl Drop for RelayHandle {
     }
 }
 
-fn accept_loop(shared: &Arc<Shared>, listener: TcpListener) {
-    let mut connections: Vec<JoinHandle<()>> = Vec::new();
+fn wake_pair() -> io::Result<(TcpStream, TcpStream)> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let writer = TcpStream::connect_timeout(&listener.local_addr()?, Duration::from_secs(2))?;
+    let writer_addr = writer.local_addr()?;
+    loop {
+        let (reader, peer) = listener.accept()?;
+        if peer == writer_addr {
+            return Ok((reader, writer));
+        }
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
+trait PollSocket {}
+#[cfg(not(any(windows, unix)))]
+impl<T> PollSocket for T {}
+
+fn wait_readable(socket: &impl PollSocket, wake: &TcpStream, timeout: i32) -> io::Result<()> {
+    #[cfg(windows)]
+    let result = {
+        use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, WSAPOLLFD, WSAPoll};
+        let mut fds = [socket.as_raw_socket(), wake.as_raw_socket()].map(|fd| WSAPOLLFD {
+            fd: fd as usize,
+            events: POLLRDNORM,
+            revents: 0,
+        });
+        // SAFETY: both socket descriptors remain live throughout the wait.
+        #[allow(unsafe_code)]
+        unsafe {
+            WSAPoll(fds.as_mut_ptr(), fds.len() as u32, timeout)
+        }
+    };
+    #[cfg(unix)]
+    let result = {
+        let mut fds = [socket.as_raw_fd(), wake.as_raw_fd()].map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        // SAFETY: both socket descriptors remain live throughout the wait.
+        #[allow(unsafe_code)]
+        unsafe {
+            libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout)
+        }
+    };
+    #[cfg(not(any(windows, unix)))]
+    let result = {
+        let _ = (socket, wake, timeout);
+        return Err(io::ErrorKind::Unsupported.into());
+    };
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if result == 0 {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(())
+}
+
+struct InterruptibleReader<'a> {
+    stream: &'a mut TcpStream,
+    wake: &'a TcpStream,
+    shutdown: &'a AtomicBool,
+}
+
+impl<'a> InterruptibleReader<'a> {
+    fn new(
+        stream: &'a mut TcpStream,
+        wake: &'a TcpStream,
+        shutdown: &'a AtomicBool,
+    ) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self {
+            stream,
+            wake,
+            shutdown,
+        })
+    }
+}
+
+impl Read for InterruptibleReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.shutdown.load(Ordering::SeqCst) {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            match self.stream.read(buffer) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    match wait_readable(self.stream, self.wake, 60_000) {
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        result => result?,
+                    }
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+impl Drop for InterruptibleReader<'_> {
+    fn drop(&mut self) {
+        let _ = self.stream.set_nonblocking(false);
+    }
+}
+
+fn accept_loop(shared: &Arc<Shared>, listener: TcpListener, wake: Arc<TcpStream>) {
     while !shared.is_shutdown() {
+        match wait_readable(&listener, &wake, -1) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+        if shared.is_shutdown() {
+            break;
+        }
         match listener.accept() {
             Ok((stream, _peer)) => {
                 if stream.set_nonblocking(false).is_err() {
                     continue;
                 }
-                let connection_shared = Arc::clone(shared);
-                if let Ok(handle) = thread::Builder::new()
-                    .name("relay-connection".to_owned())
-                    .spawn(move || handle_connection(connection_shared, stream))
-                {
-                    connections.push(handle);
+                if shared.is_shutdown() {
+                    break;
                 }
+                let Some(guard) = shared.track_connection(&stream) else {
+                    continue;
+                };
+                if shared.is_shutdown() {
+                    break;
+                }
+                let connection_shared = Arc::clone(shared);
+                let connection_wake = Arc::clone(&wake);
+                let _ = thread::Builder::new()
+                    .name("relay-connection".to_owned())
+                    .spawn(move || {
+                        let _guard = guard;
+                        handle_connection(connection_shared, stream, &connection_wake);
+                    });
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(5));
+            Err(error)
+                if error.kind() == io::ErrorKind::Interrupted
+                    || error.kind() == io::ErrorKind::WouldBlock =>
+            {
+                continue;
             }
             Err(_) => break,
         }
-        let mut index = 0;
-        while index < connections.len() {
-            if connections[index].is_finished() {
-                let handle = connections.swap_remove(index);
-                let _ = handle.join();
-            } else {
-                index += 1;
-            }
-        }
     }
     shared.shutdown_connections();
-    for handle in connections {
-        let _ = handle.join();
+    let mut connections = lock(&shared.connections);
+    while !connections.is_empty() {
+        connections = shared
+            .connections_drained
+            .wait(connections)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
     }
 }
 
@@ -220,6 +348,7 @@ struct Shared {
     state: Mutex<State>,
     shutdown: AtomicBool,
     connections: Mutex<HashMap<u64, TcpStream>>,
+    connections_drained: Condvar,
     next_connection: AtomicU64,
     visitor_salt: [u8; 32],
 }
@@ -271,6 +400,7 @@ impl Shared {
             }),
             shutdown: AtomicBool::new(false),
             connections: Mutex::new(HashMap::new()),
+            connections_drained: Condvar::new(),
             next_connection: AtomicU64::new(1),
             visitor_salt: ids::random_bytes(),
         }
@@ -280,15 +410,14 @@ impl Shared {
         self.shutdown.load(Ordering::SeqCst)
     }
 
-    fn track_connection(self: &Arc<Self>, stream: &TcpStream) -> ConnectionGuard {
+    fn track_connection(self: &Arc<Self>, stream: &TcpStream) -> Option<ConnectionGuard> {
+        let clone = stream.try_clone().ok()?;
         let id = self.next_connection.fetch_add(1, Ordering::Relaxed);
-        if let Ok(clone) = stream.try_clone() {
-            lock(&self.connections).insert(id, clone);
-        }
-        ConnectionGuard {
+        lock(&self.connections).insert(id, clone);
+        Some(ConnectionGuard {
             shared: Arc::clone(self),
             id,
-        }
+        })
     }
 
     fn shutdown_connections(&self) {
@@ -313,9 +442,7 @@ impl Shared {
                 .map(|(_, visitor)| visitor)
                 .collect::<Vec<_>>();
             for (_, pending) in state.pending.drain() {
-                let _ = pending
-                    .sender
-                    .send(PendingEvent::Error("Relay shutting down.".to_owned()));
+                pending.abort("Relay shutting down.");
             }
             visitors
         };
@@ -339,21 +466,19 @@ impl Shared {
     }
 
     fn live_host(&self, server_id: &str) -> Option<Arc<HostLink>> {
-        let (host, stale) = {
+        let retired = {
             let mut state = lock(&self.state);
             match state.hosts.get(server_id) {
-                Some(host) if !host.outbound.is_closed() => (Some(Arc::clone(host)), false),
+                Some(host) if !host.outbound.is_closed() => return Some(Arc::clone(host)),
                 Some(_) => {
                     remove_host_locked(&mut state, server_id);
-                    (None, true)
+                    take_host_traffic_locked(&mut state, server_id)
                 }
-                None => (None, false),
+                None => return None,
             }
         };
-        if stale {
-            self.drop_host_traffic(server_id, "Host disconnected.");
-        }
-        host
+        finish_host_traffic(retired, "Host disconnected.");
+        None
     }
 
     fn is_current_host(&self, server_id: &str, outbound: &Arc<Outbound>) -> bool {
@@ -363,16 +488,20 @@ impl Shared {
             .is_some_and(|host| Arc::ptr_eq(&host.outbound, outbound))
     }
 
-    fn remove_host_if_current(&self, server_id: &str, outbound: &Arc<Outbound>) -> bool {
-        let mut state = lock(&self.state);
-        let current = state
-            .hosts
-            .get(server_id)
-            .is_some_and(|host| Arc::ptr_eq(&host.outbound, outbound));
-        if current {
+    fn retire_host_if_current(&self, server_id: &str, outbound: &Arc<Outbound>) {
+        let retired = {
+            let mut state = lock(&self.state);
+            if !state
+                .hosts
+                .get(server_id)
+                .is_some_and(|host| Arc::ptr_eq(&host.outbound, outbound))
+            {
+                return;
+            }
             remove_host_locked(&mut state, server_id);
-        }
-        current
+            take_host_traffic_locked(&mut state, server_id)
+        };
+        finish_host_traffic(retired, "Host disconnected.");
     }
 
     fn is_forward_hostname(&self, authority: &str) -> bool {
@@ -384,8 +513,17 @@ impl Shared {
     }
 
     /// Validate `secret` against the durable binding and (re)claim the id.
+    #[cfg(test)]
     fn claim_secret_binding(&self, server_id: &str, secret: &str) -> bool {
-        let mut state = lock(&self.state);
+        self.claim_secret_binding_locked(&mut lock(&self.state), server_id, secret)
+    }
+
+    fn claim_secret_binding_locked(
+        &self,
+        state: &mut State,
+        server_id: &str,
+        secret: &str,
+    ) -> bool {
         let live = state
             .hosts
             .get(server_id)
@@ -430,11 +568,14 @@ impl Shared {
             ),
             _ => None,
         };
-        if !self.claim_secret_binding(&register.server_id, &register.secret) {
-            return Err(CloseReason::new(1008, "serverId already registered"));
-        }
         let server_id = register.server_id.clone();
-        let (replaced, replaced_control) = {
+        let forward_origin = match (&forward_owner, self.forward_policy.as_ref()) {
+            (Some(owner), Some(policy)) => Some((policy.base_url(), owner.as_str())),
+            _ => None,
+        };
+        let frame =
+            protocol::registered_frame(&server_id, &self.public_url(&server_id), forward_origin);
+        let (retired, replaced_control) = {
             let mut state = lock(&self.state);
             if let Some(owner) = &forward_owner
                 && let Some(owner_server) = state.forward_owners.get(owner)
@@ -442,14 +583,29 @@ impl Shared {
             {
                 return Err(CloseReason::new(1008, "forward origin already registered"));
             }
-            let existing = state.hosts.get(&server_id).cloned();
+            if !self.claim_secret_binding_locked(&mut state, &server_id, &register.secret) {
+                return Err(CloseReason::new(1008, "serverId already registered"));
+            }
+            // Queue the acknowledgement before publishing this control. A
+            // failed acknowledgement leaves the previous host and its traffic intact.
+            if !matches!(
+                outbound.send_value(&frame, &self.config.limits, true),
+                FrameSend::Ok
+            ) {
+                return Err(CloseReason::new(1013, "relay link congestion"));
+            }
+            let existing = remove_host_locked(&mut state, &server_id);
             let different_control = existing
                 .as_ref()
                 .is_some_and(|host| !Arc::ptr_eq(&host.outbound, outbound));
-            let drop_traffic = existing
+            let changed_owner = existing
                 .as_ref()
-                .is_some_and(|host| different_control || host.forward_owner_id != forward_owner);
-            remove_host_locked(&mut state, &server_id);
+                .is_some_and(|host| host.forward_owner_id != forward_owner);
+            let retired = if different_control || changed_owner {
+                take_host_traffic_locked(&mut state, &server_id)
+            } else {
+                (Vec::new(), Vec::new())
+            };
             state.hosts.insert(
                 server_id.clone(),
                 Arc::new(HostLink {
@@ -464,67 +620,59 @@ impl Shared {
                     .forward_owners
                     .insert(owner.clone(), server_id.clone());
             }
-            (
-                drop_traffic,
-                if different_control { existing } else { None },
-            )
+            (retired, if different_control { existing } else { None })
         };
-        if replaced {
-            self.drop_host_traffic(&server_id, "Host reconnected.");
-        }
+        finish_host_traffic(retired, "Host reconnected.");
         if let Some(existing) = replaced_control {
             existing.outbound.close(Some(1001), "Host reconnected.");
         }
-        let forward_origin = match (&forward_owner, self.forward_policy.as_ref()) {
-            (Some(owner), Some(policy)) => Some((policy.base_url(), owner.as_str())),
-            _ => None,
-        };
-        let frame =
-            protocol::registered_frame(&server_id, &self.public_url(&server_id), forward_origin);
-        match outbound.send_value(&frame, &self.config.limits, true) {
-            FrameSend::Ok => Ok(server_id),
-            _ => {
-                if self.remove_host_if_current(&server_id, outbound) {
-                    self.drop_host_traffic(&server_id, "Host disconnected.");
-                }
-                Err(CloseReason::new(1013, "relay link congestion"))
-            }
-        }
+        Ok(server_id)
     }
 
-    /// Reject every pending request and close every channel owned by a host
-    /// that went away (or was replaced).
-    fn drop_host_traffic(&self, server_id: &str, reason: &str) {
-        let (pending, visitors) = {
-            let mut state = lock(&self.state);
-            let pending_ids: Vec<String> = state
-                .pending
-                .iter()
-                .filter(|(_, pending)| pending.server_id == server_id)
-                .map(|(id, _)| id.clone())
-                .collect();
-            let pending: Vec<Arc<PendingRequest>> = pending_ids
-                .into_iter()
-                .filter_map(|id| state.pending.remove(&id))
-                .collect();
-            let visitor_ids: Vec<String> = state
-                .visitors
-                .iter()
-                .filter(|(_, visitor)| visitor.server_id == server_id)
-                .map(|(id, _)| id.clone())
-                .collect();
-            let visitors: Vec<Arc<VisitorLink>> = visitor_ids
-                .into_iter()
-                .filter_map(|id| state.visitors.remove(&id))
-                .collect();
-            (pending, visitors)
-        };
-        for pending in pending {
-            let _ = pending.sender.send(PendingEvent::Error(reason.to_owned()));
+    fn enqueue_pending(
+        &self,
+        host: &HostLink,
+        id: &str,
+        pending: &Arc<PendingRequest>,
+        frame: &Value,
+    ) -> FrameSend {
+        let mut state = lock(&self.state);
+        if !state
+            .hosts
+            .get(&host.server_id)
+            .is_some_and(|current| Arc::ptr_eq(&current.outbound, &host.outbound))
+        {
+            return FrameSend::Closed;
         }
-        for visitor in visitors {
-            visitor.outbound.close(Some(1012), reason);
+        state.pending.insert(id.to_owned(), Arc::clone(pending));
+        let result = host.outbound.send_value(frame, &self.config.limits, false);
+        if !matches!(result, FrameSend::Ok) {
+            state.pending.remove(id);
         }
+        result
+    }
+
+    fn enqueue_visitor(
+        &self,
+        host: &HostLink,
+        id: &str,
+        visitor: &Arc<VisitorLink>,
+        frame: &Value,
+    ) -> FrameSend {
+        let mut state = lock(&self.state);
+        if !state
+            .hosts
+            .get(&host.server_id)
+            .is_some_and(|current| Arc::ptr_eq(&current.outbound, &host.outbound))
+        {
+            return FrameSend::Closed;
+        }
+        state.visitors.insert(id.to_owned(), Arc::clone(visitor));
+        let result = host.outbound.send_value(frame, &self.config.limits, false);
+        if !matches!(result, FrameSend::Ok) {
+            state.visitors.remove(id);
+        }
+        result
     }
 
     fn take_pending(&self, server_id: &str, id: &str) -> Option<Arc<PendingRequest>> {
@@ -604,7 +752,11 @@ struct ConnectionGuard {
 
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
-        lock(&self.shared.connections).remove(&self.id);
+        let mut connections = lock(&self.shared.connections);
+        connections.remove(&self.id);
+        if connections.is_empty() {
+            self.shared.connections_drained.notify_all();
+        }
     }
 }
 
@@ -676,6 +828,40 @@ fn remove_host_locked(state: &mut State, server_id: &str) -> Option<Arc<HostLink
     host
 }
 
+type HostTraffic = (Vec<Arc<PendingRequest>>, Vec<Arc<VisitorLink>>);
+
+fn take_host_traffic_locked(state: &mut State, server_id: &str) -> HostTraffic {
+    let pending_ids: Vec<String> = state
+        .pending
+        .iter()
+        .filter(|(_, pending)| pending.server_id == server_id)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let pending = pending_ids
+        .into_iter()
+        .filter_map(|id| state.pending.remove(&id))
+        .collect();
+    let visitor_ids: Vec<String> = state
+        .visitors
+        .iter()
+        .filter(|(_, visitor)| visitor.server_id == server_id)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let visitors = visitor_ids
+        .into_iter()
+        .filter_map(|id| state.visitors.remove(&id))
+        .collect();
+    (pending, visitors)
+}
+
+fn finish_host_traffic((pending, visitors): HostTraffic, reason: &str) {
+    for pending in pending {
+        pending.abort(reason);
+    }
+    for visitor in visitors {
+        visitor.outbound.close(Some(1012), reason);
+    }
+}
 struct VisitorLink {
     server_id: String,
     client_id: String,
@@ -686,8 +872,24 @@ struct PendingRequest {
     server_id: String,
     client_id: String,
     opened: AtomicBool,
+    ended: AtomicBool,
+    aborted: AtomicBool,
     stream_queued: AtomicUsize,
+    visitor_socket: TcpStream,
     sender: Sender<PendingEvent>,
+}
+
+impl PendingRequest {
+    fn abort(&self, reason: &str) {
+        // A writer may be blocked on a slow visitor. Wake it immediately
+        // after headers have been accepted; no second response is possible.
+        self.aborted.store(true, Ordering::SeqCst);
+        self.ended.store(true, Ordering::SeqCst);
+        if self.opened.load(Ordering::SeqCst) {
+            let _ = self.visitor_socket.shutdown(std::net::Shutdown::Both);
+        }
+        let _ = self.sender.send(PendingEvent::Error(reason.to_owned()));
+    }
 }
 
 enum PendingEvent {
@@ -885,12 +1087,17 @@ impl Outbound {
     }
 }
 
-fn handle_connection(shared: Arc<Shared>, stream: TcpStream) {
-    let _guard = shared.track_connection(&stream);
+fn handle_connection(shared: Arc<Shared>, stream: TcpStream, wake: &TcpStream) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     let mut stream = stream;
-    let (request, leftover) = match http::read_request_head(&mut stream) {
+    let head = {
+        let Ok(mut reader) = InterruptibleReader::new(&mut stream, wake, &shared.shutdown) else {
+            return;
+        };
+        http::read_request_head(&mut reader)
+    };
+    let (request, leftover) = match head {
         Ok(Some(parsed)) => parsed,
         Ok(None) => return,
         Err(ReadError::HeadTooLarge) => {
@@ -992,6 +1199,7 @@ fn handle_connection(shared: Arc<Shared>, stream: TcpStream) {
         dispatch.server_id,
         dispatch.path,
         dispatch.forward,
+        wake,
     );
 }
 
@@ -1077,6 +1285,7 @@ fn handle_host_control(shared: Arc<Shared>, mut stream: TcpStream, leftover: Vec
         match reader.read_message(
             Duration::from_millis(250),
             shared.config.limits.control_frame_limit,
+            &shared.shutdown,
         ) {
             ReadOutcome::Timeout => {
                 let now = Instant::now();
@@ -1153,9 +1362,7 @@ fn handle_host_control(shared: Arc<Shared>, mut stream: TcpStream, leftover: Vec
         }
     }
     if let Some(server_id) = registered {
-        if shared.remove_host_if_current(&server_id, &outbound) {
-            shared.drop_host_traffic(&server_id, "Host disconnected.");
-        }
+        shared.retire_host_if_current(&server_id, &outbound);
         shared.touch_secret_binding(&server_id);
     }
     outbound.finish();
@@ -1178,36 +1385,42 @@ fn dispatch_host_text(shared: &Arc<Shared>, server_id: &str, outbound: &Arc<Outb
             };
             if decoded.len() > shared.config.limits.max_body_bytes {
                 if let Some(pending) = shared.take_pending(server_id, &id) {
-                    let _ = pending.sender.send(PendingEvent::Error(
-                        "response too large for the relay link".to_owned(),
-                    ));
+                    pending.abort("response too large for the relay link");
                 }
                 return;
             }
             if let Some(pending) = shared.take_pending(server_id, &id) {
-                let _ = pending.sender.send(PendingEvent::Buffered {
-                    head,
-                    body: decoded,
-                });
+                if pending.opened.load(Ordering::SeqCst) {
+                    pending.abort("relay error");
+                } else {
+                    let _ = pending.sender.send(PendingEvent::Buffered {
+                        head,
+                        body: decoded,
+                    });
+                }
             }
         }
         HostFrame::RequestError { id, message } => {
             if let Some(pending) = shared.take_pending(server_id, &id) {
-                let _ = pending.sender.send(PendingEvent::Error(message));
+                pending.abort(&message);
             }
         }
         HostFrame::Open { id, head } => {
             if let Some(pending) = shared.pending_for(server_id, &id)
                 && !pending.opened.swap(true, Ordering::SeqCst)
             {
-                let _ = pending.sender.send(PendingEvent::Open { head });
+                if pending.ended.load(Ordering::SeqCst) {
+                    let _ = pending.visitor_socket.shutdown(std::net::Shutdown::Both);
+                } else {
+                    let _ = pending.sender.send(PendingEvent::Open { head });
+                }
             }
         }
         HostFrame::Chunk { id, body } => {
             let Some(pending) = shared.pending_for(server_id, &id) else {
                 return;
             };
-            if !pending.opened.load(Ordering::SeqCst) {
+            if !pending.opened.load(Ordering::SeqCst) || pending.ended.load(Ordering::SeqCst) {
                 return;
             }
             let Some(decoded) = crate::base64::decode(&body) else {
@@ -1222,21 +1435,21 @@ fn dispatch_host_text(shared: &Arc<Shared>, server_id: &str, outbound: &Arc<Outb
                     let _ =
                         shared.send_forced(server_id, outbound, protocol::req_cancel_frame(&id));
                 }
-                let _ = pending
-                    .sender
-                    .send(PendingEvent::Error("relay error".to_owned()));
+                pending.abort("relay error");
                 return;
             }
             let _ = pending.sender.send(PendingEvent::Chunk(decoded));
         }
         HostFrame::End { id, error } => {
-            if let Some(pending) = shared.take_pending(server_id, &id) {
-                if pending.opened.load(Ordering::SeqCst) {
-                    let _ = pending.sender.send(PendingEvent::End(error));
+            if let Some(pending) = shared.pending_for(server_id, &id)
+                && !pending.ended.swap(true, Ordering::SeqCst)
+            {
+                // Keep the request admitted until the visitor writer drains.
+                // A disconnect must still be able to interrupt a blocked write.
+                if !pending.opened.load(Ordering::SeqCst) || error.is_some() {
+                    pending.abort("relay error");
                 } else {
-                    let _ = pending
-                        .sender
-                        .send(PendingEvent::Error("relay error".to_owned()));
+                    let _ = pending.sender.send(PendingEvent::End(None));
                 }
             }
         }
@@ -1306,15 +1519,21 @@ fn handle_visitor_http(
     server_id: String,
     dispatch_path: String,
     forward: Option<ForwardContext>,
+    wake: &TcpStream,
 ) {
     let limits = shared.config.limits;
     let max_body = limits.max_body_bytes;
     if request.expect_continue {
         let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
     }
-    let body = match BodyReader::new(&mut stream, leftover, max_body)
-        .read_body(request.content_length, request.chunked)
-    {
+    let body = {
+        let Ok(mut reader) = InterruptibleReader::new(&mut stream, wake, &shared.shutdown) else {
+            return;
+        };
+        BodyReader::new(&mut reader, leftover, max_body)
+            .read_body(request.content_length, request.chunked)
+    };
+    let body = match body {
         Ok(body) => body,
         Err(ReadError::BodyTooLarge) => {
             let _ = http::write_simple(&mut stream, 413, "request too large");
@@ -1361,18 +1580,22 @@ fn handle_visitor_http(
         let _ = http::write_simple(&mut stream, 413, "request too large for the relay link");
         return;
     }
+    let Ok(visitor_socket) = stream.try_clone() else {
+        let _ = http::write_simple(&mut stream, 502, "relay error");
+        return;
+    };
     let (sender, receiver) = mpsc::channel();
     let pending = Arc::new(PendingRequest {
         server_id: server_id.clone(),
         client_id,
         opened: AtomicBool::new(false),
+        ended: AtomicBool::new(false),
+        aborted: AtomicBool::new(false),
         stream_queued: AtomicUsize::new(0),
+        visitor_socket,
         sender,
     });
-    lock(&shared.state)
-        .pending
-        .insert(id.clone(), Arc::clone(&pending));
-    match host.outbound.send_value(&frame, &limits, false) {
+    match shared.enqueue_pending(&host, &id, &pending, &frame) {
         FrameSend::Ok => {}
         FrameSend::TooLarge => {
             shared.remove_pending(&id);
@@ -1395,6 +1618,102 @@ fn handle_visitor_http(
         receiver,
     );
     shared.remove_pending(&id);
+}
+
+struct PendingWriter<'a> {
+    stream: &'a mut TcpStream,
+    pending: &'a PendingRequest,
+    deadline: Instant,
+}
+
+impl<'a> PendingWriter<'a> {
+    fn new(
+        stream: &'a mut TcpStream,
+        pending: &'a PendingRequest,
+        deadline: Instant,
+    ) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self {
+            stream,
+            pending,
+            deadline,
+        })
+    }
+}
+
+impl Drop for PendingWriter<'_> {
+    fn drop(&mut self) {
+        let _ = self.stream.set_nonblocking(false);
+    }
+}
+
+fn wait_writable(stream: &TcpStream, timeout: Duration) -> io::Result<()> {
+    let millis = timeout.as_millis().clamp(1, i32::MAX as u128) as i32;
+    #[cfg(windows)]
+    let result = {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{POLLWRNORM, WSAPOLLFD, WSAPoll};
+        let mut fd = WSAPOLLFD {
+            fd: stream.as_raw_socket() as usize,
+            events: POLLWRNORM,
+            revents: 0,
+        };
+        // SAFETY: fd points to one live socket descriptor for this call.
+        #[allow(unsafe_code)]
+        unsafe {
+            WSAPoll(&mut fd, 1, millis)
+        }
+    };
+    #[cfg(unix)]
+    let result = {
+        use std::os::fd::AsRawFd;
+        let mut fd = libc::pollfd {
+            fd: stream.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: fd points to one live socket descriptor for this call.
+        #[allow(unsafe_code)]
+        unsafe {
+            libc::poll(&mut fd, 1, millis)
+        }
+    };
+    #[cfg(not(any(windows, unix)))]
+    let result = {
+        let _ = (stream, millis);
+        return Err(io::ErrorKind::Unsupported.into());
+    };
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+impl Write for PendingWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        loop {
+            if self.pending.aborted.load(Ordering::SeqCst) {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            let remaining = self
+                .deadline
+                .checked_duration_since(Instant::now())
+                .ok_or(io::ErrorKind::TimedOut)?;
+            match self.stream.write(bytes) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    // Socket readiness handles normal progress. The bounded
+                    // wait also observes cancellation on Windows, where
+                    // shutdown need not wake a blocked send immediately.
+                    wait_writable(self.stream, remaining.min(Duration::from_millis(100)))?;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1440,6 +1759,10 @@ fn pump_pending_response(
         let wait = (deadline - now).min(Duration::from_millis(100));
         match receiver.recv_timeout(wait) {
             Ok(PendingEvent::Buffered { head, body }) => {
+                if opened {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    return;
+                }
                 let ResponseHead {
                     status,
                     headers,
@@ -1455,7 +1778,19 @@ fn pump_pending_response(
                     headers,
                     set_cookies,
                 } = head;
-                if http::write_stream_head(stream, status, &headers, &set_cookies).is_err() {
+                if PendingWriter::new(stream, pending, deadline)
+                    .and_then(|mut writer| {
+                        http::write_stream_head(&mut writer, status, &headers, &set_cookies)
+                    })
+                    .is_err()
+                {
+                    if shared.remove_pending(id).is_some() {
+                        let _ = shared.send_forced(
+                            server_id,
+                            &host.outbound,
+                            protocol::req_cancel_frame(id),
+                        );
+                    }
                     return;
                 }
                 deadline = deadline_after(timeout);
@@ -1467,7 +1802,10 @@ fn pump_pending_response(
                 if !opened {
                     continue;
                 }
-                if http::write_chunk(stream, &chunk).is_err() {
+                if PendingWriter::new(stream, pending, deadline)
+                    .and_then(|mut writer| http::write_chunk(&mut writer, &chunk))
+                    .is_err()
+                {
                     shared.remove_pending(id);
                     let _ = shared.send_forced(
                         server_id,
@@ -1484,7 +1822,8 @@ fn pump_pending_response(
                 } else if error.is_some() {
                     let _ = stream.shutdown(std::net::Shutdown::Both);
                 } else {
-                    let _ = http::write_stream_end(stream);
+                    let _ = PendingWriter::new(stream, pending, deadline)
+                        .and_then(|mut writer| http::write_stream_end(&mut writer));
                 }
                 return;
             }
@@ -1580,9 +1919,7 @@ fn handle_visitor_ws(
         client_id,
         outbound: Arc::clone(&outbound),
     });
-    lock(&shared.state)
-        .visitors
-        .insert(id.clone(), Arc::clone(&visitor));
+
     let open = protocol::ws_open_frame(
         &id,
         &target,
@@ -1591,7 +1928,7 @@ fn handle_visitor_ws(
         cookie.as_deref(),
     );
     if !matches!(
-        host.outbound.send_value(&open, &limits, false),
+        shared.enqueue_visitor(&host, &id, &visitor, &open),
         FrameSend::Ok
     ) {
         shared.remove_visitor(&id);
@@ -1611,6 +1948,7 @@ fn handle_visitor_ws(
         match reader.read_message(
             Duration::from_millis(250),
             shared.config.limits.control_frame_limit,
+            &shared.shutdown,
         ) {
             ReadOutcome::Timeout => {
                 if !shared.config.timeouts.heartbeat.is_zero()
@@ -1775,6 +2113,149 @@ fn evict_channel(shared: &Arc<Shared>, host: &Arc<HostLink>, id: &str) {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use std::net::{IpAddr, Ipv6Addr};
+
+    #[test]
+    fn idle_listener_and_unfinished_request_shutdown_promptly() {
+        for host in ["127.0.0.1", "0.0.0.0", "::1", "::"] {
+            for connect in [false, true] {
+                if host.contains(':') && TcpListener::bind((host, 0)).is_err() {
+                    continue;
+                }
+                let config = RelayConfig {
+                    host: host.to_owned(),
+                    port: 0,
+                    ..RelayConfig::default()
+                };
+                let relay = Relay::start(config).expect("bind relay");
+                let address = relay.local_addr();
+                let address = if address.ip().is_unspecified() {
+                    let ip = match address {
+                        SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                        SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+                    };
+                    SocketAddr::new(ip, address.port())
+                } else {
+                    address
+                };
+                let _client = connect.then(|| TcpStream::connect(address).expect("connect"));
+                let (done, completion) = mpsc::channel();
+                thread::spawn(move || {
+                    relay.shutdown();
+                    let _ = done.send(());
+                });
+                completion
+                    .recv_timeout(Duration::from_secs(3))
+                    .expect("relay shutdown must wake the listener and close incomplete requests");
+            }
+        }
+    }
+
+    #[test]
+    fn shutdown_interrupts_a_partial_websocket_frame() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let client = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (stream, _) = listener.accept().expect("accept");
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let worker_shutdown = Arc::clone(&shutdown);
+        let (started, ready) = mpsc::channel();
+        let (done, completion) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut reader = WsReader::new(stream, vec![0x81, 0x80]);
+            let _ = started.send(());
+            let closed = matches!(
+                reader.read_message(Duration::from_millis(250), 1024, &worker_shutdown),
+                ReadOutcome::Closed
+            );
+            let _ = done.send(closed);
+        });
+        ready
+            .recv_timeout(Duration::from_secs(3))
+            .expect("reader started");
+        thread::sleep(Duration::from_millis(100));
+        shutdown.store(true, Ordering::SeqCst);
+        let closed = completion.recv_timeout(Duration::from_secs(3));
+        let _ = client.shutdown(std::net::Shutdown::Both);
+        worker.join().expect("reader thread");
+        assert!(closed.expect("reader must stop promptly"));
+    }
+
+    #[test]
+    fn shutdown_interrupts_a_blocked_request_reader() {
+        use std::io::Read;
+
+        let shared = Arc::new(Shared::new(
+            &RelayConfig::default(),
+            "http://127.0.0.1".into(),
+            None,
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let mut client =
+            TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (stream, _) = listener.accept().expect("accept");
+        stream.set_nonblocking(false).expect("blocking stream");
+        let guard = shared.track_connection(&stream).expect("track stream");
+        client
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost:")
+            .expect("partial request");
+        client
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .expect("read timeout");
+        let (started, ready) = mpsc::channel();
+        let (done, completion) = mpsc::channel();
+        let (wake_reader, wake_writer) = wake_pair().expect("wake pair");
+        let worker_shared = Arc::clone(&shared);
+        let worker = thread::spawn(move || {
+            let _guard = guard;
+            let _ = started.send(());
+            handle_connection(worker_shared, stream, &wake_reader);
+            let _ = done.send(());
+        });
+        ready
+            .recv_timeout(Duration::from_secs(3))
+            .expect("reader started");
+        let error = client
+            .read(&mut [0u8; 1])
+            .expect_err("partial request must remain blocked");
+        assert!(matches!(
+            error.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ));
+        shared.shutdown.store(true, Ordering::SeqCst);
+        shared.shutdown_connections();
+        drop(wake_writer);
+        let stopped = completion.recv_timeout(Duration::from_secs(3));
+        let _ = client.shutdown(std::net::Shutdown::Both);
+        worker.join().expect("reader thread");
+        assert!(
+            stopped.is_ok(),
+            "shutdown must interrupt a blocked request read"
+        );
+    }
+
+    #[test]
+    fn accepted_socket_waits_for_delayed_request_data() {
+        use std::io::Read;
+
+        let relay = Relay::start(RelayConfig {
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            ..RelayConfig::default()
+        })
+        .expect("bind relay");
+        let mut client = TcpStream::connect(relay.local_addr()).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("read timeout");
+        thread::sleep(Duration::from_millis(100));
+        client
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .expect("send request");
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).expect("read response");
+        assert!(response.starts_with(b"HTTP/1.1 200"));
+        relay.shutdown();
+    }
 
     #[test]
     fn public_base_url_normalization() {
@@ -1813,6 +2294,287 @@ mod tests {
         assert!(secrets_match("correct horse", "correct horse"));
         assert!(!secrets_match("correct horse", "correct horsE"));
         assert!(!secrets_match("short", "longer secret"));
+    }
+
+    #[test]
+    fn failed_stream_head_cancels_the_host_request() {
+        let shared = Arc::new(Shared::new(
+            &RelayConfig::default(),
+            "http://127.0.0.1".into(),
+            None,
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("host listener");
+        let _host_peer =
+            TcpStream::connect(listener.local_addr().expect("host address")).expect("host peer");
+        let (host_socket, _) = listener.accept().expect("host socket");
+        let (outbound, frames) = Outbound::new(host_socket, &shared.config.limits);
+        let register = RegisterFrame {
+            server_id: "srv".into(),
+            secret: "secret".into(),
+            label: None,
+            origin_secret: None,
+        };
+        assert!(shared.register_host(&outbound, &register).is_ok());
+        let host = shared.live_host("srv").expect("host");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("visitor listener");
+        let _visitor =
+            TcpStream::connect(listener.local_addr().expect("visitor address")).expect("visitor");
+        let (mut stream, _) = listener.accept().expect("visitor socket");
+        let (sender, receiver) = mpsc::channel();
+        let pending = Arc::new(PendingRequest {
+            server_id: "srv".into(),
+            client_id: "visitor".into(),
+            opened: AtomicBool::new(true),
+            ended: AtomicBool::new(false),
+            aborted: AtomicBool::new(true),
+            stream_queued: AtomicUsize::new(0),
+            visitor_socket: stream.try_clone().expect("visitor clone"),
+            sender,
+        });
+        assert!(matches!(
+            shared.enqueue_pending(&host, "req", &pending, &json!({"t":"req"})),
+            FrameSend::Ok
+        ));
+        assert!(
+            pending
+                .sender
+                .send(PendingEvent::Open {
+                    head: ResponseHead {
+                        status: 200,
+                        headers: Default::default(),
+                        set_cookies: Vec::new()
+                    },
+                })
+                .is_ok()
+        );
+        pump_pending_response(
+            &shared,
+            &mut stream,
+            &host,
+            "srv",
+            "req",
+            &pending,
+            receiver,
+        );
+        assert!(shared.pending_for("srv", "req").is_none());
+        let frames: Vec<_> = frames.try_iter().collect();
+        assert_eq!(frames.len(), 3);
+        assert!(
+            frames[2]
+                .windows(b"\"t\":\"req-cancel\"".len())
+                .any(|part| part == b"\"t\":\"req-cancel\"")
+        );
+    }
+
+    #[test]
+    fn stream_write_respects_the_original_idle_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("visitor listener");
+        let _visitor =
+            TcpStream::connect(listener.local_addr().expect("visitor address")).expect("visitor");
+        let (mut stream, _) = listener.accept().expect("visitor socket");
+        let (sender, _receiver) = mpsc::channel();
+        let pending = PendingRequest {
+            server_id: "srv".into(),
+            client_id: "visitor".into(),
+            opened: AtomicBool::new(true),
+            ended: AtomicBool::new(false),
+            aborted: AtomicBool::new(false),
+            stream_queued: AtomicUsize::new(0),
+            visitor_socket: stream.try_clone().expect("visitor clone"),
+            sender,
+        };
+        let deadline = Instant::now() - Duration::from_millis(1);
+        let mut writer = PendingWriter::new(&mut stream, &pending, deadline).expect("writer");
+        // Even a writable socket must not restart an expired response deadline.
+        let error = writer.write_all(b"late").expect_err("expired write");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn host_loss_interrupts_a_stalled_stream_after_end() {
+        let shared = Arc::new(Shared::new(
+            &RelayConfig::default(),
+            "http://127.0.0.1".into(),
+            None,
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("host listener");
+        let _host_peer =
+            TcpStream::connect(listener.local_addr().expect("host address")).expect("host peer");
+        let (host_socket, _) = listener.accept().expect("host socket");
+        let (outbound, _frames) = Outbound::new(host_socket, &shared.config.limits);
+        let register = RegisterFrame {
+            server_id: "srv".into(),
+            secret: "secret".into(),
+            label: None,
+            origin_secret: None,
+        };
+        assert!(shared.register_host(&outbound, &register).is_ok());
+        let host = shared.live_host("srv").expect("host");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("visitor listener");
+        let mut visitor =
+            TcpStream::connect(listener.local_addr().expect("visitor address")).expect("visitor");
+        visitor
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("read timeout");
+        let (stream, _) = listener.accept().expect("visitor socket");
+        stream
+            .set_write_timeout(Some(Duration::from_secs(10)))
+            .expect("write timeout");
+        let (sender, receiver) = mpsc::channel();
+        let size = 32 * 1024 * 1024;
+        let pending = Arc::new(PendingRequest {
+            server_id: "srv".into(),
+            client_id: "visitor".into(),
+            opened: AtomicBool::new(true),
+            ended: AtomicBool::new(false),
+            aborted: AtomicBool::new(false),
+            stream_queued: AtomicUsize::new(size),
+            visitor_socket: stream.try_clone().expect("visitor clone"),
+            sender,
+        });
+        assert!(matches!(
+            shared.enqueue_pending(&host, "req", &pending, &json!({"t":"req"})),
+            FrameSend::Ok
+        ));
+        assert!(
+            pending
+                .sender
+                .send(PendingEvent::Open {
+                    head: ResponseHead {
+                        status: 200,
+                        headers: Default::default(),
+                        set_cookies: Vec::new(),
+                    },
+                })
+                .is_ok()
+        );
+        assert!(
+            pending
+                .sender
+                .send(PendingEvent::Chunk(vec![b'x'; size]))
+                .is_ok()
+        );
+        dispatch_host_text(&shared, "srv", &outbound, r#"{"t":"res-end","id":"req"}"#);
+        assert!(shared.pending_for("srv", "req").is_some());
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = {
+            let shared = Arc::clone(&shared);
+            let host = Arc::clone(&host);
+            let pending = Arc::clone(&pending);
+            thread::spawn(move || {
+                let mut stream = stream;
+                pump_pending_response(
+                    &shared,
+                    &mut stream,
+                    &host,
+                    "srv",
+                    "req",
+                    &pending,
+                    receiver,
+                );
+                let _ = done_tx.send(());
+            })
+        };
+        use std::io::Read;
+        let mut head = [0; 15];
+        visitor.read_exact(&mut head).expect("response started");
+        assert_eq!(&head, b"HTTP/1.1 200 OK");
+        assert!(matches!(
+            done_rx.recv_timeout(Duration::from_millis(100)),
+            Err(RecvTimeoutError::Timeout)
+        ));
+        shared.retire_host_if_current("srv", &outbound);
+        done_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("blocked writer stopped");
+        worker.join().expect("writer");
+        assert!(shared.pending_for("srv", "req").is_none());
+    }
+
+    #[test]
+    fn reconnect_orders_ack_and_preserves_successor_traffic() {
+        let shared = Shared::new(&RelayConfig::default(), "http://127.0.0.1".into(), None);
+        let limits = shared.config.limits;
+        let outbound = || {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+            let client =
+                TcpStream::connect(listener.local_addr().expect("address")).expect("client");
+            let (server, _) = listener.accept().expect("accept");
+            let (outbound, frames) = Outbound::new(server, &limits);
+            (outbound, frames, client)
+        };
+        let register = RegisterFrame {
+            server_id: "srv".into(),
+            secret: "secret".into(),
+            label: None,
+            origin_secret: None,
+        };
+        let (old, old_frames, _old_peer) = outbound();
+        let pending = || {
+            let (sender, receiver) = mpsc::channel();
+            (
+                Arc::new(PendingRequest {
+                    server_id: "srv".into(),
+                    client_id: "visitor".into(),
+                    opened: AtomicBool::new(false),
+                    ended: AtomicBool::new(false),
+                    aborted: AtomicBool::new(false),
+                    stream_queued: AtomicUsize::new(0),
+                    visitor_socket: _old_peer.try_clone().expect("visitor socket"),
+                    sender,
+                }),
+                receiver,
+            )
+        };
+        let contains =
+            |frame: &[u8], text: &[u8]| frame.windows(text.len()).any(|part| part == text);
+
+        assert!(shared.register_host(&old, &register).is_ok());
+        assert!(contains(
+            &old_frames.try_recv().expect("old ack"),
+            b"\"t\":\"registered\""
+        ));
+        let old_host = shared.live_host("srv").expect("old host");
+        let (old_pending, old_result) = pending();
+        assert!(matches!(
+            shared.enqueue_pending(&old_host, "old", &old_pending, &json!({"t":"req"})),
+            FrameSend::Ok
+        ));
+
+        let (new, new_frames, _new_peer) = outbound();
+        assert!(shared.register_host(&new, &register).is_ok());
+        assert!(matches!(old_result.try_recv(), Ok(PendingEvent::Error(_))));
+        let new_host = shared.live_host("srv").expect("new host");
+        let (new_pending, _new_result) = pending();
+        assert!(matches!(
+            shared.enqueue_pending(&new_host, "new", &new_pending, &json!({"t":"req"})),
+            FrameSend::Ok
+        ));
+        assert!(contains(
+            &new_frames.try_recv().expect("new ack"),
+            b"\"t\":\"registered\""
+        ));
+        assert!(contains(
+            &new_frames.try_recv().expect("new request"),
+            b"\"t\":\"req\""
+        ));
+
+        // An old connection can finish or admit a request after replacement.
+        shared.retire_host_if_current("srv", &old);
+        assert!(matches!(
+            shared.enqueue_pending(&old_host, "late", &old_pending, &json!({"t":"req"})),
+            FrameSend::Closed
+        ));
+        assert!(shared.is_current_host("srv", &new));
+        assert!(shared.pending_for("srv", "new").is_some());
+        assert!(shared.pending_for("srv", "late").is_none());
+
+        // An unacknowledgeable replacement must leave the live host intact.
+        let (failed, _failed_frames, _failed_peer) = outbound();
+        failed.mark_closed();
+        assert!(shared.register_host(&failed, &register).is_err());
+        assert!(shared.is_current_host("srv", &new));
+        assert!(shared.pending_for("srv", "new").is_some());
     }
 
     #[test]

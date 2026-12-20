@@ -5,7 +5,11 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { serveDirectory, stageLocalRelease } from "./installer-qualification.mjs";
+import {
+  serveDirectory,
+  stageLocalRelease,
+  waitForPrefixRemoval,
+} from "./installer-qualification.mjs";
 
 const tempDirs = [];
 after(() => {
@@ -78,4 +82,15 @@ void test("stageLocalRelease lays out the archive, SHA256SUMS and both installer
     readFileSync(join(release, "install.ps1"), "utf8"),
     /irm https:\/\/poracode\.com\/install\.ps1/u,
   );
+});
+
+void test("prefix removal waits for the retired Windows install and closes its watcher", async () => {
+  const parent = tempDir();
+  const retired = join(parent, ".poracode-uninstall-fixture");
+  mkdirSync(retired);
+  await assert.rejects(waitForPrefixRemoval(parent, 20), /timed out/u);
+  const pending = waitForPrefixRemoval(parent, 5000);
+  rmSync(retired, { recursive: true });
+  await pending;
+  await waitForPrefixRemoval(parent, 5000);
 });

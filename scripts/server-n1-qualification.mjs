@@ -40,15 +40,18 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { installServerPrefix } from "./install-server-prefix.mjs";
 import { readServerArtifactMetadata } from "./server-artifact-metadata.mjs";
 import {
@@ -68,7 +71,6 @@ import { classifyDowngradeRefusalPlan } from "./server-n1-qualification/downgrad
 import { downloadAsset, fetchAllReleases } from "./server-n1-qualification/github-releases.mjs";
 import {
   allocateLoopbackPort,
-  healthOk,
   parseLastJsonLine,
   runServerCli,
   serverEnv,
@@ -76,10 +78,11 @@ import {
   stopChild,
   stopPidFileDaemon,
   waitForOwnerPhase,
-  waitForText,
+  waitForDaemonReady,
 } from "./server-n1-qualification/server-process.mjs";
 import {
   assertDoctorOk,
+  buildIdentityEvidence,
   jsonRequest,
   listRoute,
   pairAndAuthenticate,
@@ -87,11 +90,11 @@ import {
 } from "./server-n1-qualification/server-session.mjs";
 import {
   assertPrefixOutsideCheckout,
+  createQualificationDirectory,
   gitInit,
-  sha256File,
 } from "./server-n1-qualification/workspace.mjs";
 import {
-  readCandidateVersionFromTarball,
+  readCandidateArtifact,
   resolveRepo,
 } from "./server-n1-qualification/candidate-artifact.mjs";
 import {
@@ -180,6 +183,40 @@ exec /bin/sh "$@"
 export function prepareN1FixtureProvider(fixtureHome, inheritedPath = process.env.PATH) {
   const binDir = join(fixtureHome, ".local", "bin");
   mkdirSync(binDir, { recursive: true });
+  if (process.platform === "win32") {
+    const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows";
+    const fixturePath = join(binDir, "claude.cmd");
+    writeFileSync(
+      fixturePath,
+      '@echo off\r\nif "%~1"=="--version" goto version\r\n' +
+        '"%SystemRoot%\\System32\\cmd.exe" /d /q /v:on\r\nexit /b %errorlevel%\r\n' +
+        ":version\r\necho 2.0.0 ^(poracode-n1-fixture^)\r\nexit /b 0\r\n",
+    );
+    const localAppData = join(fixtureHome, "AppData", "Local");
+    const appData = join(fixtureHome, "AppData", "Roaming");
+    mkdirSync(localAppData, { recursive: true });
+    mkdirSync(appData, { recursive: true });
+    const path = [binDir, join(systemRoot, "System32")].join(delimiter);
+    // The upgrade needs npm even when the provider search path is isolated.
+    const npmDir = inheritedPath
+      ?.split(delimiter)
+      .find(
+        (dir) =>
+          isAbsolute(dir) &&
+          existsSync(join(dir, "npm.cmd")) &&
+          existsSync(join(dir, "node_modules/npm/bin/npm-cli.js")),
+      );
+    return {
+      HOME: fixtureHome,
+      USERPROFILE: fixtureHome,
+      LOCALAPPDATA: localAppData,
+      APPDATA: appData,
+      PATH: path,
+      Path: path,
+      ...(npmDir ? { npm_execpath: join(npmDir, "node_modules/npm/bin/npm-cli.js") } : {}),
+      SHELL: join(systemRoot, "System32", "cmd.exe"),
+    };
+  }
   const fixturePath = join(binDir, FIXTURE_BINARY);
   writeFileSync(fixturePath, FIXTURE_PROVIDER_SCRIPT);
   chmodSync(fixturePath, 0o755);
@@ -195,17 +232,36 @@ export function prepareN1FixtureProvider(fixtureHome, inheritedPath = process.en
 
 export async function runN1Qualification(options) {
   const evidence = { steps: {}, warnings: [] };
+  const owned = createQualificationDirectory(options.workRoot ?? tmpdir());
+  const cleanup = { safe: true };
+  evidence.workRoot = owned.directory;
   try {
-    return await runN1QualificationInner(options, evidence);
+    return await runN1QualificationInner(
+      { ...options, workRoot: owned.directory },
+      evidence,
+      cleanup,
+    );
   } catch (error) {
     // Every failure carries the evidence collected so far — a fail-closed gate
     // must be auditable on the exact path that closed it.
     if (error instanceof Error && error.evidence === undefined) error.evidence = evidence;
     throw error;
+  } finally {
+    if (cleanup.safe) {
+      try {
+        owned.remove();
+        evidence.fixtureCleanup = "removed";
+      } catch (error) {
+        evidence.fixtureCleanup = "failed";
+        evidence.warnings.push(redactSecrets(`fixture cleanup failed: ${error.message}`));
+      }
+    } else {
+      evidence.fixtureCleanup = "retained after daemon stop failure";
+    }
   }
 }
 
-async function runN1QualificationInner(options, evidence) {
+async function runN1QualificationInner(options, evidence, cleanup) {
   const fetchImpl = options.fetchImpl ?? fetch;
   const workRoot = options.workRoot ?? mkdtempSync(join(tmpdir(), "poracode-n1-qual-"));
   mkdirSync(workRoot, { recursive: true });
@@ -213,20 +269,38 @@ async function runN1QualificationInner(options, evidence) {
   const note = (message) => evidence.warnings.push(redactSecrets(String(message)));
 
   // 1. Candidate tarball + version.
-  const candidateTarball = resolve(options.candidateTarball);
-  if (!existsSync(candidateTarball)) {
-    const failure = new Error(`candidate tarball does not exist: ${candidateTarball}`);
+  const candidateSource = resolve(options.candidateTarball);
+  if (!existsSync(candidateSource)) {
+    const failure = new Error(`candidate tarball does not exist: ${candidateSource}`);
     failure.code = "CANDIDATE_INVALID";
     throw failure;
   }
-  const candidateVersion =
-    options.candidateVersion ?? readCandidateVersionFromTarball(candidateTarball);
+  const candidateTarball = join(workRoot, "candidate.tar.gz");
+  copyFileSync(candidateSource, candidateTarball);
+  let candidateArtifact;
+  try {
+    candidateArtifact = await readCandidateArtifact(candidateTarball, workRoot);
+  } catch (error) {
+    error.code = "CANDIDATE_INVALID";
+    throw error;
+  }
+  const candidateVersion = candidateArtifact.version;
+  if (
+    options.candidateVersion &&
+    parsePlainSemver(options.candidateVersion)?.raw !== candidateVersion
+  ) {
+    const failure = new Error(
+      `candidate version ${options.candidateVersion} does not match archive version ${candidateVersion}`,
+    );
+    failure.code = "CANDIDATE_INVALID";
+    throw failure;
+  }
   if (!parsePlainSemver(candidateVersion)) {
     const failure = new Error(`candidate version "${candidateVersion}" is not plain X.Y.Z`);
     failure.code = "CANDIDATE_INVALID";
     throw failure;
   }
-  evidence.candidate = { tarball: candidateTarball, version: candidateVersion };
+  evidence.candidate = { tarball: candidateSource, ...candidateArtifact };
   evidence.steps.candidateVersion = "ok";
 
   // 2. Resolve the newest published compatible N-1.
@@ -318,8 +392,11 @@ async function runN1QualificationInner(options, evidence) {
   console.log(`[n1-qual] N-1 tarball verified: ${tarballAsset.name} (sha256 ok)`);
 
   // 4. Install the N-1 release OUTSIDE the checkout and start it.
-  const prefix = options.prefix ?? join(workRoot, "prefix");
+  const prefix = resolve(options.prefix ?? join(workRoot, "prefix"));
   assertPrefixOutsideCheckout(prefix, options.repoRoot ?? REPO_ROOT);
+  if (existsSync(prefix) && readdirSync(prefix).length > 0) {
+    throw new Error("qualification install prefix must be empty");
+  }
   const profile = join(workRoot, "profile");
   const project = join(workRoot, "project");
   const fixtureHome = join(workRoot, "fixture-home");
@@ -368,29 +445,15 @@ async function runN1QualificationInner(options, evidence) {
   const port = await allocateLoopbackPort();
   const httpBase = `http://127.0.0.1:${port}`;
   const runCli = (entry, args, env, opts) => runServerCli(entry, args, env, opts);
+  cleanup.safe = false;
   const daemon = spawn(process.execPath, [n1Entry], {
+    cwd: fixtureHome,
     env: envFor(port),
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const daemonLogs = [];
-  daemon.stdout.on("data", (chunk) => daemonLogs.push(chunk.toString("utf8")));
-  daemon.stderr.on("data", (chunk) => daemonLogs.push(chunk.toString("utf8")));
+  daemon.stderr.resume();
   try {
-    const consoleSignal = waitForText(daemon.stdout, "listening at:", 90_000);
-    const healthSignal = (async () => {
-      const deadline = Date.now() + 90_000;
-      for (;;) {
-        if (await healthOk(port)) return;
-        if (Date.now() >= deadline) throw new Error("N-1 daemon never started listening");
-        await new Promise((resolveWait) => setTimeout(resolveWait, 500));
-      }
-    })();
-    // Whichever signal loses the race may still reject later (e.g. the
-    // console wait times out after health answered); that is expected and
-    // must not surface as an unhandled rejection.
-    consoleSignal.catch(() => undefined);
-    healthSignal.catch(() => undefined);
-    await Promise.race([consoleSignal, healthSignal]);
+    await waitForDaemonReady(daemon, port, 90_000);
 
     const n1Status = readRunningStatus(runCli, n1Entry, envFor(null));
     if (n1Status.build.version !== selection.version) {
@@ -399,7 +462,7 @@ async function runN1QualificationInner(options, evidence) {
       );
     }
     const dataRoot = n1Status.dataRoot;
-    evidence.n1Install.build = n1Status.build;
+    evidence.n1Install.build = buildIdentityEvidence(n1Status.build);
     evidence.n1Install.dataRoot = dataRoot;
 
     // 5. Seed real payloads through the N-1 HTTP surface.
@@ -479,7 +542,12 @@ async function runN1QualificationInner(options, evidence) {
               method: "POST",
               token: accessToken,
               protocolVersion,
-              body: { data: "sh -c 'echo n1q-$((84+2))-turn'\n" },
+              body: {
+                data:
+                  process.platform === "win32"
+                    ? "set /a n1qsum=84+2 >nul & echo n1q-!n1qsum!-turn\r\n"
+                    : "sh -c 'echo n1q-$((84+2))-turn'\n",
+              },
             },
           );
           if (written.status !== 200) {
@@ -491,18 +559,40 @@ async function runN1QualificationInner(options, evidence) {
       watch.close();
     }
 
-    // The deterministic terminal fixture is a shell stub with no provider goal
-    // handler, so the goal payload is intentionally unavailable for it. Record
-    // the endpoint response as coverage evidence (never mislabel a generic
-    // server error as "unsupported"); a real provider that accepts the goal
-    // keeps the full seeded-goal fingerprint + survival checks below.
-    const goal = await jsonRequest(fetchImpl, `${httpBase}/api/threads/${SHELL_ID}/goal`, {
-      method: "POST",
-      token: accessToken,
-      protocolVersion,
-      body: { action: "edit", objective: `${GOAL_MARKER} keep this thread on track` },
-    });
-    const goalSeeded = goal.status === 200;
+    // A shell has no provider goal handler. A control acknowledgement can
+    // mean only that text reached the PTY. Exercise the released writer with
+    // the same goal events a structured provider would deliver.
+    const objective = `${GOAL_MARKER} keep this thread on track`;
+    const goal = await jsonRequest(
+      fetchImpl,
+      `${httpBase}/api/v1/threads/${SHELL_ID}/runtime-events`,
+      {
+        method: "POST",
+        token: accessToken,
+        protocolVersion,
+        body: {
+          events: [
+            {
+              type: "item.started",
+              threadId: SHELL_ID,
+              itemId: GOAL_MARKER,
+              itemType: "goal",
+              payload: { action: "set", objective, status: "active" },
+            },
+            { type: "item.completed", threadId: SHELL_ID, itemId: GOAL_MARKER },
+          ],
+        },
+      },
+    );
+    if (
+      goal.status !== 200 ||
+      goal.body?.ok !== true ||
+      goal.body?.count !== 2 ||
+      goal.body?.threadId !== SHELL_ID
+    ) {
+      throw new Error(`N-1 did not accept both goal events (HTTP ${goal.status})`);
+    }
+
     evidence.seeded = {
       project,
       shellId: SHELL_ID,
@@ -516,18 +606,11 @@ async function runN1QualificationInner(options, evidence) {
         presentationMode: "terminal",
         fixture: true,
       },
-      goal: goalSeeded
-        ? { seeded: true }
-        : {
-            seeded: false,
-            reason:
-              "unavailable for the deterministic terminal fixture provider (no provider goal handler)",
-            coverage: { httpStatus: goal.status },
-          },
+      goal: { seeded: true, source: "runtime-events", coverage: { httpStatus: goal.status } },
     };
 
     // 6. Stop the N-1 daemon, then fingerprint + extend the payload set.
-    await stopChild(daemon);
+    await stopChild(daemon, n1Entry, envFor(null));
     await waitForOwnerPhase(profile, "stopped", 30_000);
 
     const { database, path: databasePath } = openProfileDatabase(dataRoot);
@@ -540,10 +623,10 @@ async function runN1QualificationInner(options, evidence) {
         shellId: SHELL_ID,
         projectPath: project,
         receiptId: RECEIPT_ID,
-        goalMarker: evidence.seeded.goal.seeded ? GOAL_MARKER : null,
+        goalMarker: GOAL_MARKER,
         scrollbackMarker: SHELL_MARKER_OUTPUT,
       });
-      evidence.preUpgradeFingerprint = { database: databasePath, ...preFingerprint };
+
       if (preFingerprint.schemaVersion === null)
         throw new Error("N-1 database has no schema_version");
       if (!preFingerprint.project)
@@ -553,10 +636,19 @@ async function runN1QualificationInner(options, evidence) {
       if (!preFingerprint.scrollbackMarker) {
         throw new Error("seeded turn marker missing from the N-1 terminal scrollback");
       }
-      if (evidence.seeded.goal.seeded && !preFingerprint.goalItem) {
-        note("goal was accepted by the API but no matching runtime item was fingerprinted");
+      if (
+        preFingerprint.goalItem?.item_id !== GOAL_MARKER ||
+        preFingerprint.goalItem.type !== "goal"
+      ) {
+        throw new Error("seeded goal item missing before upgrade");
       }
-      evidence.preUpgradeFingerprint.schemaVersion = Number(preFingerprint.schemaVersion);
+      const { item_id, type, state } = preFingerprint.goalItem;
+      evidence.preUpgradeFingerprint = {
+        database: databasePath,
+        ...preFingerprint,
+        schemaVersion: Number(preFingerprint.schemaVersion),
+        goalItem: { item_id, type, state },
+      };
     } finally {
       database.close();
     }
@@ -575,16 +667,16 @@ async function runN1QualificationInner(options, evidence) {
     );
     const upgradeResult = parseLastJsonLine(upgrade.stdout);
     if (upgradeResult.ok !== true || upgradeResult.rolledBack !== false) {
-      throw new Error(
-        `candidate upgrade failed: ${redactSecrets(JSON.stringify(upgradeResult)).slice(0, 1_000)}`,
-      );
+      throw new Error("Candidate upgrade failed or rolled back.");
     }
+
     if (readlinkSync(join(prefix, "current")) === currentBefore) {
       throw new Error("upgrade did not swap <prefix>/current");
     }
     evidence.upgrade = {
-      detail: upgradeResult.detail,
-      migration: upgradeResult.migration,
+      ok: upgradeResult.ok,
+      rolledBack: upgradeResult.rolledBack,
+      latestSchemaVersion: upgradeResult.migration?.latestSchemaVersion ?? null,
       backupPath: upgradeResult.backupPath ?? null,
     };
     evidence.steps.upgrade = "ok";
@@ -611,7 +703,7 @@ async function runN1QualificationInner(options, evidence) {
     const candidateStatus = readRunningStatus(runCli, candidateEntry, envFor(null));
     const expectedIdentity = {
       version: candidateVersion,
-      entrypointSha256: sha256File(candidateEntry),
+      entrypointSha256: candidateArtifact.entrypointSha256,
       root: resolve(prefix, readlinkSync(join(prefix, "current"))),
     };
     const identityMismatches = [];
@@ -652,8 +744,8 @@ async function runN1QualificationInner(options, evidence) {
     if (projects.status !== 200) {
       throw new Error(`project list failed (${projects.status}) after the upgrade`);
     }
-    const projectsText = JSON.stringify(projects.body);
-    if (!projectsText.includes(project)) {
+    const catalog = Array.isArray(projects.body) ? projects.body : projects.body?.projects;
+    if (!catalog?.some((row) => row.id === projectId && row.location?.path === project)) {
       throw new Error("seeded project is missing from the catalog after the upgrade");
     }
     const threads = await listRoute(
@@ -666,7 +758,8 @@ async function runN1QualificationInner(options, evidence) {
     if (threads.status !== 200) {
       throw new Error(`thread list failed (${threads.status}) after the upgrade`);
     }
-    if (!JSON.stringify(threads.body).includes(SHELL_ID)) {
+    const threadList = Array.isArray(threads.body) ? threads.body : threads.body?.threads;
+    if (!threadList?.some((row) => row.id === SHELL_ID)) {
       throw new Error("seeded terminal thread is missing from the thread list after the upgrade");
     }
 
@@ -679,7 +772,7 @@ async function runN1QualificationInner(options, evidence) {
         shellId: SHELL_ID,
         projectPath: project,
         receiptId: RECEIPT_ID,
-        goalMarker: evidence.seeded.goal.seeded ? GOAL_MARKER : null,
+        goalMarker: GOAL_MARKER,
         scrollbackMarker: SHELL_MARKER_OUTPUT,
       });
       const survived = {
@@ -723,7 +816,7 @@ async function runN1QualificationInner(options, evidence) {
           throw new Error(`seeded receipt reached unexpected state ${state}`);
         }
       }
-      if (evidence.seeded.goal.seeded && !survived.goalItem) {
+      if (!isDeepStrictEqual(preFingerprint.goalItem, postFingerprint.goalItem)) {
         throw new Error("seeded thread goal did not survive the upgrade");
       }
       evidence.steps.reopenAssertions = "ok";
@@ -742,6 +835,7 @@ async function runN1QualificationInner(options, evidence) {
           [candidateEntry, "upgrade", "--from", n1Tarball, "--prefix", prefix, "--json"],
           {
             encoding: "utf8",
+            cwd: fixtureHome,
             env: envFor(port),
             timeout: 600_000,
             maxBuffer: 64 * 1024 * 1024,
@@ -764,22 +858,14 @@ async function runN1QualificationInner(options, evidence) {
           /newer|downgrade|unsupported/iu.test(String(refusal.detail));
         evidence.downgradeRefusal.outcome = {
           refused: refusedAsExpected,
-          detail: refusal ? String(refusal.detail) : `exit ${downgradeRun.status}`,
+          exitCode: downgradeRun.status,
           currentUnchanged: currentAfterDowngradeAttempt === currentBeforeDowngrade,
           candidateStillServing: stillCandidate,
         };
         if (!refusedAsExpected) {
-          throw new Error(
-            `downgrading to the N-1 artifact was not refused: ${redactSecrets(
-              JSON.stringify(
-                refusal ?? {
-                  exit: downgradeRun.status,
-                  stderr: downgradeRun.stderr?.slice(0, 500),
-                },
-              ),
-            ).slice(0, 1_000)}`,
-          );
+          throw new Error("Downgrading to the N-1 artifact was not refused.");
         }
+
         if (!evidence.downgradeRefusal.outcome.currentUnchanged) {
           throw new Error("the refused downgrade swapped <prefix>/current");
         }
@@ -797,13 +883,16 @@ async function runN1QualificationInner(options, evidence) {
       reopened.database.close();
     }
   } finally {
-    await stopChild(daemon);
-    // The upgrade respawned the candidate detached — it is not this child.
-    // Stop it via its pid file so the gate never leaks a lease holder.
-    await stopPidFileDaemon(prefix, profile);
+    try {
+      await stopChild(daemon, n1Entry, envFor(null));
+    } finally {
+      // The upgrade respawned the candidate detached — it is not this child.
+      // Stop it via its pid file so the gate never leaks a lease holder.
+      await stopPidFileDaemon(prefix, profile, envFor(null));
+    }
+    cleanup.safe = true;
   }
 
-  evidence.daemonLogTail = redactSecrets(daemonLogs.join("").slice(-2_000));
   return { ok: true, code: null, evidence };
 }
 

@@ -1,4 +1,5 @@
-import type { Project, Thread } from "@/shared/contracts";
+import { win32 } from "node:path";
+import type { Project, ProjectLocation, Thread } from "@/shared/contracts";
 import type { PersistedCompletedTurn, PersistedRuntimeItem } from "@/shared/ipc";
 import type { ManagedCdpClient } from "./managedAppSession.ts";
 import {
@@ -347,7 +348,7 @@ function buildTurns(threadIndex: number, itemCount: number): PersistedCompletedT
 
 export interface QualificationFixture {
   readonly projectId: string;
-  readonly projectLocation: { readonly kind: "posix"; readonly path: string };
+  readonly projectLocation: Extract<ProjectLocation, { kind: "posix" | "windows" }>;
   readonly chatThreadIds: readonly string[];
   /** Visible pane order: regular chat panes followed by the structured producer. */
   readonly paneThreadIds: readonly string[];
@@ -520,8 +521,12 @@ export async function seedQualificationFixture(input: {
     const location = candidate.location as { kind?: unknown; path?: unknown };
     return (
       expectedProjectDir !== null &&
-      location.kind === "posix" &&
-      location.path === expectedProjectDir
+      (location.kind === "posix" || location.kind === "windows") &&
+      typeof location.path === "string" &&
+      (location.kind === "windows"
+        ? win32.resolve(location.path).toLowerCase() ===
+          win32.resolve(expectedProjectDir).toLowerCase()
+        : location.path === expectedProjectDir)
     );
   });
   const project = expected ?? list[0];
@@ -534,8 +539,11 @@ export async function seedQualificationFixture(input: {
     selectedPath: String((project.location as { path?: unknown }).path ?? ""),
   };
   const location = project.location as { kind?: unknown; path?: unknown };
-  if (location.kind !== "posix" || typeof location.path !== "string") {
-    throw new Error("managed session fixture project is not a posix location");
+  if (
+    (location.kind !== "posix" && location.kind !== "windows") ||
+    typeof location.path !== "string"
+  ) {
+    throw new Error("managed session fixture project is not a native filesystem location");
   }
   if (expectedProjectDir !== null && !expected) {
     throw new Error(
@@ -609,7 +617,7 @@ export async function seedQualificationFixture(input: {
 
   return {
     projectId: project.id,
-    projectLocation: { kind: "posix", path: location.path },
+    projectLocation: { kind: location.kind, path: location.path },
     chatThreadIds: chatRows.map((row) => row.thread.id),
     paneThreadIds: [
       ...chatRows.map((row) => row.thread.id),
@@ -809,7 +817,7 @@ export function buildProducerStreams(
     const shellId =
       index === 0 && options?.firstShellId
         ? options.firstShellId
-        : `v2q-prod-${String(index + 1).padStart(2, "0")}`;
+        : `shell:v2q-prod-${String(index + 1).padStart(2, "0")}`;
     return {
       shellId,
       tickLine: `${shellId}-tick-${"x".repeat(72)}`,
@@ -819,14 +827,21 @@ export function buildProducerStreams(
 }
 
 /**
- * Producer loop for a real supervisor shell. The loop is wrapped in an
- * explicit `/bin/zsh -c` because the supervisor spawns the session's login
- * shell (`$SHELL`, here fish on the reference machine) whose syntax does not
- * accept a POSIX `while do done` loop; the outer shell only has to run one
- * quoted command, and the loop itself runs in a real zsh under the PTY.
+ * Run the producer in an explicit shell so the login shell only needs to
+ * launch one command. PowerShell's encoded command avoids quoting differences
+ * between Windows login shells.
  */
-export function producerCommand(stream: ProducerStream): string {
-  return `/bin/zsh -c 'while true; do echo "${stream.tickLine}"; sleep 0.05; done'\r`;
+export function producerCommand(
+  stream: ProducerStream,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === "win32") {
+    const script = `while ($true) { [Console]::WriteLine('${stream.tickLine}'); Start-Sleep -Milliseconds 50 }`;
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    return `powershell.exe -NoProfile -EncodedCommand ${encoded}\r`;
+  }
+  const shell = platform === "darwin" ? "/bin/zsh" : "/bin/sh";
+  return `${shell} -c 'while true; do echo "${stream.tickLine}"; sleep 0.05; done'\r`;
 }
 
 /** One raw PTY snapshot probe; every field is recorded as returned by the
@@ -918,7 +933,7 @@ export interface ProducerStartEvidence {
  */
 export async function startProducerStreams(input: {
   readonly cdp: ManagedCdpClient;
-  readonly projectLocation: { readonly kind: "posix"; readonly path: string };
+  readonly projectLocation: Extract<ProjectLocation, { kind: "posix" | "windows" }>;
   readonly streams: readonly ProducerStream[];
   /** Legacy shell-spawn settle before the first write; 0 in unit tests. */
   readonly settleMs?: number;

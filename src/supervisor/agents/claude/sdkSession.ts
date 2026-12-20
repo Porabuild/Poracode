@@ -21,6 +21,7 @@ import type {
   BackgroundTask,
   PromptSegment,
   ProviderRevertAnchor,
+  ResolvedMcpServer,
   RuntimeEvent,
   SessionRef,
   ThreadAttention,
@@ -195,6 +196,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   private bypassPlanPermissions = false;
   private appliedSandboxDisabled = false;
   private readonly mcpServers: ClaudeSdkMcpServers;
+  private managedMcpServers: readonly ResolvedMcpServer[];
   /** Spawn-time MCP config files, kept until the CLI that reads each has initialized. */
   private readonly mcpConfigFiles = new Map<Query, ClaudeMcpConfigFile>();
   private appliedEffort: string | undefined;
@@ -215,6 +217,14 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   private activeResumeAt: string | undefined;
   private pendingSteers: Parameters<ClaudeSdkSession["startTurn"]>[] = [];
   private submissionGeneration = 0;
+  private submissionAbort = new AbortController();
+
+  private advanceSubmission(): number {
+    this.submissionGeneration++;
+    this.submissionAbort.abort();
+    this.submissionAbort = new AbortController();
+    return this.submissionGeneration;
+  }
   private steerError: string | undefined;
   private readonly steerDelivery = new ClaudeSteerDelivery();
   private readonly contextSteer: ClaudeContextSteer | undefined;
@@ -252,9 +262,17 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   private goalSteerInterruptInFlight = false;
   private goalTrackingTimer: ReturnType<typeof setInterval> | undefined;
 
-  private constructor(input: CreateStructuredSessionInput) {
+  private constructor(
+    input: CreateStructuredSessionInput,
+    private readonly deferMcpServersToTurn = false,
+    managedMcpServers: readonly ResolvedMcpServer[] = [],
+  ) {
     this.input = input;
-    this.mcpServers = new ClaudeSdkMcpServers(input.resolveMcpServersForTurn);
+    this.managedMcpServers = managedMcpServers;
+    this.mcpServers = new ClaudeSdkMcpServers(
+      deferMcpServersToTurn ? async () => this.managedMcpServers : input.resolveMcpServersForTurn,
+      deferMcpServersToTurn,
+    );
     this.currentConfig = input.config;
     this.mapperState = createClaudeMapperState(input.threadId);
     this.backgroundTaskControls = new ClaudeBackgroundTaskControls(this.mapperState, () =>
@@ -273,7 +291,52 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   }
 
   static create(input: CreateStructuredSessionInput): Promise<ClaudeSdkSession> {
-    return Promise.resolve(new ClaudeSdkSession(input));
+    return this.createWithMode(input, false, []);
+  }
+
+  private static createWithMode(
+    input: CreateStructuredSessionInput,
+    deferMcpServersToTurn: boolean,
+    managedMcpServers: readonly ResolvedMcpServer[],
+  ): Promise<ClaudeSdkSession> {
+    if (
+      [...(input.mcpServers ?? []), ...managedMcpServers].some(
+        (server) => server.transport.type === "stdio" && server.transport.cwd,
+      )
+    ) {
+      return Promise.reject(new Error("Claude SDK MCP working directories are unsupported."));
+    }
+    return Promise.resolve(new ClaudeSdkSession(input, deferMcpServersToTurn, managedMcpServers));
+  }
+
+  static createSidecar(input: CreateStructuredSessionInput): Promise<ClaudeSdkSession> {
+    const { mcpServers = [], ...rest } = input;
+    if (mcpServers.some((server) => server.disabledTools?.length)) {
+      return Promise.reject(
+        new Error("Claude SDK cannot enforce the requested MCP configuration."),
+      );
+    }
+    return this.createWithMode(
+      { ...rest, ...(rest.env ? { env: { ...rest.env } } : {}) },
+      true,
+      mcpServers,
+    );
+  }
+
+  async updateMcpServers(servers: readonly ResolvedMcpServer[]): Promise<void> {
+    if (!this.deferMcpServersToTurn) {
+      throw new Error("Claude SDK MCP updates require managed turn synchronization.");
+    }
+    if (
+      servers.some(
+        (server) =>
+          server.disabledTools?.length ||
+          (server.transport.type === "stdio" && server.transport.cwd),
+      )
+    ) {
+      throw new Error("Claude SDK cannot enforce the requested MCP configuration.");
+    }
+    this.managedMcpServers = servers;
   }
 
   setListener(listener: StructuredSessionListener): void {
@@ -389,6 +452,10 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     if (this.disposed) throw new Error("ClaudeSdkSession was disposed before activation.");
   }
 
+  getSessionRef(): SessionRef | undefined {
+    return this.sessionId ? createKnownSessionRef(this.sessionId) : undefined;
+  }
+
   async openThread(config: ThreadConfig, sessionRef?: SessionRef): Promise<string> {
     this.currentConfig = config;
     this.sessionId = sessionRef?.providerSessionId ?? randomUUID();
@@ -405,6 +472,17 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     return this.sessionId ?? "";
   }
 
+  private async setConfirmedPermissionMode(query: Query, mode: PermissionMode): Promise<void> {
+    const result = await query.setPermissionMode(mode);
+    const applied = result?.mode;
+    if (
+      (applied !== undefined && applied !== mode) ||
+      (applied === undefined && mode === "bypassPermissions")
+    ) {
+      throw new Error("Claude did not confirm the requested permission mode.");
+    }
+  }
+
   async startTurn(
     prompt: string,
     config: ThreadConfig,
@@ -412,6 +490,9 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     options?: StartTurnOptions,
   ): Promise<void> {
     if (this.disposed) return;
+    if (this.queryRuntime && this.mcpServers.isUnsafe(this.queryRuntime)) {
+      this.reopenQuery(this.sessionHasHistory ? this.sessionId : undefined, this.activeResumeAt);
+    }
     this.bypassPlanPermissions = false;
     // The CLI reads its auto-compact window at launch: applyFlagSettings does
     // not change the effective window (verified with SDK/CLI 0.3.296/2.1.296).
@@ -432,7 +513,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     }
     if (this.queryEnded) throw new Error("Claude SDK stream has ended.");
     this.rejectPendingPromptAdmission();
-    const generation = ++this.submissionGeneration;
+    const generation = this.advanceSubmission();
     this.pendingPromptAdmission =
       options?.onPromptSubmitted || options?.onPromptRejected
         ? {
@@ -449,7 +530,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     const isCurrent = () =>
       !this.disposed && generation === this.submissionGeneration && query === this.queryRuntime;
     if (!isCurrent()) return;
-    await this.mcpServers.sync(query, config, isCurrent);
+    await this.mcpServers.sync(query, config, isCurrent, this.submissionAbort.signal);
     if (!isCurrent()) return;
     await this.syncModel(query, config);
     if (!isCurrent()) return;
@@ -461,12 +542,12 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       // classifier survives a policy/model change while already planning.
       // Confirm Bypass is permitted before honoring it in canUseTool; the
       // SDK's allowDangerouslySkipPermissions only makes it selectable.
-      await query.setPermissionMode(basePermissionMode);
+      await this.setConfirmedPermissionMode(query, basePermissionMode);
       this.appliedPermissionMode = basePermissionMode;
       if (!isCurrent()) return;
     }
     if (permissionMode !== this.appliedPermissionMode || config.mode === "plan") {
-      await query.setPermissionMode(permissionMode);
+      await this.setConfirmedPermissionMode(query, permissionMode);
       this.appliedPermissionMode = permissionMode;
     }
 
@@ -608,6 +689,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
             !this.disposed &&
             generation === this.submissionGeneration &&
             query === this.queryRuntime,
+          this.submissionAbort.signal,
         );
         if (this.disposed || generation !== this.submissionGeneration) return;
         const message = await buildSdkUserMessage(
@@ -669,7 +751,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       if (this.disposed || generation !== this.submissionGeneration) return;
       this.steerError = error instanceof Error ? error.message : String(error);
       this.discardPendingInputs("Claude failed before the steer was accepted.");
-      this.submissionGeneration++;
+      this.advanceSubmission();
       this.deferredCompletion.clear();
       this.clearDeferredFlushTimer();
       if (this.queryRuntime) {
@@ -692,7 +774,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   private interruptForGoalSteer(): void {
     if (this.interruptInFlight || !this.queryRuntime) return;
     this.discardPendingInputs("Claude interrupted the prompt before admission.", { retain: "all" });
-    this.submissionGeneration++;
+    this.advanceSubmission();
     this.interruptInFlight = true;
     this.goalSteerInterruptInFlight = true;
     const runtime = this.queryRuntime;
@@ -940,7 +1022,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       retain: "buffered",
       resetDelivery: true,
     });
-    this.submissionGeneration++;
+    this.advanceSubmission();
     this.contextSteer?.cancel("The Claude query restarted before the context reached it.");
     this.currentTurnAssistantUuid = undefined;
     this.currentTurnInFlight = false;
@@ -968,7 +1050,19 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   private async retireQuery(runtime: Query | undefined, children: ChildProcess[]): Promise<void> {
     try {
       runtime?.close();
-      await runtime?.return();
+      if (runtime) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            runtime.return(),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, CLI_SHUTDOWN_GRACE_MS);
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      }
     } finally {
       await Promise.all([
         runtime ? this.releaseMcpConfigFile(runtime) : undefined,
@@ -1019,11 +1113,11 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       resetDelivery: true,
     });
     this.contextSteer?.cancel("The Claude turn was stopped before the context reached it.");
-    this.submissionGeneration++;
+    this.advanceSubmission();
     this.interruptInFlight = true;
     this.cancelPendingRequests("User cancelled tool execution.");
     try {
-      if (this.queryRuntime) {
+      if (this.queryRuntime && !this.mcpServers.isUnsafe(this.queryRuntime)) {
         await interruptClaudeQuery(this.queryRuntime, this.steerDelivery.supported);
       }
     } catch {
@@ -1048,7 +1142,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       resetDelivery: true,
     });
     this.contextSteer?.cancel("The Claude turn ended before the context reached it.");
-    this.submissionGeneration++;
+    this.advanceSubmission();
     this.deferredCompletion.clear();
     this.clearDeferredFlushTimer();
     this.stopGoalTracking();
@@ -1365,7 +1459,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       resetDelivery: true,
     });
     this.contextSteer?.cancel("The Claude session closed before the context reached it.");
-    this.submissionGeneration++;
+    this.advanceSubmission();
     this.stopGoalTracking();
     this.flushDeferredCompletion();
     this.cancelPendingRequests();
@@ -1516,6 +1610,18 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
               ...claudeSdkSettingsEnv(this.input.projectLocation, this.input.agentSettings),
               ...(this.input.env ?? {}),
             };
+      if (process.platform === "win32" && launchLocation.kind !== "wsl") {
+        // Windows environment names are case-insensitive. Remove inherited
+        // spellings so the child receives the session's explicit overrides.
+        for (const [key, value] of Object.entries(this.input.env ?? {})) {
+          for (const inherited of Object.keys(env)) {
+            if (inherited !== key && inherited.toLowerCase() === key.toLowerCase()) {
+              delete env[inherited];
+            }
+          }
+          env[key] = value;
+        }
+      }
       // Posix builds ship without the SDK's bundled `claude` SEA binary
       // (electron-builder strips `@anthropic-ai/claude-agent-sdk-*` from the
       // asar). The SDK falls back to that binary when `pathToClaudeCodeExecutable`
@@ -1558,9 +1664,9 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       }
       // A restart spawns with the set the last turn resolved, so its first turn
       // does not hold the prompt to re-send servers added since launch.
-      const mcpServers = this.mcpServers.spawnSet(
-        buildClaudeMcpServers(this.input.mcpServers ?? []),
-      );
+      const mcpServers = this.deferMcpServersToTurn
+        ? {}
+        : this.mcpServers.spawnSet(buildClaudeMcpServers(this.input.mcpServers ?? []));
       const hasMcp = Object.keys(mcpServers).length > 0;
       const backgroundMcp =
         hasMcp &&
@@ -1626,6 +1732,10 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
         systemPrompt: CLAUDE_GUI_SYSTEM_PROMPT,
         settingSources: ["user", "project", "local"],
         permissionMode,
+        // An explicitly resolved CLI may predate the initialize delivery protocol.
+        ...(claudeExecutablePath ? { settingsDelivery: "argv" as const } : {}),
+        // A WSL CLI must support initialization over stdin to keep MCP secrets out of argv.
+        ...(hasMcp && !mcpConfigFile ? { mcpServersDelivery: "initialize" as const } : {}),
         // Like the terminal launch, allow the user to select Bypass later;
         // the selected permission mode and native policy checks still apply.
         allowDangerouslySkipPermissions: true,
@@ -1698,7 +1808,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
           this.discardPendingInputs("Claude closed before the steer was accepted.", {
             resetDelivery: true,
           });
-          this.submissionGeneration++;
+          this.advanceSubmission();
           if (!this.disposed) {
             if (this.currentTurnInFlight) {
               this.forceCompleteTurn();
@@ -1713,7 +1823,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
           this.discardPendingInputs("Claude failed before the steer was accepted.", {
             resetDelivery: true,
           });
-          this.submissionGeneration++;
+          this.advanceSubmission();
           this.contextSteer?.cancel("The Claude query failed before the context reached it.");
           if (!this.disposed) {
             captureSupervisorException(error, {
@@ -2071,7 +2181,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
             ? {}
             : { retain: goalSteerInterrupt || interruptedSpecificSteer ? "buffered" : "goals" },
         );
-        this.submissionGeneration++;
+        this.advanceSubmission();
         if (failed && hadPendingDelivery && this.queryRuntime && this.steerDelivery.supported) {
           void interruptClaudeQuery(this.queryRuntime, true).catch(() => {});
         }

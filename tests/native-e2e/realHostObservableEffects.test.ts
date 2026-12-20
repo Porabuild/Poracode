@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { detectHeadlessServerEntrypoint, findRepoRoot } from "./harness/paths.ts";
 import { ProcessCleanup } from "./harness/processCleanup.ts";
 import { startRealHost, type RealHostHandle } from "./harness/realHost.ts";
-import { ProfileClient } from "./helpers/concurrencyProfileClient.ts";
+import { ProfileClient, waitForProfileState } from "./helpers/concurrencyProfileClient.ts";
 import { acquireDeviceCredential, allocateLoopbackPort } from "./helpers/profileClientFactory.ts";
 import { expectOk } from "./helpers/sharedHostWorkload.ts";
 
@@ -29,6 +29,7 @@ it.skipIf(!realHostEntrypoint)(
     const repoRoot = findRepoRoot();
     const cleanup = new ProcessCleanup();
     let host: RealHostHandle | undefined;
+    let client: ProfileClient | undefined;
     try {
       host = await startRealHost({
         port: await allocateLoopbackPort(),
@@ -36,7 +37,7 @@ it.skipIf(!realHostEntrypoint)(
         baseDirRoot: join(repoRoot, "tmp", ".tmp", "real-host-observable"),
       });
       const credential = await acquireDeviceCredential(host, "observable-effects");
-      const client = await ProfileClient.create({
+      client = await ProfileClient.create({
         handle: host,
         label: "observable",
         accessToken: credential.accessToken,
@@ -46,7 +47,7 @@ it.skipIf(!realHostEntrypoint)(
       const project = (
         snapshot.body as { projects: Array<{ location: { kind: string; path: string } }> }
       ).projects[0]!;
-      expect(project.location.kind).toBe("posix");
+      expect(project.location.kind).toBe(process.platform === "win32" ? "windows" : "posix");
       const projectPath = project.location.path;
 
       // --- terminal-keystroke family against a REAL PTY ---------------------
@@ -61,49 +62,45 @@ it.skipIf(!realHostEntrypoint)(
       });
       expectOk(started.status, "terminal/start", started.body);
 
-      const ticket = await client.fetchJson("ws-ticket", "/api/auth/websocket-ticket", {
-        method: "POST",
+      const watch = await ProfileClient.create({
+        handle: host,
+        label: "observable-watch",
+        accessToken: credential.accessToken,
       });
-      expectOk(ticket.status, "websocket-ticket", ticket.body);
-      const ws = new WebSocket(
-        `${host.wsBaseUrl.replace(/\/$/u, "")}/ws?ticket=${encodeURIComponent((ticket.body as { ticket: string }).ticket)}`,
-      );
-      await new Promise<void>((resolve, reject) => {
-        ws.addEventListener("open", () => resolve());
-        ws.addEventListener("error", () => reject(new Error("ws open failed")));
-      });
-      ws.send(JSON.stringify({ type: "terminal-watch", id: shellId }));
-      const typedLine = "echo poracode-qualify";
-      const echoed = new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("PTY echo timeout")), 20_000);
-        let buf = "";
-        ws.addEventListener("message", (event) => {
-          let frame: { type?: string; data?: string };
-          try {
-            frame = JSON.parse(String(event.data)) as typeof frame;
-          } catch {
-            return;
-          }
-          if (frame.type === "terminal-output" && typeof frame.data === "string") {
-            buf += frame.data;
-            if (buf.includes(typedLine)) {
-              clearTimeout(timer);
-              resolve(buf);
-            }
-          }
-        });
-      });
-      const written = await client.fetchJson(
-        "terminal-write",
-        `/api/threads/${shellId}/terminal/write`,
-        { method: "POST", body: { data: `${typedLine}\n` } },
-      );
-      expectOk(written.status, "terminal/write", written.body);
-      // The typed bytes themselves come back as PTY echo through
-      // terminal-output — not as a journal entry.
-      await echoed;
-      ws.close();
-
+      try {
+        expect((await watch.watchTerminalReliable(shellId, shellId)).status).toBe("ready");
+        if (process.platform === "win32") {
+          await waitForProfileState(
+            [watch],
+            () => />\s*$/u.test(watch.terminalState(shellId)?.assembledText ?? ""),
+            20_000,
+            "Missing PowerShell prompt",
+          );
+        }
+        const typedLine =
+          process.platform === "win32"
+            ? "Write-Output 'poracode-qualify'"
+            : "echo poracode-qualify";
+        const written = await client.fetchJson(
+          "terminal-write",
+          `/api/threads/${shellId}/terminal/write`,
+          { method: "POST", body: { data: `${typedLine}\r` } },
+        );
+        expectOk(written.status, "terminal/write", written.body);
+        await waitForProfileState(
+          [watch],
+          () =>
+            watch
+              .terminalState(shellId)
+              ?.assembledText.includes(
+                process.platform === "win32" ? "poracode-qualify\r\n" : typedLine,
+              ) === true,
+          20_000,
+          "Missing PTY keystroke output",
+        );
+      } finally {
+        await watch.close();
+      }
       // --- git family against a REAL repo -----------------------------------
       // Write the file the way the app does (procedures, not harness-side
       // writes), then drive the exact family action the device journeys drive.
@@ -149,6 +146,7 @@ it.skipIf(!realHostEntrypoint)(
       const stagedPaths = (status.body as { staged?: Array<{ path?: string }> }).staged ?? [];
       expect(stagedPaths.some((entry) => entry.path === STAGED_RELATIVE_PATH)).toBe(true);
     } finally {
+      await client?.close();
       await cleanup.shutdown();
     }
   },

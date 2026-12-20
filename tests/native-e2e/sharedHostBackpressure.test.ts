@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { WebSocket } from "ws";
 import { expect, it } from "vitest";
 import { ProcessCleanup } from "./harness/processCleanup.ts";
 import { startRealHost, type RealHostHandle } from "./harness/realHost.ts";
 import { findRepoRoot } from "./harness/paths.ts";
-import { ProfileClient } from "./helpers/concurrencyProfileClient.ts";
+import { ProfileClient, waitForProfileState } from "./helpers/concurrencyProfileClient.ts";
 import {
   acquireDeviceCredential,
   allocateLoopbackPort,
@@ -43,7 +44,7 @@ it("isolates a paused terminal receiver under incompressible output and recovers
       }
     ).projects;
     const project = projects[0]!;
-    expect(project.location.kind).toBe("posix");
+    expect(project.location.kind).toBe(process.platform === "win32" ? "windows" : "posix");
     const shellId = "pressure-shell";
     const watchId = "pressure-watch";
     const started = await healthy.fetchJson("start", "/api/terminal/start", {
@@ -60,19 +61,24 @@ it("isolates a paused terminal receiver under incompressible output and recovers
       });
       expectOk(result.status, "terminal write", result.body);
     };
-    const waitText = async (text: string) => {
-      await expect
-        .poll(() => healthy.terminalState(watchId)?.assembledText.includes(text), {
-          timeout: 20_000,
-        })
-        .toBe(true);
-    };
-    await write("printf 'PRESSURE-%s\\n' 'READY'\r");
+    const waitText = (text: string, client = healthy, minimumLength = 0) =>
+      waitForProfileState(
+        [client],
+        () => {
+          // Searching the growing transcript flattens it. Wait until the batch could be complete.
+          const output = client.terminalState(watchId)?.assembledText ?? "";
+          return output.length >= minimumLength && output.includes(text, minimumLength);
+        },
+        20_000,
+        "Expected pressure test output never arrived",
+      );
+    await write(
+      process.platform === "win32"
+        ? "Write-Output ('PRESSURE-' + 'READY')\r"
+        : "printf 'PRESSURE-%s\\n' 'READY'\r",
+    );
     await waitText("PRESSURE-READY\r\n");
-    await expect
-      .poll(() => slow.terminalState(watchId)?.assembledText.includes("PRESSURE-READY\r\n"))
-      .toBe(true);
-
+    await waitText("PRESSURE-READY\r\n", slow);
     const replayCursor = slow.metrics.lastEventSeq ?? slow.metrics.readySeq ?? 0;
     const slowWireBeforePause = slow.metrics.transportSocketBytesReceived;
     slow.pauseSocket();
@@ -91,11 +97,26 @@ it("isolates a paused terminal receiver under incompressible output and recovers
       const payload = randomBytes(384 * 1024).toString("base64");
       payloadBytes += Buffer.byteLength(payload);
       const file = join(project.location.path, "pressure-payload.txt");
-      writeFileSync(file, payload);
-      const quotedFile = `'${file.replaceAll("'", "'\\''")}'`;
-      await write(`cat ${quotedFile}; printf '\\nPRESSURE-%s\\n' '${index}'\r`);
-      await waitText(`PRESSURE-${index}\r\n`);
-      expect(healthy.terminalState(watchId)?.assembledText.includes(payload)).toBe(true);
+      const filePayload =
+        process.platform === "win32" ? (payload.match(/.{1,60}/gu) ?? []).join("\n") : payload;
+      writeFileSync(file, filePayload);
+      const offset = healthy.terminalState(watchId)?.assembledText.length ?? 0;
+      if (process.platform === "win32") {
+        const quotedFile = `'${file.replaceAll("'", "''")}'`;
+        await write(
+          `[Console]::WriteLine([IO.File]::ReadAllText(${quotedFile})); Write-Output ('PRESSURE-' + '${index}')\r`,
+        );
+      } else {
+        const quotedFile = `'${file.replaceAll("'", "'\\''")}'`;
+        await write(`cat ${quotedFile}; printf '\\nPRESSURE-%s\\n' '${index}'\r`);
+      }
+      await waitText(`PRESSURE-${index}\r\n`, healthy, offset + filePayload.length);
+      const output = healthy.terminalState(watchId)?.assembledText.slice(offset) ?? "";
+      const normalized =
+        process.platform === "win32"
+          ? stripVTControlCharacters(output).replaceAll("\r", "").replaceAll("\n", "")
+          : output;
+      expect(normalized.includes(payload)).toBe(true);
       expect(healthy.ws.readyState).toBe(WebSocket.OPEN);
     }
     const timings = await renameProjectAndAwaitFanout(

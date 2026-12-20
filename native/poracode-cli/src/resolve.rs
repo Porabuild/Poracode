@@ -3,8 +3,7 @@
 //! The packaged CLI lives under `resources/cli/<target>/`, so the helper
 //! trees it ships with are siblings under the same `resources/` directory.
 //! An explicit `PORACODE_<HELPER>_BIN` always wins; otherwise the staged
-//! target directories for this host are probed from the working directory
-//! and from the executable's ancestors.
+//! target directories are probed from the executable's ancestors.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -102,17 +101,12 @@ fn read_version_from_manifest(path: &Path) -> Option<String> {
 /// Candidate `resources` roots, in probe order.
 ///
 /// `explicit` (doctor's `--resources`) is authoritative. Otherwise the
-/// working directory first keeps a checkout honest, then the executable's
-/// parents cover the staged `resources/cli/<target>/` and packaged layouts.
+/// executable's parents cover the staged `resources/cli/<target>/` and packaged layouts.
 pub fn resources_roots(explicit: Option<&Path>) -> Vec<PathBuf> {
     if let Some(root) = explicit {
         return vec![root.to_path_buf()];
     }
     let mut roots = Vec::new();
-    if let Ok(current) = env::current_dir() {
-        roots.push(current.join("resources"));
-        roots.push(current);
-    }
     if let Some(directory) = executable_directory() {
         for ancestor in directory.ancestors().take(5) {
             roots.push(ancestor.join("resources"));
@@ -136,10 +130,18 @@ pub fn resolve_helper(spec: &HelperSpec, roots: &[PathBuf]) -> Option<PathBuf> {
         return Some(PathBuf::from(value));
     }
     let binary = binary_file_name(spec.name);
+    let staged_execd = (spec.name == "poracode-execd").then(|| binary_file_name("execd-v1"));
     let targets = target_ids();
     for root in roots {
         for target in &targets {
-            let candidate = root.join(spec.resource).join(target).join(&binary);
+            let directory = root.join(spec.resource).join(target);
+            if let Some(filename) = &staged_execd {
+                let staged = directory.join(filename);
+                if staged.is_file() {
+                    return Some(staged);
+                }
+            }
+            let candidate = directory.join(&binary);
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -153,6 +155,18 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn implicit_roots_are_anchored_to_the_executable() {
+        let roots = resources_roots(None);
+        let directory = executable_directory().expect("executable directory");
+        assert!(roots.iter().all(|root| {
+            directory
+                .ancestors()
+                .take(5)
+                .any(|ancestor| root == ancestor || root == &ancestor.join("resources"))
+        }));
+    }
 
     #[test]
     fn explicit_resources_root_is_authoritative() {
@@ -177,6 +191,26 @@ mod tests {
         std::fs::create_dir_all(binary.parent().expect("parent")).expect("create staged dir");
         std::fs::write(&binary, b"fixture").expect("write fixture");
         assert_eq!(resolve_helper(&spec, &[root.to_path_buf()]), Some(binary));
+    }
+
+    #[test]
+    fn execd_prefers_the_packaged_filename_over_a_build_output() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let roots = [dir.path().to_path_buf()];
+        let spec = HelperSpec {
+            name: "poracode-execd",
+            resource: "execd",
+            env: "PORACODE_FIXTURE_EXECD_BIN",
+        };
+        let target = target_ids().pop().expect("architecture target");
+        let directory = dir.path().join(spec.resource).join(target);
+        std::fs::create_dir_all(&directory).expect("staged directory");
+        let build = directory.join(binary_file_name(spec.name));
+        std::fs::write(&build, b"build").expect("build output");
+        assert_eq!(resolve_helper(&spec, &roots), Some(build));
+        let staged = directory.join(binary_file_name("execd-v1"));
+        std::fs::write(&staged, b"staged").expect("packaged executable");
+        assert_eq!(resolve_helper(&spec, &roots), Some(staged));
     }
 
     #[test]

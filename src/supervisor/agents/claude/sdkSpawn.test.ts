@@ -28,6 +28,40 @@ afterEach(() => {
 
 const allowBypass = "--allow-dangerously-skip-permissions";
 
+it("keeps WSL values out of argv and finds user installs without a primed shell", () => {
+  state.shellEnv.mockReturnValue({});
+  spawnClaudeInWsl(
+    {
+      kind: "wsl",
+      distro: "Fixture",
+      linuxPath: "/fixture",
+      uncPath: "\\\\wsl$\\Fixture\\fixture",
+    },
+    {
+      command: "claude",
+      args: [],
+      cwd: "/fixture",
+      env: { EXAMPLE: "private 'fixture' $HOME", WSLENV: "UNRELATED/u" },
+      signal: new AbortController().signal,
+    },
+  );
+  const [, args, options] = state.spawn.mock.calls[0]!;
+  expect(args).toEqual([
+    "-d",
+    "Fixture",
+    "--cd",
+    "/fixture",
+    "--exec",
+    "/bin/sh",
+    "-c",
+    expect.stringContaining("$HOME/.local/bin"),
+  ]);
+  expect(JSON.stringify(args)).not.toContain("private");
+  expect(options).toMatchObject({
+    env: { WSLENV: "PORACODE_WSL_0/u", PORACODE_WSL_0: "private 'fixture' $HOME" },
+  });
+});
+
 it.each([
   [0, false, false],
   [0, true, true],
@@ -89,7 +123,8 @@ it.skipIf(process.platform === "win32").each([
   const [command, args] = state.spawn.mock.calls[0]!;
   expect(command).toBe("wsl.exe");
   const shell = (args as string[]).slice(5);
-  const output = execFileSync(shell[0]!, shell.slice(1), { encoding: "utf8", env: {} });
+  const launch = state.spawn.mock.calls[0]![2] as { env: NodeJS.ProcessEnv };
+  const output = execFileSync(shell[0]!, shell.slice(1), { encoding: "utf8", env: launch.env });
   expect(JSON.parse(output)).toEqual([
     "--permission-mode",
     "default",

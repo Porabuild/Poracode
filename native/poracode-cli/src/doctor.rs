@@ -5,7 +5,6 @@
 //! helper version, and the protocol/config version it speaks.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -332,10 +331,8 @@ fn probe(spec: &HelperSpec, roots: &[PathBuf]) -> (HelperReport, Option<u64>) {
 }
 
 fn read_hello(path: &Path) -> Result<Hello, String> {
-    let output = Command::new(path)
-        .arg("--hello")
-        .output()
-        .map_err(|error| format!("--hello failed to start: {error}"))?;
+    let output = poracode_hello::probe(path, 64 * 1024)
+        .map_err(|error| format!("--hello failed: {error}"))?;
     if !output.status.success() {
         return Err(format!("--hello exited with {}", output.status));
     }

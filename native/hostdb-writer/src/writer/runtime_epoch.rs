@@ -18,7 +18,7 @@ fn now() -> OpResult<i64> {
 }
 
 #[derive(Default)]
-pub(crate) enum RuntimeEpoch {
+pub enum RuntimeEpoch {
     #[default]
     New,
     Armed(i64),
@@ -93,7 +93,7 @@ pub(super) fn check_owner(tx: &Transaction<'_>, epoch: i64) -> OpResult<()> {
 }
 
 impl RuntimeEpoch {
-    pub(crate) fn arm(&mut self, conn: &Connection) -> OpResult<Value> {
+    pub fn arm(&mut self, conn: &Connection) -> OpResult<Value> {
         match self {
             Self::Armed(epoch) => return Ok(json!(*epoch)),
             Self::Closed => return Err(failed("Runtime epoch is closed")),
@@ -135,7 +135,7 @@ impl RuntimeEpoch {
         Ok((tx, epoch))
     }
 
-    pub(crate) fn touch(&self, conn: &Connection, params: &Value) -> OpResult<Value> {
+    pub fn touch(&self, conn: &Connection, params: &Value) -> OpResult<Value> {
         let ids = params["threadIds"]
             .as_array()
             .ok_or_else(|| failed("Missing runtime thread ids"))?;
@@ -173,7 +173,7 @@ impl RuntimeEpoch {
         Ok(json!(missing))
     }
 
-    pub(crate) fn record(&self, conn: &Connection, params: &Value) -> OpResult<Value> {
+    pub fn record(&self, conn: &Connection, params: &Value) -> OpResult<Value> {
         let gap: Gap =
             serde_json::from_value(params.clone()).map_err(|_| failed("Invalid runtime gap"))?;
         let (tx, epoch) = self.begin(conn, params)?;
@@ -182,7 +182,7 @@ impl RuntimeEpoch {
         Ok(json!(epoch))
     }
 
-    pub(crate) fn close(&mut self, conn: &Connection, params: &Value) -> OpResult<Value> {
+    pub fn close(&mut self, conn: &Connection, params: &Value) -> OpResult<Value> {
         let pending: Vec<Gap> = serde_json::from_value(params["pending"].clone())
             .map_err(|_| failed("Invalid pending gap evidence"))?;
         let (tx, epoch) = self.begin(conn, params)?;

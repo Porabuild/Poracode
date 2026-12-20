@@ -63,7 +63,7 @@ export async function buildSmokeRuntime({
   process.chdir(appRoot); // This helper runs in its own managed build process.
   if (process.platform === "win32")
     await runResourceScripts(appRoot, [
-      ["prepare-pty-job-owner.mjs"],
+      ["prepare-pty-job-owner.mjs", "--host-only"],
       ["prepare-service-launcher.mjs"],
     ]);
   const { bundles } = await build({

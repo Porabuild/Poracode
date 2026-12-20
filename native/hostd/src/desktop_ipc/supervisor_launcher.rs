@@ -19,8 +19,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -52,6 +51,7 @@ const FRAME_LIMIT: FrameLimit = FrameLimit::new(FRAMED_IPC_MAX_FRAME_BYTES);
 const IO_THREAD_STACK_BYTES: usize = 512 * 1024;
 const BRIDGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const READ_POLL: Duration = Duration::from_millis(50);
+const RELAY_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(unix)]
 const CHILD_GRACE_MS: u64 = 5_000;
 
@@ -59,6 +59,50 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+type ThreadLocks = Mutex<HashMap<String, Weak<Mutex<()>>>>;
+
+struct ThreadLock<'a> {
+    locks: &'a ThreadLocks,
+    id: String,
+    lock: Option<Arc<Mutex<()>>>,
+}
+
+impl<'a> ThreadLock<'a> {
+    fn new(locks: &'a ThreadLocks, id: &str) -> Self {
+        let mut entries = lock_unpoisoned(locks);
+        let lock = entries.get(id).and_then(Weak::upgrade).unwrap_or_else(|| {
+            let lock = Arc::new(Mutex::new(()));
+            entries.insert(id.to_owned(), Arc::downgrade(&lock));
+            lock
+        });
+        Self {
+            locks,
+            id: id.to_owned(),
+            lock: Some(lock),
+        }
+    }
+
+    fn guard(&self) -> MutexGuard<'_, ()> {
+        match self.lock.as_deref() {
+            Some(lock) => lock_unpoisoned(lock),
+            None => unreachable!(),
+        }
+    }
+}
+
+impl Drop for ThreadLock<'_> {
+    fn drop(&mut self) {
+        let mut entries = lock_unpoisoned(self.locks);
+        drop(self.lock.take());
+        if entries
+            .get(&self.id)
+            .is_some_and(|lock| lock.strong_count() == 0)
+        {
+            entries.remove(&self.id);
+        }
+    }
 }
 
 /// Coalesces `thread-state` / `thread-exited` events per thread with
@@ -357,11 +401,33 @@ impl From<SupervisorBridgeError> for SupervisorLauncherError {
     }
 }
 
+struct RelayShutdown {
+    flag: AtomicBool,
+    #[cfg(windows)]
+    wake: crate::desktop_ipc::protocol::ReadWake,
+}
+
+impl RelayShutdown {
+    fn new() -> io::Result<Self> {
+        Ok(Self {
+            flag: AtomicBool::new(false),
+            #[cfg(windows)]
+            wake: crate::desktop_ipc::protocol::ReadWake::new()?,
+        })
+    }
+
+    fn stop(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        #[cfg(windows)]
+        self.wake.wake();
+    }
+}
+
 struct ActiveSupervisor {
     client: Arc<SupervisorBridgeClient>,
     intentional_stop: Arc<AtomicBool>,
     child: Mutex<Option<Child>>,
-    relay_shutdown: Arc<AtomicBool>,
+    relay_shutdown: Option<Arc<RelayShutdown>>,
     relay_handle: Mutex<Option<JoinHandle<()>>>,
     event_pump_handle: Mutex<Option<JoinHandle<()>>>,
 }
@@ -369,7 +435,9 @@ struct ActiveSupervisor {
 impl ActiveSupervisor {
     fn stop_and_join(&self) {
         self.intentional_stop.store(true, Ordering::SeqCst);
-        self.relay_shutdown.store(true, Ordering::SeqCst);
+        if let Some(shutdown) = &self.relay_shutdown {
+            shutdown.stop();
+        }
         let _ = self.client.close();
         if let Some(mut child) = lock_unpoisoned(&self.child).take() {
             terminate_child(&mut child);
@@ -416,7 +484,7 @@ pub struct SupervisorLauncher {
     native: Mutex<Option<Arc<NativeSupervisor>>>,
     native_started: AtomicBool,
     lifecycle_lock: Mutex<()>,
-    thread_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    thread_locks: ThreadLocks,
     events: Arc<EventBus>,
     outbound_sender: Arc<Mutex<Option<DesktopIpcSender>>>,
     on_reset: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -518,13 +586,13 @@ impl SupervisorLauncher {
             prev.stop_and_join();
         }
         let intentional_stop = Arc::new(AtomicBool::new(false));
-        let relay_shutdown = Arc::new(AtomicBool::new(false));
+
         let pump = self.spawn_event_pump(Arc::clone(&client), Arc::clone(&intentional_stop))?;
         let active = Arc::new(ActiveSupervisor {
             client,
             intentional_stop,
             child: Mutex::new(None),
-            relay_shutdown,
+            relay_shutdown: None,
             relay_handle: Mutex::new(None),
             event_pump_handle: Mutex::new(Some(pump)),
         });
@@ -544,7 +612,7 @@ impl SupervisorLauncher {
             return Err(SupervisorLauncherError::Disposed);
         }
         let _guard = lock_unpoisoned(&self.lifecycle_lock);
-        if let Some(native) = lock_unpoisoned(&self.native).clone() {
+        if let Some(native) = self.native_supervisor() {
             if !extra_env.is_empty() {
                 native.merge_extra_env(&extra_env);
                 if let Some(cfg) = lock_unpoisoned(&self.config).as_mut() {
@@ -577,7 +645,7 @@ impl SupervisorLauncher {
             prev.stop_and_join();
         }
         self.emit_supervisor_reset();
-        if let Some(native) = lock_unpoisoned(&self.native).clone() {
+        if let Some(native) = self.native_supervisor() {
             native.reset_sessions();
             if !extra_env.is_empty() {
                 native.merge_extra_env(&extra_env);
@@ -617,7 +685,7 @@ impl SupervisorLauncher {
             client,
             intentional_stop,
             child: Mutex::new(Some(child)),
-            relay_shutdown,
+            relay_shutdown: Some(relay_shutdown),
             relay_handle: Mutex::new(Some(relay_handle)),
             event_pump_handle: Mutex::new(Some(event_pump)),
         });
@@ -642,19 +710,9 @@ impl SupervisorLauncher {
             .name("hostd-desktop-supervisor-events".to_owned())
             .stack_size(IO_THREAD_STACK_BYTES)
             .spawn(move || {
-                loop {
-                    match receiver.recv_timeout(Duration::from_millis(100)) {
-                        Ok(event) => {
-                            activity.observe_event(&event);
-                            events.publish(event);
-                        }
-                        Err(RecvTimeoutError::Timeout) => {
-                            if intentional_stop.load(Ordering::SeqCst) || client.is_closed() {
-                                break;
-                            }
-                        }
-                        Err(RecvTimeoutError::Disconnected) => break,
-                    }
+                for event in receiver {
+                    activity.observe_event(&event);
+                    events.publish(event);
                 }
                 if !intentional_stop.load(Ordering::SeqCst) {
                     if let Some(cb) = on_reset {
@@ -714,8 +772,8 @@ impl SupervisorLauncher {
             return Err(SupervisorLauncherError::Disposed);
         }
         let thread_lock = self.lock_for_supervisor_method(&request.type_, &request.payload);
-        let _thread_guard = thread_lock.as_ref().map(|lock| lock_unpoisoned(lock));
-        if let Some(native) = lock_unpoisoned(&self.native).clone() {
+        let _thread_guard = thread_lock.as_ref().map(ThreadLock::guard);
+        if let Some(native) = self.native_supervisor() {
             if let Some(outcome) = native.try_dispatch(&request.type_, &request.payload) {
                 return outcome.map_err(|msg| {
                     SupervisorLauncherError::Bridge(SupervisorBridgeError::Reply(msg))
@@ -739,7 +797,7 @@ impl SupervisorLauncher {
             .map_err(SupervisorLauncherError::from)
     }
 
-    fn lock_for_supervisor_method(&self, method: &str, payload: &Value) -> Option<Arc<Mutex<()>>> {
+    fn lock_for_supervisor_method(&self, method: &str, payload: &Value) -> Option<ThreadLock<'_>> {
         if !is_thread_exclusive_procedure(method) {
             return None;
         }
@@ -747,11 +805,7 @@ impl SupervisorLauncher {
             .get("threadId")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())?;
-        let mut locks = lock_unpoisoned(&self.thread_locks);
-        let entry = locks
-            .entry(thread_id.to_owned())
-            .or_insert_with(|| Arc::new(Mutex::new(())));
-        Some(Arc::clone(entry))
+        Some(ThreadLock::new(&self.thread_locks, thread_id))
     }
 
     /// Execute the backend-owned compound checkpoint revert against `db` and
@@ -764,15 +818,8 @@ impl SupervisorLauncher {
         if self.disposed.load(Ordering::SeqCst) {
             return Err(SupervisorLauncherError::Disposed);
         }
-        let thread_lock = {
-            let mut locks = lock_unpoisoned(&self.thread_locks);
-            Arc::clone(
-                locks
-                    .entry(input.thread_id.clone())
-                    .or_insert_with(|| Arc::new(Mutex::new(()))),
-            )
-        };
-        let _thread_guard = lock_unpoisoned(&thread_lock);
+        let thread_lock = ThreadLock::new(&self.thread_locks, &input.thread_id);
+        let _thread_guard = thread_lock.guard();
         let native = lock_unpoisoned(&self.native).clone();
         execute_checkpoint_revert_with_bridge(
             db,
@@ -796,15 +843,14 @@ impl SupervisorLauncher {
         if let Some(active) = lock_unpoisoned(&self.active).take() {
             active.stop_and_join();
         }
-        if let Some(native) = lock_unpoisoned(&self.native).as_ref() {
+        if let Some(native) = self.native_supervisor() {
             native.clean_shutdown();
         }
         self.activity.dispose();
     }
 }
 
-static HTTP_CHECKPOINT_THREAD_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
-    OnceLock::new();
+static HTTP_CHECKPOINT_THREAD_LOCKS: OnceLock<ThreadLocks> = OnceLock::new();
 
 /// Execute a backend-owned compound checkpoint revert from Remote-v3 HTTP
 /// using the native supervisor first and `supervisor_bridge` if present.
@@ -816,15 +862,8 @@ pub(crate) fn execute_checkpoint_revert_http(
     input: &RevertCheckpointHostCall,
 ) -> Result<Value, SupervisorLauncherError> {
     let lock_map = HTTP_CHECKPOINT_THREAD_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let thread_lock = {
-        let mut locks = lock_unpoisoned(lock_map);
-        Arc::clone(
-            locks
-                .entry(input.thread_id.clone())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
-    };
-    let _thread_guard = lock_unpoisoned(&thread_lock);
+    let thread_lock = ThreadLock::new(lock_map, &input.thread_id);
+    let _thread_guard = thread_lock.guard();
     execute_checkpoint_revert_with_bridge(
         db,
         events,
@@ -1135,13 +1174,15 @@ fn is_thread_exclusive_procedure(method: &str) -> bool {
 type SpawnRelayChild = (
     Child,
     Arc<SupervisorBridgeClient>,
-    Arc<AtomicBool>,
+    Arc<RelayShutdown>,
     JoinHandle<()>,
 );
 
 fn spawn_node_supervisor(
     config: &SupervisorLaunchConfig,
 ) -> Result<SpawnRelayChild, SupervisorLauncherError> {
+    let relay_shutdown =
+        Arc::new(RelayShutdown::new().map_err(|e| SupervisorLauncherError::Launch(e.to_string()))?);
     let bridge_listener = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|e| SupervisorLauncherError::Launch(e.to_string()))?;
     let bridge_addr = bridge_listener
@@ -1209,13 +1250,11 @@ fn spawn_node_supervisor(
         )));
     }
 
-    let relay_shutdown = Arc::new(AtomicBool::new(false));
     let relay_flag = Arc::clone(&relay_shutdown);
     let bridge_token_clone = bridge_token.clone();
     let peer_token_clone = peer_token;
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
 
-    let (relay_join_tx, relay_join_rx) = std::sync::mpsc::channel();
     let _relay_handle = thread::Builder::new()
         .name("hostd-supervisor-relay".to_owned())
         .stack_size(IO_THREAD_STACK_BYTES)
@@ -1229,33 +1268,36 @@ fn spawn_node_supervisor(
                 ready_tx,
             );
             let _ = result;
-            let _ = relay_join_tx.send(());
         })
         .map_err(|e| {
             terminate_child(&mut child);
             SupervisorLauncherError::Launch(e.to_string())
         })?;
 
-    let client =
-        SupervisorBridgeClient::connect(SupervisorBridgeAddress::Tcp(bridge_addr), bridge_token)
-            .map_err(|err| {
-                relay_shutdown.store(true, Ordering::SeqCst);
-                terminate_child(&mut child);
-                let _ = relay_join_rx.recv_timeout(Duration::from_secs(2));
-                SupervisorLauncherError::Bridge(err)
-            })?;
+    let client = match SupervisorBridgeClient::connect(
+        SupervisorBridgeAddress::Tcp(bridge_addr),
+        bridge_token,
+    ) {
+        Ok(client) => client,
+        Err(err) => {
+            relay_shutdown.stop();
+            terminate_child(&mut child);
+            let _ = _relay_handle.join();
+            return Err(SupervisorLauncherError::Bridge(err));
+        }
+    };
 
     match ready_rx.recv_timeout(BRIDGE_CONNECT_TIMEOUT) {
         Ok(Ok(())) => {}
         Ok(Err(err)) => {
-            relay_shutdown.store(true, Ordering::SeqCst);
+            relay_shutdown.stop();
             let _ = client.close();
             terminate_child(&mut child);
             let _ = _relay_handle.join();
             return Err(SupervisorLauncherError::Launch(err));
         }
         Err(_) => {
-            relay_shutdown.store(true, Ordering::SeqCst);
+            relay_shutdown.stop();
             let _ = client.close();
             terminate_child(&mut child);
             let _ = _relay_handle.join();
@@ -1302,6 +1344,14 @@ impl PeerStream {
             Self::Tcp(s) => s.set_read_timeout(dur),
             #[cfg(unix)]
             Self::Unix(s) => s.set_read_timeout(dur),
+        }
+    }
+
+    fn set_write_timeout(&self, dur: Duration) -> io::Result<()> {
+        match self {
+            Self::Tcp(s) => s.set_write_timeout(Some(dur)),
+            #[cfg(unix)]
+            Self::Unix(s) => s.set_write_timeout(Some(dur)),
         }
     }
 
@@ -1450,8 +1500,10 @@ fn handshake_framed_side(
     expected_peer_role: &str,
     expected_token: &str,
     deadline: Instant,
+    shutdown: &AtomicBool,
 ) -> io::Result<FrameDecoder> {
     stream.set_read_timeout(Some(READ_POLL))?;
+    stream.set_write_timeout(RELAY_WRITE_TIMEOUT)?;
     let hello = encode_json_frame(
         FRAME_LIMIT,
         &serde_json::to_vec(&json!({
@@ -1468,6 +1520,15 @@ fn handshake_framed_side(
     let mut decoder = FrameDecoder::new(FRAME_LIMIT);
     let mut buf = [0u8; 4096];
     loop {
+        if shutdown.load(Ordering::SeqCst) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "relay shutdown"));
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "framed IPC handshake timed out",
+            ));
+        }
         if let Some(frame) = decoder.next().map_err(io::Error::other)? {
             let payload = match frame {
                 Frame::Json(p) => p,
@@ -1500,12 +1561,6 @@ fn handshake_framed_side(
             }
             return Ok(decoder);
         }
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "framed IPC handshake timed out",
-            ));
-        }
         match stream.read(&mut buf) {
             Ok(0) => {
                 return Err(io::Error::new(
@@ -1526,31 +1581,51 @@ fn pump_frames(
     mut reader: PeerStream,
     mut decoder: FrameDecoder,
     mut writer: PeerStream,
-    shutdown: &AtomicBool,
+    shutdown: &RelayShutdown,
 ) {
     let mut buf = [0u8; 64 * 1024];
-    loop {
-        if shutdown.load(Ordering::SeqCst) {
+    'pump: loop {
+        if shutdown.flag.load(Ordering::SeqCst) {
             break;
         }
         while let Some(frame) = match decoder.next() {
             Ok(frame) => frame,
-            Err(_) => return,
+            Err(_) => break 'pump,
         } {
             match frame {
                 Frame::Json(payload) => {
                     let Ok(encoded) = encode_json_frame(FRAME_LIMIT, payload) else {
-                        return;
+                        break 'pump;
                     };
-                    if writer.write_all(&encoded).is_err() || writer.flush().is_err() {
-                        return;
+                    let deadline = Instant::now() + RELAY_WRITE_TIMEOUT;
+                    let mut remaining = encoded.as_slice();
+                    while !remaining.is_empty() {
+                        if shutdown.flag.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                            break 'pump;
+                        }
+                        match writer.write(remaining) {
+                            Ok(0) => break 'pump,
+                            Ok(count) => remaining = &remaining[count..],
+                            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                            Err(_) => break 'pump,
+                        }
+                    }
+                    if writer.flush().is_err() {
+                        break 'pump;
                     }
                 }
                 Frame::PtyOutput(_) => {
                     let _ = FRAME_KIND_PTY_OUTPUT;
-                    return;
+                    break 'pump;
                 }
             }
+        }
+        #[cfg(windows)]
+        match &reader {
+            PeerStream::Tcp(stream) => match shutdown.wake.wait(stream) {
+                Ok(true) => {}
+                Ok(false) | Err(_) => break,
+            },
         }
         match reader.read(&mut buf) {
             Ok(0) => break,
@@ -1562,6 +1637,7 @@ fn pump_frames(
             Err(_) => break,
         }
     }
+    shutdown.stop();
     reader.shutdown();
     writer.shutdown();
 }
@@ -1571,11 +1647,11 @@ fn run_supervisor_relay(
     peer_endpoint: PeerEndpoint,
     bridge_token: &str,
     peer_token: &str,
-    shutdown: &AtomicBool,
+    shutdown: &RelayShutdown,
     ready_tx: std::sync::mpsc::Sender<Result<(), String>>,
 ) -> Result<(), String> {
     let deadline = Instant::now() + BRIDGE_CONNECT_TIMEOUT;
-    let bridge_tcp = match accept_tcp(&bridge_listener, shutdown, deadline) {
+    let bridge_tcp = match accept_tcp(&bridge_listener, &shutdown.flag, deadline) {
         Ok(s) => s,
         Err(e) => {
             let msg = e.to_string();
@@ -1591,6 +1667,7 @@ fn run_supervisor_relay(
         FRAMED_IPC_ROLE_HOST,
         bridge_token,
         deadline,
+        &shutdown.flag,
     ) {
         Ok(d) => d,
         Err(e) => {
@@ -1600,7 +1677,7 @@ fn run_supervisor_relay(
         }
     };
 
-    let mut peer_stream = match peer_endpoint.accept(shutdown, deadline) {
+    let mut peer_stream = match peer_endpoint.accept(&shutdown.flag, deadline) {
         Ok(s) => s,
         Err(e) => {
             let msg = e.to_string();
@@ -1614,6 +1691,7 @@ fn run_supervisor_relay(
         FRAMED_IPC_ROLE_SUPERVISOR,
         peer_token,
         deadline,
+        &shutdown.flag,
     ) {
         Ok(d) => d,
         Err(e) => {
@@ -1623,18 +1701,24 @@ fn run_supervisor_relay(
         }
     };
 
-    let _ = ready_tx.send(Ok(()));
-
     let bridge_writer = bridge_stream.try_clone().map_err(|e| e.to_string())?;
     let peer_writer = peer_stream.try_clone().map_err(|e| e.to_string())?;
-    let bridge_shutdown = bridge_stream.try_clone().ok();
-    let peer_shutdown = peer_stream.try_clone().ok();
+    bridge_writer
+        .set_write_timeout(RELAY_WRITE_TIMEOUT)
+        .map_err(|e| e.to_string())?;
+    peer_writer
+        .set_write_timeout(RELAY_WRITE_TIMEOUT)
+        .map_err(|e| e.to_string())?;
+    let bridge_shutdown = bridge_stream.try_clone().map_err(|e| e.to_string())?;
+    let peer_shutdown = peer_stream.try_clone().map_err(|e| e.to_string())?;
 
-    #[cfg(unix)]
-    {
-        let _ = bridge_stream.set_read_timeout(None);
-        let _ = peer_stream.set_read_timeout(None);
-    }
+    bridge_stream
+        .set_read_timeout(None)
+        .map_err(|e| e.to_string())?;
+    peer_stream
+        .set_read_timeout(None)
+        .map_err(|e| e.to_string())?;
+    let _ = ready_tx.send(Ok(()));
 
     let mut spawn_err: Option<String> = None;
     thread::scope(|scope| {
@@ -1655,13 +1739,9 @@ fn run_supervisor_relay(
                 pump_frames(peer_stream, peer_decoder, bridge_writer, shutdown)
             })
         {
-            shutdown.store(true, Ordering::SeqCst);
-            if let Some(s) = &bridge_shutdown {
-                s.shutdown();
-            }
-            if let Some(s) = &peer_shutdown {
-                s.shutdown();
-            }
+            shutdown.stop();
+            bridge_shutdown.shutdown();
+            peer_shutdown.shutdown();
             spawn_err = Some(e.to_string());
         }
     });
@@ -1681,6 +1761,36 @@ mod tests {
     };
     use crate::framed_ipc::FramedIpcHello;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn thread_locks_serialize_contenders_and_remove_unused_keys() {
+        let locks = ThreadLocks::default();
+        let first = ThreadLock::new(&locks, "thread");
+        let guard = first.guard();
+        std::thread::scope(|scope| {
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let locks = &locks;
+            scope.spawn(move || {
+                let second = ThreadLock::new(locks, "thread");
+                ready_tx.send(()).unwrap();
+                let _guard = second.guard();
+                done_tx.send(()).unwrap();
+            });
+            ready_rx.recv().unwrap();
+            assert!(done_rx.try_recv().is_err());
+            drop(guard);
+            done_rx.recv().unwrap();
+        });
+        assert!(lock_unpoisoned(&locks).contains_key("thread"));
+        drop(first);
+        assert!(lock_unpoisoned(&locks).is_empty());
+        for id in 0..100 {
+            drop(ThreadLock::new(&locks, &format!("thread-{id}")));
+        }
+        assert!(lock_unpoisoned(&locks).is_empty());
+    }
 
     #[test]
     fn thread_activity_coalesces_last_writer_wins_and_flushes_at_cadence() {

@@ -186,9 +186,19 @@ pub(crate) fn build_environment_descriptor(ctx: &V3DispatchContext<'_>) -> Value
         json!({ "versions": [1] }),
     );
     capabilities.insert("threadForks".to_owned(), json!({ "versions": [1] }));
-    capabilities.insert("deviceWorkspace".to_owned(), json!({ "versions": [1] }));
+    if ctx.supervisor_bridge.is_none() && crate::device_workspace::live_preview_available() {
+        capabilities.insert(
+            "deviceWorkspace".to_owned(),
+            json!({ "versions": [1], "livePreview": { "versions": [1], "modes": ["h264"] } }),
+        );
+    } else {
+        capabilities.insert("deviceWorkspace".to_owned(), json!({ "versions": [1] }));
+    }
     capabilities.insert("sessionImport".to_owned(), json!({ "versions": [1] }));
     capabilities.insert("memoryCatalog".to_owned(), json!({ "versions": [1] }));
+    if ctx.forwards.is_some() {
+        capabilities.insert("browserForward".to_owned(), json!({ "versions": [1] }));
+    }
     capabilities.insert(
         "threadTransfer".to_owned(),
         json!({ "versions": [1], "carriesCrew": true }),
@@ -227,7 +237,9 @@ pub(crate) fn build_environment_descriptor(ctx: &V3DispatchContext<'_>) -> Value
     if ctx.has_supervisor() {
         capabilities.insert("experiments".to_owned(), json!({ "versions": [1] }));
     }
-    if ctx.base_dir.is_some() || ctx.supervisor_bridge.is_some() {
+    if ctx.environments.is_some_and(|runtime| runtime.configured())
+        || ctx.supervisor_bridge.is_some()
+    {
         capabilities.insert("environments".to_owned(), json!({ "versions": [1] }));
     }
     json!({
@@ -268,6 +280,16 @@ fn handle_forward_enter(
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
 ) -> V3Response {
+    let Some(forwards) = ctx
+        .forwards
+        .filter(|forwards| forwards.has_origin(req.header("x-poracode-relay-request").is_some()))
+    else {
+        return V3Response::error(
+            503,
+            "forward_browser_unavailable",
+            "Browser forwarding requires a configured forward origin on this host.",
+        );
+    };
     let Ok(forward_id) = V3DispatchContext::path_param(params, "forwardId") else {
         return V3Response::html(
             400,
@@ -280,28 +302,17 @@ fn handle_forward_enter(
             "<html><body>Missing forward token.</body></html>".to_owned(),
         );
     };
-    if let Some(result) = ctx.call_supervisor_opt(
-        "beginForwardEnter",
-        json!({ "forwardId": forward_id, "token": token }),
-    ) {
-        match result {
-            Ok(res) => {
-                if let Some(url) = res.get("exchangeUrl").and_then(Value::as_str) {
-                    return V3Response::redirect(url);
-                }
-            }
-            Err(_) => {
-                return V3Response::html(
-                    400,
-                    "<html><body>Forward entry token expired or invalid.</body></html>".to_owned(),
-                );
-            }
-        }
+    if forwards.is_live(forward_id)
+        && let Some(origin) = ctx.forward_origin(req, forward_id)
+        && let Some(url) = forwards
+            .auth
+            .begin_exchange_for_origin(forward_id, token, &origin)
+    {
+        return V3Response::redirect(&url);
     }
-    V3Response::error(
-        503,
-        "forward_browser_unavailable",
-        "Browser forwarding requires a configured forward origin on this host.",
+    V3Response::html(
+        400,
+        "<html><body>Forward entry token expired or invalid.</body></html>".to_owned(),
     )
 }
 
@@ -1233,10 +1244,29 @@ fn handle_settings_write(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
     let Some(body_map) = body.as_object() else {
         return V3Response::error(400, "invalid_settings", "Settings must be a JSON object.");
     };
-    let expected = body_map
+    let expected = match body_map
         .get("expectedVersion")
         .or_else(|| body_map.get("version"))
-        .and_then(Value::as_i64);
+    {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let version = value.as_i64().or_else(|| {
+                value
+                    .as_str()
+                    .and_then(|text| text.trim().parse::<i64>().ok())
+            });
+            match version {
+                Some(version) if version >= 0 => Some(version),
+                _ => {
+                    return V3Response::error(
+                        400,
+                        "invalid_settings",
+                        "expectedVersion must be a non-negative integer.",
+                    );
+                }
+            }
+        }
+    };
     let patch: Value = if let Some(inner) = body_map.get("settings").filter(|v| v.is_object()) {
         inner.clone()
     } else if let Some(inner) = body_map.get("patch").filter(|v| v.is_object()) {
@@ -1283,10 +1313,14 @@ fn handle_settings_write(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
                 &format!("Settings version conflict; current version is {current_version}."),
             )
         }
-        Err(
-            crate::settings_authority::CompatSettingsWriteError::Invalid(msg)
-            | crate::settings_authority::CompatSettingsWriteError::Database(msg),
-        ) => V3Response::error(400, "invalid_settings", &msg),
+        Err(crate::settings_authority::CompatSettingsWriteError::Invalid(msg)) => {
+            V3Response::error(400, "invalid_settings", &msg)
+        }
+        Err(crate::settings_authority::CompatSettingsWriteError::Failure {
+            status,
+            code,
+            message,
+        }) => V3Response::error(status, code, message),
     }
 }
 
@@ -1601,10 +1635,14 @@ where
                     message,
                     ..
                 }) => Err(V3Response::error(403, code, &message)),
-                Err(
-                    crate::settings_authority::CompatSettingsWriteError::Invalid(msg)
-                    | crate::settings_authority::CompatSettingsWriteError::Database(msg),
-                ) => Err(V3Response::error(400, "invalid_request", &msg)),
+                Err(crate::settings_authority::CompatSettingsWriteError::Invalid(msg)) => {
+                    Err(V3Response::error(400, "invalid_request", &msg))
+                }
+                Err(crate::settings_authority::CompatSettingsWriteError::Failure {
+                    status,
+                    code,
+                    message,
+                }) => Err(V3Response::error(status, code, message)),
             }
         }
         McpScope::Project(pid) => match db.edit_project_mcp_servers(pid, edit) {
@@ -2123,6 +2161,8 @@ mod tests {
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",
             direct_loopback_peer: true,
+            forwards: None,
+            environments: None,
             db: Some(db),
             auth: Some(auth),
             events,
@@ -2147,6 +2187,58 @@ mod tests {
             computer_use: None,
         };
         (ctx, token)
+    }
+
+    #[test]
+    fn settings_write_rejects_malformed_version_without_mutation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+        let auth = AuthStore::open(&tmp.path().join("auth.json"));
+        let events = EventBus::new();
+        let (ctx, _) = test_ctx(&db, &auth, &events, "helper");
+        db.update_shared_settings(&json!({"themeMode": "light"}), Some(0), &events)
+            .expect("initial settings");
+        for version in [
+            json!(true),
+            json!(1.5),
+            json!("invalid"),
+            json!(-1),
+            json!({}),
+        ] {
+            let body = serde_json::to_vec(&json!({
+                "expectedVersion": version, "settings": {"themeMode": "dark"}
+            }))
+            .expect("body");
+            let response = handle_settings_write(
+                &V3Request {
+                    method: "PUT",
+                    path: "/api/settings",
+                    query: &[],
+                    headers: &[],
+                    body: &body,
+                },
+                &ctx,
+            );
+            assert_eq!(response.status, 400);
+        }
+        let body = serde_json::to_vec(&json!({
+            "version": "0", "settings": {"themeMode": "dark"}
+        }))
+        .expect("body");
+        let response = handle_settings_write(
+            &V3Request {
+                method: "PUT",
+                path: "/api/settings",
+                query: &[],
+                headers: &[],
+                body: &body,
+            },
+            &ctx,
+        );
+        assert_eq!(response.status, 409);
+        let settings = db.settings().expect("settings");
+        assert_eq!(settings["version"], 1);
+        assert_eq!(settings["settings"]["themeMode"], "light");
     }
 
     #[test]
@@ -2176,9 +2268,14 @@ mod tests {
         assert!(env_helper["capabilities"]["catalogMutations"].is_object());
         assert!(env_helper["capabilities"]["flatThreadReorder"].is_object());
         assert!(env_helper["capabilities"]["threadHistoryResume"].is_object());
+        let device_workspace = if crate::device_workspace::live_preview_available() {
+            json!({ "versions": [1], "livePreview": { "versions": [1], "modes": ["h264"] } })
+        } else {
+            json!({ "versions": [1] })
+        };
         assert_eq!(
             env_helper["capabilities"]["deviceWorkspace"],
-            json!({ "versions": [1] })
+            device_workspace
         );
         assert!(env_helper["capabilities"]["experiments"].is_null());
 
@@ -2187,7 +2284,7 @@ mod tests {
         assert_eq!(env_desktop["hostMode"], json!("desktop"));
         assert_eq!(
             env_desktop["capabilities"]["deviceWorkspace"],
-            json!({ "versions": [1] })
+            device_workspace
         );
         assert_eq!(env_helper["hostMode"], json!("helper"));
         assert!(env_desktop["capabilities"]["experiments"].is_null());

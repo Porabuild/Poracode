@@ -106,6 +106,11 @@ export function selectN1Release({ releases, candidateVersion, target }) {
       ignore(`no ${wantedMetadata} asset (assets: ${assetNames.join(", ") || "none"})`);
       continue;
     }
+    const tarballName = n1TarballAssetName(version.raw, target);
+    if (!assetNames.includes(tarballName)) {
+      ignore(`no ${tarballName} asset`);
+      continue;
+    }
     entry.decision = "candidate";
     evidence.push(entry);
     if (stable === null || compareSemver(version, stable.version) > 0) stable = { version, entry };

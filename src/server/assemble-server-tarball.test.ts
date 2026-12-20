@@ -6,10 +6,12 @@ import {
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -265,6 +267,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
       mainBundleDir,
       overlaySource,
       resourceRoot,
+      webDir: join(outDir, "missing-web"),
       targets,
       apiOnly: true,
       shrinkwrap: false,
@@ -321,6 +324,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     }
 
     const result = assembleServerTarball(options);
+    expect(existsSync(join(result.stageDir, "renderer"))).toBe(false);
     const entries = tarballEntries(result.tarballPath);
     const metadata = readServerArtifactMetadata(result.metadataPath);
     for (const path of [
@@ -423,13 +427,23 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     const webDir = tempDir("poracode-tarball-web-");
     writeWebFixture(webDir);
     const resourceRoot = resourceFixtureDir("poracode-tarball-resources-");
+    mkdirSync(join(resourceRoot, "device-hub", "win32-x64"), { recursive: true });
+    writeFileSync(join(resourceRoot, "device-hub", "bootstrap.mjs"), "fixture");
+    writeFileSync(join(resourceRoot, "device-hub", "win32-x64", "manifest.json"), "{}");
 
     const bundleBytes = Buffer.from("module.exports = {};\n");
     writeFileSync(join(mainBundleDir, "server.cjs"), bundleBytes);
     writeServerManifest(mainBundleDir, ["zod"]);
     writeOverlay(overlaySource, { targets: ["linux-x64", "linux-arm64"], withSqlite: true });
 
-    const result = assembleServerTarball({
+    const version = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")).version;
+    const published = join(
+      outDir,
+      `poracode-server-${version}-${process.platform}-${process.arch}.tar.gz`,
+    );
+    writeFileSync(published, "previous complete archive");
+    const previous = openSync(published, "r");
+    const options = {
       outDir,
       mainBundleDir,
       overlaySource,
@@ -438,9 +452,26 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
       targets: ["linux-x64", "linux-arm64"],
       npmRun: fakeNpmRun,
       sourceRevision: "test-revision",
-    });
+    };
+    let result: ReturnType<typeof assembleServerTarball> | undefined;
+    let publicationError: unknown;
+    let previousBytes: string;
+    try {
+      result = assembleServerTarball(options);
+    } catch (error) {
+      publicationError = error;
+    } finally {
+      previousBytes = readFileSync(previous, "utf8");
+      closeSync(previous);
+    }
+    expect(previousBytes).toBe("previous complete archive");
+    expect(String(publicationError ?? "")).toMatch(
+      process.platform === "win32" ? /EPERM|EACCES/u : /^$/u,
+    );
+    result ??= assembleServerTarball(options);
 
     expect(existsSync(join(result.stageDir, "resources/execd"))).toBe(false);
+    expect(existsSync(join(result.stageDir, "resources/device-hub"))).toBe(false);
     expect(existsSync(join(result.stageDir, "resources/pty-job-owner"))).toBe(false);
     expect(existsSync(join(result.stageDir, "resources/wsl-helpers/bridge.mjs"))).toBe(false);
     expect(existsSync(join(result.stageDir, "resources/wsl-helpers/watcher.node"))).toBe(false);

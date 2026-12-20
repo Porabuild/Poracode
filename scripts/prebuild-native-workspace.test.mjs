@@ -86,6 +86,7 @@ void test("stagePrebuiltBinaries copies binaries, records valid freshness, and r
   await mkdir(join(root, "native", "hostd", "src"), { recursive: true });
   await mkdir(join(root, "native", "target"), { recursive: true });
   await mkdir(join(root, "scripts", "lib"), { recursive: true });
+  await mkdir(join(root, "src", "shared", "remote", "protocol"), { recursive: true });
   await mkdir(join(root, "prebuilt"), { recursive: true });
 
   await writeFile(join(root, "native", "Cargo.toml"), '[workspace]\nmembers = ["hostd"]\n');
@@ -95,6 +96,8 @@ void test("stagePrebuiltBinaries copies binaries, records valid freshness, and r
     join(root, "scripts", "lib", "native-helper-prepare.mjs"),
   );
   await writeFile(join(root, "scripts", "prepare-hostd.mjs"), "// spec\n");
+  const { hostdScriptInputs } = await import("./lib/native-helper-prepare.mjs");
+  for (const path of hostdScriptInputs(root)) await writeFile(path, "fixture\n");
   await writeFile(join(root, "prebuilt", "poracode-hostd.exe"), "hostd-bytes");
 
   const specs = [PREBUILD_HELPER_SPECS["poracode-hostd"]];
@@ -116,10 +119,23 @@ void test("stagePrebuiltBinaries copies binaries, records valid freshness, and r
     [
       join(root, "scripts", "lib", "native-helper-prepare.mjs"),
       join(root, "scripts", "prepare-hostd.mjs"),
+      ...hostdScriptInputs(root),
     ],
     join(root, "native", "target"),
   );
   assert.equal(isCurrent(staged, fp, join(root, "native", "target"), "release"), true);
+  await writeFile(hostdScriptInputs(root)[0], "changed\n");
+  const changed = nativeSourceFingerprint(
+    join(root, "native"),
+    [
+      join(root, "scripts", "lib", "native-helper-prepare.mjs"),
+      join(root, "scripts", "prepare-hostd.mjs"),
+      ...hostdScriptInputs(root),
+    ],
+    join(root, "native", "target"),
+  );
+  assert.notEqual(changed, fp);
+  assert.equal(isCurrent(staged, changed, join(root, "native", "target"), "release"), false);
 
   assert.throws(
     () =>

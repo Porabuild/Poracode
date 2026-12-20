@@ -319,7 +319,6 @@ void test("runQualification launches the cell once, forwards signals, propagates
         outRoot,
         durationMs: 24 * 60 * 60_000,
         acknowledgedBy: "unit test",
-        prod: true,
       },
       {
         baseEnv: { PATH: "/usr/bin:/bin", PORACODE_MOCK_AGENTS: "1" },
@@ -358,8 +357,8 @@ void test("runQualification launches the cell once, forwards signals, propagates
     assert.equal(launch.opts.env.V2Q_ARM_ROOT, armRoot);
     assert.equal(launch.opts.env.V2Q_OUT_DIR, result.runDir);
     assert.equal(launch.opts.env.V2Q_OBSERVER_ACK, join(result.runDir, "observer-ack.json"));
-    assert.equal(launch.opts.env.V2Q_RENDERER_PROD, "1");
-    assert.equal(launch.opts.env.V2Q_OPTIMIZED_HELPERS, "1");
+    assert.equal(launch.opts.env.V2Q_RENDERER_PROD, undefined);
+    assert.equal(launch.opts.env.V2Q_OPTIMIZED_HELPERS, undefined);
     const spec = JSON.parse(launch.opts.env.V2Q_CELL_SPEC);
     assert.equal(spec.id, "v2q-soak");
     assert.deepEqual(spec.memoryBudgets, MEMORY_BUDGETS);
@@ -373,7 +372,7 @@ void test("runQualification launches the cell once, forwards signals, propagates
     assert.equal(provenance.schema, "poracode.v2-perf-qualify.provenance/1");
     assert.equal(provenance.status, "failed");
     assert.equal(provenance.mode, "soak");
-    assert.equal(provenance.prod, true);
+    assert.equal(provenance.prod, false);
     assert.equal(provenance.durationMs, 24 * 60 * 60_000);
     assert.equal(provenance.arm.head, armHead(armRoot));
     assert.equal(provenance.arm.srcClean, true);
@@ -433,4 +432,15 @@ void test("resolveVitestCommand runs local Vitest under Node and falls back to b
   } finally {
     rmSync(bare, { recursive: true, force: true });
   }
+});
+
+void test("production qualification rejects the missing DEV bridge before launching", async () => {
+  await withArmFixture("prod-bridge", async (armRoot) => {
+    await assert.rejects(
+      () => runQualification({ mode: "sustained", armRoot, prod: true }),
+      /production renderer qualification is unavailable because the cell requires the DEV bridge/,
+    );
+    const result = await runQualification({ mode: "sustained", armRoot, prod: true, dryRun: true });
+    assert.match(result.plan.warning, /DEV bridge/);
+  });
 });

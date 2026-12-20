@@ -43,6 +43,8 @@ export const spec = {
       // Staged binaries without the `--probe` mode must not pass staging:
       // the probe service reads this capability from the manifest.
       parsed?.probe !== true ||
+      parsed?.scopedLaunch !== true ||
+      parsed?.httpRelay !== true ||
       !["darwin", "win32", "linux"].includes(parsed?.platform) ||
       !["x64", "arm64"].includes(parsed?.arch)
     ) {
@@ -57,19 +59,28 @@ export const spec = {
     relayConfigVersion: hello.relayConfigVersion,
     clientRelayConfigVersion: expectedVersion,
     probe: hello.probe === true,
+    scopedLaunch: hello.scopedLaunch === true,
+    httpRelay: hello.httpRelay === true,
   }),
   verifyManifest(manifest, expectedVersion) {
     if (
       manifest.relayConfigVersion !== expectedVersion ||
       manifest.clientRelayConfigVersion !== expectedVersion ||
-      manifest.probe !== true
+      manifest.probe !== true ||
+      manifest.scopedLaunch !== true ||
+      manifest.httpRelay !== true
     ) {
       throw new Error(
         `MCP relay manifest is incompatible with relay config version ${expectedVersion}`,
       );
     }
   },
-  manifestMatchesHello: (manifest, hello) => manifest.helperVersion === hello.helperVersion,
+  manifestMatchesHello: (manifest, hello) =>
+    manifest.helperVersion === hello.helperVersion &&
+    manifest.scopedLaunch === true &&
+    hello.scopedLaunch === true &&
+    manifest.httpRelay === true &&
+    hello.httpRelay === true,
 };
 
 if (isMain(import.meta.url)) runScript(spec);

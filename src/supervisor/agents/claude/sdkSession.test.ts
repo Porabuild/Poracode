@@ -95,8 +95,8 @@ function createFakeQuery(initCommands: Array<Record<string, string>> = []) {
   const queuedMessages: SDKMessage[] = [];
   const setModel = vi.fn<(model?: string) => Promise<void>>().mockResolvedValue(undefined);
   const setPermissionMode = vi
-    .fn<(mode: PermissionMode) => Promise<void>>()
-    .mockResolvedValue(undefined);
+    .fn<(mode: PermissionMode) => Promise<{ mode: PermissionMode } | undefined>>()
+    .mockImplementation(async (mode) => ({ mode }));
   const getContextUsage = vi
     .fn<(opts?: { detail?: "summary" | "full" }) => Promise<SDKControlGetContextUsageResponse>>()
     .mockResolvedValue({
@@ -341,6 +341,130 @@ function sdkTaskNotification(
 }
 
 describe("ClaudeSdkSession", () => {
+  it("does not spawn managed MCP credentials or deliver a prompt cancelled during sync", async () => {
+    const fake = createFakeQuery();
+    const syncing = Promise.withResolvers<{
+      added: string[];
+      removed: string[];
+      errors: Record<string, string>;
+    }>();
+    const setMcpServers = vi.fn<() => typeof syncing.promise>(() => syncing.promise);
+    Object.assign(fake.runtime, { setMcpServers });
+    mockSdk.query.mockReturnValue(fake.runtime);
+    const servers = [
+      {
+        id: "docs",
+        name: "docs",
+        timeoutMs: 30000,
+        transport: {
+          type: "http" as const,
+          url: "https://example.test/mcp",
+          headers: { Authorization: "Bearer example" },
+        },
+      },
+    ];
+    const session = await ClaudeSdkSession.createSidecar({
+      threadId: "thread-managed-mcp",
+      projectLocation,
+      config,
+      presentationMode: "gui",
+      mcpServers: servers,
+    });
+    try {
+      await expect(
+        session.updateMcpServers([
+          {
+            ...servers[0]!,
+            transport: {
+              type: "stdio",
+              command: "tool",
+              args: [],
+              env: {},
+              cwd: "/tmp",
+            },
+          },
+        ]),
+      ).rejects.toThrow("cannot enforce");
+      await session.openThread(config);
+      const turn = session.startTurn("cancelled prompt", config);
+      await vi.waitFor(() => expect(setMcpServers).toHaveBeenCalledOnce());
+      const query = mockSdk.query.mock.calls.at(-1)![0] as {
+        options: Record<string, unknown>;
+        prompt: AsyncIterable<SDKUserMessage>;
+      };
+      expect(query.options).not.toHaveProperty("mcpServers");
+      const next = query.prompt[Symbol.asyncIterator]().next();
+      await session.interruptTurn();
+      await turn;
+      expect(fake.runtime.close).toHaveBeenCalled();
+      const replacement = createFakeQuery();
+      const replacementSync = vi.fn<() => typeof syncing.promise>().mockResolvedValue({
+        added: ["docs"],
+        removed: [],
+        errors: {},
+      });
+      Object.assign(replacement.runtime, { setMcpServers: replacementSync });
+      mockSdk.query.mockReturnValue(replacement.runtime);
+      await session.startTurn("next prompt", config);
+      expect(replacementSync).toHaveBeenCalledOnce();
+      syncing.resolve({ added: ["docs"], removed: [], errors: {} });
+      await session.dispose();
+      await expect(next).resolves.toMatchObject({ done: true });
+    } finally {
+      syncing.resolve({ added: [], removed: [], errors: {} });
+      await session.dispose();
+    }
+  });
+
+  it("rejects MCP working directories the SDK cannot apply", async () => {
+    await expect(
+      ClaudeSdkSession.create({
+        threadId: "thread-mcp-cwd",
+        projectLocation: wslProjectLocation,
+        config,
+        presentationMode: "gui",
+        mcpServers: [
+          {
+            id: "docs",
+            name: "docs",
+            timeoutMs: 30000,
+            transport: { type: "stdio", command: "tool", args: [], env: {}, cwd: "/work" },
+          },
+        ],
+      }),
+    ).rejects.toThrow("MCP working directories are unsupported");
+  });
+
+  it("keeps WSL MCP secrets off the command line", async () => {
+    const fake = createFakeQuery();
+    mockSdk.query.mockReturnValue(fake.runtime);
+    const session = await ClaudeSdkSession.create({
+      threadId: "thread-wsl-delivery",
+      projectLocation: wslProjectLocation,
+      config,
+      presentationMode: "gui",
+      mcpServers: [
+        {
+          id: "docs",
+          name: "docs",
+          timeoutMs: 30000,
+          transport: {
+            type: "http",
+            url: "https://example.test/mcp",
+            headers: { Authorization: "Bearer fixture" },
+          },
+        },
+      ],
+    });
+    await session.openThread(config);
+    const query = mockSdk.query.mock.calls.at(-1)?.[0] as { options: Record<string, unknown> };
+    expect(query.options).toMatchObject({
+      settingsDelivery: "argv",
+      mcpServersDelivery: "initialize",
+    });
+    expect(query.options.extraArgs).not.toHaveProperty("mcp-config");
+    await session.dispose();
+  });
   const projectLocation: ProjectLocation = { kind: "windows", path: "C:\\repo" };
   const wslProjectLocation: ProjectLocation = {
     kind: "wsl",
@@ -364,6 +488,76 @@ describe("ClaudeSdkSession", () => {
         location.kind === "wsl" && binary === "claude" ? "/home/demo/.local/bin/claude" : undefined,
     );
   });
+
+  it("keeps sidecar profile environments scoped to each Claude query", async () => {
+    const firstEnv = {
+      ANTHROPIC_BASE_URL: "https://local.example.test",
+      ANTHROPIC_AUTH_TOKEN: "local-test-token",
+      ANTHROPIC_API_KEY: "",
+    };
+    const secondEnv = { ANTHROPIC_AUTH_TOKEN: "other-test-token" };
+    const first = await ClaudeSdkSession.createSidecar({
+      threadId: "first-profile",
+      projectLocation,
+      config: { model: "custom-model[1m]", contextSize: "200k" },
+      env: firstEnv,
+    });
+    const second = await ClaudeSdkSession.createSidecar({
+      threadId: "second-profile",
+      projectLocation,
+      config,
+      env: secondEnv,
+    });
+    firstEnv.ANTHROPIC_AUTH_TOKEN = "changed-after-create";
+    mockSdk.query.mockImplementation(() => createFakeQuery().runtime);
+    try {
+      await first.openThread({ model: "custom-model[1m]", contextSize: "200k" });
+      await second.openThread(config);
+      const options = mockSdk.query.mock.calls.map(
+        ([input]) => (input as { options: { model: string; env: Record<string, string> } }).options,
+      );
+      expect(options[0]).toMatchObject({
+        model: "custom-model[1m]",
+        env: {
+          ANTHROPIC_BASE_URL: "https://local.example.test",
+          ANTHROPIC_AUTH_TOKEN: "local-test-token",
+          ANTHROPIC_API_KEY: "",
+          CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000",
+        },
+      });
+      expect(options[1]?.env.ANTHROPIC_AUTH_TOKEN).toBe("other-test-token");
+    } finally {
+      await first.dispose();
+      await second.dispose();
+    }
+  });
+
+  it.skipIf(process.platform !== "win32")(
+    "overrides inherited Windows env names regardless of case",
+    async () => {
+      vi.stubEnv("Profile_Test_Key", "inherited");
+      mockSdk.query.mockReturnValue(createFakeQuery().runtime);
+      const session = await ClaudeSdkSession.createSidecar({
+        threadId: "windows-profile",
+        projectLocation,
+        config,
+        env: { PROFILE_TEST_KEY: "" },
+      });
+      try {
+        await session.openThread(config);
+        const { env } = (
+          mockSdk.query.mock.calls[0]![0] as { options: { env: Record<string, string> } }
+        ).options;
+        expect(Object.keys(env).filter((key) => key.toLowerCase() === "profile_test_key")).toEqual([
+          "PROFILE_TEST_KEY",
+        ]);
+        expect(env.PROFILE_TEST_KEY).toBe("");
+      } finally {
+        await session.dispose();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("waits for SDK query creation before sending the first GUI turn", async () => {
     const fake = createFakeQuery();
@@ -581,6 +775,46 @@ describe("ClaudeSdkSession", () => {
     await session.dispose();
   });
 
+  it("rejects a permission mode the CLI did not apply", async () => {
+    const fake = createFakeQuery();
+    fake.setPermissionMode.mockResolvedValue({ mode: "default" });
+    mockSdk.query.mockReturnValue(fake.runtime);
+    const planConfig: ThreadConfig = { model: "sonnet", mode: "plan" };
+    const session = await ClaudeSdkSession.create({
+      threadId: "thread-claude-mode-mismatch",
+      projectLocation,
+      config: planConfig,
+      presentationMode: "gui",
+    });
+    await session.openThread(planConfig);
+    await expect(session.startTurn("plan this", planConfig)).rejects.toThrow(
+      "Claude did not confirm the requested permission mode.",
+    );
+    await session.dispose();
+  });
+
+  it("does not enable bypass when an older CLI omits mode confirmation", async () => {
+    const fake = createFakeQuery();
+    fake.setPermissionMode.mockResolvedValue(undefined);
+    mockSdk.query.mockReturnValue(fake.runtime);
+    const planConfig: ThreadConfig = {
+      model: "sonnet",
+      mode: "plan",
+      approvalPolicy: "bypassPermissions",
+    };
+    const session = await ClaudeSdkSession.create({
+      threadId: "thread-claude-mode-unconfirmed",
+      projectLocation,
+      config: planConfig,
+      presentationMode: "gui",
+    });
+    await session.openThread(planConfig);
+    await expect(session.startTurn("plan this", planConfig)).rejects.toThrow(
+      "Claude did not confirm the requested permission mode.",
+    );
+    await session.dispose();
+  });
+
   it("returns AskUserQuestion answers keyed by question text with SDK labels", async () => {
     const fake = createFakeQuery();
     mockSdk.query.mockReturnValue(fake.runtime);
@@ -682,6 +916,7 @@ describe("ClaudeSdkSession", () => {
 
     fake.emitMessage(sdkSystemMessage("hook_started", "22222222-2222-4222-8222-222222222222"));
     await flushAsyncWork();
+    expect(session.getSessionRef()?.providerSessionId).toBe(sessionRef.providerSessionId);
 
     expect(updates).not.toContainEqual(
       expect.objectContaining({
@@ -735,6 +970,7 @@ describe("ClaudeSdkSession", () => {
     const queryInput = mockSdk.query.mock.calls[0]?.[0] as { options?: Record<string, unknown> };
     expect(queryInput.options).not.toHaveProperty("resume");
     expect(queryInput.options).toHaveProperty("sessionId", openedSessionId);
+    expect(session.getSessionRef()?.providerSessionId).toBe(openedSessionId);
 
     fake.emitMessage(
       sdkSystemMessage("session_state_changed", openedSessionId, {
@@ -1127,7 +1363,7 @@ describe("ClaudeSdkSession", () => {
       Record<string, unknown>,
     ];
     expect(command.toLowerCase()).toMatch(/wsl\.exe$/);
-    const wslPreambleEnd = args.indexOf("--");
+    const wslPreambleEnd = args.indexOf("--exec");
     expect(args.slice(0, wslPreambleEnd)).toEqual([
       "-d",
       "Ubuntu",
@@ -1138,19 +1374,24 @@ describe("ClaudeSdkSession", () => {
     expect(shellArgs.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
     expect(args).not.toContain("-l");
     expect(args).not.toContain("-i");
-    expect(shellArgs[2]).toBe(
-      [
-        "export PATH='/home/demo/.nvm/versions/node/v24/bin:/usr/bin:/bin'",
-        "export NVM_DIR='/home/demo/.nvm'",
-        "export LS_COLORS='rs=0:di=01;34:ln=01'",
-        "export BROWSER='/bin/true'",
-        "export CLAUDE_AGENT_SDK_CLIENT_APP='poracode'",
-        "export FOO='bar'",
-        "exec '/home/demo/.local/bin/claude' 'chat' '--json'",
-      ].join("; "),
+    expect(shellArgs[2]).toContain("exec '/home/demo/.local/bin/claude' 'chat' '--json'");
+    expect(shellArgs[2]).toContain('export PATH="$PORACODE_WSL_0"');
+    expect(shellArgs[2]).not.toContain("LS_COLORS='rs=0");
+    const launchEnv = options.env as Record<string, string>;
+    expect(launchEnv.WSLENV?.split(":")).toHaveLength(6);
+    expect(Object.values(launchEnv)).toEqual(
+      expect.arrayContaining([
+        "/home/demo/.nvm/versions/node/v24/bin:/usr/bin:/bin",
+        "/home/demo/.nvm",
+        "rs=0:di=01;34:ln=01",
+        "/bin/true",
+        "poracode",
+        "bar",
+      ]),
     );
+    expect(launchEnv).not.toHaveProperty("PATH");
+    expect(launchEnv).not.toHaveProperty("LOCALAPPDATA");
     expect(options).toMatchObject({
-      env: process.env,
       signal,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,

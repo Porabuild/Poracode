@@ -87,7 +87,11 @@ fn issue_image_ticket(path: &str, session_id: &str) -> Result<Value, V3Response>
     }))
 }
 
-fn consume_image_ticket(ticket: &str, path: &str) -> Result<String, V3Response> {
+fn consume_image_ticket(
+    ticket: &str,
+    path: &str,
+    auth: Option<&crate::auth::AuthStore>,
+) -> Result<String, V3Response> {
     let now = now_ms();
     let digest: String = Sha256::digest(ticket.as_bytes())
         .iter()
@@ -108,7 +112,10 @@ fn consume_image_ticket(ticket: &str, path: &str) -> Result<String, V3Response> 
             "Invalid or expired image ticket.",
         ));
     };
-    if entry.path == path && entry.expires_ms > now {
+    if entry.path == path
+        && entry.expires_ms > now
+        && auth.is_some_and(|auth| auth.session_exists(&entry.session_id))
+    {
         Ok(entry.session_id)
     } else {
         Err(V3Response::error(
@@ -133,13 +140,13 @@ pub fn handle(
         "file-media-release" => handle_file_media_release(req, session),
         "file-media" => handle_file_media(req, ctx, session),
         "environment-media-renew" => {
-            forward_env_media(req, ctx, params, "renewEnvironmentMediaTicket")
+            forward_env_media(req, ctx, params, "renewEnvironmentMediaTicket", session)
         }
         "environment-media-release" => {
-            forward_env_media(req, ctx, params, "releaseEnvironmentMediaTicket")
+            forward_env_media(req, ctx, params, "releaseEnvironmentMediaTicket", session)
         }
         "environment-media-ticket" => {
-            forward_env_media(req, ctx, params, "issueEnvironmentMediaTicket")
+            forward_env_media(req, ctx, params, "issueEnvironmentMediaTicket", session)
         }
         "local-image-ticket" => handle_local_image_ticket(req, session),
         "local-image" => handle_local_image(req, ctx, session),
@@ -161,10 +168,10 @@ pub fn handle(
         "pr-watch-delete" => handle_pr_watch_delete(req, ctx),
         "browser-state" => handle_browser_state(ctx),
         "browser-command" => handle_browser_command(req, ctx),
-        "ports-read" => handle_ports_read(ctx),
-        "port-forward" => handle_port_forward(req, ctx),
-        "port-enter" => handle_port_enter(req, ctx),
-        "port-unforward" => handle_port_unforward(req, ctx),
+        "ports-read" => handle_port_operation("listPorts", req, ctx, session),
+        "port-forward" => handle_port_operation("forwardPort", req, ctx, session),
+        "port-enter" => handle_port_operation("enterPortForward", req, ctx, session),
+        "port-unforward" => handle_port_operation("unforwardPort", req, ctx, session),
         "procedure-call" | "thread-runtime-procedure" => handle_procedure_call(req, ctx, session),
         "project-command" => handle_project_command(req, ctx),
         "project-settings" => handle_project_settings(ctx, params),
@@ -921,28 +928,195 @@ fn forward_env_media(
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
     method: &str,
+    session: Option<&AuthenticatedSession>,
 ) -> V3Response {
+    use crate::environment_proxy::{ProxyTarget, proxy_http_request, target_identity};
+    use crate::http::environment_media_grants as grants;
+
     let env_id = match V3DispatchContext::path_param(params, "environmentId") {
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    let mut body = match req.json_body() {
+    let Some(session) = session else {
+        return V3Response::error(401, "missing_access_token", "Missing access session.");
+    };
+    let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if let Some(obj) = body.as_object_mut() {
-        obj.insert("environmentId".to_owned(), json!(env_id));
-    }
-    let Some(bridge) = ctx.supervisor_bridge else {
+    let field = if method == "issueEnvironmentMediaTicket" {
+        "childTicket"
+    } else {
+        "ticket"
+    };
+    let Some(ticket) = body
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|s| grants::valid_ticket(s))
+    else {
+        return V3Response::error(
+            400,
+            "invalid_media_ticket",
+            "A valid media ticket is required.",
+        );
+    };
+    let Some(runtime) = ctx.environments else {
         return V3Response::error(
             503,
             "media_unavailable",
             "Media playback is not available on this host.",
         );
     };
-    match bridge.request(method, body) {
-        Ok(val) => V3Response::json(200, val),
-        Err(err) => V3Response::error(502, "supervisor_bridge_error", &err.to_string()),
+    if method == "releaseEnvironmentMediaTicket" {
+        grants::release(&runtime.media, ticket, &session.session_id, env_id);
+        return V3Response::json(200, json!({"ok": true}));
+    }
+    let invalid = || {
+        V3Response::error(
+            401,
+            "invalid_media_ticket",
+            "The media preview has expired.",
+        )
+    };
+    let (Some(base), Some(auth)) = (ctx.base_dir, ctx.auth) else {
+        return V3Response::error(
+            503,
+            "media_unavailable",
+            "Media playback is not available on this host.",
+        );
+    };
+    let Some(identity) = target_identity(base, runtime, env_id) else {
+        return V3Response::error(
+            503,
+            "environment_disconnected",
+            "An authenticated environment connection is required.",
+        );
+    };
+    let mut renewal_lifetime = None;
+    let child_ticket = if method == "issueEnvironmentMediaTicket" {
+        ticket.to_owned()
+    } else {
+        let Some(grant) = grants::read(&runtime.media, ticket, now_ms()) else {
+            return invalid();
+        };
+        if grant.session_id != session.session_id
+            || grant.environment_id != env_id
+            || grant.identity != identity
+        {
+            return invalid();
+        }
+        renewal_lifetime = Some(grant.lifetime.clone());
+        grant.child_ticket
+    };
+    let target = ProxyTarget {
+        environment_id: env_id.to_owned(),
+        raw_child_path: "/api/files/media".to_owned(),
+        raw_query: format!("ticket={child_ticket}"),
+    };
+    let probe = proxy_http_request(
+        base,
+        Some(runtime),
+        &target,
+        "GET",
+        &[("range".to_owned(), "bytes=0-0".to_owned())],
+        hyper::body::Bytes::new(),
+        None,
+        Some(&identity),
+    );
+    let header = |name: &str| {
+        let mut values = probe
+            .headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+        let value = values.next().map(|(_, value)| value.as_str());
+        if values.next().is_some() { None } else { value }
+    };
+    let empty = probe.status == 416
+        && header("content-range") == Some("bytes */0")
+        && probe.body.is_empty();
+    let partial = probe.status == 206
+        && probe.body.len() == 1
+        && header("content-range").is_some_and(|range| {
+            range.starts_with("bytes 0-0/") && range[10..].parse::<u64>().is_ok_and(|size| size > 0)
+        });
+    let Some(child_expiry) = header("x-poracode-media-expires-at")
+        .and_then(crate::child_media::parse_iso8601_ms)
+        .and_then(|ms| u64::try_from(ms).ok())
+    else {
+        return invalid();
+    };
+    let now = now_ms();
+    if (!empty && !partial)
+        || child_expiry <= now
+        || target_identity(base, runtime, env_id).as_ref() != Some(&identity)
+        || auth
+            .authenticate_session(&session.session_id, super::ENV_USE)
+            .is_err()
+    {
+        return invalid();
+    }
+    let Some(authority_expiry) = auth.session_expiry_ms(&session.session_id) else {
+        return invalid();
+    };
+    let attachment = header("content-disposition").is_some_and(|value| {
+        value
+            .split(';')
+            .next()
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"))
+    });
+    let lifetime = crate::forward_registry::ForwardLifetime::new(0, None);
+    let result = if method == "issueEnvironmentMediaTicket" {
+        grants::issue(
+            &runtime.media,
+            grants::Grant {
+                environment_id: env_id.to_owned(),
+                identity,
+                child_ticket,
+                session_id: session.session_id.clone(),
+                expires_ms: 0,
+                attachment,
+                hard_expires_ms: authority_expiry,
+                lifetime: lifetime.clone(),
+                holds: std::sync::Arc::default(),
+            },
+            now,
+            authority_expiry,
+            child_expiry,
+        )
+        .ok()
+    } else {
+        grants::renew(
+            &runtime.media,
+            ticket,
+            &session.session_id,
+            env_id,
+            &identity,
+            now,
+            authority_expiry,
+            child_expiry,
+            attachment,
+        )
+        .map(|expires| (ticket.to_owned(), expires))
+    };
+    let active_lifetime = renewal_lifetime.as_ref().unwrap_or(&lifetime);
+    if result.is_some()
+        && !auth.register_media_lifetime(&session.session_id, active_lifetime, authority_expiry)
+    {
+        if let Some((ticket, _)) = result.as_ref() {
+            grants::release(&runtime.media, ticket, &session.session_id, env_id);
+        }
+        return invalid();
+    }
+    match result {
+        Some((ticket, expires)) => V3Response::json(
+            200,
+            json!({"ticket": ticket, "expiresAt": format_iso_ms(expires)}),
+        ),
+        None => V3Response::error(
+            429,
+            "media_grants_busy",
+            "Too many media previews are open or the grant has expired.",
+        ),
     }
 }
 
@@ -1046,6 +1220,10 @@ fn handle_file_media(
     let mut base_headers = vec![
         ("accept-ranges".to_owned(), "bytes".to_owned()),
         ("x-content-type-options".to_owned(), "nosniff".to_owned()),
+        (
+            "x-poracode-media-expires-at".to_owned(),
+            format_iso_ms(entry.expires_ms),
+        ),
     ];
     if entry.attachment || entry.content_type.eq_ignore_ascii_case("image/svg+xml") {
         base_headers.push(("content-disposition".to_owned(), "attachment".to_owned()));
@@ -1062,6 +1240,10 @@ fn handle_file_media(
                     ("accept-ranges".to_owned(), "bytes".to_owned()),
                     ("content-range".to_owned(), format!("bytes */{total_len}")),
                     ("x-content-type-options".to_owned(), "nosniff".to_owned()),
+                    (
+                        "x-poracode-media-expires-at".to_owned(),
+                        format_iso_ms(entry.expires_ms),
+                    ),
                 ],
             );
         };
@@ -1069,45 +1251,32 @@ fn handle_file_media(
         if file.seek(SeekFrom::Start(start)).is_err() {
             return V3Response::error(500, "internal_error", "Media file read failed.");
         }
-        let mut bytes = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
-        if file.take(count).read_to_end(&mut bytes).is_err() {
-            return V3Response::error(500, "internal_error", "Media file read failed.");
-        }
         base_headers.push((
             "content-range".to_owned(),
             format!("bytes {start}-{end}/{total_len}"),
         ));
-        return V3Response::binary(
+        let mut response = V3Response::binary(
             206,
             &entry.content_type,
-            bytes,
+            Vec::new(),
             Some("no-store"),
             base_headers,
         );
+        response.content_length = Some(count as usize);
+        response.file = Some(std::sync::Arc::new(file));
+        return response;
     }
 
-    let mut bytes = Vec::with_capacity(usize::try_from(total_len).unwrap_or(0));
-    if file
-        .take(MAX_LOCAL_PROJECT_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
-        return V3Response::error(500, "internal_error", "Media file read failed.");
-    }
-    if bytes.len() as u64 > MAX_LOCAL_PROJECT_FILE_BYTES {
-        return V3Response::error(
-            413,
-            "file_too_large",
-            "File exceeds the maximum supported media size.",
-        );
-    }
-    V3Response::binary(
+    let mut response = V3Response::binary(
         200,
         &entry.content_type,
-        bytes,
+        Vec::new(),
         Some("no-store"),
         base_headers,
-    )
+    );
+    response.content_length = Some(total_len as usize);
+    response.file = Some(std::sync::Arc::new(file));
+    response
 }
 
 fn handle_local_image_ticket(
@@ -1144,7 +1313,7 @@ fn handle_local_image(
         let Some(ticket) = req.query_param("ticket").filter(|t| !t.is_empty()) else {
             return V3Response::error(401, "missing_access_token", "Missing access token.");
         };
-        if let Err(resp) = consume_image_ticket(ticket, image_path) {
+        if let Err(resp) = consume_image_ticket(ticket, image_path, ctx.auth) {
             return resp;
         }
     }
@@ -1199,9 +1368,10 @@ fn handle_local_image(
                 let _ =
                     local_images.dispatch("host.localImage.close", &json!({ "readId": read_id }));
             }
-            if !bytes.is_empty() || total_size == 0 {
+            if offset == total_size {
                 return hardened_image_response(mime, bytes);
             }
+            return V3Response::error(502, "image_read_failed", "Image read failed.");
         }
         return V3Response::error(404, "image_not_found", "Image not found.");
     }
@@ -1271,7 +1441,7 @@ fn handle_runtime_image(
         let Some(ticket) = req.query_param("ticket").filter(|t| !t.is_empty()) else {
             return V3Response::error(401, "missing_access_token", "Missing access token.");
         };
-        if let Err(resp) = consume_image_ticket(ticket, raw_path) {
+        if let Err(resp) = consume_image_ticket(ticket, raw_path, ctx.auth) {
             return resp;
         }
     }
@@ -1973,56 +2143,65 @@ fn handle_browser_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
     }
 }
 
-fn handle_ports_read(ctx: &V3DispatchContext<'_>) -> V3Response {
-    if let Some(Ok(val)) =
-        ctx.call_native_request("local-ports", json!({ "command": { "action": "list" } }))
-    {
-        return V3Response::json(200, val);
-    }
-    if let Some(Ok(val)) = ctx.call_supervisor_opt("listPorts", json!({})) {
-        return V3Response::json(200, val);
-    }
-    crate::environment_proxy::handle_port_mutation("listPorts", &json!({}), ctx.base_dir)
-}
-
-fn handle_port_forward(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
-    let body = match req.json_body() {
-        Ok(v) => v,
-        Err(resp) => return resp,
+fn handle_port_operation(
+    method: &str,
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
+    let Some(session) = session else {
+        return V3Response::error(401, "missing_access_token", "Missing access token.");
     };
-    match ctx.call_supervisor_opt("forwardPort", body.clone()) {
-        Some(Ok(val)) => V3Response::json(200, val),
-        Some(Err(resp)) => resp,
-        None => crate::environment_proxy::handle_port_mutation("forwardPort", &body, ctx.base_dir),
-    }
-}
-
-fn handle_port_enter(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
-    let body = match req.json_body() {
-        Ok(v) => v,
-        Err(resp) => return resp,
+    let Some(forwards) = ctx.forwards else {
+        return V3Response::error(
+            503,
+            "forward_unavailable",
+            "Port forwarding is unavailable.",
+        );
     };
-    match ctx.call_supervisor_opt("enterPortForward", body.clone()) {
-        Some(Ok(val)) => V3Response::json(200, val),
-        Some(Err(resp)) => resp,
-        None => {
-            crate::environment_proxy::handle_port_mutation("enterPortForward", &body, ctx.base_dir)
+    let body = if method == "listPorts" {
+        json!({})
+    } else {
+        match req.json_body() {
+            Ok(body) => body,
+            Err(resp) => return resp,
         }
-    }
-}
-
-fn handle_port_unforward(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
-    let body = match req.json_body() {
-        Ok(v) => v,
-        Err(resp) => return resp,
     };
-    match ctx.call_supervisor_opt("unforwardPort", body.clone()) {
-        Some(Ok(_)) => V3Response::json(200, json!({ "ok": true })),
-        Some(Err(resp)) => resp,
-        None => {
-            crate::environment_proxy::handle_port_mutation("unforwardPort", &body, ctx.base_dir)
-        }
+    let response = forwards.handle(method, &body, session);
+    if response.status != 200 || !matches!(method, "forwardPort" | "enterPortForward") {
+        return response;
     }
+    let Ok(mut result) = serde_json::from_slice::<Value>(&response.body) else {
+        return V3Response::error(500, "internal_error", "Invalid port forwarding response.");
+    };
+    let id = if method == "forwardPort" {
+        result
+            .get("forward")
+            .and_then(|forward| forward.get("id"))
+            .and_then(Value::as_str)
+    } else {
+        body.get("id").and_then(Value::as_str)
+    };
+    let Some(id) = id else {
+        return V3Response::error(500, "internal_error", "Invalid port forwarding response.");
+    };
+    let enter_path = ctx
+        .forward_origin(req, id)
+        .and_then(|origin| forwards.auth.issue_enter(id, &origin));
+    if method == "enterPortForward" {
+        return match enter_path {
+            Some(path) => V3Response::json(200, json!({ "enterPath": path })),
+            None => V3Response::error(
+                503,
+                "forward_browser_unavailable",
+                "Browser forwarding requires a configured forward origin on this host.",
+            ),
+        };
+    }
+    if let Some(path) = enter_path {
+        result["enterPath"] = json!(path);
+    }
+    V3Response::json(200, result)
 }
 
 const MAX_LOCAL_PROJECT_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -2297,6 +2476,13 @@ fn handle_procedure_call(
         return resp;
     }
     let mut payload = body.get("payload").cloned().unwrap_or_else(|| json!({}));
+    if super::has_untrusted_launch_overrides(procedure, &payload) {
+        return V3Response::error(
+            400,
+            "invalid_request",
+            "Process launch overrides are not allowed.",
+        );
+    }
     if let Err(resp) = authorize_project_procedure_payload(
         ctx,
         procedure,
@@ -3532,6 +3718,8 @@ mod tests {
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",
             direct_loopback_peer: true,
+            forwards: None,
+            environments: None,
             db: Some(&db),
             auth: Some(&auth),
             events: &events,
@@ -3664,6 +3852,8 @@ mod tests {
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",
             direct_loopback_peer: true,
+            forwards: None,
+            environments: None,
             db: Some(&db),
             auth: Some(&auth),
             events: &events,
@@ -3799,6 +3989,41 @@ mod tests {
     }
 
     #[test]
+    fn image_tickets_reject_revoked_sessions_and_reuse() {
+        let tmp = tempfile::tempdir().unwrap();
+        let auth = crate::auth::AuthStore::open(&tmp.path().join("auth.json"));
+        let (pairing, _, _) = auth
+            .mint_pairing_with_options(
+                crate::auth::PairingOptions {
+                    scopes: crate::auth::OPERATOR_SCOPES
+                        .iter()
+                        .map(|s| (*s).to_owned())
+                        .collect(),
+                    label: None,
+                    ttl_ms: crate::auth::PAIRING_TTL_MS,
+                    ephemeral: false,
+                    session_ttl_ms: None,
+                },
+                false,
+            )
+            .unwrap();
+        let grant = auth.exchange_pairing(&pairing, None, None).unwrap();
+        let session = grant["sessionId"].as_str().unwrap();
+        let first = issue_image_ticket("image.png", session).unwrap();
+        let second = issue_image_ticket("image.png", session).unwrap();
+        let ticket = first["ticket"].as_str().unwrap();
+        assert_eq!(
+            consume_image_ticket(ticket, "image.png", Some(&auth)).unwrap(),
+            session
+        );
+        assert!(consume_image_ticket(ticket, "image.png", Some(&auth)).is_err());
+        assert!(auth.revoke_session(session).unwrap());
+        assert!(
+            consume_image_ticket(second["ticket"].as_str().unwrap(), "image.png", Some(&auth))
+                .is_err()
+        );
+    }
+    #[test]
     fn file_media_ticket_range_renew_release_lifecycle() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
@@ -3849,6 +4074,8 @@ mod tests {
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",
             direct_loopback_peer: true,
+            forwards: None,
+            environments: None,
             db: Some(&db),
             auth: Some(&auth),
             events: &events,
@@ -3938,7 +4165,14 @@ mod tests {
         .expect("matched media full");
         assert_eq!(full_resp.status, 200);
         assert_eq!(full_resp.content_type, "audio/wav");
-        assert_eq!(full_resp.body, wav_bytes);
+        assert!(full_resp.body.is_empty());
+        let mut full_bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut full_resp.file.as_ref().unwrap().as_ref(),
+            &mut full_bytes,
+        )
+        .unwrap();
+        assert_eq!(full_bytes, wav_bytes);
         assert_eq!(full_resp.cache_control.as_deref(), Some("no-store"));
         assert!(
             full_resp
@@ -3968,7 +4202,14 @@ mod tests {
         .expect("matched media range");
         assert_eq!(range_resp.status, 206);
         assert_eq!(range_resp.content_type, "audio/wav");
-        assert_eq!(range_resp.body, wav_bytes[8..=15]);
+        assert!(range_resp.body.is_empty());
+        let mut range_bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut range_resp.file.as_ref().unwrap().as_ref().take(8),
+            &mut range_bytes,
+        )
+        .unwrap();
+        assert_eq!(range_bytes, wav_bytes[8..=15]);
         assert!(
             range_resp
                 .headers
@@ -4126,6 +4367,8 @@ mod tests {
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",
             direct_loopback_peer: true,
+            forwards: None,
+            environments: None,
             db: Some(db.as_ref()),
             auth: Some(&auth),
             events: events.as_ref(),
@@ -4265,6 +4508,8 @@ mod tests {
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",
             direct_loopback_peer: true,
+            forwards: None,
+            environments: None,
             db: Some(&db),
             auth: Some(&auth),
             events: &events,
@@ -4423,6 +4668,8 @@ mod tests {
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",
             direct_loopback_peer: true,
+            forwards: None,
+            environments: None,
             db: Some(&db),
             auth: Some(&auth),
             events: &events,

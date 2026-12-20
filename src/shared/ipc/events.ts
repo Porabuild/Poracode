@@ -446,6 +446,8 @@ export type SupervisorEvent =
       type: "project-tree-changed";
       projectId: string;
       worktreePath?: string;
+      /** WSL watch readiness, absent on older hosts. */
+      wslWatch?: "native-v1" | "unavailable";
       /** Absent on older hosts: conservatively refresh status as well as files. */
       gitChanged?: boolean;
     }

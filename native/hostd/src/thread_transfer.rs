@@ -28,6 +28,7 @@ const PREFIX_BYTES: u64 = 12;
 const MAX_HEADER_BYTES: u64 = 4 * 1024 * 1024;
 pub const THREAD_TRANSFER_CHUNK_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const THREAD_TRANSFER_PACKAGE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+const PACKAGE_TOO_LARGE: &str = "Thread transfer package exceeds the 512 MB cap.";
 const STAGING_TTL_MS: u128 = 30 * 60 * 1000;
 const COMMIT_RECEIPT_TTL_MS: u128 = 10 * 60 * 1000;
 const MAX_ACTIVE_PER_DIRECTION: usize = 4;
@@ -73,8 +74,111 @@ struct StagedImport {
 
 #[derive(Clone)]
 struct CommitReceipt {
+    thread_id: String,
+    project_id: String,
+    sha256: String,
+    byte_length: u64,
     result: Value,
     expires_at_ms: u128,
+}
+
+#[derive(Clone, Copy)]
+enum Direction {
+    Export,
+    Import,
+}
+
+// A lease prevents concurrent operations on the same staging directory.
+// Capacity includes operations which have not published their staged result yet.
+struct OperationLease {
+    manager: Arc<Mutex<TransferState>>,
+    direction: Direction,
+    id: String,
+    thread_id: Option<String>,
+}
+
+impl Drop for OperationLease {
+    fn drop(&mut self) {
+        let mut manager = self.manager.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(thread_id) = &self.thread_id {
+            manager.active_commit_threads.remove(thread_id);
+        }
+        match self.direction {
+            Direction::Export => {
+                manager.active_exports.remove(&self.id);
+            }
+            Direction::Import => {
+                manager.active_imports.remove(&self.id);
+            }
+        }
+    }
+}
+
+fn acquire_operation(
+    base_dir: &Path,
+    direction: Direction,
+    id: &str,
+    creates: bool,
+    thread_id: Option<&str>,
+) -> Result<OperationLease, V3Response> {
+    let manager = manager_for(base_dir);
+    {
+        let mut state = manager.lock().unwrap_or_else(|p| p.into_inner());
+        state.sweep(now_ms());
+        let (busy, exists, count) = match direction {
+            Direction::Export => (
+                state.active_exports.contains(id),
+                state.exports.contains_key(id),
+                state.exports.len()
+                    + state
+                        .active_exports
+                        .iter()
+                        .filter(|key| !state.exports.contains_key(*key))
+                        .count(),
+            ),
+            Direction::Import => (
+                state.active_imports.contains(id),
+                state.imports.contains_key(id) || state.committed.contains_key(id),
+                state.imports.len()
+                    + state
+                        .active_imports
+                        .iter()
+                        .filter(|key| !state.imports.contains_key(*key))
+                        .count(),
+            ),
+        };
+        if busy || thread_id.is_some_and(|thread| state.active_commit_threads.contains(thread)) {
+            return Err(V3Response::error(
+                409,
+                "thread_transfer_busy",
+                "Transfer operation is in progress.",
+            ));
+        }
+        if creates && !exists && count >= MAX_ACTIVE_PER_DIRECTION {
+            return Err(V3Response::error(
+                429,
+                "thread_transfer_limit",
+                "Too many active transfers.",
+            ));
+        }
+        if let Some(thread_id) = thread_id {
+            state.active_commit_threads.insert(thread_id.to_owned());
+        }
+        match direction {
+            Direction::Export => {
+                state.active_exports.insert(id.to_owned());
+            }
+            Direction::Import => {
+                state.active_imports.insert(id.to_owned());
+            }
+        }
+    }
+    Ok(OperationLease {
+        manager,
+        direction,
+        id: id.to_owned(),
+        thread_id: thread_id.map(str::to_owned),
+    })
 }
 
 struct TransferState {
@@ -82,6 +186,9 @@ struct TransferState {
     exports: HashMap<String, StagedExport>,
     imports: HashMap<String, StagedImport>,
     committed: HashMap<String, CommitReceipt>,
+    active_exports: HashSet<String>,
+    active_imports: HashSet<String>,
+    active_commit_threads: HashSet<String>,
 }
 
 impl TransferState {
@@ -93,6 +200,9 @@ impl TransferState {
             exports: HashMap::new(),
             imports: HashMap::new(),
             committed: HashMap::new(),
+            active_exports: HashSet::new(),
+            active_imports: HashSet::new(),
+            active_commit_threads: HashSet::new(),
         }
     }
 
@@ -100,7 +210,7 @@ impl TransferState {
         let expired_exports: Vec<String> = self
             .exports
             .iter()
-            .filter(|(_, s)| s.expires_at_ms <= now)
+            .filter(|(id, s)| s.expires_at_ms <= now && !self.active_exports.contains(*id))
             .map(|(k, _)| k.clone())
             .collect();
         for id in expired_exports {
@@ -111,7 +221,7 @@ impl TransferState {
         let expired_imports: Vec<String> = self
             .imports
             .iter()
-            .filter(|(_, s)| s.expires_at_ms <= now)
+            .filter(|(id, s)| s.expires_at_ms <= now && !self.active_imports.contains(*id))
             .map(|(k, _)| k.clone())
             .collect();
         for id in expired_imports {
@@ -193,18 +303,24 @@ fn hex_digest(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn describe_part(part: &PackagePartInput<'_>) -> Result<(u64, String), String> {
+fn describe_part(part: &PackagePartInput<'_>, remaining: u64) -> Result<(u64, String), String> {
     if !valid_part_name(part.name) {
         return Err(format!("Invalid transfer package part name: {}", part.name));
     }
     match part.source {
         PackagePartSource::Bytes(data) => {
             let len = u64::try_from(data.len()).map_err(|_| "Part too large".to_owned())?;
+            if len > remaining {
+                return Err(PACKAGE_TOO_LARGE.to_owned());
+            }
             Ok((len, hex_digest(&Sha256::digest(data))))
         }
         PackagePartSource::File(path) => {
             let mut file = File::open(path)
                 .map_err(|e| format!("Failed reading part file {}: {e}", path.display()))?;
+            if file.metadata().map_err(|e| e.to_string())?.len() > remaining {
+                return Err(PACKAGE_TOO_LARGE.to_owned());
+            }
             let mut hasher = Sha256::new();
             let mut total = 0u64;
             let mut buf = [0u8; 64 * 1024];
@@ -215,6 +331,9 @@ fn describe_part(part: &PackagePartInput<'_>) -> Result<(u64, String), String> {
                 }
                 hasher.update(&buf[..n]);
                 total = total.saturating_add(n as u64);
+                if total > remaining {
+                    return Err(PACKAGE_TOO_LARGE.to_owned());
+                }
             }
             Ok((total, hex_digest(&hasher.finalize())))
         }
@@ -231,13 +350,15 @@ pub fn write_thread_transfer_package(
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    let mut remaining = THREAD_TRANSFER_PACKAGE_MAX_BYTES - PREFIX_BYTES;
     let mut part_entries = Vec::with_capacity(parts.len());
     let mut seen_names = HashSet::new();
     for part in parts {
         if !seen_names.insert(part.name) {
             return Err(format!("Duplicate transfer part: {}", part.name));
         }
-        let (length, sha256) = describe_part(part)?;
+        let (length, sha256) = describe_part(part, remaining)?;
+        remaining -= length;
         part_entries.push(json!({
             "name": part.name,
             "length": length,
@@ -249,6 +370,9 @@ pub fn write_thread_transfer_package(
     let header_bytes = serde_json::to_vec(&Value::Object(header)).map_err(|e| e.to_string())?;
     let header_len =
         u32::try_from(header_bytes.len()).map_err(|_| "Package header exceeds 4 GiB".to_owned())?;
+    if u64::from(header_len) > remaining {
+        return Err(PACKAGE_TOO_LARGE.to_owned());
+    }
     if u64::from(header_len) > MAX_HEADER_BYTES {
         return Err("Invalid thread transfer package: header too large".to_owned());
     }
@@ -268,6 +392,9 @@ pub fn write_thread_transfer_package(
     let mut byte_length = 0u64;
 
     let mut write_tracked = |chunk: &[u8]| -> Result<(), String> {
+        if chunk.len() as u64 > THREAD_TRANSFER_PACKAGE_MAX_BYTES - byte_length {
+            return Err(PACKAGE_TOO_LARGE.to_owned());
+        }
         writer.write_all(chunk).map_err(|e| e.to_string())?;
         pkg_hasher.update(chunk);
         byte_length = byte_length.saturating_add(chunk.len() as u64);
@@ -460,6 +587,33 @@ pub fn handle_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
     else {
         return V3Response::error(400, "invalid_request", "Transfer command kind is required.");
     };
+    let _operation = if let Some(base_dir) = ctx.base_dir {
+        let direction = match action {
+            "export" | "read" | "release" => Some(Direction::Export),
+            "commit" | "abort" => Some(Direction::Import),
+            _ => None,
+        };
+        if let (Some(direction), Some(id)) =
+            (direction, body.get("transferId").and_then(Value::as_str))
+        {
+            if !is_valid_transfer_id(id) {
+                return V3Response::error(400, "invalid_request", "Invalid transferId.");
+            }
+            let thread_id = if action == "commit" {
+                body.get("threadId").and_then(Value::as_str)
+            } else {
+                None
+            };
+            match acquire_operation(base_dir, direction, id, action == "export", thread_id) {
+                Ok(lease) => Some(lease),
+                Err(response) => return response,
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     match action {
         "describe" => cmd_describe(ctx, &body),
         "plan" => cmd_plan(ctx, &body),
@@ -495,6 +649,10 @@ pub fn handle_upload(
     if !is_valid_transfer_id(transfer_id) {
         return V3Response::error(400, "invalid_request", "Invalid transferId.");
     }
+    let _operation = match acquire_operation(base_dir, Direction::Import, transfer_id, true, None) {
+        Ok(lease) => lease,
+        Err(response) => return response,
+    };
     if req.body.is_empty() {
         return V3Response::error(400, "invalid_request", "Upload chunk size is invalid.");
     }
@@ -529,6 +687,14 @@ pub fn handle_upload(
         return V3Response::error(400, "invalid_request", "Invalid upload sha256.");
     };
 
+    let end = offset.saturating_add(req.body.len() as u64);
+    if end > total {
+        return V3Response::error(
+            409,
+            "thread_transfer_out_of_order",
+            "Upload exceeds the declared length.",
+        );
+    }
     if let Some(chunk_sha) = req.query_param("chunkSha256") {
         let actual_chunk_sha = hex_digest(&Sha256::digest(req.body));
         if !actual_chunk_sha.eq_ignore_ascii_case(chunk_sha) {
@@ -541,7 +707,14 @@ pub fn handle_upload(
     let now = now_ms();
     mgr.sweep(now);
 
-    if mgr.committed.contains_key(transfer_id) {
+    if let Some(receipt) = mgr.committed.get(transfer_id) {
+        if receipt.sha256 != pkg_sha || receipt.byte_length != total {
+            return V3Response::error(
+                409,
+                "thread_transfer_mismatch",
+                "The upload does not match the previous transfer.",
+            );
+        }
         return V3Response::json(200, json!({ "received": total }));
     }
 
@@ -553,8 +726,8 @@ pub fn handle_upload(
         if mgr.imports.len() >= MAX_ACTIVE_PER_DIRECTION {
             return V3Response::error(429, "thread_transfer_limit", "Too many active transfers.");
         }
-        let dir = mgr.root.join("imports").join(transfer_id);
-        if fs::create_dir_all(&dir).is_err() {
+        let dir = mgr.root.join("imports").join(Uuid::new_v4().to_string());
+        if fs::create_dir(&dir).is_err() {
             return V3Response::error(
                 500,
                 "transfer_failed",
@@ -584,14 +757,11 @@ pub fn handle_upload(
             "The upload does not match.",
         );
     }
-    let chunk_len = req.body.len() as u64;
-    let Some(end) = offset.checked_add(chunk_len) else {
-        return V3Response::error(400, "invalid_request", "Upload offset overflow.");
-    };
+
     if end <= staged.received {
         return V3Response::json(200, json!({ "received": staged.received }));
     }
-    if offset != staged.received || end > staged.total {
+    if offset != staged.received {
         return V3Response::error(
             409,
             "thread_transfer_out_of_order",
@@ -599,26 +769,34 @@ pub fn handle_upload(
         );
     }
 
-    let write_res = (|| -> Result<(), String> {
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&staged.package_path)
-            .map_err(|e| e.to_string())?;
-        f.write_all(req.body).map_err(|e| e.to_string())?;
-        f.flush().map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        if let Ok(f) = OpenOptions::new().write(true).open(&staged.package_path) {
-            let _ = f.set_len(staged.received);
+    // The operation lease excludes abort, expiry and other writers for this ID.
+    let path = staged.package_path.clone();
+    drop(mgr);
+    let write_res = (|| -> std::io::Result<()> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(offset == 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        return V3Response::error(
-            500,
-            "transfer_failed",
-            &format!("Upload write failed: {err}"),
-        );
+        let mut f = options.open(&path)?;
+        f.seek(SeekFrom::Start(offset))?;
+        f.write_all(req.body)?;
+        f.flush()
+    })();
+    let mut mgr = mgr_arc.lock().unwrap_or_else(|p| p.into_inner());
+    if write_res.is_err() {
+        if let Some(failed) = mgr.imports.remove(transfer_id) {
+            drop(mgr);
+            let _ = fs::remove_dir_all(failed.dir);
+        }
+        return V3Response::error(500, "transfer_failed", "Upload write failed.");
     }
+    let Some(staged) = mgr.imports.get_mut(transfer_id) else {
+        return V3Response::error(410, "thread_transfer_expired", "Transfer upload expired.");
+    };
+
     staged.received = end;
     staged.expires_at_ms = now + STAGING_TTL_MS;
     V3Response::json(200, json!({ "received": staged.received }))
@@ -919,8 +1097,8 @@ fn cmd_export(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
         );
     }
 
-    let dir = stage_root.join("exports").join(transfer_id);
-    if fs::create_dir_all(&dir).is_err() {
+    let dir = stage_root.join("exports").join(Uuid::new_v4().to_string());
+    if fs::create_dir(&dir).is_err() {
         return V3Response::error(500, "transfer_failed", "Failed creating export dir.");
     }
     let items_path = dir.join("items.json.gz");
@@ -977,13 +1155,31 @@ fn cmd_export(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
     let mut git_summary: Value = Value::Null;
     let mut bundle_file: Option<PathBuf> = None;
 
-    if !home
-        && let Ok(insp) = ctx.call_supervisor(
+    let repository = if home {
+        false
+    } else {
+        match ctx.call_supervisor(
             "threadTransferInspectGit",
-            json!({ "projectLocation": location }),
-        )
-        && insp.get("repository").and_then(Value::as_bool) == Some(true)
-    {
+            json!({"projectLocation": location}),
+        ) {
+            Ok(inspection) => match inspection["repository"].as_bool() {
+                Some(repository) => repository,
+                None => {
+                    let _ = fs::remove_dir_all(&dir);
+                    return V3Response::error(
+                        502,
+                        "thread_transfer_git_failed",
+                        "Git inspection did not return repository status.",
+                    );
+                }
+            },
+            Err(response) => {
+                let _ = fs::remove_dir_all(&dir);
+                return response;
+            }
+        }
+    };
+    if repository {
         let bundle_path = dir.join("repo.bundle");
         match ctx.call_supervisor(
             "threadTransferExportGit",
@@ -1040,7 +1236,13 @@ fn cmd_export(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
     }
 
     let attachments_dir = base_dir.join("attachments");
-    let attachments = collect_owned_attachments(&candidate_paths, &attachments_dir);
+    let attachments = match collect_owned_attachments(&candidate_paths, &attachments_dir) {
+        Ok(files) => files,
+        Err(message) => {
+            let _ = fs::remove_dir_all(&dir);
+            return V3Response::error(409, "thread_transfer_attachment_unavailable", message);
+        }
+    };
     let attachment_meta: Vec<Value> = attachments
         .iter()
         .enumerate()
@@ -1143,6 +1345,10 @@ fn cmd_export(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
     let package_path = dir.join("package.bin");
     let written = match write_thread_transfer_package(&package_path, header, &part_inputs) {
         Ok(w) => w,
+        Err(err) if err == PACKAGE_TOO_LARGE => {
+            let _ = fs::remove_dir_all(&dir);
+            return V3Response::error(413, "thread_transfer_too_large", PACKAGE_TOO_LARGE);
+        }
         Err(err) => {
             let _ = fs::remove_dir_all(&dir);
             return V3Response::error(500, "thread_transfer_failed", &err);
@@ -1151,15 +1357,6 @@ fn cmd_export(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
     let _ = fs::remove_file(&items_path);
     if let Some(ref bpath) = bundle_file {
         let _ = fs::remove_file(bpath);
-    }
-
-    if written.byte_length > THREAD_TRANSFER_PACKAGE_MAX_BYTES {
-        let _ = fs::remove_dir_all(&dir);
-        return V3Response::error(
-            413,
-            "thread_transfer_too_large",
-            "Thread transfer package exceeds the 512 MB cap.",
-        );
     }
 
     let turn_count = turns.len() as u64;
@@ -1298,6 +1495,17 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
         let now = now_ms();
         mgr.sweep(now);
         if let Some(receipt) = mgr.committed.get(transfer_id) {
+            if receipt.thread_id != thread_id
+                || receipt.project_id != project_id
+                || receipt.sha256 != expected_sha
+                || receipt.byte_length != expected_len
+            {
+                return V3Response::error(
+                    409,
+                    "thread_transfer_mismatch",
+                    "The commit does not match the previous transfer.",
+                );
+            }
             let mut replayed = receipt.result.clone();
             if let Some(obj) = replayed.as_object_mut() {
                 obj.insert("replayed".to_owned(), json!(true));
@@ -1314,6 +1522,22 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
             .and_then(Value::as_str)
             == Some(transfer_id)
         {
+            if existing_thread.get("projectId").and_then(Value::as_str) != Some(project_id)
+                || existing_thread
+                    .pointer("/forkedFrom/transfer/sha256")
+                    .and_then(Value::as_str)
+                    != Some(expected_sha.as_str())
+                || existing_thread
+                    .pointer("/forkedFrom/transfer/byteLength")
+                    .and_then(Value::as_u64)
+                    != Some(expected_len)
+            {
+                return V3Response::error(
+                    409,
+                    "thread_transfer_mismatch",
+                    "The commit does not match the previous transfer.",
+                );
+            }
             let mut out = Map::new();
             out.insert("kind".to_owned(), json!("commit"));
             out.insert("thread".to_owned(), existing_thread.clone());
@@ -1504,6 +1728,8 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
         }
         let mut transfer_meta = Map::new();
         transfer_meta.insert("version".to_owned(), json!(1));
+        transfer_meta.insert("sha256".to_owned(), json!(expected_sha));
+        transfer_meta.insert("byteLength".to_owned(), json!(expected_len));
         transfer_meta.insert("transferId".to_owned(), json!(transfer_id));
         transfer_meta.insert(
             "sourceHostLabel".to_owned(),
@@ -1624,6 +1850,10 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
             mgr.committed.insert(
                 transfer_id.to_owned(),
                 CommitReceipt {
+                    thread_id: thread_id.to_owned(),
+                    project_id: project_id.to_owned(),
+                    sha256: expected_sha.clone(),
+                    byte_length: expected_len,
                     result: result.clone(),
                     expires_at_ms: now_ms() + COMMIT_RECEIPT_TTL_MS,
                 },
@@ -1755,28 +1985,34 @@ fn transferable_thread_config(cfg: &Value) -> Value {
 fn collect_owned_attachments(
     candidates: &[String],
     attachments_dir: &Path,
-) -> Vec<(String, String, PathBuf)> {
-    let Ok(real_root) = fs::canonicalize(attachments_dir) else {
-        return Vec::new();
-    };
+) -> Result<Vec<(String, String, PathBuf)>, &'static str> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
+    let real_root = fs::canonicalize(attachments_dir);
     for raw in candidates {
-        if out.len() >= MAX_ATTACHMENTS || !seen.insert(raw.clone()) {
+        if !seen.insert(raw) {
             continue;
         }
-        let Ok(real_file) = fs::canonicalize(Path::new(raw)) else {
+        let path = Path::new(raw);
+        let owned = path.starts_with(attachments_dir);
+        let (Ok(real_root), Ok(real_file)) = (&real_root, fs::canonicalize(path)) else {
+            if owned {
+                return Err("An owned attachment could not be resolved.");
+            }
             continue;
         };
-        if !real_file.starts_with(&real_root) {
+        if !real_file.starts_with(real_root) {
+            if owned {
+                return Err("An owned attachment resolves outside the attachment directory.");
+            }
             continue;
         }
-        let Ok(meta) = fs::metadata(&real_file) else {
-            continue;
-        };
-        if !meta.is_file() || meta.len() > MAX_ATTACHMENT_BYTES {
-            continue;
+        let meta =
+            fs::metadata(&real_file).map_err(|_| "An owned attachment could not be read.")?;
+        if !meta.is_file() || meta.len() > MAX_ATTACHMENT_BYTES || out.len() >= MAX_ATTACHMENTS {
+            return Err("An owned attachment cannot be included within the transfer limits.");
         }
+
         let fname = real_file
             .file_name()
             .and_then(|n| n.to_str())
@@ -1786,7 +2022,7 @@ fn collect_owned_attachments(
             .collect();
         out.push((raw.clone(), fname, real_file));
     }
-    out
+    Ok(out)
 }
 
 fn save_transferred_attachment(
@@ -1827,8 +2063,11 @@ fn save_transferred_attachment(
         .create_new(true)
         .open(&dest)
         .map_err(|e| e.to_string())?;
-    f.write_all(data).map_err(|e| e.to_string())?;
-    f.flush().map_err(|e| e.to_string())?;
+    if let Err(error) = f.write_all(data).and_then(|_| f.flush()) {
+        drop(f);
+        let _ = fs::remove_file(&dest);
+        return Err(error.to_string());
+    }
     Ok(dest)
 }
 
@@ -1869,6 +2108,45 @@ mod tests {
     use crate::http_v3::dispatch_v3_api;
     use flate2::Compression;
     use flate2::write::GzEncoder;
+
+    #[test]
+    fn operation_leases_bound_each_direction_and_serialize_commits() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let base = temp.path();
+        let mut exports = Vec::new();
+        for index in 0..MAX_ACTIVE_PER_DIRECTION {
+            exports.push(
+                acquire_operation(
+                    base,
+                    Direction::Export,
+                    &format!("export-{index}"),
+                    true,
+                    None,
+                )
+                .expect("export lease"),
+            );
+        }
+        assert!(
+            matches!(acquire_operation(base, Direction::Export, "extra", true, None), Err(response) if response.status == 429)
+        );
+        let commit = acquire_operation(base, Direction::Import, "import-1", true, Some("thread-1"))
+            .expect("commit lease");
+        assert!(
+            matches!(acquire_operation(base, Direction::Import, "import-1", false, None), Err(response) if response.status == 409)
+        );
+        assert!(
+            matches!(acquire_operation(base, Direction::Import, "import-2", false, Some("thread-1")), Err(response) if response.status == 409)
+        );
+        let other = acquire_operation(base, Direction::Import, "import-2", true, Some("thread-2"))
+            .expect("other lease");
+        drop(commit);
+        assert!(
+            acquire_operation(base, Direction::Import, "import-1", false, Some("thread-1")).is_ok()
+        );
+        drop(other);
+        drop(exports);
+        assert!(acquire_operation(base, Direction::Export, "extra", true, None).is_ok());
+    }
 
     fn make_gzip_items(items_json: &str) -> Vec<u8> {
         let mut enc = GzEncoder::new(Vec::new(), Compression::default());
@@ -1971,11 +2249,25 @@ mod tests {
     }
 
     #[test]
+    fn export_refuses_missing_owned_attachments_and_ignores_external_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("attachments");
+        fs::create_dir(&root).unwrap();
+        let missing = root.join("missing").to_string_lossy().into_owned();
+        assert!(collect_owned_attachments(&[missing], &root).is_err());
+        assert!(
+            collect_owned_attachments(&["unrelated".to_owned()], &root)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn chunked_upload_whole_package_sha_commit_idempotent_replay_and_rollback() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
         let auth = AuthStore::open(&dir.path().join("auth.json"));
-        let events = EventBus::new();
+        let events = Arc::new(EventBus::new());
         let headers = auth_headers(&auth);
 
         let proj_dir = dir.path().join("proj-a");
@@ -2022,6 +2314,8 @@ mod tests {
             service_support: None,
             native_requests: None,
             host_capabilities: None,
+            forwards: None,
+            environments: None,
             computer_use: None,
         };
 
@@ -2060,6 +2354,29 @@ mod tests {
         // Multi-chunk upload passing WHOLE-PACKAGE sha256 on each chunk (per contract).
         let transfer_id = "transfer-alpha-01";
         let path_c1 = format!("/api/thread-transfers/{transfer_id}/package");
+        let oversized = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: &path_c1,
+                query: &[
+                    ("offset".into(), "0".into()),
+                    ("total".into(), "1".into()),
+                    ("sha256".into(), written.sha256.clone()),
+                ],
+                headers: &headers,
+                body: &full_bytes[..mid],
+            },
+            &ctx,
+        )
+        .expect("oversized first chunk");
+        assert_eq!(oversized.status, 409);
+        assert!(
+            manager_for(dir.path())
+                .lock()
+                .expect("lock")
+                .imports
+                .is_empty()
+        );
         let r1 = dispatch_v3_api(
             &V3Request {
                 method: "POST",
@@ -2150,6 +2467,22 @@ mod tests {
         let replay_json: Value = serde_json::from_slice(&replayed.body).expect("json");
         assert_eq!(replay_json["replayed"], true);
 
+        let mut mismatched: Value = serde_json::from_slice(&commit_body).expect("commit json");
+        mismatched["sha256"] = json!("a".repeat(64));
+        let mismatched = serde_json::to_vec(&mismatched).expect("mismatched commit");
+        let rejected = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/thread-transfers/command",
+                query: &[],
+                headers: &headers,
+                body: &mismatched,
+            },
+            &ctx,
+        )
+        .expect("mismatched replay");
+        assert_eq!(rejected.status, 409);
+
         // Corrupt package sha on a second transfer aborts cleanly with 400 and abort cleans up.
         let bad_id = "transfer-badsha-02";
         let _ = dispatch_v3_api(
@@ -2230,6 +2563,24 @@ mod tests {
         );
 
         let export_id = "transfer-export-03";
+        let unavailable = cmd_export(
+            &ctx,
+            &json!({"transferId": export_id, "threadId": "dest-thread-1"}),
+        );
+        assert_eq!(unavailable.status, 503);
+        let supervisor = crate::native_supervisor::NativeSupervisor::new_direct(
+            dir.path().join("home"),
+            Arc::clone(&db),
+            Arc::clone(&events),
+            Arc::new(
+                crate::scrollback::TerminalScrollbackPersistence::with_defaults(Arc::clone(&db)),
+            ),
+            Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+        );
+        let ctx = V3DispatchContext {
+            native_supervisor: Some(&supervisor),
+            ..ctx
+        };
         let export_resp = dispatch_v3_api(
             &V3Request {
                 method: "POST",

@@ -85,6 +85,51 @@ fn non_empty_env(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+pub(crate) fn owner_generation(root: &Path, pid: u32) -> Result<String, String> {
+    let text = read_metadata(&root.join(OWNER_JSON_FILE), MAX_OWNER_RECORD_BYTES)
+        .map_err(|error| error.to_string())?;
+    let record: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| error.to_string())?;
+
+    if record
+        .get("formatVersion")
+        .and_then(serde_json::Value::as_u64)
+        != Some(OWNER_JSON_FORMAT_VERSION)
+        || record.get("pid").and_then(serde_json::Value::as_u64) != Some(u64::from(pid))
+    {
+        return Err("host owner changed before shutdown".into());
+    }
+    record
+        .get("ownerGeneration")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty() && value.len() <= 64)
+        .map(str::to_owned)
+        .ok_or_else(|| "host owner generation is missing".into())
+}
+
+pub(crate) fn read_metadata(path: &Path, limit: u64) -> std::io::Result<String> {
+    use std::io::Read;
+
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > limit {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "expected a bounded regular file",
+        ));
+    }
+    let mut text = String::new();
+    fs::File::open(path)?
+        .take(limit + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > limit {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "metadata exceeds size limit",
+        ));
+    }
+    Ok(text)
+}
+
 /// Inspect `root` with the real platform PID probe.
 pub fn inspect(root: &Path) -> OwnerStatus {
     inspect_with(root, pid_is_alive)
@@ -103,13 +148,8 @@ pub fn inspect_with(root: &Path, is_alive: impl Fn(u32) -> bool) -> OwnerStatus 
         error: epoch_error,
     };
 
-    let record = match fs::read_to_string(root.join(OWNER_JSON_FILE)) {
-        Ok(text) if text.len() as u64 <= MAX_OWNER_RECORD_BYTES => text,
-        Ok(_) => {
-            status.owner = OwnerState::Stale;
-            status.error = Some("owner record is too large".to_owned());
-            return status;
-        }
+    let record = match read_metadata(&root.join(OWNER_JSON_FILE), MAX_OWNER_RECORD_BYTES) {
+        Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => return status,
         Err(error) => {
             status.owner = OwnerState::Stale;
@@ -178,7 +218,7 @@ pub fn inspect_with(root: &Path, is_alive: impl Fn(u32) -> bool) -> OwnerStatus 
 
 fn read_fencing_epoch(root: &Path) -> (Option<u64>, Option<String>) {
     let path = root.join(FENCING_EPOCH_FILE);
-    match fs::read_to_string(&path) {
+    match read_metadata(&path, 64) {
         Ok(text) => match text.trim().parse::<u64>() {
             Ok(epoch) => (Some(epoch), None),
             Err(_) => (
@@ -234,7 +274,7 @@ pub fn pid_is_alive(pid: u32) -> bool {
     if result == 0 {
         return true;
     }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 /// True when `pid` is a running process.
@@ -243,15 +283,22 @@ pub fn pid_is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
-    let filter = format!("PID eq {pid}");
-    let output = std::process::Command::new("tasklist")
-        .args(["/FI", &filter, "/FO", "CSV", "/NH"])
-        .output();
-    match output {
-        Ok(output) if output.status.success() => {
-            String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
-        }
-        _ => false,
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+
+    // SAFETY: request only wait access to this PID, without handle inheritance.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return std::io::Error::last_os_error().raw_os_error()
+            != Some(ERROR_INVALID_PARAMETER as i32);
+    }
+    // SAFETY: the handle is valid, owned here, and closed exactly once.
+    unsafe {
+        let alive = WaitForSingleObject(handle, 0) != WAIT_OBJECT_0;
+        CloseHandle(handle);
+        alive
     }
 }
 
@@ -322,6 +369,26 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn owner_generation_requires_matching_pid() {
+        let root = tempfile::tempdir().expect("profile");
+        fs::write(
+            root.path().join(OWNER_JSON_FILE),
+            r#"{"formatVersion":1,"pid":42,"ownerGeneration":"generation"}"#,
+        )
+        .expect("owner");
+        assert_eq!(
+            owner_generation(root.path(), 42).expect("generation"),
+            "generation"
+        );
+        assert!(owner_generation(root.path(), 43).is_err());
+        write(
+            &root.path().join(OWNER_JSON_FILE),
+            r#"{"formatVersion":1,"pid":42,"generation":"wrong-record"}"#,
+        );
+        assert!(owner_generation(root.path(), 42).is_err());
+    }
 
     fn write(path: &Path, text: &str) {
         std::fs::write(path, text).expect("write fixture");
@@ -414,6 +481,34 @@ mod tests {
                 .as_deref()
                 .is_some_and(|error| error.contains("pid"))
         );
+    }
+
+    #[test]
+    fn owner_metadata_rejects_non_files_and_oversized_records() {
+        let root = tempfile::tempdir().expect("profile");
+        let path = root.path().join(OWNER_JSON_FILE);
+        fs::File::create(&path)
+            .expect("record")
+            .set_len(MAX_OWNER_RECORD_BYTES + 1)
+            .expect("oversized");
+        assert_eq!(inspect(root.path()).owner, OwnerState::Stale);
+        assert!(owner_generation(root.path(), 42).is_err());
+        fs::create_dir(root.path().join(FENCING_EPOCH_FILE)).expect("directory");
+        assert!(read_fencing_epoch(root.path()).1.is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_pid_probe_observes_process_exit() {
+        assert!(pid_is_alive(std::process::id()));
+        assert!(!pid_is_alive(0));
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn");
+        assert!(child.wait().expect("wait").success());
+        assert!(!pid_is_alive(child.id()));
     }
 
     #[test]

@@ -1,8 +1,9 @@
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import * as childProcess from "node:child_process";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { HOST_ADMIN_PAIRING_DEFAULT_TTL_MS } from "@/shared/hostAdminProtocol";
 import { callHostControl } from "@/shared/hostOwnership/hostControlClient";
 import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
@@ -13,6 +14,8 @@ import {
   type HeadlessRemoteHost,
   type HeadlessRemoteHostOptions,
 } from "./createHeadlessRemoteHost";
+
+vi.mock("node:child_process", { spy: true });
 
 const roots: string[] = [];
 const hosts: HeadlessRemoteHost[] = [];
@@ -62,6 +65,25 @@ afterEach(async () => {
 });
 
 describe("createHeadlessRemoteHost", () => {
+  it("passes the configured sidecar entry to hostd", async () => {
+    const sidecar = join(tmpdir(), "sidecarEntry.cjs");
+    vi.stubEnv("PORACODE_HOSTD_BIN", process.execPath);
+    vi.mocked(childProcess.spawn).mockClear();
+    vi.mocked(childProcess.spawn).mockImplementationOnce(() => {
+      throw new Error("synthetic spawn failure");
+    });
+    try {
+      await expect(
+        createHeadlessRemoteHost(baseOptions(scratchProfile(), { supervisorPath: sidecar })),
+      ).rejects.toThrow("synthetic spawn failure");
+      const args = vi.mocked(childProcess.spawn).mock.calls[0]?.[1];
+      expect(args).toContain("--supervisor-entry");
+      expect(args?.[args.indexOf("--supervisor-entry") + 1]).toBe(sidecar);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("rejects pre-cancelled construction and invalid localAdministrationOnly combinations", async () => {
     const baseDir = scratchProfile();
     const controller = new AbortController();
@@ -206,6 +228,28 @@ describe("createHeadlessRemoteHost", () => {
     expect(afterRevokeB.status).toBe(200);
   }, 30_000);
 
+  it("rejects oversized readiness lines and retains only the recent startup diagnostics", async () => {
+    const { spawn } = await vi.importActual<typeof childProcess>("node:child_process");
+    const script = [
+      'const fs = require("node:fs");',
+      'fs.writeSync(2, "stale-prefix" + "x".repeat(128 * 1024) + "tail-marker");',
+      'fs.writeSync(1, " ".repeat(128 * 1024));',
+      'fs.writeSync(1, JSON.stringify({ type: "ready", host: "127.0.0.1", port: 1 }) + "\\n");',
+      "process.exitCode = 1;",
+    ].join("\n");
+    vi.mocked(childProcess.spawn).mockImplementationOnce(() =>
+      spawn(process.execPath, ["-e", script], { stdio: "pipe", windowsHide: true }),
+    );
+    const result = await createHeadlessRemoteHost(baseOptions(scratchProfile())).catch(
+      (error: unknown) => error,
+    );
+    expect(result).toBeInstanceOf(Error);
+    const message = (result as Error).message;
+    expect(message).toContain("tail-marker");
+    expect(message).not.toContain("stale-prefix");
+    expect(message.length).toBeLessThan(17_000);
+  });
+
   it("holds HTTP readiness under --staging until authenticated admit releases it", async () => {
     const baseDir = scratchProfile("poracode-headless-staging-");
     const paths = resolveHostRootPaths(baseDir);
@@ -287,6 +331,9 @@ describe("createHeadlessRemoteHost", () => {
 
     controller.abort(new Error("shutdown"));
     await first.dispose();
+    expect(readFileSync(join(first.dataRoot, "logs", "host.log"), "utf8")).toMatch(
+      /\[poracode-hostd\] shutdown\s*$/u,
+    );
 
     const second = await createHeadlessRemoteHost(baseOptions(baseDir));
     hosts.push(second);

@@ -10,6 +10,7 @@ import {
 // An inherited duplex pipe has one peer and no public name, TCP listener or
 // token in the environment. Keep stdout and stderr available for diagnostics.
 const CONTROL_FD = 3;
+const MAX_READY_BYTES = 16 * 1024;
 const JS_ENTRY_RE = /\.[cm]?js$/iu;
 
 export function launchFramedChild(
@@ -41,28 +42,48 @@ class TcpDesktopReadyChannel implements FramedIpcChannel<unknown, unknown> {
   private readonly onStdoutData: (chunk: Buffer | string) => void;
 
   constructor(private readonly child: ChildProcess) {
-    let stdoutBuf = "";
+    const parts: Buffer[] = [];
+    let bytes = 0;
     this.onStdoutData = (chunk: Buffer | string) => {
       if (this.closed || this.inner) return;
-      stdoutBuf += chunk.toString("utf8");
-      const newline = stdoutBuf.indexOf("\n");
-      if (newline === -1) return;
-      const line = stdoutBuf.slice(0, newline).trim();
+      const data =
+        typeof chunk === "string" ? Buffer.from(chunk.slice(0, MAX_READY_BYTES + 1)) : chunk;
+      const newline = data.indexOf(10);
+      const part = newline < 0 ? data : data.subarray(0, newline);
+      if (bytes + part.length > MAX_READY_BYTES) {
+        this.failOrClose(new Error("Desktop IPC ready line exceeds the limit."));
+        return;
+      }
+      parts.push(Buffer.from(part));
+      bytes += part.length;
+      if (newline < 0) return;
       child.stdout?.off("data", this.onStdoutData);
+      const line = Buffer.concat(parts, bytes).toString("utf8").trim();
       try {
         const parsed = JSON.parse(line) as {
           type?: string;
-          desktopIpc?: { host?: string; port?: number; token?: string };
-        };
-        const ipc = parsed.desktopIpc;
-        if (parsed.type !== "ready" || !ipc?.host || typeof ipc.port !== "number") {
-          throw new Error("Missing desktopIpc coordinates on hostd ready line.");
+          desktopIpc?: { transport?: string; host?: string; port?: number; token?: string };
+        } | null;
+        const ipc = parsed?.desktopIpc;
+        if (
+          parsed?.type !== "ready" ||
+          ipc?.transport !== "tcp" ||
+          ipc.host !== "127.0.0.1" ||
+          !Number.isInteger(ipc.port) ||
+          !ipc.port ||
+          ipc.port < 1 ||
+          ipc.port > 65535 ||
+          typeof ipc.token !== "string" ||
+          !ipc.token.length ||
+          ipc.token.length > 256 ||
+          Array.from(ipc.token, (char) => char.charCodeAt(0)).some(
+            (code) => code < 32 || code === 127,
+          )
+        ) {
+          throw new Error("Invalid desktop IPC ready line.");
         }
         const socket = createConnection({ host: ipc.host, port: ipc.port });
-        const inner = new FramedIpcTransport(socket, {
-          role: "host",
-          ...(ipc.token ? { token: ipc.token } : {}),
-        });
+        const inner = new FramedIpcTransport(socket, { role: "host", token: ipc.token });
         this.inner = inner;
         inner.onMessage((msg) => {
           for (const listener of [...this.messageListeners]) listener(msg);
@@ -73,8 +94,9 @@ class TcpDesktopReadyChannel implements FramedIpcChannel<unknown, unknown> {
         for (const item of this.queued.splice(0)) {
           inner.send(item.message, item.callback);
         }
-      } catch (error) {
-        this.failOrClose(error instanceof Error ? error : new Error(String(error)));
+      } catch {
+        // JSON parser errors can include the token-bearing input.
+        this.failOrClose(new Error("Invalid desktop IPC ready line."));
       }
     };
     child.stdout?.on("data", this.onStdoutData);
@@ -82,10 +104,10 @@ class TcpDesktopReadyChannel implements FramedIpcChannel<unknown, unknown> {
       if (!this.inner) this.failOrClose(new Error("Host exited before desktop IPC ready line."));
     });
   }
-
   private failOrClose(error?: Error): void {
     if (this.closed) return;
     this.closed = true;
+    this.child.stdout?.off("data", this.onStdoutData);
     const queued = this.queued.splice(0);
     for (const item of queued) item.callback?.(error ?? new Error("Channel closed."));
     for (const listener of [...this.closeListeners]) listener(error);

@@ -67,6 +67,8 @@ pub struct DesktopHttpRuntimeDeps {
     pub native_requests: Option<Arc<NativeRequestManager>>,
     pub host_capabilities: Arc<Mutex<Option<Value>>>,
     pub computer_use: Option<Arc<crate::computer_use::ComputerUseService>>,
+    pub managed_ssh: Option<Arc<crate::managed_ssh::ManagedSshService>>,
+    pub environment_write_permit: Option<crate::ownership::EnvironmentWritePermit>,
 }
 
 struct ActiveDesktopListener {
@@ -108,6 +110,7 @@ pub struct DesktopRemoteAccessController {
     state: Mutex<ControllerState>,
     mdns: Mutex<MdnsAdvertiser>,
     rebind_lock: Mutex<()>,
+    environment_suppression: crate::environment_proxy::EnvironmentReconnectSuppression,
 }
 
 impl DesktopRemoteAccessController {
@@ -132,6 +135,7 @@ impl DesktopRemoteAccessController {
             }),
             mdns: Mutex::new(MdnsAdvertiser::default()),
             rebind_lock: Mutex::new(()),
+            environment_suppression: Default::default(),
         }
     }
 
@@ -159,6 +163,17 @@ impl DesktopRemoteAccessController {
             .map(str::to_owned);
         if let Some(ver) = app_version.map(str::trim).filter(|s| !s.is_empty()) {
             guard.app_version = ver.to_owned();
+        }
+    }
+
+    /// Start reconnects on the current listener after desktop SSH assets are configured.
+    pub fn start_environment_reconnects(&self) {
+        let _rebind = lock_unpoisoned(&self.rebind_lock);
+        let guard = lock_unpoisoned(&self.state);
+        if let Some(listener) = &guard.active_listener
+            && !listener.stop_signal.is_triggered()
+        {
+            listener.server_state.start_environment_reconnects();
         }
     }
 
@@ -805,6 +820,7 @@ impl DesktopRemoteAccessController {
             .with_db(Arc::clone(&self.deps.db))
             .with_auth(Arc::clone(&self.deps.auth))
             .with_base_dir(self.deps.base_dir.clone())
+            .with_environment_reconnect_suppression(self.environment_suppression.clone())
             .with_events(Arc::clone(&self.deps.events))
             .with_settings(Arc::clone(&self.deps.settings))
             .with_media_stores(
@@ -818,6 +834,12 @@ impl DesktopRemoteAccessController {
             .with_supervisor_sessions(Arc::clone(&self.deps.supervisor_sessions))
             .with_provider_dispatcher(Arc::clone(&self.deps.provider_dispatcher))
             .with_host_capabilities(Arc::clone(&self.deps.host_capabilities));
+        if let Some(ssh) = &self.deps.managed_ssh {
+            state = state.with_managed_ssh(Arc::clone(ssh));
+        }
+        if let Some(permit) = &self.deps.environment_write_permit {
+            state = state.with_environment_write_permit(permit.clone());
+        }
         if let Some(web) = &self.deps.web {
             state = state.with_web(Arc::clone(web));
         }

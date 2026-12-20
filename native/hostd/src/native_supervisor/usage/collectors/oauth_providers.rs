@@ -6,12 +6,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+#[cfg(any(target_os = "macos", test))]
+use unicode_normalization::UnicodeNormalization;
 
 use crate::native_supervisor::binary_exec::resolve_binary;
 
-use super::super::secrets::{
-    find_windows_credential_matching, read_mac_keychain_password, read_windows_credential_target,
-};
+#[cfg(target_os = "macos")]
+use super::super::secrets::read_mac_keychain_password;
+use super::super::secrets::{find_windows_credential_matching, read_windows_credential_target};
 use super::{
     CollectorContext, HttpReply, clamp_percent, http_request, json_f64, parse_retry_after,
     simple_snapshot, to_epoch_ms,
@@ -100,7 +102,107 @@ fn parse_claude_creds_blob(raw: &str, email_fallback: Option<String>) -> Option<
     })
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn claude_keychain_services(
+    config_dir: Option<&str>,
+    secure_dir: Option<&str>,
+    default_dir: &str,
+    custom_oauth: bool,
+) -> Vec<String> {
+    let use_default = secure_dir.map_or(config_dir.is_none_or(str::is_empty), str::is_empty);
+    let suffix = if use_default {
+        String::new()
+    } else {
+        let dir = secure_dir
+            .or(config_dir)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_dir);
+        let normalized: String = dir.nfc().collect();
+        format!("-{}", &crate::auth::sha256_hex(&normalized)[..8])
+    };
+    let mut names = vec![format!("Claude Code-credentials{suffix}")];
+    if custom_oauth {
+        names.push(format!("Claude Code-custom-oauth-credentials{suffix}"));
+    }
+    names.push(format!("Claude Code-local-oauth-credentials{suffix}"));
+    names
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn claude_keychain_account(user: &str) -> &str {
+    if !user.is_empty()
+        && user
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        user
+    } else {
+        "claude-code-user"
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn scoped_claude_keychain(ctx: &CollectorContext) -> Option<ClaudeCreds> {
+    let default_dir = ctx.home_dir()?.join(".claude");
+    let config_dir = ctx.env_var("CLAUDE_CONFIG_DIR");
+    let secure_dir = ctx
+        .env_overrides
+        .get("CLAUDE_SECURESTORAGE_CONFIG_DIR")
+        .cloned()
+        .or_else(|| {
+            if ctx.isolated_home {
+                None
+            } else {
+                std::env::var("CLAUDE_SECURESTORAGE_CONFIG_DIR").ok()
+            }
+        });
+    let user = ctx
+        .env_var("USER")
+        .or_else(|| {
+            let mut command = std::process::Command::new("/usr/bin/id");
+            command.arg("-un");
+            let output = crate::native_supervisor::binary_exec::run_command_with_timeout(
+                command,
+                std::time::Duration::from_secs(2),
+            )
+            .ok()?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        })
+        .unwrap_or_default();
+    let account = claude_keychain_account(&user);
+    let services = claude_keychain_services(
+        config_dir.as_deref(),
+        secure_dir.as_deref(),
+        default_dir.to_str()?,
+        ctx.env_var("CLAUDE_CODE_CUSTOM_OAUTH_URL").is_some(),
+    );
+    if ctx.isolated_home && secure_dir.as_deref() == Some("") {
+        return None;
+    }
+    services.iter().find_map(|service| {
+        let blob = read_mac_keychain_password(service, Some(account))?;
+        parse_claude_creds_blob(&blob, None)
+    })
+}
+
 fn resolve_claude_creds(ctx: &CollectorContext) -> Option<ClaudeCreds> {
+    if let Some(custom_dir) = ctx.env_var("CLAUDE_CONFIG_DIR") {
+        if let Ok(raw) = fs::read_to_string(Path::new(&custom_dir).join(".credentials.json"))
+            && let Some(creds) = parse_claude_creds_blob(&raw, None)
+        {
+            return Some(creds);
+        }
+        #[cfg(target_os = "macos")]
+        return scoped_claude_keychain(ctx);
+        #[cfg(not(target_os = "macos"))]
+        return None;
+    }
+    if ctx.isolated_home {
+        return None;
+    }
     let email_fallback = ctx.home_dir().and_then(|h| {
         let raw = fs::read_to_string(h.join(".claude.json")).ok()?;
         let parsed: Value = serde_json::from_str(&raw).ok()?;
@@ -110,11 +212,6 @@ fn resolve_claude_creds(ctx: &CollectorContext) -> Option<ClaudeCreds> {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     });
-
-    if let Some(custom_dir) = ctx.env_var("CLAUDE_CONFIG_DIR") {
-        let raw = fs::read_to_string(Path::new(&custom_dir).join(".credentials.json")).ok()?;
-        return parse_claude_creds_blob(&raw, email_fallback);
-    }
 
     if let Some(home) = ctx.home_dir() {
         for dir in [home.join(".claude"), home.join(".config").join("claude")] {
@@ -126,21 +223,18 @@ fn resolve_claude_creds(ctx: &CollectorContext) -> Option<ClaudeCreds> {
         }
     }
 
-    if !ctx.isolated_home {
-        if let Some(blob) = find_windows_credential_matching(|target, secret| {
-            let lower_secret = secret.to_ascii_lowercase();
-            let lower_target = target.to_ascii_lowercase();
-            lower_secret.contains("claudeaioauth")
-                || (lower_target.contains("claude") && lower_secret.contains("accesstoken"))
-        }) && let Some(creds) = parse_claude_creds_blob(&blob, email_fallback.clone())
-        {
-            return Some(creds);
-        }
-        if let Some(blob) = read_mac_keychain_password("Claude Code-credentials", None)
-            && let Some(creds) = parse_claude_creds_blob(&blob, email_fallback)
-        {
-            return Some(creds);
-        }
+    if let Some(blob) = find_windows_credential_matching(|target, secret| {
+        let lower_secret = secret.to_ascii_lowercase();
+        let lower_target = target.to_ascii_lowercase();
+        lower_secret.contains("claudeaioauth")
+            || (lower_target.contains("claude") && lower_secret.contains("accesstoken"))
+    }) && let Some(creds) = parse_claude_creds_blob(&blob, email_fallback.clone())
+    {
+        return Some(creds);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(creds) = scoped_claude_keychain(ctx) {
+        return Some(creds);
     }
     None
 }
@@ -994,7 +1088,26 @@ fn discover_gemini_oauth_client() -> Option<(String, String)> {
     None
 }
 
-fn refresh_gemini_access_token(ctx: &CollectorContext, refresh_token: &str) -> Option<String> {
+fn gemini_refresh_matches_source(ctx: &CollectorContext, refresh_token: &str) -> bool {
+    resolve_gemini_creds(ctx)
+        .and_then(|creds| creds.refresh_token)
+        .is_some_and(|current| current == refresh_token)
+}
+
+fn refresh_gemini_access_token(
+    ctx: &CollectorContext,
+    refresh_token: &str,
+) -> Result<Option<String>, ()> {
+    if !gemini_refresh_matches_source(ctx, refresh_token) {
+        return Err(());
+    }
+    let fresh = exchange_gemini_token(ctx, refresh_token);
+    gemini_refresh_matches_source(ctx, refresh_token)
+        .then_some(fresh)
+        .ok_or(())
+}
+
+fn exchange_gemini_token(ctx: &CollectorContext, refresh_token: &str) -> Option<String> {
     let (client_id, client_secret) = discover_gemini_oauth_client()?;
     let encoded: String = form_urlencoded::Serializer::new(String::new())
         .append_pair("client_id", &client_id)
@@ -1014,27 +1127,11 @@ fn refresh_gemini_access_token(ctx: &CollectorContext, refresh_token: &str) -> O
         return None;
     }
     let parsed: Value = serde_json::from_str(&reply.body).ok()?;
-    let new_token = parsed["access_token"]
+    parsed["access_token"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    if let Some(dir) = gemini_config_dir(ctx) {
-        let creds_path = dir.join("oauth_creds.json");
-        if let Ok(existing) = fs::read_to_string(&creds_path)
-            && let Ok(mut doc) = serde_json::from_str::<Value>(&existing)
-            && let Some(obj) = doc.as_object_mut()
-        {
-            obj.insert("access_token".into(), json!(new_token));
-            if let Some(exp_in) = parsed["expires_in"].as_u64() {
-                obj.insert("expiry_date".into(), json!(ctx.now_ms + exp_in * 1000));
-            }
-            if let Ok(encoded_json) = serde_json::to_string_pretty(&doc) {
-                let _ = fs::write(creds_path, encoded_json);
-            }
-        }
-    }
-    Some(new_token)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 fn gemini_tier_label(tier: &Value) -> Option<String> {
@@ -1219,9 +1316,14 @@ pub fn collect_gemini(ctx: &CollectorContext) -> Value {
         .expiry_ms
         .is_some_and(|exp| exp <= ctx.now_ms.saturating_add(60_000))
         && let Some(ref rt) = creds.refresh_token
-        && let Some(fresh) = refresh_gemini_access_token(ctx, rt)
     {
-        creds.access_token = fresh;
+        match refresh_gemini_access_token(ctx, rt) {
+            Ok(Some(token)) => creds.access_token = token,
+            Ok(None) => {}
+            Err(()) => {
+                return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+            }
+        }
     }
 
     let post_with = |tok: &str, url: &str, body: &str| -> Result<HttpReply, String> {
@@ -1248,7 +1350,7 @@ pub fn collect_gemini(ctx: &CollectorContext) -> Value {
     };
     if (load_res.status == 401 || load_res.status == 403)
         && let Some(ref rt) = creds.refresh_token
-        && let Some(fresh) = refresh_gemini_access_token(ctx, rt)
+        && let Ok(Some(fresh)) = refresh_gemini_access_token(ctx, rt)
     {
         creds.access_token = fresh;
         if let Ok(retried) = post_with(&creds.access_token, GEMINI_LOAD_ENDPOINT, GEMINI_LOAD_BODY)
@@ -1839,4 +1941,85 @@ pub fn collect_devin(ctx: &CollectorContext) -> Value {
         );
     };
     ctx.with_provider_id(parse_devin_usage(&parsed, ctx.now_ms))
+}
+
+#[cfg(test)]
+mod claude_keychain_tests {
+    use super::{claude_keychain_account, claude_keychain_services};
+
+    #[test]
+    fn service_names_match_claude_profiles() {
+        assert_eq!(
+            claude_keychain_services(None, None, "/home/user/.claude", false),
+            [
+                "Claude Code-credentials",
+                "Claude Code-local-oauth-credentials"
+            ]
+        );
+        assert_eq!(
+            claude_keychain_services(Some("/tmp/poracode-claude"), None, "/default", true),
+            [
+                "Claude Code-credentials-a76f884d",
+                "Claude Code-custom-oauth-credentials-a76f884d",
+                "Claude Code-local-oauth-credentials-a76f884d",
+            ]
+        );
+        assert_eq!(
+            claude_keychain_services(Some("/other"), Some(""), "/default", false),
+            claude_keychain_services(None, None, "/default", false)
+        );
+        assert_eq!(
+            claude_keychain_services(Some("/e\u{301}"), None, "/default", false),
+            claude_keychain_services(Some("/é"), None, "/default", false)
+        );
+    }
+
+    #[test]
+    fn account_names_match_claude_validation() {
+        assert_eq!(claude_keychain_account("user.name-1"), "user.name-1");
+        assert_eq!(claude_keychain_account("bad user"), "claude-code-user");
+        assert_eq!(claude_keychain_account(""), "claude-code-user");
+    }
+}
+
+#[cfg(test)]
+mod gemini_refresh_tests {
+    use super::{CollectorContext, gemini_refresh_matches_source};
+
+    #[test]
+    fn refresh_rejects_rotated_or_removed_credentials() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let config = dir.path().join(".gemini");
+        std::fs::create_dir(&config)?;
+        let path = config.join("oauth_creds.json");
+        std::fs::write(
+            &path,
+            r#"{"access_token":"first","refresh_token":"first-refresh"}"#,
+        )?;
+        let ctx = CollectorContext {
+            provider_id: "gemini:test".into(),
+            secrets: std::sync::Arc::new(super::super::super::secrets::UsageSecretStore::new(
+                dir.path().to_path_buf(),
+            )),
+            http: ureq::Agent::config_builder().build().into(),
+            env_overrides: [(
+                "GEMINI_CLI_HOME".into(),
+                dir.path().to_string_lossy().into_owned(),
+            )]
+            .into_iter()
+            .collect(),
+            now_ms: 0,
+            isolated_home: true,
+        };
+        assert!(gemini_refresh_matches_source(&ctx, "first-refresh"));
+        std::fs::write(
+            &path,
+            r#"{"access_token":"second","refresh_token":"second-refresh"}"#,
+        )?;
+        assert!(super::refresh_gemini_access_token(&ctx, "first-refresh").is_err());
+        assert!(gemini_refresh_matches_source(&ctx, "second-refresh"));
+        std::fs::remove_file(path)?;
+        assert!(super::refresh_gemini_access_token(&ctx, "second-refresh").is_err());
+        Ok(())
+    }
 }

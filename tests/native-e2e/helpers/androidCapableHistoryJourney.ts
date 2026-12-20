@@ -530,16 +530,17 @@ export async function runCapableHistoryJourney(
       { stdio: ["ignore", "pipe", "pipe"] },
     );
     state.instrumentation = instrumentation;
+    const instrumentationClosed = waitForChildClose(instrumentation);
     // A spawn failure emits `error`; keep a persistent listener so it becomes
     // owned cleanup/join evidence instead of an unhandled event (N5).
     instrumentation.on("error", (error: Error) => {
       instrumentationSpawnError.current ??= error;
     });
-    instrumentation.stdout?.on("data", (chunk: Buffer) => {
-      instrumentationOutput += chunk.toString("utf8");
+    instrumentation.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      instrumentationOutput += chunk;
     });
-    instrumentation.stderr?.on("data", (chunk: Buffer) => {
-      instrumentationOutput += chunk.toString("utf8");
+    instrumentation.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+      instrumentationOutput += chunk;
     });
 
     // Wait until the device's explicit acknowledgement is durable on the host:
@@ -646,7 +647,7 @@ export async function runCapableHistoryJourney(
 
     const timeoutMs = options.instrumentationTimeoutMs ?? 600_000;
     const instrumentationExit = await Promise.race([
-      waitForChildClose(instrumentation),
+      instrumentationClosed,
       new Promise<null>((resolveWait) => {
         setTimeout(() => resolveWait(null), timeoutMs).unref?.();
       }),

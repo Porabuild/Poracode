@@ -1360,7 +1360,7 @@ fn assemble_streams(
 /// Indexed heads must pass the same metadata, sequence and UTF-16 checks on
 /// interactive reads as they do on export. Unindexed seeds retain their legacy
 /// JSON shape until a tail actually needs joining.
-pub(crate) fn live_streams(
+pub fn live_streams(
     conn: &Connection,
     thread_id: &str,
     item_id: &str,

@@ -50,6 +50,7 @@ void test("tarball verification follows host and cross-target overlay manifest p
     }
     await Promise.all([
       mkdir(join(stage, "renderer"), { recursive: true }),
+      mkdir(join(stage, "lib"), { recursive: true }),
       mkdir(join(stage, "resources", "execd", "darwin-arm64"), { recursive: true }),
       mkdir(join(stage, "resources", "execd", "darwin-x64"), { recursive: true }),
       mkdir(join(stage, "resources", "credstore", "darwin-universal"), { recursive: true }),
@@ -61,7 +62,12 @@ void test("tarball verification follows host and cross-target overlay manifest p
     ]);
     await Promise.all([
       writeFile(join(stage, "npm-shrinkwrap.json"), "{}"),
+      writeFile(join(stage, "lib", "sidecarEntry.cjs"), "module.exports = {};"),
       writeFile(join(stage, "renderer", "index.html"), "ok"),
+      writeFile(
+        join(stage, "resources", "wsl-helpers", "pi-mcp-extension.mjs"),
+        "export default {};",
+      ),
       writeFile(join(stage, "resources", "execd", "manifest.json"), "{}"),
       writeFile(join(stage, "resources", "execd", "darwin-arm64", "execd-v1"), "host"),
       writeFile(join(stage, "resources", "execd", "darwin-x64", "execd-v1"), "cross"),
@@ -103,6 +109,23 @@ void test("tarball verification follows host and cross-target overlay manifest p
         targets: ["darwin-arm64", "darwin-x64"],
       }),
     );
+
+    for (const [member, pattern] of [
+      ["lib/sidecarEntry.cjs", /lib\/sidecarEntry\.cjs/u],
+      [
+        "resources/wsl-helpers/pi-mcp-extension.mjs",
+        /resources\/wsl-helpers\/pi-mcp-extension\.mjs/u,
+      ],
+    ]) {
+      await rm(join(stage, member));
+      await execFileAsync("tar", ["-czf", tarball, "-C", stage, "."]);
+      assert.throws(
+        () =>
+          verifyServerTarballContents({ tarball, overlayRoot: overlay, targets: ["darwin-arm64"] }),
+        pattern,
+      );
+      await writeFile(join(stage, member), "restored");
+    }
 
     await rm(join(overlay, "overlay.json"));
     await execFileAsync("tar", ["-czf", tarball, "-C", stage, "."]);
@@ -157,6 +180,8 @@ void test("required members include Windows server native and host helper paths"
     const required = requiredServerTarballMembers(overlay, ["win32-x64"]);
     for (const member of [
       "native-overlay/overlay.json",
+      "lib/sidecarEntry.cjs",
+      "resources/wsl-helpers/pi-mcp-extension.mjs",
       "resources/service-launcher/manifest.json",
       "resources/service-launcher/win32-x64/service-launcher-v1.exe",
       "resources/pty-job-owner/manifest.json",

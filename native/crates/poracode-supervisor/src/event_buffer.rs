@@ -169,6 +169,11 @@ impl QueuedRuntimeEvent {
         self.bytes
     }
 
+    /// Move the admitted payload out without cloning the JSON tree.
+    pub fn into_event(self) -> Value {
+        self.event
+    }
+
     /// The queued event payload.
     pub const fn event(&self) -> &Value {
         &self.event
@@ -265,12 +270,26 @@ impl RuntimeEventBuffer {
     pub fn append(
         &self,
         thread_id: &str,
-        event: Value,
+        mut event: Value,
     ) -> Result<QueuedRuntimeEvent, EventBufferError> {
+        self.admit(thread_id, &mut event, Clone::clone)
+    }
+
+    /// Move the event into the queue on success, leaving it untouched on refusal.
+    pub fn enqueue(&self, thread_id: &str, event: &mut Value) -> Result<(), EventBufferError> {
+        self.admit(thread_id, event, |_| ())
+    }
+
+    fn admit<T>(
+        &self,
+        thread_id: &str,
+        event: &mut Value,
+        accepted: impl FnOnce(&QueuedRuntimeEvent) -> T,
+    ) -> Result<T, EventBufferError> {
         if thread_id.trim().is_empty() {
             return Err(EventBufferError::EmptyThreadId);
         }
-        let bytes = serde_json::to_vec(&event)
+        let bytes = serde_json::to_vec(event)
             .map_err(|error| EventBufferError::Unserializable(error.to_string()))?
             .len();
         if bytes > self.limits.max_pending_bytes_per_thread {
@@ -330,7 +349,7 @@ impl RuntimeEventBuffer {
         let queued = QueuedRuntimeEvent {
             seq: state.next_seq,
             bytes,
-            event,
+            event: event.take(),
         };
         let queue = state
             .threads
@@ -339,11 +358,12 @@ impl RuntimeEventBuffer {
                 events: VecDeque::new(),
                 bytes: 0,
             });
-        queue.events.push_back(queued.clone());
+        let result = accepted(&queued);
+        queue.events.push_back(queued);
         queue.bytes += bytes;
         state.pending_events += 1;
         state.pending_bytes += bytes;
-        Ok(queued)
+        Ok(result)
     }
 
     /// Drain every queued event for `thread_id` in admission order.

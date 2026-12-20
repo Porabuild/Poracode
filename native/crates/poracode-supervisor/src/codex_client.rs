@@ -16,6 +16,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
+
+/// Maximum size of a JSONL frame on the provider transport.
+pub const MAX_IDLE_JSON_LINE_BYTES: usize = crate::json_lines::MAX_JSON_LINE_BYTES;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -91,6 +94,8 @@ pub struct CodexThreadStartParams {
     pub model: Option<String>,
     /// Approval policy override (`never`, `on-request`, ...).
     pub approval_policy: Option<String>,
+    /// Approval reviewer override.
+    pub approvals_reviewer: Option<String>,
     /// Sandbox mode override (`read-only`, `workspace-write`, ...).
     pub sandbox: Option<String>,
     /// Free-form app-server config overrides (reasoning effort, MCP, ...).
@@ -117,6 +122,12 @@ impl CodexThreadStartParams {
     /// Set the approval policy override.
     pub fn with_approval_policy(mut self, approval_policy: impl Into<String>) -> Self {
         self.approval_policy = Some(approval_policy.into());
+        self
+    }
+
+    /// Set the approval reviewer override.
+    pub fn with_approvals_reviewer(mut self, reviewer: impl Into<String>) -> Self {
+        self.approvals_reviewer = Some(reviewer.into());
         self
     }
 
@@ -148,6 +159,9 @@ impl CodexThreadStartParams {
         }
         if let Some(approval_policy) = &self.approval_policy {
             params["approvalPolicy"] = json!(approval_policy);
+        }
+        if let Some(reviewer) = &self.approvals_reviewer {
+            params["approvalsReviewer"] = json!(reviewer);
         }
         if let Some(sandbox) = &self.sandbox {
             params["sandbox"] = json!(sandbox);
@@ -186,6 +200,8 @@ pub struct CodexThreadResumeParams {
     pub model: Option<String>,
     /// Approval policy override (`never`, `on-request`, ...).
     pub approval_policy: Option<String>,
+    /// Approval reviewer override.
+    pub approvals_reviewer: Option<String>,
     /// Sandbox mode override (`read-only`, `workspace-write`, ...).
     pub sandbox: Option<String>,
     /// Free-form app-server config overrides.
@@ -204,6 +220,7 @@ impl Default for CodexThreadResumeParams {
             cwd: None,
             model: None,
             approval_policy: None,
+            approvals_reviewer: None,
             sandbox: None,
             config: None,
             base_instructions: None,
@@ -236,6 +253,12 @@ impl CodexThreadResumeParams {
     /// Set the approval policy override.
     pub fn with_approval_policy(mut self, approval_policy: impl Into<String>) -> Self {
         self.approval_policy = Some(approval_policy.into());
+        self
+    }
+
+    /// Set the approval reviewer override.
+    pub fn with_approvals_reviewer(mut self, reviewer: impl Into<String>) -> Self {
+        self.approvals_reviewer = Some(reviewer.into());
         self
     }
 
@@ -277,6 +300,9 @@ impl CodexThreadResumeParams {
         }
         if let Some(approval_policy) = &self.approval_policy {
             params["approvalPolicy"] = json!(approval_policy);
+        }
+        if let Some(reviewer) = &self.approvals_reviewer {
+            params["approvalsReviewer"] = json!(reviewer);
         }
         if let Some(sandbox) = &self.sandbox {
             params["sandbox"] = json!(sandbox);
@@ -328,8 +354,8 @@ pub struct CodexTurnStartParams {
     pub thread_id: String,
     /// Turn input. At least one item is required.
     pub input: Vec<CodexInput>,
-    /// Model override for the turn and subsequent turns.
-    pub model: Option<String>,
+    /// Settings overrides for the turn and subsequent turns.
+    pub settings: Value,
 }
 
 impl CodexTurnStartParams {
@@ -338,14 +364,8 @@ impl CodexTurnStartParams {
         Self {
             thread_id: thread_id.into(),
             input: vec![CodexInput::text(text)],
-            model: None,
+            settings: Value::Null,
         }
-    }
-
-    /// Set the model override.
-    pub fn with_model(mut self, model: impl Into<String>) -> Self {
-        self.model = Some(model.into());
-        self
     }
 
     fn to_params(&self) -> Result<Value, CodexClientError> {
@@ -362,8 +382,19 @@ impl CodexTurnStartParams {
             "threadId": self.thread_id,
             "input": input
         });
-        if let Some(model) = &self.model {
-            params["model"] = json!(model);
+        for key in [
+            "model",
+            "effort",
+            "summary",
+            "approvalPolicy",
+            "approvalsReviewer",
+            "sandboxPolicy",
+            "collaborationMode",
+            "serviceTier",
+        ] {
+            if let Some(value) = self.settings.get(key) {
+                params[key] = value.clone();
+            }
         }
         Ok(params)
     }
@@ -661,6 +692,16 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         &self.writer
     }
 
+    /// Access the underlying reader to adjust a bounded request deadline.
+    pub fn reader_mut(&mut self) -> &mut R {
+        self.reader.get_mut()
+    }
+
+    /// Read the effective configuration for the given working directory.
+    pub fn read_config(&mut self, cwd: &str) -> Result<Value, CodexClientError> {
+        self.request("config/read", json!({"cwd": cwd, "includeLayers": false}))
+    }
+
     /// Run the app-server handshake: `initialize`, then the `initialized`
     /// notification.
     pub fn initialize(
@@ -697,19 +738,74 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         params: &CodexThreadResumeParams,
     ) -> Result<CodexThreadStartOutcome, CodexClientError> {
         let request_params = params.to_params(true)?;
-        match self.request("thread/resume", request_params) {
-            Ok(result) => parse_thread_start_result(result),
+        let result = match self.request("thread/resume", request_params) {
+            Ok(result) => result,
             Err(CodexClientError::Rpc {
                 code: -32602,
                 ref message,
                 ..
             }) if params.exclude_turns && is_unknown_exclude_turns_error(message) => {
                 let legacy_params = params.to_params(false)?;
-                let result = self.request("thread/resume", legacy_params)?;
-                parse_thread_start_result(result)
+                self.request("thread/resume", legacy_params)?
             }
-            Err(error) => Err(error),
+            Err(error) => return Err(error),
+        };
+        let outcome = parse_thread_start_result(result)?;
+        if outcome.thread_id != params.thread_id {
+            return Err(invalid("thread/resume returned a different thread id"));
         }
+        Ok(outcome)
+    }
+
+    /// Reload an idle thread with a new context window, restoring the previous
+    /// subscription if the new configuration cannot be applied.
+    pub fn reload_context_window(
+        &mut self,
+        current: &CodexThreadResumeParams,
+        previous: &CodexThreadResumeParams,
+    ) -> Result<bool, CodexClientError> {
+        ensure_non_empty(&current.thread_id, "thread id")?;
+        if current.thread_id != previous.thread_id {
+            return Err(invalid("context reload requires the same thread id"));
+        }
+        let queued = self.pending_notifications.len();
+        if self
+            .request(
+                "thread/unsubscribe",
+                json!({ "threadId": current.thread_id }),
+            )
+            .is_err()
+        {
+            return Ok(false);
+        }
+        let result = match self.thread_resume(current) {
+            Ok(_) => Ok(true),
+            Err(_) => self.thread_resume(previous).map(|_| false),
+        };
+        // The read response follows the resume's trailing replay notifications.
+        let _ = self.request(
+            "thread/read",
+            json!({ "threadId": current.thread_id, "includeTurns": false }),
+        );
+        let replay = self.pending_notifications.split_off(queued);
+        self.pending_notifications
+            .extend(replay.into_iter().filter(|notification| {
+                let thread = match notification {
+                    CodexNotification::ThreadStarted { thread_id }
+                    | CodexNotification::TurnStarted { thread_id, .. }
+                    | CodexNotification::AgentMessageDelta { thread_id, .. }
+                    | CodexNotification::ItemStarted { thread_id, .. }
+                    | CodexNotification::ItemCompleted { thread_id, .. }
+                    | CodexNotification::TurnCompleted { thread_id, .. }
+                    | CodexNotification::Error { thread_id, .. } => Some(thread_id.as_str()),
+                    CodexNotification::Other { params, .. } => params
+                        .get("threadId")
+                        .and_then(Value::as_str)
+                        .or_else(|| params.get("thread")?.get("id")?.as_str()),
+                };
+                thread.is_some_and(|id| id != current.thread_id)
+            }));
+        result
     }
 
     /// Start one turn, dispatching its streaming notifications to
@@ -741,6 +837,17 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         on_notification: &mut dyn FnMut(&CodexNotification),
         handler: &mut dyn CodexServerRequestHandler,
     ) -> Result<CodexTurnOutcome, CodexClientError> {
+        self.turn_start_with_handler_on_started(params, on_notification, handler, &mut |_| {})
+    }
+
+    /// Also report the remote turn ID when the start response arrives before a notification.
+    pub fn turn_start_with_handler_on_started(
+        &mut self,
+        params: &CodexTurnStartParams,
+        on_notification: &mut dyn FnMut(&CodexNotification),
+        handler: &mut dyn CodexServerRequestHandler,
+        on_started: &mut dyn FnMut(&str),
+    ) -> Result<CodexTurnOutcome, CodexClientError> {
         while let Some(notification) = self.pending_notifications.pop_front() {
             on_notification(&notification);
         }
@@ -761,6 +868,12 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                     params: notification_params,
                 } => {
                     let notification = parse_notification(&method, &notification_params)?;
+                    if let CodexNotification::TurnStarted { thread_id, turn_id } = &notification
+                        && thread_id == &params.thread_id
+                        && expected_turn_id.is_none()
+                    {
+                        on_started(turn_id);
+                    }
                     if let CodexNotification::TurnCompleted { thread_id, turn } = &notification
                         && thread_id == &params.thread_id
                         && expected_turn_id
@@ -786,6 +899,12 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                         )));
                     }
                     let started = parse_turn_start_result(&outcome?)?;
+                    if completion
+                        .as_ref()
+                        .is_none_or(|completed| completed.id != started.id)
+                    {
+                        on_started(&started.id);
+                    }
                     if completion
                         .as_ref()
                         .is_some_and(|completed| completed.id != started.id)
@@ -892,7 +1011,14 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                 CodexMessage::Notification { method, params } => {
                     return parse_notification(&method, &params).map(Some);
                 }
-                CodexMessage::Response { id, .. } => {
+                CodexMessage::Response { id, outcome } => {
+                    if crate::json_lines::try_deliver_oob_response(
+                        &self.oob_waiters,
+                        &id,
+                        outcome.map_err(|error| error.to_string()),
+                    ) {
+                        continue;
+                    }
                     return Err(invalid(format!(
                         "unexpected JSON-RPC response id {id} with no pending request"
                     )));
@@ -901,13 +1027,61 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         }
     }
 
+    /// Whether a previous read already buffered messages for the idle reader.
+    pub fn has_buffered_input(&self) -> bool {
+        !self.pending_notifications.is_empty() || self.reader.buffer().contains(&b'\n')
+    }
+
+    /// Process one idle message, preserving ownership of the transport in the caller.
+    pub fn pump_idle_message(
+        &mut self,
+        on_notification: &mut dyn FnMut(&CodexNotification),
+        handler: &mut dyn CodexServerRequestHandler,
+    ) -> Result<bool, CodexClientError> {
+        if let Some(notification) = self.pending_notifications.pop_front() {
+            on_notification(&notification);
+            return Ok(true);
+        }
+        let message = match crate::json_lines::read_single_message(
+            &mut self.reader,
+            CodexClientError::Closed,
+            |line, message| CodexClientError::MalformedJson { line, message },
+        ) {
+            Ok(Some(message)) if is_codex_log(&message) => return Ok(true),
+            Ok(Some(message)) => message,
+            Ok(None) => return Ok(true),
+            Err(CodexClientError::Closed) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        match classify_message(message)? {
+            CodexMessage::ServerRequest { id, method, params } => {
+                self.answer_server_request(id, &method, params, handler)?;
+            }
+            CodexMessage::Notification { method, params } => {
+                on_notification(&parse_notification(&method, &params)?);
+            }
+            CodexMessage::Response { id, outcome } => {
+                if !crate::json_lines::try_deliver_oob_response(
+                    &self.oob_waiters,
+                    &id,
+                    outcome.map_err(|error| error.to_string()),
+                ) {
+                    return Err(invalid(format!("unexpected JSON-RPC response id {id}")));
+                }
+            }
+        }
+        Ok(true)
+    }
+
     fn request(&mut self, method: &str, params: Value) -> Result<Value, CodexClientError> {
         let id = self.reserve_id()?;
         self.send_request(id, method, params)?;
         let mut handler = NoopServerRequestHandler;
         loop {
             let message = self.read_message()?;
-            match classify_message(message)? {
+            match classify_message(message)
+                .map_err(|err| invalid(format!("{method} failed: {err}")))?
+            {
                 CodexMessage::ServerRequest {
                     id: request_id,
                     method: request_method,
@@ -932,6 +1106,13 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                     outcome,
                 } => {
                     if response_id.as_u64() != Some(id) {
+                        if crate::json_lines::try_deliver_oob_response(
+                            &self.oob_waiters,
+                            &response_id,
+                            outcome.map_err(|error| error.to_string()),
+                        ) {
+                            continue;
+                        }
                         return Err(invalid(format!(
                             "unexpected JSON-RPC response id {response_id}, expected {id}"
                         )));
@@ -943,11 +1124,16 @@ impl<R: Read, W: Write> CodexClient<R, W> {
     }
 
     fn read_message(&mut self) -> Result<Value, CodexClientError> {
-        crate::json_lines::read_message(
-            &mut self.reader,
-            CodexClientError::Closed,
-            |line, message| CodexClientError::MalformedJson { line, message },
-        )
+        loop {
+            let message = crate::json_lines::read_message(
+                &mut self.reader,
+                CodexClientError::Closed,
+                |line, message| CodexClientError::MalformedJson { line, message },
+            )?;
+            if !is_codex_log(&message) {
+                return Ok(message);
+            }
+        }
     }
 
     fn reserve_id(&mut self) -> Result<u64, CodexClientError> {
@@ -989,9 +1175,10 @@ impl<R: Read, W: Write> CodexClient<R, W> {
     }
 
     fn send_message(&mut self, message: &Value) -> Result<(), CodexClientError> {
-        serde_json::to_writer(&mut self.writer, message)
+        let mut line = serde_json::to_vec(message)
             .map_err(|error| invalid(format!("could not encode JSON-RPC message: {error}")))?;
-        self.writer.write_all(b"\n")?;
+        line.push(b'\n');
+        self.writer.write_all(&line)?;
         self.writer.flush()?;
         Ok(())
     }
@@ -1111,6 +1298,16 @@ fn accepts_versionless_app_server_messages_and_checks_response_shape() {
     );
 }
 
+// Some app-server builds interleave structured tracing records with RPC on stdout.
+fn is_codex_log(message: &Value) -> bool {
+    message["timestamp"].is_string()
+        && message["level"].is_string()
+        && (message["fields"].is_object() || message["target"].is_string())
+        && !["jsonrpc", "method", "id", "params", "result", "error"]
+            .iter()
+            .any(|key| message.get(*key).is_some())
+}
+
 fn classify_message(message: Value) -> Result<CodexMessage, CodexClientError> {
     let object = message
         .as_object()
@@ -1136,10 +1333,26 @@ fn classify_message(message: Value) -> Result<CodexMessage, CodexClientError> {
         }
         return Ok(CodexMessage::Notification { method, params });
     }
-    let id = object
-        .get("id")
-        .cloned()
-        .ok_or_else(|| invalid("JSON-RPC response is missing an id"))?;
+    let id = object.get("id").cloned().ok_or_else(|| {
+        let shape = [
+            "error",
+            "result",
+            "type",
+            "event",
+            "data",
+            "message",
+            "level",
+            "timestamp",
+            "params",
+        ]
+        .into_iter()
+        .filter(|key| object.contains_key(*key))
+        .collect::<Vec<_>>();
+        invalid(format!(
+            "JSON-RPC response is missing an id ({} fields, known fields {shape:?})",
+            object.len()
+        ))
+    })?;
     if let Some(error) = object.get("error") {
         return Ok(CodexMessage::Response {
             id,
@@ -1398,6 +1611,181 @@ mod tests {
         CodexClient::new(Cursor::new(input.as_bytes().to_vec()), Vec::new())
     }
 
+    #[test]
+    fn resume_rejects_a_different_thread() {
+        let mut client = scripted(&[json!({"id":1,"result":{"thread":{"id":"other"}}})]);
+        let error = client
+            .thread_resume(&CodexThreadResumeParams::new("expected"))
+            .expect_err("mismatch");
+        assert!(error.to_string().contains("different thread id"));
+    }
+
+    #[test]
+    fn writes_each_rpc_frame_in_one_call() {
+        #[derive(Default)]
+        struct FrameWrites(Vec<Vec<u8>>);
+
+        impl Write for FrameWrites {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.push(bytes.to_vec());
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let input = format!("{}\n", initialize_response(1));
+        let mut client = CodexClient::new(Cursor::new(input.into_bytes()), FrameWrites::default());
+        client
+            .initialize(
+                &CodexClientInfo::new("test", "1"),
+                CodexClientCapabilities::default(),
+            )
+            .expect("initialize");
+        let writes = &client.writer().0;
+        assert_eq!(writes.len(), 2);
+        for (frame, method) in writes.iter().zip(["initialize", "initialized"]) {
+            assert_eq!(frame.last(), Some(&b'\n'));
+            let message: Value = serde_json::from_slice(frame).expect("complete JSON frame");
+            assert_eq!(message["method"], method);
+        }
+    }
+
+    #[test]
+    fn tracing_output_does_not_consume_or_mask_rpc_responses() {
+        let log = json!({"timestamp":"2026-01-01T00:00:00Z","level":"WARN","fields":{"message":"fixture"},"target":"codex_core"});
+        let mut client = scripted(&[
+            log.clone(),
+            log.clone(),
+            json!({"id":1,"result":{"thread":{"id":"owned"}}}),
+        ]);
+        assert!(
+            client
+                .pump_idle_message(
+                    &mut |_| panic!("unexpected notification"),
+                    &mut NoopServerRequestHandler
+                )
+                .expect("idle log")
+        );
+        assert_eq!(
+            client
+                .thread_start(&CodexThreadStartParams::new("/work"))
+                .expect("thread")
+                .thread_id,
+            "owned"
+        );
+        let mut malformed = log;
+        malformed["result"] = json!({});
+        let mut client = scripted(&[malformed]);
+        assert!(
+            client
+                .request("test", json!({}))
+                .expect_err("missing id")
+                .to_string()
+                .contains("missing an id")
+        );
+    }
+
+    #[test]
+    fn idle_oob_response_is_delivered_without_consuming_the_next_response() {
+        let mut client = scripted(&[
+            json!({"jsonrpc":"2.0", "id":"goal-1", "result":{"ok":true}}),
+            json!({"jsonrpc":"2.0", "id":1, "result":{}}),
+        ]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        client
+            .oob_waiters()
+            .lock()
+            .expect("waiters")
+            .insert("goal-1".into(), tx);
+        assert!(
+            client
+                .pump_idle_message(&mut |_| {}, &mut NoopServerRequestHandler)
+                .expect("pump")
+        );
+        assert_eq!(
+            rx.recv().expect("reply").expect("success"),
+            json!({"ok":true})
+        );
+        assert!(client.request("test", json!({})).is_ok());
+    }
+
+    #[test]
+    fn idle_notification_after_goal_ack_is_pumped() {
+        let mut client = scripted(&[
+            json!({"jsonrpc":"2.0", "id":"goal-1", "result":{}}),
+            notify(
+                "thread/goal/updated",
+                json!({"threadId":"remote", "goal":{"status":"paused"}}),
+            ),
+        ]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        client
+            .oob_waiters()
+            .lock()
+            .expect("waiters")
+            .insert("goal-1".into(), tx);
+        assert!(
+            client
+                .pump_idle_message(&mut |_| {}, &mut NoopServerRequestHandler)
+                .expect("ack")
+        );
+        assert!(rx.recv().expect("reply").is_ok());
+        assert!(client.has_buffered_input());
+        let mut received = false;
+        assert!(client.pump_idle_message(&mut |notification| {
+            received = matches!(notification, CodexNotification::Other { method, .. } if method == "thread/goal/updated");
+        }, &mut NoopServerRequestHandler).expect("notification"));
+        assert!(received);
+    }
+
+    #[test]
+    fn idle_reader_does_not_report_partial_lines_as_ready() {
+        let mut client = client_with_raw_input(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"goal-1\",\"result\":{}}\n{\"partial\":",
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        client
+            .oob_waiters()
+            .lock()
+            .expect("waiters")
+            .insert("goal-1".into(), tx);
+        assert!(
+            client
+                .pump_idle_message(&mut |_| {}, &mut NoopServerRequestHandler)
+                .expect("ack")
+        );
+        assert!(rx.recv().expect("reply").is_ok());
+        assert!(!client.has_buffered_input());
+    }
+
+    #[test]
+    fn idle_blank_line_does_not_read_the_following_frame() {
+        let mut client =
+            client_with_raw_input("\n{\"jsonrpc\":\"2.0\",\"id\":\"goal-1\",\"result\":{}}\n");
+        let (tx, rx) = std::sync::mpsc::channel();
+        client
+            .oob_waiters()
+            .lock()
+            .expect("waiters")
+            .insert("goal-1".into(), tx);
+        assert!(
+            client
+                .pump_idle_message(&mut |_| {}, &mut NoopServerRequestHandler)
+                .expect("blank")
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(client.has_buffered_input());
+        assert!(
+            client
+                .pump_idle_message(&mut |_| {}, &mut NoopServerRequestHandler)
+                .expect("ack")
+        );
+        assert!(rx.recv().expect("reply").is_ok());
+    }
+
     fn written_messages(writer: &[u8]) -> Vec<Value> {
         writer
             .split(|byte| *byte == b'\n')
@@ -1523,6 +1911,7 @@ mod tests {
         let params = CodexThreadStartParams::new("/work/project")
             .with_model("gpt-5")
             .with_approval_policy("on-request")
+            .with_approvals_reviewer("user")
             .with_sandbox("workspace-write")
             .with_config(json!({ "model_reasoning_effort": "high" }))
             .with_base_instructions("Be brief.");
@@ -1538,6 +1927,7 @@ mod tests {
         assert_eq!(messages[0]["params"]["cwd"], "/work/project");
         assert_eq!(messages[0]["params"]["model"], "gpt-5");
         assert_eq!(messages[0]["params"]["approvalPolicy"], "on-request");
+        assert_eq!(messages[0]["params"]["approvalsReviewer"], "user");
         assert_eq!(messages[0]["params"]["sandbox"], "workspace-write");
         assert_eq!(
             messages[0]["params"]["config"]["model_reasoning_effort"],
@@ -1585,6 +1975,35 @@ mod tests {
             }
         );
         assert!(matches!(seen[1], CodexNotification::TurnCompleted { .. }));
+    }
+
+    #[test]
+    fn turn_settings_only_send_supported_keys_and_preserve_null_tier() {
+        let mut turn = CodexTurnStartParams::text("thread-1", "Ping");
+        assert!(
+            turn.to_params()
+                .expect("valid turn")
+                .get("effort")
+                .is_none()
+        );
+        turn.settings = json!({
+            "model": "gpt-5.6-terra", "effort": "low", "summary": "auto",
+            "approvalPolicy": "on-request", "approvalsReviewer": "user",
+            "sandboxPolicy": { "type": "readOnly" },
+            "collaborationMode": { "mode": "plan" }, "serviceTier": null,
+            "threadId": "other", "input": []
+        });
+        let params = turn.to_params().expect("valid turn");
+        assert_eq!(params["model"], "gpt-5.6-terra");
+        assert_eq!(params["effort"], "low");
+        assert_eq!(params["summary"], "auto");
+        assert_eq!(params["approvalPolicy"], "on-request");
+        assert_eq!(params["approvalsReviewer"], "user");
+        assert_eq!(params["sandboxPolicy"]["type"], "readOnly");
+        assert_eq!(params["collaborationMode"]["mode"], "plan");
+        assert!(params.get("serviceTier").is_some_and(Value::is_null));
+        assert_eq!(params["threadId"], "thread-1");
+        assert_eq!(params["input"][0]["text"], "Ping");
     }
 
     #[test]
@@ -1856,6 +2275,46 @@ mod tests {
     }
 
     #[test]
+    fn turn_start_reports_remote_id_before_processing_interrupt_response() {
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0", "id": 1,
+                "result": { "turn": turn("remote-turn", "inProgress") }
+            }),
+            notify(
+                "turn/started",
+                json!({"threadId":"thread-1","turn":turn("unrelated","inProgress")}),
+            ),
+            json!({ "jsonrpc": "2.0", "id": "poracode-interrupt-1", "result": {} }),
+            notify(
+                "turn/completed",
+                json!({ "threadId": "thread-1", "turn": turn("remote-turn", "interrupted") }),
+            ),
+        ]);
+        client
+            .pending_notifications
+            .push_back(CodexNotification::TurnStarted {
+                thread_id: "thread-1".into(),
+                turn_id: "previous".into(),
+            });
+        let waiters = client.oob_waiters();
+        let mut started = Vec::new();
+        let outcome = client
+            .turn_start_with_handler_on_started(
+                &CodexTurnStartParams::text("thread-1", "Ping"),
+                &mut |_| {},
+                &mut NoopServerRequestHandler,
+                &mut |id| {
+                    started.push(id.to_owned());
+                },
+            )
+            .expect("turn/start with interrupt response");
+        assert_eq!(started, ["remote-turn"]);
+        assert_eq!(outcome.turn.status, "interrupted");
+        assert!(waiters.lock().expect("waiters").is_empty());
+    }
+
+    #[test]
     fn turn_start_answers_server_requests_and_keeps_streaming() {
         let mut client = scripted(&[
             json!({
@@ -2069,7 +2528,7 @@ mod tests {
         let empty_input = CodexTurnStartParams {
             thread_id: "thread-1".to_owned(),
             input: Vec::new(),
-            model: None,
+            settings: Value::Null,
         };
         match client.turn_start(&empty_input, &mut |_| {}) {
             Err(CodexClientError::InvalidMessage(message)) => {
@@ -2204,6 +2663,7 @@ mod tests {
             .thread_resume(
                 &CodexThreadResumeParams::new("thread-resumed")
                     .with_cwd("/work/project")
+                    .with_approvals_reviewer("user")
                     .with_model("gpt-5"),
             )
             .expect("thread/resume fallback");
@@ -2214,8 +2674,61 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0]["method"], "thread/resume");
         assert_eq!(messages[0]["params"]["excludeTurns"], true);
+        assert_eq!(messages[0]["params"]["approvalsReviewer"], "user");
+        assert_eq!(messages[1]["params"]["approvalsReviewer"], "user");
         assert_eq!(messages[1]["method"], "thread/resume");
         assert!(messages[1]["params"].get("excludeTurns").is_none());
+    }
+
+    #[test]
+    fn context_reload_discards_only_its_replay_and_restores_on_failure() {
+        let mut client = scripted(&[
+            json!({"id":1,"result":{}}),
+            notify("thread/started", json!({"thread":{"id":"target"}})),
+            notify("thread/started", json!({"thread":{"id":"other"}})),
+            json!({"id":2,"error":{"code":-32603,"message":"resume failed"}}),
+            json!({"id":3,"result":{"thread":{"id":"target"}}}),
+            notify("thread/started", json!({"thread":{"id":"target"}})),
+            json!({"id":4,"result":{}}),
+        ]);
+        client
+            .pending_notifications
+            .push_back(CodexNotification::ThreadStarted {
+                thread_id: "target".into(),
+            });
+        let current = CodexThreadResumeParams::new("target");
+        assert!(
+            !client
+                .reload_context_window(&current, &current)
+                .expect("restore")
+        );
+        assert_eq!(client.pending_notifications.len(), 2);
+        assert_eq!(
+            client.next_notification().expect("existing"),
+            Some(CodexNotification::ThreadStarted {
+                thread_id: "target".into()
+            })
+        );
+        assert_eq!(
+            client.next_notification().expect("other"),
+            Some(CodexNotification::ThreadStarted {
+                thread_id: "other".into()
+            })
+        );
+        let messages = written_messages(client.writer());
+        assert_eq!(
+            messages
+                .iter()
+                .map(|message| message["method"].as_str().expect("method"))
+                .collect::<Vec<_>>(),
+            [
+                "thread/unsubscribe",
+                "thread/resume",
+                "thread/resume",
+                "thread/read"
+            ]
+        );
+        assert_eq!(messages[3]["params"]["includeTurns"], false);
     }
 
     #[test]

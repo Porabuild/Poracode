@@ -453,6 +453,12 @@ function revertProfileToPre47Shape(profile: string): void {
   try {
     removeConversationSearchFixtureSchema(database);
     removeCostSchemaForDowngrade(database);
+    // Schema 46 predates the runtime epoch tables added by migration 48.
+    database.exec(`
+      DROP TABLE thread_runtime_epoch_touches;
+      DROP TABLE thread_runtime_gaps;
+      DROP TABLE runtime_persistence_epoch;
+    `);
     database.exec("DROP INDEX IF EXISTS idx_remote_command_receipts_principal");
     const columns = database.prepare("PRAGMA table_info(remote_command_receipts)").all() as {
       name: string;
@@ -716,6 +722,9 @@ describe.runIf(runnable)("serverUpgrade real-install integration (V6 D.4)", () =
             .prepare("SELECT state FROM remote_command_receipts WHERE command_id = ?")
             .get(INTERRUPTED_RECEIPT_ID) as { state?: string } | undefined;
           expect(receipt?.state).toBe("uncertain");
+          expect(
+            database.prepare("SELECT id FROM runtime_persistence_epoch WHERE id = 1").get(),
+          ).toEqual({ id: 1 });
         } finally {
           database.close();
         }

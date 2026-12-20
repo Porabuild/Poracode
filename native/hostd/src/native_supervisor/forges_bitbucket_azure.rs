@@ -6,17 +6,24 @@
 //! `7.1-preview.1`, vote-based reviews, PR labels via project tags, team/member
 //! reviewers, `az` CLI fallback token) isolated cleanly from GitHub/GitLab/Gitea.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
 use super::binary_exec;
-use super::forges::{ForgeKind, ForgeService, ResolvedRepo, map_pr_state, url_encode};
+use super::forges::{
+    ForgeKind, ForgeService, ResolvedRepo, map_pr_state, resolve_binary, url_encode,
+};
 
 const AZURE_RESOURCE_ID: &str = "499b84ac-1321-427f-aa17-267ca6975798";
 const AZURE_API_VERSION: &str = "7.1";
 const AZURE_PREVIEW_VERSION: &str = "7.1-preview.1";
+const AZURE_DIFF_LIMIT: usize = 50 * 1024 * 1024;
 const AZURE_LABEL_LIMIT: usize = 300;
 const AZURE_MEMBER_LIMIT: usize = 200;
 const AZURE_TEAM_LIMIT: usize = 100;
@@ -870,26 +877,200 @@ pub(super) fn get_pr_files(
                 .unwrap_or_default();
             Ok(json!({ "files": files }))
         }
-        ForgeKind::AzureDevOps => {
-            let (_, _, _, repo_prefix) = azure_project_and_repo(repo)?;
-            let pr_url = azure_url(
-                &root,
-                &format!("{repo_prefix}/pullRequests/{pr_number}"),
-                &[],
-            );
-            let pr = svc.http_json(repo, "GET", &pr_url, None)?;
-            let base = pr["lastMergeTargetCommit"]["commitId"]
-                .as_str()
-                .unwrap_or("");
-            let head = pr["lastMergeSourceCommit"]["commitId"]
-                .as_str()
-                .unwrap_or("");
-            if base.is_empty() || head.is_empty() {
-                return Ok(json!({ "files": [] }));
+        ForgeKind::AzureDevOps => Ok(json!({ "files": azure_pr_patches(svc, repo, pr_number)?.0 })),
+        _ => Ok(json!({ "files": [] })),
+    }
+}
+
+fn azure_wsl_location(cwd: &Path) -> Option<(String, String)> {
+    let path = cwd.to_string_lossy().replace('\\', "/");
+    let unc = path.strip_prefix("//")?;
+    let (host, rest) = unc.split_once('/')?;
+    if !host.eq_ignore_ascii_case("wsl.localhost") && !host.eq_ignore_ascii_case("wsl$") {
+        return None;
+    }
+    let (distro, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if distro.is_empty() {
+        return None;
+    }
+    Some((distro.to_owned(), format!("/{path}")))
+}
+
+fn azure_patch(
+    cwd: &Path,
+    path: &str,
+    previous_path: &str,
+    before: Option<&str>,
+    after: Option<&str>,
+) -> Result<String, String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let old = dir.path().join("old");
+    let new = dir.path().join("new");
+    fs::write(&old, before.unwrap_or_default()).map_err(|e| e.to_string())?;
+    fs::write(&new, after.unwrap_or_default()).map_err(|e| e.to_string())?;
+    let (mut cmd, old, new) = if cfg!(windows)
+        && let Some((distro, linux_cwd)) = azure_wsl_location(cwd)
+    {
+        let distro = super::wsl::validate_distro_name(&distro)?;
+        let mut convert = Command::new("wsl.exe");
+        convert
+            .args(["-d", distro, "--exec", "wslpath", "-a"])
+            .arg(dir.path());
+        let converted = binary_exec::run_command_with_timeout(convert, Duration::from_secs(30))?;
+        if !converted.status.success() {
+            return Err("Could not resolve Azure patch files in WSL.".into());
+        }
+        let converted = String::from_utf8_lossy(&converted.stdout);
+        let linux_dir = converted.trim_end_matches(['\r', '\n']);
+        if !linux_dir.starts_with('/') || linux_dir.contains(['\r', '\n', '\0']) {
+            return Err("Invalid WSL patch directory.".into());
+        }
+        let mut cmd = Command::new("wsl.exe");
+        cmd.args(["-d", distro, "--cd", &linux_cwd, "--exec", "git"]);
+        (
+            cmd,
+            format!("{linux_dir}/old").into(),
+            format!("{linux_dir}/new").into(),
+        )
+    } else {
+        let git = resolve_binary("git").ok_or("Git is required to generate Azure patches.")?;
+        let mut cmd = Command::new(git);
+        cmd.current_dir(cwd);
+        (cmd, old.into_os_string(), new.into_os_string())
+    };
+    cmd.args([
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--",
+    ])
+    .arg(old)
+    .arg(new);
+    let output =
+        binary_exec::run_command_with_output_limit(cmd, Duration::from_secs(30), AZURE_DIFF_LIMIT)?;
+    if !matches!(output.status.code(), Some(0 | 1)) {
+        return Err("Could not generate the Azure patch.".into());
+    }
+    let diff = String::from_utf8_lossy(&output.stdout);
+    let a = serde_json::to_string(&format!("a/{previous_path}")).map_err(|e| e.to_string())?;
+    let b = serde_json::to_string(&format!("b/{path}")).map_err(|e| e.to_string())?;
+    let mut header = format!("diff --git {a} {b}\n");
+    if before.is_none() {
+        header.push_str("new file mode 100644\n");
+    } else if after.is_none() {
+        header.push_str("deleted file mode 100644\n");
+    } else if previous_path != path {
+        header.push_str(&format!(
+            "rename from {}\nrename to {}\n",
+            serde_json::to_string(previous_path).map_err(|e| e.to_string())?,
+            serde_json::to_string(path).map_err(|e| e.to_string())?
+        ));
+    }
+    if let Some(hunk) = diff.find("@@ ") {
+        let old_label = if before.is_none() { "/dev/null" } else { &a };
+        let new_label = if after.is_none() { "/dev/null" } else { &b };
+        header.push_str(&format!(
+            "--- {old_label}\n+++ {new_label}\n{}",
+            &diff[hunk..]
+        ));
+    } else if diff.contains("Binary files") {
+        header.push_str(&format!("Binary files {a} and {b} differ\n"));
+    } else if before.is_some() && after.is_some() && previous_path == path {
+        header.clear();
+    }
+    Ok(header)
+}
+
+type AzurePatches = (Vec<Value>, String);
+type AzurePatchResult = Result<Arc<AzurePatches>, String>;
+
+#[derive(Default)]
+struct AzurePatchFlight {
+    result: Mutex<Option<AzurePatchResult>>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+pub(super) struct AzurePatchFlights {
+    pending: Mutex<HashMap<String, Arc<AzurePatchFlight>>>,
+}
+
+impl AzurePatchFlights {
+    fn run(
+        &self,
+        key: String,
+        compute: impl FnOnce() -> Result<AzurePatches, String>,
+    ) -> AzurePatchResult {
+        let (flight, owner) = {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(flight) = pending.get(&key) {
+                (Arc::clone(flight), false)
+            } else {
+                let flight = Arc::new(AzurePatchFlight::default());
+                pending.insert(key.clone(), Arc::clone(&flight));
+                (flight, true)
             }
-            let diffs_url = azure_url(
+        };
+        if !owner {
+            let mut result = flight.result.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(result) = result.as_ref() {
+                    return result.clone();
+                }
+                result = flight.ready.wait(result).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(compute))
+            .unwrap_or_else(|_| Err("Azure patch computation failed.".to_owned()))
+            .map(Arc::new);
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            *flight.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.clone());
+            pending.remove(&key);
+        }
+        flight.ready.notify_all();
+        result
+    }
+}
+
+fn azure_patches(
+    svc: &ForgeService,
+    repo: &ResolvedRepo,
+    base: &str,
+    head: &str,
+) -> AzurePatchResult {
+    let key = json!([
+        repo.cwd.to_string_lossy(),
+        repo.host,
+        repo.repository,
+        repo.account,
+        base,
+        head
+    ])
+    .to_string();
+    svc.azure_patch_flights
+        .run(key, || compute_azure_patches(svc, repo, base, head))
+}
+
+fn compute_azure_patches(
+    svc: &ForgeService,
+    repo: &ResolvedRepo,
+    base: &str,
+    head: &str,
+) -> Result<AzurePatches, String> {
+    let root = svc.api_root(repo);
+    let (_, _, _, prefix) = azure_project_and_repo(repo)?;
+    let mut changes = Vec::new();
+    let mut skip = 0;
+    let common = loop {
+        let page = svc.http_json(
+            repo,
+            "GET",
+            &azure_url(
                 &root,
-                &format!("{repo_prefix}/diffs/commits"),
+                &format!("{prefix}/diffs/commits"),
                 &[
                     ("baseVersion", base),
                     ("baseVersionType", "commit"),
@@ -897,32 +1078,123 @@ pub(super) fn get_pr_files(
                     ("targetVersionType", "commit"),
                     ("diffCommonCommit", "true"),
                     ("$top", "1000"),
+                    ("$skip", &skip.to_string()),
                 ],
-            );
-            let diffs = svc.http_json(repo, "GET", &diffs_url, None)?;
-            let files: Vec<Value> = diffs["changes"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter(|c| {
-                            c["item"]["isFolder"].as_bool() != Some(true)
-                                && c["item"]["gitObjectType"].as_str() != Some("tree")
-                        })
-                        .filter_map(|c| {
-                            let path = c["item"]["path"].as_str()?.trim_start_matches('/');
-                            Some(json!({
-                                "path": path,
-                                "additions": 0,
-                                "deletions": 0,
-                            }))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            Ok(json!({ "files": files }))
+            ),
+            None,
+        )?;
+        let common = page["commonCommit"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Azure diff has no common commit.")?
+            .to_owned();
+        let batch = page["changes"].as_array().cloned().unwrap_or_default();
+        let done = page["allChangesIncluded"] == true || batch.len() < 1000;
+        changes.extend(batch);
+        if done {
+            break common;
         }
-        _ => Ok(json!({ "files": [] })),
+        if skip == 9000 {
+            return Err("Azure diff exceeds the change limit.".into());
+        }
+        skip += 1000;
+    };
+    let mut files = Vec::new();
+    let mut diff = String::new();
+    for change in changes {
+        let item = &change["item"];
+        if item["isFolder"] == true || item["gitObjectType"] == "tree" {
+            continue;
+        }
+        let path = item["path"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Azure diff has no file path.")?
+            .trim_start_matches('/');
+        let old_path = change["originalPath"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(path)
+            .trim_start_matches('/');
+        let kind = change["changeType"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let content = |file: &str, version: &str| -> Result<String, String> {
+            let file = format!("/{file}");
+            let result = svc.http_json(
+                repo,
+                "GET",
+                &azure_url(
+                    &root,
+                    &format!("{prefix}/items"),
+                    &[
+                        ("path", &file),
+                        ("versionDescriptor.version", version),
+                        ("versionDescriptor.versionType", "commit"),
+                        ("$format", "json"),
+                        ("includeContent", "true"),
+                    ],
+                ),
+                None,
+            )?;
+            result["content"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "Azure diff content is unavailable.".to_owned())
+        };
+        let before = if kind.contains("add") {
+            None
+        } else {
+            Some(content(old_path, &common)?)
+        };
+        let after = if kind.contains("delete") {
+            None
+        } else {
+            Some(content(path, head)?)
+        };
+        let patch = azure_patch(
+            &repo.cwd,
+            path,
+            old_path,
+            before.as_deref(),
+            after.as_deref(),
+        )?;
+        let additions = patch
+            .lines()
+            .filter(|line| line.starts_with('+') && !line.starts_with("+++"))
+            .count();
+        let deletions = patch
+            .lines()
+            .filter(|line| line.starts_with('-') && !line.starts_with("---"))
+            .count();
+        files.push(json!({"path":path,"additions":additions,"deletions":deletions}));
+        if patch.len() > AZURE_DIFF_LIMIT.saturating_sub(diff.len()) {
+            return Err("Azure diff exceeds the byte limit.".into());
+        }
+        diff.push_str(&patch);
     }
+    Ok((files, diff))
+}
+
+fn azure_pr_patches(svc: &ForgeService, repo: &ResolvedRepo, pr_number: u64) -> AzurePatchResult {
+    let root = svc.api_root(repo);
+    let (_, _, _, prefix) = azure_project_and_repo(repo)?;
+    let pr = svc.http_json(
+        repo,
+        "GET",
+        &azure_url(&root, &format!("{prefix}/pullRequests/{pr_number}"), &[]),
+        None,
+    )?;
+    let base = pr["lastMergeTargetCommit"]["commitId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("Azure PR target commit is unavailable.")?;
+    let head = pr["lastMergeSourceCommit"]["commitId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("Azure PR source commit is unavailable.")?;
+    azure_patches(svc, repo, base, head)
 }
 
 pub(super) fn get_pr_diff(
@@ -937,11 +1209,7 @@ pub(super) fn get_pr_diff(
             let diff = svc.http_text(repo, &url)?;
             Ok(json!({ "diff": diff }))
         }
-        ForgeKind::AzureDevOps => {
-            // Azure DevOps has no single PR-diff endpoint; return empty unless computed per-item.
-            let _ = pr_number;
-            Ok(json!({ "diff": "" }))
-        }
+        ForgeKind::AzureDevOps => Ok(json!({ "diff": azure_pr_patches(svc, repo, pr_number)?.1 })),
         _ => Ok(json!({ "diff": "" })),
     }
 }
@@ -1326,10 +1594,10 @@ pub(super) fn get_pr_details(
                 .http_json(repo, "GET", &labels_url, None)
                 .ok()
                 .map(|raw| azure_labels(&raw["value"]));
-            let files = get_pr_files(svc, repo, pr_number)
-                .ok()
-                .and_then(|v| v["files"].as_array().cloned())
-                .unwrap_or_default();
+            let files = get_pr_files(svc, repo, pr_number)?;
+            let files = files["files"].as_array().cloned().unwrap_or_default();
+            let additions: u64 = files.iter().filter_map(|f| f["additions"].as_u64()).sum();
+            let deletions: u64 = files.iter().filter_map(|f| f["deletions"].as_u64()).sum();
 
             let mut details = Map::new();
             details.insert("source".into(), repo.to_repository_json());
@@ -1355,8 +1623,8 @@ pub(super) fn get_pr_details(
                 "createdAt".into(),
                 json!(r["creationDate"].as_str().unwrap_or_default()),
             );
-            details.insert("additions".into(), json!(0));
-            details.insert("deletions".into(), json!(0));
+            details.insert("additions".into(), json!(additions));
+            details.insert("deletions".into(), json!(deletions));
             details.insert("changedFiles".into(), json!(files.len()));
             details.insert("commits".into(), Value::Array(commits));
             details.insert("comments".into(), Value::Array(top_comments));
@@ -1967,6 +2235,16 @@ pub(super) fn list_pr_reviewer_candidates(
             while let Some(url) = next.take()
                 && page_count < 3
             {
+                let api_origin =
+                    url::Url::parse(&root).map_err(|_| "Invalid Bitbucket API root".to_owned())?;
+                let page_url = url::Url::parse(&url)
+                    .map_err(|_| "Invalid Bitbucket pagination URL".to_owned())?;
+                if page_url.origin() != api_origin.origin()
+                    || !page_url.username().is_empty()
+                    || page_url.password().is_some()
+                {
+                    return Err("Invalid Bitbucket pagination origin".to_owned());
+                }
                 let page = svc.http_json(repo, "GET", &url, None)?;
                 if let Some(arr) = page["values"].as_array() {
                     values.extend(arr.iter().cloned());
@@ -2194,53 +2472,24 @@ pub(super) fn get_pr_commit_diff(
             Ok(json!({ "diff": diff }))
         }
         ForgeKind::AzureDevOps => {
-            let (_, _, _, repo_prefix) = azure_project_and_repo(repo)?;
-            let commits_url = azure_url(
-                &root,
-                &format!("{repo_prefix}/pullRequests/{pr_number}/commits"),
-                &[],
-            );
-            let commits_raw = svc.http_json(repo, "GET", &commits_url, None)?;
-            let wanted = commit.to_ascii_lowercase();
-            let matches: Vec<String> = commits_raw["value"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|c| c["commitId"].as_str())
-                .filter(|oid| oid.to_ascii_lowercase().starts_with(&wanted))
-                .map(str::to_owned)
-                .collect();
-            if matches.len() != 1 {
-                return Err(
-                    "Commit does not uniquely match a commit in this pull request".to_owned(),
-                );
-            }
-            let full_oid = &matches[0];
-            let commit_url = azure_url(
-                &root,
-                &format!("{repo_prefix}/commits/{}", url_encode(full_oid)),
-                &[],
-            );
-            let raw = svc.http_json(repo, "GET", &commit_url, None)?;
+            let (_, _, _, prefix) = azure_project_and_repo(repo)?;
+            let raw = svc.http_json(
+                repo,
+                "GET",
+                &azure_url(
+                    &root,
+                    &format!("{prefix}/commits/{}", url_encode(commit)),
+                    &[],
+                ),
+                None,
+            )?;
             let parent = raw["parents"]
                 .as_array()
-                .and_then(|arr| arr.first())
+                .and_then(|a| a.first())
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| "Commit has no parent to diff against".to_owned())?;
-            let diff_url = azure_url(
-                &root,
-                &format!("{repo_prefix}/diffs/commits"),
-                &[
-                    ("baseVersion", parent),
-                    ("baseVersionType", "commit"),
-                    ("targetVersion", full_oid),
-                    ("targetVersionType", "commit"),
-                    ("diffCommonCommit", "true"),
-                ],
-            );
-            let _diffs = svc.http_json(repo, "GET", &diff_url, None)?;
-            Ok(json!({ "diff": "" }))
+                .ok_or("Azure commit parent is unavailable.")?;
+            Ok(json!({ "diff": azure_patches(svc, repo, parent, commit)?.1 }))
         }
         _ => Err("get_pr_commit_diff called for non-Bitbucket/Azure forge".to_owned()),
     }
@@ -2383,6 +2632,179 @@ mod tests {
             capabilities: forge.capabilities_json(true),
             cwd: PathBuf::from("."),
         }
+    }
+
+    #[test]
+    fn bitbucket_rejects_cross_origin_pagination() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = MockHttpServer::start(vec![]);
+        let mock = MockHttpServer::start(vec![
+            (200, json!({ "author": { "uuid": "{author}" } })),
+            (
+                200,
+                json!({ "values": [], "next": format!("{}/members", other.base_url) }),
+            ),
+        ]);
+        let svc = ForgeService::new_with_api_override(
+            dir.path().to_path_buf(),
+            Arc::new(EventBus::new()),
+            mock.base_url.clone(),
+            "Bearer test-bb".to_owned(),
+        );
+        let repo = test_repo(
+            ForgeKind::Bitbucket,
+            "https://bitbucket.org",
+            "workspace/repo",
+        );
+        let result = list_pr_reviewer_candidates(&svc, &repo, 42, "");
+        assert_eq!(result.unwrap_err(), "Invalid Bitbucket pagination origin");
+        assert_eq!(mock.requests().len(), 2);
+    }
+
+    #[test]
+    fn azure_patch_flights_share_only_in_progress_results() {
+        let flights = Arc::new(AzurePatchFlights::default());
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let owner = {
+            let flights = Arc::clone(&flights);
+            std::thread::spawn(move || {
+                flights.run("range".into(), || {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok((vec![], "patch".into()))
+                })
+            })
+        };
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let waiter = {
+            let flights = Arc::clone(&flights);
+            std::thread::spawn(move || {
+                flights.run("range".into(), || Err("unexpected computation".into()))
+            })
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let pending = flights.pending.lock().unwrap();
+            if pending
+                .get("range")
+                .is_some_and(|flight| Arc::strong_count(flight) >= 3)
+            {
+                break;
+            }
+            drop(pending);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let other = flights
+            .run("other".into(), || Ok((vec![], "other".into())))
+            .unwrap();
+        assert_eq!(other.1, "other");
+        release_tx.send(()).unwrap();
+        let first = owner.join().unwrap().unwrap();
+        let second = waiter.join().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(
+            flights
+                .run("range".into(), || Err("failed".into()))
+                .is_err()
+        );
+        let fresh = flights
+            .run("range".into(), || Ok((vec![], "fresh".into())))
+            .unwrap();
+        assert_eq!(fresh.1, "fresh");
+    }
+
+    #[test]
+    fn azure_wsl_unc_location_preserves_distro_and_linux_path() {
+        assert_eq!(
+            azure_wsl_location(Path::new(r"\\wsl.localhost\Ubuntu\home\me\repo")),
+            Some(("Ubuntu".into(), "/home/me/repo".into()))
+        );
+        assert_eq!(
+            azure_wsl_location(Path::new(r"\\wsl$\Debian")),
+            Some(("Debian".into(), "/".into()))
+        );
+        assert!(azure_wsl_location(Path::new(r"\\server\share\repo")).is_none());
+    }
+
+    #[test]
+    fn azure_patches_preserve_file_headers_and_hunks() {
+        assert!(
+            azure_patch(Path::new("."), "empty.txt", "empty.txt", None, Some(""))
+                .unwrap()
+                .contains("new file mode 100644\n")
+        );
+        assert!(
+            azure_patch(Path::new("."), "empty.txt", "empty.txt", Some(""), None)
+                .unwrap()
+                .contains("deleted file mode 100644\n")
+        );
+        assert!(
+            azure_patch(
+                Path::new("."),
+                "new name.txt",
+                "old name.txt",
+                Some("same\n"),
+                Some("same\n")
+            )
+            .unwrap()
+            .contains("rename from \"old name.txt\"\nrename to \"new name.txt\"\n")
+        );
+        let patch =
+            azure_patch(Path::new("."), "a.ts", "a.ts", Some("old\n"), Some("new\n")).unwrap();
+        assert!(patch.contains("--- \"a/a.ts\"\n+++ \"b/a.ts\"\n@@ "));
+        assert!(patch.contains("-old\n+new\n"));
+        assert_eq!(
+            azure_patch(Path::new("."), "a.ts", "a.ts", Some("same"), Some("same")).unwrap(),
+            ""
+        );
+    }
+
+    #[test]
+    fn azure_pr_and_commit_diffs_fetch_common_and_head_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let pr = json!({"lastMergeTargetCommit":{"commitId":"base"}, "lastMergeSourceCommit":{"commitId":"head"}});
+        let changes = json!({"commonCommit":"common", "allChangesIncluded":true,
+            "changes":[{"item":{"path":"/a.ts"},"changeType":"edit"}]});
+        let mock = MockHttpServer::start(vec![
+            (200, pr),
+            (200, changes.clone()),
+            (200, json!({"content":"old\n"})),
+            (200, json!({"content":"new\n"})),
+            (200, json!({"parents":["base"]})),
+            (200, changes),
+            (200, json!({"content":"old\n"})),
+            (200, json!({"content":"new\n"})),
+        ]);
+        let svc = ForgeService::new_with_api_override(
+            dir.path().to_path_buf(),
+            Arc::new(EventBus::new()),
+            mock.base_url.clone(),
+            "Bearer test-az".to_owned(),
+        );
+        let repo = test_repo(
+            ForgeKind::AzureDevOps,
+            "https://dev.azure.com/org",
+            "project/repo",
+        );
+        let pr = get_pr_diff(&svc, &repo, 42).unwrap();
+        let commit = get_pr_commit_diff(&svc, &repo, 42, "abcdef0").unwrap();
+        assert_eq!(pr, commit);
+        assert!(pr["diff"].as_str().unwrap().contains("-old\n+new\n"));
+        let requests = mock.requests();
+        assert_eq!(requests.len(), 8);
+        assert!(
+            requests[2]
+                .target
+                .contains("versionDescriptor.version=common")
+        );
+        assert!(
+            requests[3]
+                .target
+                .contains("versionDescriptor.version=head")
+        );
+        assert!(requests[4].target.contains("/commits/abcdef0"));
     }
 
     #[test]

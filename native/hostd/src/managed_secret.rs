@@ -21,6 +21,24 @@ pub(crate) fn is_redacted_secret(value: &str) -> bool {
     value == REDACTED_SECRET_VALUE
 }
 
+/// Capture the host-only key before the binary removes it from the child environment.
+pub fn capture_storage_key() {
+    let _ = configured_storage_key();
+}
+
+pub(crate) fn configured_storage_key() -> Result<Option<[u8; 32]>, String> {
+    static KEY: std::sync::OnceLock<Result<Option<[u8; 32]>, String>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        std::env::var("PORACODE_SECRET_STORAGE_KEY")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .as_deref()
+            .map(decode_secret_storage_key)
+            .transpose()
+    })
+    .clone()
+}
+
 pub(crate) fn decode_secret_storage_key(raw: &str) -> Result<[u8; 32], String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -66,6 +84,81 @@ use std::path::Path;
 
 const FILE_NAME: &str = "forward-origin-secret.v1.json";
 const VERSION: u64 = 1;
+
+/// Resolve the relay credential while the host owns its data root.
+/// Existing invalid credentials are preserved for explicit recovery.
+pub fn read_or_create_relay(root: &Path, injected: Option<&str>) -> Result<String, String> {
+    let injected = injected.map(str::trim);
+    if injected.is_some_and(|s| s.is_empty() || s.len() > 4096) {
+        return Err("Invalid explicit relay credential".into());
+    }
+    let path = root.join("relay-secret");
+    let read = || -> Result<Option<String>, String> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x0020_0000);
+        }
+        let file = match options.open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("Cannot read relay credential".to_owned()),
+        };
+        let metadata = file
+            .metadata()
+            .map_err(|_| "Cannot read relay credential")?;
+        if !metadata.is_file() || metadata.len() > 4096 {
+            return Err("Invalid stored relay credential".to_owned());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // SAFETY: getuid takes no arguments and has no preconditions.
+            if metadata.nlink() != 1
+                || metadata.uid() != unsafe { libc::getuid() }
+                || metadata.mode() & 0o077 != 0
+            {
+                return Err("Invalid stored relay credential".to_owned());
+            }
+        }
+        #[cfg(windows)]
+        crate::windows_file::from_file(&file).map_err(|_| "Invalid stored relay credential")?;
+        let mut value = String::new();
+        std::io::Read::read_to_string(&mut std::io::Read::take(file, 4097), &mut value)
+            .map_err(|_| "Invalid stored relay credential")?;
+        if value.len() > 4096 {
+            return Err("Invalid stored relay credential".to_owned());
+        }
+        let value = value.trim();
+        if value.is_empty() {
+            return Err("Invalid stored relay credential".to_owned());
+        }
+        Ok(Some(value.to_owned()))
+    };
+    if let Some(value) = read()? {
+        if injected.is_some_and(|s| s != value) {
+            return Err("Relay credential change requires explicit activation".into());
+        }
+        return Ok(value);
+    }
+    if let Some(value) = injected {
+        return Ok(value.to_owned());
+    }
+    std::fs::create_dir_all(root).map_err(|_| "Cannot create relay credential")?;
+    let mut key = [0u8; 32];
+    getrandom::fill(&mut key).map_err(|_| "Cannot create relay credential")?;
+    let secret = URL_SAFE_NO_PAD.encode(key);
+    // Private replacement is safe while the exclusive host lease is held.
+    crate::private_file::replace(&path, &secret).map_err(|_| "Cannot save relay credential")?;
+    Ok(secret)
+}
 
 pub fn read_or_create(root: &Path) -> Result<String, String> {
     let path = root.join(FILE_NAME);
@@ -268,6 +361,38 @@ mod tests {
                 & 0o777,
             0o600
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod relay_tests {
+    use super::*;
+
+    #[test]
+    fn relay_credential_is_persistent_and_corruption_is_preserved()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        assert!(read_or_create_relay(root.path(), Some(" ")).is_err());
+        assert_eq!(
+            read_or_create_relay(root.path(), Some("injected"))?,
+            "injected"
+        );
+        assert!(!root.path().join("relay-secret").exists());
+        let first = read_or_create_relay(root.path(), None)?;
+        assert!(read_or_create_relay(root.path(), Some("different")).is_err());
+        assert_eq!(read_or_create_relay(root.path(), Some(&first))?, first);
+        assert_eq!(first.len(), 43);
+        assert_eq!(read_or_create_relay(root.path(), None)?, first);
+        let path = root.path().join("relay-secret");
+        let alias = root.path().join("alias");
+        std::fs::hard_link(&path, &alias)?;
+        assert!(read_or_create_relay(root.path(), None).is_err());
+        assert_eq!(std::fs::read_to_string(&alias)?, first);
+        std::fs::remove_file(alias)?;
+        std::fs::write(&path, "")?;
+        assert!(read_or_create_relay(root.path(), None).is_err());
+        assert_eq!(std::fs::read(&path)?, b"");
         Ok(())
     }
 }

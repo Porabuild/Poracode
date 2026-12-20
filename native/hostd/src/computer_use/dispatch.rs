@@ -406,6 +406,7 @@ pub struct ToolContext {
     pub observation_settle_ms: u64,
     pub thread_id: Option<String>,
     pub interrupted: Arc<dyn Fn() -> bool + Send + Sync>,
+    revoked: Option<Arc<AtomicBool>>,
     pub interrupt_signal: Option<Arc<(Mutex<()>, Condvar)>>,
     pub on_input_settled: Option<InputSettledCallback>,
     pub set_session_active: Option<Arc<dyn Fn(bool) + Send + Sync>>,
@@ -532,6 +533,13 @@ pub fn dispatch_tool(
     rewrite_argument_aliases(normalized, &mut args)?;
     reject_unknown_arguments(normalized, &args, catalog)?;
 
+    if ctx
+        .revoked
+        .as_ref()
+        .is_some_and(|revoked| revoked.load(Ordering::SeqCst))
+    {
+        return Err("Computer Use session was revoked.".to_owned());
+    }
     if !POST_EXIT_ALLOWED_TOOLS.contains(&normalized) && (ctx.interrupted)() {
         return Err(
             "Computer use was ended by the user. Call computer_use.enable to start a new session before acting on the desktop again."
@@ -775,6 +783,17 @@ pub fn dispatch_tool(
             };
 
             for (index, step) in steps.iter().enumerate() {
+                if (ctx.interrupted)() {
+                    return Ok(finish(
+                        false,
+                        &window,
+                        &results,
+                        Some(
+                            json!({ "index": index, "action": step.action_name(), "effect": "refused" }),
+                        ),
+                        false,
+                    ));
+                }
                 let step_result = match step {
                     ComputerUsePerformStep::InvokeElement {
                         element_action,
@@ -1069,14 +1088,25 @@ impl ComputerUseDispatcher {
         }
     }
 
-    fn build_context(self: &Arc<Self>, thread_id: Option<&str>) -> ToolContext {
+    fn build_context(
+        self: &Arc<Self>,
+        thread_id: Option<&str>,
+        revoked: Option<Arc<AtomicBool>>,
+    ) -> ToolContext {
         let captured_generation = self.generation.load(Ordering::SeqCst);
         let dispatcher = Arc::clone(self);
         let thread_id_owned = thread_id.map(str::to_owned);
         let interrupted: Arc<dyn Fn() -> bool + Send + Sync> = {
             let dispatcher = Arc::clone(self);
             let tid = thread_id_owned.clone();
+            let revoked = revoked.clone();
             Arc::new(move || {
+                if revoked
+                    .as_ref()
+                    .is_some_and(|revoked| revoked.load(Ordering::SeqCst))
+                {
+                    return true;
+                }
                 if dispatcher.generation.load(Ordering::SeqCst) != captured_generation {
                     return true;
                 }
@@ -1119,6 +1149,7 @@ impl ComputerUseDispatcher {
             observation_settle_ms: self.observation_settle_ms,
             thread_id: thread_id_owned,
             interrupted,
+            revoked,
             interrupt_signal: Some(Arc::clone(&self.interrupt_signal)),
             on_input_settled: None,
             set_session_active,
@@ -1132,7 +1163,17 @@ impl ComputerUseDispatcher {
         args: &Map<String, Value>,
         thread_id: Option<&str>,
     ) -> Result<(Value, Vec<String>), String> {
-        let ctx = self.build_context(thread_id);
+        self.dispatch_scoped(name, args, thread_id, None)
+    }
+
+    pub(crate) fn dispatch_scoped(
+        self: &Arc<Self>,
+        name: &str,
+        args: &Map<String, Value>,
+        thread_id: Option<&str>,
+        revoked: Option<Arc<AtomicBool>>,
+    ) -> Result<(Value, Vec<String>), String> {
+        let ctx = self.build_context(thread_id, revoked);
         let tool_name = normalize_tool_name(name);
         let locked_note = match (&self.locked_use, ctx.thread_id.as_deref()) {
             (Some(lu), Some(tid)) => {

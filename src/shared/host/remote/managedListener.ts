@@ -250,6 +250,7 @@ export class ManagedListener {
         id: this.id,
         pipe,
         ingress: this.ingress,
+        cancelOnDisconnect: this.ingress?.kind === "mcp",
         socketLimits: host.principalAdmission && {
           maxSocketsPerPrincipal: host.principalAdmission.limits.maxSocketsPerPrincipal,
           maxTotalSockets: host.principalAdmission.limits.maxTotalSockets,

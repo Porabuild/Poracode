@@ -17,6 +17,10 @@
 
 pub mod acp_registry;
 pub mod binary_exec;
+mod browser_mcp;
+mod claude_mcp;
+mod claude_profile;
+pub(crate) mod crossagent_mcp;
 pub mod detection;
 pub mod detection_usage;
 pub mod execd_client;
@@ -27,13 +31,21 @@ pub mod git_admission;
 pub mod git_workspace;
 mod hex_voice;
 pub mod mcp;
+mod pi_mcp;
+mod plugin_mcp;
+mod private_mcp;
 pub mod providers;
 pub mod sessions;
 pub mod sidecar_host;
 pub mod skills_plugins;
+pub(crate) mod subagent_runs;
 pub mod terminal;
+mod terminal_buffer;
+mod terminal_mcp;
 pub mod usage;
+pub(crate) mod user_mcp;
 pub mod wsl;
+mod wsl_mcp;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,16 +73,50 @@ use sidecar_host::{SidecarHostConfig, SidecarManager};
 use skills_plugins::SkillsPluginsService;
 use terminal::TerminalAndCoreService;
 
+const HOST_ONLY_ENV: &[&str] = &[
+    "PORACODE_HOSTD_FRAMED_IPC_TOKEN",
+    "PORACODE_HOSTD_SUPERVISOR_FRAMED_TOKEN",
+    "PORACODE_HOSTD_HOOK_SECRET",
+    "PORACODE_HOSTD_RELAY_SECRET",
+    "PORACODE_HOSTD_RELAY_ORIGIN_SECRET",
+    "PORACODE_SECRET_STORAGE_KEY",
+    "PORACODE_COMPUTER_USE_MCP_TOKEN",
+    "PORACODE_COMPUTER_USE_MCP_URL",
+    "PORACODE_BROWSER_MCP_TOKEN",
+    "PORACODE_BROWSER_MCP_URL",
+    "PORACODE_CHROME_MCP_TOKEN",
+    "PORACODE_CHROME_MCP_URL",
+];
+
+pub fn host_only_env(name: &str) -> bool {
+    HOST_ONLY_ENV
+        .iter()
+        .any(|key| name.eq_ignore_ascii_case(key))
+}
+
+fn remove_host_only_env(
+    command: &mut std::process::Command,
+    keys: impl IntoIterator<Item = std::ffi::OsString>,
+) {
+    for key in keys {
+        if key.to_str().is_some_and(host_only_env) {
+            command.env_remove(key);
+        }
+    }
+}
+
 /// Embedded native Rust supervisor runtime hosted inside `poracode-hostd`.
 pub struct NativeSupervisor {
     execd: Arc<ExecdClient>,
     sidecar: Arc<SidecarManager>,
     executor: Arc<ProviderExecutor>,
     terminal: TerminalAndCoreService,
+    subagent_runs: Arc<subagent_runs::SubagentRuns>,
     git_workspace: GitWorkspaceService,
     forges: ForgeService,
-    mcp: McpService,
-    skills_plugins: SkillsPluginsService,
+    mcp: Arc<McpService>,
+    app_controls: Mutex<Option<Arc<crate::app_controls::AppControlsMcpServer>>>,
+    skills_plugins: Arc<SkillsPluginsService>,
     detection_usage: DetectionUsageService,
     sessions_service: ThreadSessionService,
     generation_service: GenerationService,
@@ -82,38 +128,6 @@ pub struct NativeSupervisor {
 }
 
 impl NativeSupervisor {
-    /// Construct the native supervisor using `poracode-execd` custody when a
-    /// verified `poracode-execd` binary is staged/discoverable, cleanly falling
-    /// back to portable direct process custody when unavailable.
-    pub fn new(
-        base_dir: PathBuf,
-        db: Arc<EmbeddedDb>,
-        events: Arc<EventBus>,
-        scrollback: Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
-        sessions: Arc<SupervisorSessionRegistry>,
-    ) -> Self {
-        let mut config = ExecdClientConfig::new(base_dir.join("execd-state"));
-        if let Some(exe) = ExecdClient::resolve_execd_binary(None) {
-            config.execd_binary = Some(exe);
-        }
-        let execd = match ExecdClient::new(config.clone()) {
-            Ok(client) => Arc::new(client),
-            Err(_) => {
-                let mut fallback = config;
-                fallback.force_direct_fallback = true;
-                Arc::new(ExecdClient::new(fallback).unwrap_or_else(|_| {
-                    let mut last_resort = ExecdClientConfig::new(base_dir.join("execd-state"));
-                    last_resort.force_direct_fallback = true;
-                    #[allow(clippy::expect_used)]
-                    ExecdClient::new(last_resort).expect("direct fallback cannot fail")
-                }))
-            }
-        };
-        Self::build(
-            base_dir, db, events, scrollback, sessions, execd, None, None, None,
-        )
-    }
-
     /// Construct with portable direct-process execution fallback (fast path
     /// for unit/integration tests that do not need external `poracode-execd`).
     pub fn new_direct(
@@ -231,12 +245,17 @@ impl NativeSupervisor {
         if let Some(auth) = &settings {
             mcp = mcp.with_settings(Arc::clone(auth));
         }
-        let skills_plugins = SkillsPluginsService::new(base_dir.clone(), Arc::clone(&events));
+        let mcp = Arc::new(mcp);
+        let skills_plugins = Arc::new(SkillsPluginsService::new(
+            base_dir.clone(),
+            Arc::clone(&events),
+        ));
         let mut detection_usage =
             DetectionUsageService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
         if let Some(auth) = &settings {
             detection_usage = detection_usage.with_settings(Arc::clone(auth));
         }
+        terminal = terminal.with_routing_statuses(detection_usage.routing_statuses());
 
         let claude_spike = matches!(
             std::env::var("PORACODE_CLAUDE_RUST_SPIKE").as_deref(),
@@ -261,6 +280,13 @@ impl NativeSupervisor {
             Arc::clone(&sidecar),
             Arc::clone(&dispatcher),
         ));
+        let subagent_runs = Arc::new(subagent_runs::SubagentRuns::new(
+            Arc::clone(terminal.subagent_registry()),
+            Arc::clone(&executor),
+        ));
+        let generation_db = Arc::clone(&db);
+        let generation_settings = settings.clone();
+        let generation_events = Arc::clone(&events);
         let sessions_service = ThreadSessionService::with_settings(
             base_dir,
             db,
@@ -271,16 +297,23 @@ impl NativeSupervisor {
             Arc::clone(&hook_coordinator),
             Arc::clone(&executor),
         );
-        let generation_service = GenerationService::new(Arc::clone(&executor), scrollback);
+        sessions_service.set_mcp(Arc::clone(&mcp));
+        sessions_service.set_plugins(Arc::clone(&skills_plugins));
+        let generation_service = GenerationService::new(Arc::clone(&executor), scrollback)
+            .with_db(generation_db)
+            .with_settings(generation_settings)
+            .with_settings_events(generation_events);
 
         Self {
             execd,
             sidecar,
             executor,
+            subagent_runs,
             terminal,
             git_workspace,
             forges,
             mcp,
+            app_controls: Mutex::new(None),
             skills_plugins,
             detection_usage,
             sessions_service,
@@ -299,9 +332,16 @@ impl NativeSupervisor {
         self.detection_usage.set_secret_storage_key(key_b64);
     }
 
+    /// Register the loopback app-controls ingress for session-scoped grants.
+    pub fn set_app_controls(&self, server: Arc<crate::app_controls::AppControlsMcpServer>) {
+        self.sessions_service.set_app_controls(Arc::clone(&server));
+        *self.app_controls.lock().unwrap_or_else(|p| p.into_inner()) = Some(server);
+    }
+
     /// Whether any embedded Rust supervisor subsystem owns `method`.
     pub fn handles_method(&self, method: &str) -> bool {
-        self.sessions_service.handles_method(method)
+        method == "cancelCrossagentRun"
+            || self.sessions_service.handles_method(method)
             || self.generation_service.handles_method(method)
             || self.terminal.handles_method(method)
             || self.git_workspace.handles_method(method)
@@ -322,8 +362,35 @@ impl NativeSupervisor {
             }
             return None;
         }
+        if method == "cancelCrossagentRun" {
+            let result = (|| {
+                let parent = payload["threadId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("threadId is required")?;
+                let run = payload["runId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 128)
+                    .ok_or("runId is required")?;
+                self.subagent_runs.cancel(parent, run)?;
+                Ok(Value::Null)
+            })();
+            return Some(result);
+        }
         if let Some(thread_id) = payload.get("threadId").and_then(Value::as_str) {
             match method {
+                "closeThread" | "closeThreadConfirmed" => {
+                    match self.terminal.close_shell(thread_id) {
+                        Ok(None) => {}
+                        Ok(Some(confirmed)) if method == "closeThreadConfirmed" => {
+                            return Some(Ok(json!({ "confirmed": confirmed })));
+                        }
+                        // Ordinary close requests retirement. Only the confirmed
+                        // variant reports proof; an unresolved shell keeps its slot.
+                        Ok(Some(_)) => return Some(Ok(Value::Null)),
+                        Err(error) => return Some(Err(error)),
+                    }
+                }
                 "writeTerminal" if self.sessions_service.has_terminal_or_retained(thread_id) => {
                     return Some(
                         self.sessions_service
@@ -378,6 +445,12 @@ impl NativeSupervisor {
         if self.generation_service.handles_method(method) {
             return Some(self.generation_service.dispatch(method, payload));
         }
+        if method == "getResourceAdmissionStatus" {
+            return Some(Ok(self.terminal.get_resource_admission_status(
+                self.sessions_service.agent_usage(),
+                self.generation_service.generation_usage(),
+            )));
+        }
         if self.terminal.handles_method(method) {
             return Some(self.terminal.dispatch(method, payload));
         }
@@ -425,6 +498,30 @@ impl NativeSupervisor {
     /// Borrow the unified [`ProviderExecutor`].
     pub fn provider_executor(&self) -> &Arc<ProviderExecutor> {
         &self.executor
+    }
+
+    pub fn flush_runtime_events(&self, thread_id: &str) {
+        self.sessions_service.flush_runtime_events(thread_id);
+    }
+
+    pub(crate) fn subagent_runs(&self) -> &Arc<subagent_runs::SubagentRuns> {
+        &self.subagent_runs
+    }
+
+    pub(crate) fn crossagent_parent(
+        &self,
+        thread_id: &str,
+        grant_id: &str,
+    ) -> Option<(Option<subagent_runs::SubagentParentPolicy>, String)> {
+        self.sessions_service.crossagent_parent(thread_id, grant_id)
+    }
+
+    pub(crate) fn crossagent_registry(&self) -> Arc<poracode_supervisor::SubagentRegistry> {
+        Arc::clone(self.terminal.subagent_registry())
+    }
+
+    pub(crate) fn crossagent_snapshot(&self) -> Value {
+        self.terminal.get_crossagent_routing()
     }
 
     /// Borrow the thread session coordinator.
@@ -499,6 +596,17 @@ impl NativeSupervisor {
         }
         self.generation_service.clean_shutdown();
         self.sessions_service.clean_shutdown();
+        if let Some(server) = self
+            .app_controls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            server.stop();
+        }
+        if !self.subagent_runs.shutdown() {
+            eprintln!("Subagent providers are still retiring after shutdown timeout");
+        }
         self.executor.clean_shutdown();
         self.terminal.clean_shutdown();
         self.git_workspace.clean_shutdown();

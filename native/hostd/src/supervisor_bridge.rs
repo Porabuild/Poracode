@@ -46,8 +46,6 @@ use crate::framed_ipc::{
 };
 
 const FRAME_LIMIT: FrameLimit = FrameLimit::new(FRAMED_IPC_MAX_FRAME_BYTES);
-/// How often the reader wakes up to observe a local close.
-const READ_POLL: Duration = Duration::from_millis(100);
 /// Bound on the peer hello exchange.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Match the relay HTTP deadline so stalled RPCs release their handler slots.
@@ -281,11 +279,13 @@ fn read_handshake_frame(
                 )),
             };
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Err(handshake_error(
                 "timed out waiting for the supervisor hello",
             ));
         }
+        stream.set_read_timeout(Some(remaining))?;
         match stream.read(&mut buffer) {
             Ok(0) => {
                 return Err(handshake_error(
@@ -306,7 +306,6 @@ fn perform_handshake(
     stream: &mut Stream,
     token: &str,
 ) -> Result<FrameDecoder, SupervisorBridgeError> {
-    stream.set_read_timeout(Some(READ_POLL))?;
     let hello = FramedIpcHello {
         kind: "hello".to_owned(),
         protocol_version: FRAMED_IPC_PROTOCOL_VERSION,
@@ -336,7 +335,6 @@ type ReplySender = Sender<ReplyOutcome>;
 struct BridgeState {
     closed: AtomicBool,
     pending: Mutex<HashMap<String, ReplySender>>,
-    events: Sender<Value>,
 }
 
 impl BridgeState {
@@ -357,7 +355,7 @@ impl BridgeState {
     }
 
     /// Route one post-handshake frame to its request or the event receiver.
-    fn dispatch(&self, value: Value) -> Result<(), String> {
+    fn dispatch(&self, value: Value, events: &Sender<Value>) -> Result<(), String> {
         if value.get("kind").and_then(Value::as_str) == Some("hello") {
             return Err("supervisor repeated its handshake".to_owned());
         }
@@ -380,7 +378,7 @@ impl BridgeState {
             }
             return Ok(());
         }
-        let _ = self.events.send(value);
+        let _ = events.send(value);
         Ok(())
     }
 }
@@ -389,6 +387,7 @@ fn read_until_closed(
     reader: &mut Stream,
     decoder: &mut FrameDecoder,
     state: &BridgeState,
+    events: &Sender<Value>,
 ) -> String {
     let mut buffer = [0u8; READ_BUFFER_BYTES];
     loop {
@@ -407,7 +406,7 @@ fn read_until_closed(
                             return format!("supervisor sent invalid JSON: {error}");
                         }
                     };
-                    if let Err(detail) = state.dispatch(value) {
+                    if let Err(detail) = state.dispatch(value, events) {
                         return detail;
                     }
                 }
@@ -419,16 +418,21 @@ fn read_until_closed(
         match reader.read(&mut buffer) {
             Ok(0) => return "supervisor closed the connection".to_owned(),
             Ok(count) => decoder.push(&buffer[..count]),
-            Err(error)
-                if error.kind() == io::ErrorKind::WouldBlock
-                    || error.kind() == io::ErrorKind::TimedOut => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return format!("supervisor connection failed: {error}"),
         }
     }
 }
 
-fn reader_loop(mut reader: Stream, mut decoder: FrameDecoder, state: Arc<BridgeState>) {
-    let detail = read_until_closed(&mut reader, &mut decoder, &state);
+fn reader_loop(
+    mut reader: Stream,
+    mut decoder: FrameDecoder,
+    state: Arc<BridgeState>,
+    events: Sender<Value>,
+) {
+    // The reader owns the only sender. EOF and local shutdown therefore wake
+    // blocked consumers after the last queued event has been delivered.
+    let detail = read_until_closed(&mut reader, &mut decoder, &state, &events);
     let _ = reader.shutdown();
     state.mark_closed();
     state.fail_requests(&detail);
@@ -468,18 +472,17 @@ impl SupervisorBridgeClient {
                 return Err(error);
             }
         };
-        stream.set_read_timeout(Some(READ_POLL))?;
+        stream.set_read_timeout(None)?;
         let reader_stream = stream.try_clone()?;
         let (event_sender, event_receiver) = mpsc::channel();
         let state = Arc::new(BridgeState {
             closed: AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
-            events: event_sender,
         });
         let reader_state = Arc::clone(&state);
         let reader = match thread::Builder::new()
             .name("hostd-supervisor-bridge".to_owned())
-            .spawn(move || reader_loop(reader_stream, decoder, reader_state))
+            .spawn(move || reader_loop(reader_stream, decoder, reader_state, event_sender))
         {
             Ok(handle) => handle,
             Err(error) => {
@@ -549,6 +552,7 @@ impl SupervisorBridgeClient {
         });
         let mut writer = lock_unpoisoned(&self.writer);
         if let Err(error) = write_json(&mut writer, &request) {
+            let _ = writer.shutdown();
             drop(writer);
             lock_unpoisoned(&self.state.pending).remove(&id);
             self.state.mark_closed();
@@ -1028,7 +1032,12 @@ mod tests {
             client.request("ping", json!({})).expect("ping"),
             json!({ "pong": true })
         );
+        let events = client.take_event_receiver().expect("events");
         client.close().expect("close");
+        assert!(matches!(
+            events.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
         assert!(client.is_closed());
         assert!(
             matches!(
@@ -1052,6 +1061,7 @@ mod tests {
         );
 
         let client = connect(&supervisor, TEST_TOKEN).expect("connect");
+        let events = client.take_event_receiver().expect("events");
         let error = client
             .request("hang", json!({}))
             .expect_err("a dropped peer must fail the pending request");
@@ -1061,6 +1071,10 @@ mod tests {
             }
             other => panic!("expected a closed-bridge failure, got {other:?}"),
         }
+        assert!(matches!(
+            events.recv_timeout(TEST_WAIT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
         assert!(client.is_closed());
         assert!(matches!(
             client.request("ping", json!({})),
@@ -1086,6 +1100,7 @@ mod tests {
         );
 
         let client = connect(&supervisor, TEST_TOKEN).expect("connect");
+        let events = client.take_event_receiver().expect("events");
         let error = client
             .request("oversize", json!({}))
             .expect_err("an oversized frame must fail the pending request");
@@ -1095,6 +1110,10 @@ mod tests {
             }
             other => panic!("expected a closed-bridge failure, got {other:?}"),
         }
+        assert!(matches!(
+            events.recv_timeout(TEST_WAIT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
         assert!(client.is_closed());
     }
 

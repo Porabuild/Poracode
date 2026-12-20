@@ -20,6 +20,7 @@ pub(super) fn read(tx: &Transaction<'_>) -> OpResult<Value> {
     // union, including unproven retirement markers, without a query per row.
     let quarantined_sql = format!(
         "SELECT scope_key FROM executor_quarantined_scopes
+         UNION SELECT scope_key FROM inventory_v6_quarantine
          UNION SELECT scope_key FROM executor_rejected_constraints
          UNION SELECT scope_key FROM executor_contradiction_scopes
          UNION SELECT c.scope_key FROM execution_claims c JOIN execution_operations o

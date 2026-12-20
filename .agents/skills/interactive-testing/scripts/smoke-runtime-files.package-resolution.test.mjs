@@ -4,7 +4,37 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { test } from "node:test";
-import { copyRuntimeDependencies } from "./smoke-runtime-files.mjs";
+import { copyRuntimeDependencies, linkBuildDependencies } from "./smoke-runtime-files.mjs";
+
+void test("links declared workspaces to the current snapshot when installed links point elsewhere", async () => {
+  const root = await mkdtemp(join(tmpdir(), "poracode-workspace-links-"));
+  const repo = join(root, "repo");
+  const app = join(root, "app");
+  const other = join(root, "other");
+  try {
+    await mkdir(join(repo, "packages", "fixture"), { recursive: true });
+    await mkdir(join(app, "packages", "fixture"), { recursive: true });
+    await mkdir(join(repo, "node_modules", "@fixture"), { recursive: true });
+    await mkdir(other);
+    await writeFile(
+      join(repo, "package.json"),
+      JSON.stringify({ workspaces: ["packages/fixture"] }),
+    );
+    await writeFile(
+      join(repo, "packages", "fixture", "package.json"),
+      JSON.stringify({ name: "@fixture/pkg" }),
+    );
+    const { symlink } = await import("node:fs/promises");
+    await symlink(other, join(repo, "node_modules", "@fixture", "pkg"), "junction");
+    await linkBuildDependencies(repo, app);
+    assert.equal(
+      await realpath(join(app, "node_modules", "@fixture", "pkg")),
+      join(app, "packages", "fixture"),
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 void test("copies a declared transitive npm package whose name is also a Node builtin", async () => {
   const root = await mkdtemp(join(tmpdir(), "poracode-builtin-package-"));

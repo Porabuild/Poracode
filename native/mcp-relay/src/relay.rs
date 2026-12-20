@@ -20,14 +20,13 @@
 use crate::config::RelayConfig;
 use crate::messages::{
     self, ClientMessage, IdKey, RelayMessage, id_key, is_tools_list_result, parse_client_message,
-    parse_messages,
 };
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread;
@@ -269,12 +268,6 @@ struct CancelNotification<'a> {
     jsonrpc: &'static str,
     method: &'static str,
     params: CancelParams<'a>,
-}
-
-struct HttpResult {
-    status: u16,
-    content_type: String,
-    body: String,
 }
 
 pub struct Relay {
@@ -570,54 +563,31 @@ impl Relay {
         if self.closing.load(Ordering::SeqCst) || !self.is_current(&job.key, job.serial) {
             return;
         }
-        match self.post(
+        let result = self.post(
             &job.line,
             &self.agent_requests,
             Some((&job.key, job.serial)),
-        ) {
-            Err(message) => {
-                if self.settle_if_current(&job.key, job.serial).is_none() {
-                    return;
+            |message| {
+                let is_reply = message.value.get("method").is_none()
+                    && message.value.get("id").and_then(id_key).as_ref() == Some(&job.key);
+                if is_reply && !self.is_current(&job.key, job.serial) {
+                    return Ok(());
                 }
-                self.fail_raw(&job.id_raw, -32603, &message);
-            }
-            Ok(result) => {
-                if result.status >= 300 {
-                    if self.settle_if_current(&job.key, job.serial).is_some() {
-                        self.fail_raw(
-                            &job.id_raw,
-                            -32603,
-                            &format!("MCP server responded with HTTP {}", result.status),
-                        );
-                    }
-                    return;
-                }
-                let messages = match parse_messages(&result.content_type, &result.body) {
-                    Ok(messages) => messages,
-                    Err(error) => {
-                        if self.settle_if_current(&job.key, job.serial).is_some() {
-                            self.fail_raw(&job.id_raw, -32603, &error.to_string());
-                        }
-                        return;
-                    }
-                };
-                let mut deliver_error = None;
-                for message in messages {
-                    if let Err(error) = self.deliver(message) {
-                        deliver_error = Some(error);
-                        break;
-                    }
-                }
-                if let Some(error) = deliver_error {
-                    if self.settle_if_current(&job.key, job.serial).is_some() {
-                        self.fail_raw(&job.id_raw, -32603, &error);
-                    }
-                    return;
-                }
-                if self.settle_if_current(&job.key, job.serial).is_some() {
-                    self.fail_raw(&job.id_raw, -32603, "MCP server returned no response");
-                }
-            }
+                self.deliver(message)
+            },
+        );
+        let Some(entry) = self.settle_if_current(&job.key, job.serial) else {
+            return;
+        };
+        self.complete_init(&entry);
+        match result {
+            Err(message) => self.fail_raw(&job.id_raw, -32603, &message),
+            Ok(status) if status >= 300 => self.fail_raw(
+                &job.id_raw,
+                -32603,
+                &format!("MCP server responded with HTTP {status}"),
+            ),
+            Ok(_) => self.fail_raw(&job.id_raw, -32603, "MCP server returned no response"),
         }
     }
 
@@ -626,20 +596,9 @@ impl Relay {
         if self.closing.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(result) = self.post(&line, &self.agent_other, None) else {
-            return;
-        };
-        if result.status >= 300 {
-            return;
-        }
-        let Ok(messages) = parse_messages(&result.content_type, &result.body) else {
-            return;
-        };
-        for message in messages {
-            if self.deliver(message).is_err() {
-                break;
-            }
-        }
+        let _ = self.post(&line, &self.agent_other, None, |message| {
+            self.deliver(message)
+        });
     }
 
     fn request_timeout(&self, key: &IdKey, serial: u64) {
@@ -690,6 +649,7 @@ impl Relay {
             {
                 lock(&self.session).protocol_version = Some(version.to_string());
             }
+            self.complete_init(&entry);
             if entry.method == "tools/list" && is_tools_list_result(&message.value) {
                 let mut value = message.value.clone();
                 match messages::filter_tools_list(&mut value, &self.config.disabled_tools) {
@@ -731,7 +691,8 @@ impl Relay {
         line: &str,
         agent: &Agent,
         reply_to: Option<(&IdKey, u64)>,
-    ) -> Result<HttpResult, String> {
+        deliver: impl FnMut(RelayMessage) -> Result<(), String>,
+    ) -> Result<u16, String> {
         let mut request = agent.post(self.url.as_str());
         for (name, value) in self.session_headers() {
             request = request.header(name.as_str(), value.as_str());
@@ -748,13 +709,16 @@ impl Relay {
             self.capture_session(&response);
         }
         let status = response.status().as_u16();
-        let content_type = header_value(&response, "content-type").unwrap_or_default();
-        let body = read_body(&mut response)?;
-        Ok(HttpResult {
-            status,
-            content_type,
-            body,
-        })
+        if status < 300 {
+            let content_type = header_value(&response, "content-type").unwrap_or_default();
+            crate::framing::read_http_messages(
+                response.body_mut().as_reader(),
+                &content_type,
+                reply_to.map(|(key, _)| key),
+                deliver,
+            )?;
+        }
+        Ok(status)
     }
 
     fn capture_session(&self, response: &ureq::http::Response<ureq::Body>) {
@@ -885,16 +849,6 @@ fn write_stripped<W: Write>(out: &mut W, text: &str) -> io::Result<()> {
     out.flush()
 }
 
-fn read_body(response: &mut ureq::http::Response<ureq::Body>) -> Result<String, String> {
-    let mut bytes = Vec::new();
-    response
-        .body_mut()
-        .as_reader()
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
 /// Pulls jobs from the pool until the idle timeout expires or the pool
 /// closes and drains. The timeout re-check, count decrement and queue drain
 /// all happen under the pool lock, atomically with `enqueue`'s intake
@@ -982,6 +936,7 @@ mod tests {
     use super::*;
     use crate::config::RelayConfig;
     use std::collections::HashSet;
+    use std::io::Read;
 
     fn test_config() -> RelayConfig {
         RelayConfig {

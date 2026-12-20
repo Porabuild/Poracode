@@ -23,5 +23,7 @@ export default defineConfig({
     testTimeout: 20_000,
     hookTimeout: 20_000,
     fileParallelism: true,
+    // Each Windows worker can launch a host job, ConPTY and ACL checks.
+    ...(process.platform === "win32" ? { maxWorkers: 4 } : {}),
   },
 });

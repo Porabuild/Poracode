@@ -2,7 +2,7 @@
 //!
 //! The command reports which native service manager this platform uses and
 //! the current owner state from [`crate::status`]. It never installs, starts,
-//! stops, or contacts a service, so it is safe on a stopped profile.
+//! or stops a service.
 
 use std::path::Path;
 
@@ -18,8 +18,8 @@ pub enum ServiceManager {
     Launchd,
     /// Linux system units.
     Systemd,
-    /// Windows service control manager.
-    WindowsService,
+    /// Windows Task Scheduler.
+    WindowsTask,
     /// A platform without a known service manager.
     Unknown,
 }
@@ -28,9 +28,9 @@ impl ServiceManager {
     /// Stable lowercase name used in JSON and text output.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Launchd => "launchd",
+            Self::Launchd => "launchd-agent",
             Self::Systemd => "systemd",
-            Self::WindowsService => "windows-service",
+            Self::WindowsTask => "windows-task",
             Self::Unknown => "unknown",
         }
     }
@@ -43,7 +43,7 @@ pub const fn platform_service_manager() -> ServiceManager {
     } else if cfg!(target_os = "linux") {
         ServiceManager::Systemd
     } else if cfg!(windows) {
-        ServiceManager::WindowsService
+        ServiceManager::WindowsTask
     } else {
         ServiceManager::Unknown
     }
@@ -60,6 +60,8 @@ pub const fn service_manager_kind() -> &'static str {
 pub struct ServiceStatus {
     /// Platform service manager kind.
     pub service_manager: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_registration: Option<String>,
     /// Owner lease state, flattened to keep `status` field names.
     #[serde(flatten)]
     pub owner: OwnerStatus,
@@ -69,6 +71,19 @@ pub struct ServiceStatus {
 pub fn inspect(root: &Path) -> ServiceStatus {
     ServiceStatus {
         service_manager: service_manager_kind(),
+        native_registration: if crate::standalone::registration_present(
+            &root.join(".native-service-v1.json"),
+        )
+        .unwrap_or(true)
+        {
+            Some(match crate::service_native::inspect_registration(root) {
+                Ok(true) => "installed".to_owned(),
+                Ok(false) => "absent".to_owned(),
+                Err(_) => "unusable".to_owned(),
+            })
+        } else {
+            None
+        },
         owner: status::inspect(root),
     }
 }
@@ -88,8 +103,30 @@ pub fn run(options: &ServiceStatusOptions) -> i32 {
         return 0;
     }
     println!("serviceManager: {}", report.service_manager);
+    if let Some(registration) = &report.native_registration {
+        println!("nativeRegistration: {registration}");
+    }
     print!("{}", status::render_text(&report.owner));
     0
+}
+
+/// Remove only a verified native service with a stopped owner.
+pub fn uninstall(options: &ServiceStatusOptions) -> i32 {
+    let root = options.root.clone().unwrap_or_else(default_host_root);
+    match crate::service_native::uninstall(&root) {
+        Ok(()) => {
+            if options.json {
+                println!("{}", serde_json::json!({"removed": true}));
+            } else {
+                println!("Native service removed.");
+            }
+            0
+        }
+        Err(error) => {
+            eprintln!("poracode-cli: {error}");
+            1
+        }
+    }
 }
 
 #[cfg(test)]
@@ -101,11 +138,11 @@ mod tests {
     #[test]
     fn manager_kind_matches_the_platform() {
         let expected = if cfg!(target_os = "macos") {
-            "launchd"
+            "launchd-agent"
         } else if cfg!(target_os = "linux") {
             "systemd"
         } else if cfg!(windows) {
-            "windows-service"
+            "windows-task"
         } else {
             "unknown"
         };

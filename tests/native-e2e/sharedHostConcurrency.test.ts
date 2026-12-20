@@ -25,7 +25,7 @@ import {
   BURST_OPS_PER_CLIENT,
   expectOk,
   gitWriteStageAndVerify,
-  posixLocation,
+  workloadLocation,
   quiesceAndAssertConvergence,
   renameProjectAndAwaitFanout,
   runConcurrentBurst,
@@ -282,7 +282,11 @@ describe.skipIf(!entrypoint)(
         const seeded = projects.find((entry) => entry.name === SEED_PROJECT_NAME);
         assert(seeded, `seeded project ${SEED_PROJECT_NAME} must exist`);
         const location = seeded?.location as { kind?: string; path?: string } | undefined;
-        assert.strictEqual(location?.kind, "posix", "seeded project must be a posix location");
+        assert.strictEqual(
+          location?.kind,
+          process.platform === "win32" ? "windows" : "posix",
+          "seeded project must use the native location kind",
+        );
         project = {
           projectId: String(seeded?.id),
           locationPath: String(location?.path),
@@ -293,7 +297,7 @@ describe.skipIf(!entrypoint)(
           "seeded project must live in the isolated fixture repo",
         );
         const cold = await bootstrap.gitProcedure("git-status-cold", "getGitStatus", {
-          projectLocation: posixLocation(workloadProject()),
+          projectLocation: workloadLocation(workloadProject()),
         });
         expectOk(cold.status, "warmup getGitStatus", cold.body);
         assert(

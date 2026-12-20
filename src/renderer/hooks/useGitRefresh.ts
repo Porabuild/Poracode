@@ -23,6 +23,7 @@ import { isRemoteProjectUnreachable } from "@/renderer/state/remoteServers/reach
 import { shouldPollProject } from "@/renderer/state/wslBackgroundActivity";
 import {
   cleanupGitRefreshProjects,
+  getProjectActiveWorktreePaths,
   getWatcherRefreshMode,
   ownsGitProjectWatches,
   prefetchBranchPrData,
@@ -87,6 +88,9 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
     // Projects whose watch settled in this run. A project watch replaces every
     // watcher of that project's worktrees, so worktree sets register after it.
     const watchedProjectIds = new Set<string>();
+    const nativeWslWatches = new Map<string, Set<string | undefined>>();
+    const wslFallbackProjects = new Set<string>();
+    let wslStatusPollIntervalId: ReturnType<typeof setInterval> | undefined;
 
     let isActive = true;
     const lastFetchTimes = new Map<string, number>();
@@ -248,6 +252,7 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
         activeProjects.filter((project) => watchedProjectIds.has(project.id)),
       );
       syncPendingPrRefreshProjects(activeProjects);
+      syncWslStatusPolling();
     }
 
     // An unreachable paired host cannot be told to stop watching: the call would
@@ -275,6 +280,15 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
     }
 
     const unsubWatcher = readBridge().onSupervisorEvent((event) => {
+      if (event.type === "project-tree-changed" && event.wslWatch) {
+        const ready = nativeWslWatches.get(event.projectId);
+        const available = event.wslWatch === "native-v1";
+        if (ready && ready.has(event.worktreePath) !== available) {
+          if (available) ready.add(event.worktreePath);
+          else ready.delete(event.worktreePath);
+          syncWslStatusPolling();
+        }
+      }
       // Ignore-only edits still refresh file views. Older hosts/fallbacks omit
       // the hint, so their worktree notifications retain the full refresh.
       if (
@@ -316,6 +330,7 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
       for (const project of removed) {
         projectRuns.delete(project.id);
         watchedProjectIds.delete(project.id);
+        nativeWslWatches.delete(project.id);
         const entry = watcherDebounceTimers.get(project.id);
         if (entry) clearTimeout(entry.timer);
         watcherDebounceTimers.delete(project.id);
@@ -486,7 +501,7 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
       if (typeof document !== "undefined" && !document.hasFocus()) return;
       const priorityProjectIds = getPriorityProjectIds();
       for (const project of activeProjects) {
-        if (project.location.kind !== "wsl") continue;
+        if (!wslFallbackProjects.has(project.id)) continue;
         if (!shouldPollProject(project)) continue;
         if (!priorityProjectIds.has(project.id)) continue;
         void refreshGitProject(project, "poll", "status", {
@@ -505,13 +520,34 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
       () => void fetchRemotes(),
       Math.min(GIT_FETCH_PRIORITY_INTERVAL_MS, GIT_FETCH_BACKGROUND_INTERVAL_MS),
     );
-    const wslStatusPollIntervalId = setInterval(pollPriorityWslStatus, WSL_STATUS_POLL_INTERVAL_MS);
+    function syncWslStatusPolling() {
+      wslFallbackProjects.clear();
+      for (const project of activeProjects) {
+        if (project.location.kind !== "wsl") continue;
+        const ready = nativeWslWatches.get(project.id) ?? new Set<string | undefined>();
+        nativeWslWatches.set(project.id, ready);
+        // The root and each external worktree have independent subscriptions.
+        const paths = new Set(getProjectActiveWorktreePaths(project.id));
+        for (const path of ready) {
+          if (path !== undefined && !paths.has(path)) ready.delete(path);
+        }
+        if (!ready.has(undefined) || ready.size !== paths.size + 1) {
+          wslFallbackProjects.add(project.id);
+        }
+      }
+      if (wslFallbackProjects.size > 0 && wslStatusPollIntervalId === undefined) {
+        wslStatusPollIntervalId = setInterval(pollPriorityWslStatus, WSL_STATUS_POLL_INTERVAL_MS);
+      } else if (wslFallbackProjects.size === 0 && wslStatusPollIntervalId !== undefined) {
+        clearInterval(wslStatusPollIntervalId);
+        wslStatusPollIntervalId = undefined;
+      }
+    }
 
     return () => {
       isActive = false;
       clearTimeout(initialFetchTimer);
       clearInterval(fetchIntervalId);
-      clearInterval(wslStatusPollIntervalId);
+      if (wslStatusPollIntervalId !== undefined) clearInterval(wslStatusPollIntervalId);
       for (const entry of watcherDebounceTimers.values()) clearTimeout(entry.timer);
       watcherDebounceTimers.clear();
       for (const entry of watcherDetailTimers.values()) clearTimeout(entry.timer);

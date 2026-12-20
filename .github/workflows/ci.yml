@@ -588,6 +588,10 @@ jobs:
         run: cargo build --locked -p poracode-execd
 
       - name: Test host services
+        # Keep SQLite fixtures on the runner work volume, away from Windows profile I/O.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: >-
           cargo test --locked -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner
           -p poracode-supervisor -p poracode-cli -p poracode-relay -p poracode-chrome-native-host
@@ -835,6 +839,9 @@ jobs:
 
       - name: Project tree perf suite
         env:
+          # Compare process and staging costs on the same memory-backed filesystem.
+          TMPDIR: /dev/shm
+          PORACODE_PERF_REPS: "9"
           PORACODE_GIT_HELPER_BIN: ${{ github.workspace }}/native/target/ci-release/poracode-git-helper
           PORACODE_HOSTD_BIN: ${{ github.workspace }}/native/target/debug/poracode-hostd
         run: bun run test:perf:project-tree

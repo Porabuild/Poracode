@@ -9,26 +9,33 @@
 //! process back to [`SidecarLifecycleState::Stopped`] once
 //! `idle_timeout_ms` elapses with zero active sessions.
 
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::collections::{BTreeMap, HashMap};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(all(test, unix))]
+use std::time::Instant;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use poracode_supervisor::sidecar::{
     SIDECAR_PROTOCOL_VERSION, SidecarEvent, SidecarLifecycle, SidecarLifecycleState, SidecarPolicy,
-    SidecarRequest, SidecarToolCallStatus,
+    SidecarRequest, SidecarRuntimeEvent, SidecarToolCallStatus, SidecarWslLocation,
 };
 use serde_json::Value;
 use uuid::Uuid;
 
+// Matches DEFAULT_MAX_FRAME_BYTES in sidecarEntry.ts. An oversized line
+// cannot be correlated with a turn once the receiver discards it.
+const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const START_SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
-const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
-const SHUTDOWN_POLL: Duration = Duration::from_millis(20);
+// Provider disposal can spend 2s on SDK return and up to 6s terminating its process tree.
+// Waiting returns immediately when the sidecar exits normally.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
 const MAX_ANCESTOR_SEARCH_DEPTH: usize = 5;
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -124,6 +131,7 @@ pub trait SidecarSessionSink: Send + Sync {
     fn on_text_delta(&self, session_id: &str, turn_id: &str, delta: &str);
 
     /// A tool call started, completed, or failed.
+    #[allow(clippy::too_many_arguments)]
     fn on_tool_call(
         &self,
         session_id: &str,
@@ -132,7 +140,11 @@ pub trait SidecarSessionSink: Send + Sync {
         name: &str,
         status: SidecarToolCallStatus,
         input: Option<&Value>,
+        result: Option<&Value>,
     );
+
+    /// An allowlisted reasoning, consumption or context update for a turn.
+    fn on_runtime_event(&self, _session_id: &str, _turn_id: &str, _event: &SidecarRuntimeEvent) {}
 
     /// A turn completed and the session is idle again.
     fn on_turn_completed(&self, session_id: &str, turn_id: &str, stop_reason: Option<&str>);
@@ -160,6 +172,9 @@ pub trait SidecarSessionSink: Send + Sync {
     ) {
     }
 
+    /// A user-facing advisory, including one received after a turn ends.
+    fn on_session_warning(&self, _session_id: &str, _message: &str) {}
+
     /// A session-level or sidecar-level error arrived.
     fn on_error(&self, session_id: Option<&str>, code: &str, message: &str, fatal: bool);
 }
@@ -178,17 +193,42 @@ type PendingRpcEntry = (Option<String>, mpsc::Sender<Result<Value, String>>);
 
 impl ManagerState {
     fn next_idle_wait(&self, now: u64) -> Option<Duration> {
-        if !self.lifecycle.is_idle() {
-            return None;
+        self.lifecycle
+            .idle_remaining_ms(now)
+            .map(Duration::from_millis)
+    }
+}
+
+struct SidecarChild {
+    process: Child,
+    #[cfg(windows)]
+    _job: poracode_supervisor::provider_transport::WindowsJob,
+}
+
+impl SidecarChild {
+    fn spawn(command: &mut Command) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
         }
-        let timeout_ms = self.lifecycle.policy().idle_timeout_ms;
-        if self.lifecycle.should_reap_idle(now) {
-            return Some(Duration::ZERO);
-        }
-        // Compute remaining time until idle deadline; when idle_timeout_ms == 0
-        // and the clock went backwards, poll at 10ms.
-        let _ = now;
-        Some(Duration::from_millis(timeout_ms.clamp(1, 5_000)))
+        #[cfg(windows)]
+        let (process, job) = poracode_supervisor::provider_transport::WindowsJob::spawn(command)?;
+        #[cfg(not(windows))]
+        let process = command.spawn()?;
+        Ok(Self {
+            process,
+            #[cfg(windows)]
+            _job: job,
+        })
+    }
+
+    fn shutdown(mut self, grace: Duration) {
+        // On Windows dropping the job also closes descendant copies of stdout.
+        #[cfg(unix)]
+        let _ = super::binary_exec::wait_unreaped_child(&mut self.process, grace, true, true);
+        #[cfg(not(unix))]
+        let _ = super::binary_exec::wait_child_with_timeout(&mut self.process, grace, false);
     }
 }
 
@@ -197,7 +237,7 @@ struct SidecarInner {
     state: Mutex<ManagerState>,
     cv: Condvar,
     stdin: Mutex<Option<ChildStdin>>,
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<SidecarChild>>,
     reader_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -313,6 +353,38 @@ impl SidecarManager {
         cwd: &str,
         model: Option<&str>,
         resume_session_id: Option<&str>,
+        mcp_servers: &[Value],
+        sink: Arc<dyn SidecarSessionSink>,
+    ) -> Result<(), String> {
+        self.start_session_with_profile_env(
+            session_id,
+            thread_id,
+            provider_id,
+            cwd,
+            model,
+            resume_session_id,
+            mcp_servers,
+            None,
+            None,
+            None,
+            sink,
+        )
+    }
+
+    /// Start a session with an environment scoped to its provider worker.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_session_with_profile_env(
+        &self,
+        session_id: &str,
+        thread_id: &str,
+        provider_id: &str,
+        cwd: &str,
+        model: Option<&str>,
+        resume_session_id: Option<&str>,
+        mcp_servers: &[Value],
+        profile_env: Option<&BTreeMap<String, String>>,
+        context_size: Option<&str>,
+        wsl_location: Option<&SidecarWslLocation>,
         sink: Arc<dyn SidecarSessionSink>,
     ) -> Result<(), String> {
         if session_id.trim().is_empty() {
@@ -327,12 +399,24 @@ impl SidecarManager {
         if cwd.trim().is_empty() {
             return Err("sidecar cwd must not be empty".to_owned());
         }
-
-        self.ensure_running()?;
+        if profile_env.is_some_and(|env| env.keys().any(|key| super::host_only_env(key))) {
+            return Err("sidecar profile environment contains a reserved key".to_owned());
+        }
+        if wsl_location.is_some()
+            && (profile_env.is_some()
+                || !matches!(provider_id, "claude" | "cursor")
+                || (provider_id == "cursor" && !mcp_servers.is_empty())
+                || (!mcp_servers.is_empty()
+                    && wsl_location
+                        .and_then(|location| location.relay_path.as_ref())
+                        .is_none()))
+        {
+            return Err("WSL sidecar cannot use this provider configuration".to_owned());
+        }
 
         let (start_tx, start_rx) = mpsc::channel::<Result<(), String>>();
         {
-            let mut state = lock_unpoisoned(&self.inner.state);
+            let mut state = self.ensure_running()?;
             if state.disposed {
                 return Err("SidecarManager has been shut down".to_owned());
             }
@@ -353,8 +437,12 @@ impl SidecarManager {
             thread_id: thread_id.to_owned(),
             provider_id: provider_id.to_owned(),
             cwd: cwd.to_owned(),
+            wsl_location: wsl_location.cloned(),
             model: model.map(str::to_owned),
             resume_session_id: resume_session_id.map(str::to_owned),
+            mcp_servers: mcp_servers.to_vec(),
+            profile_env: profile_env.cloned(),
+            context_size: context_size.map(str::to_owned),
         };
         if let Err(err) = send_request(&self.inner.stdin, &request) {
             self.rollback_failed_start(session_id);
@@ -378,6 +466,31 @@ impl SidecarManager {
 
     /// Send a user prompt to an active sidecar session.
     pub fn send_prompt(&self, session_id: &str, turn_id: &str, prompt: &str) -> Result<(), String> {
+        self.send_prompt_with_mcp(session_id, turn_id, prompt, None)
+    }
+
+    pub fn send_prompt_with_mcp(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        prompt: &str,
+        mcp_servers: Option<Vec<Value>>,
+    ) -> Result<(), String> {
+        self.send_prompt_with_mcp_and_config(session_id, turn_id, prompt, mcp_servers, None, None)
+    }
+
+    pub fn send_prompt_with_mcp_and_config(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        prompt: &str,
+        mcp_servers: Option<Vec<Value>>,
+        config: Option<&Value>,
+        relay_path: Option<&str>,
+    ) -> Result<(), String> {
+        if config.is_some_and(|value| !value.is_object()) {
+            return Err("sidecar turn config must be an object".to_owned());
+        }
         if session_id.trim().is_empty() || turn_id.trim().is_empty() {
             return Err("session_id and turn_id must not be empty".to_owned());
         }
@@ -405,6 +518,9 @@ impl SidecarManager {
                 session_id: session_id.to_owned(),
                 turn_id: turn_id.to_owned(),
                 prompt: prompt.to_owned(),
+                mcp_servers,
+                relay_path: relay_path.map(str::to_owned),
+                config: config.cloned(),
             },
         )
     }
@@ -511,6 +627,19 @@ impl SidecarManager {
 
     /// Deliver a native mid-turn steer onto a live sidecar session.
     pub fn steer_turn(&self, session_id: &str, turn_id: &str, prompt: &str) -> Result<(), String> {
+        self.steer_turn_with_config(session_id, turn_id, prompt, None)
+    }
+
+    pub fn steer_turn_with_config(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+    ) -> Result<(), String> {
+        if config.is_some_and(|value| !value.is_object()) {
+            return Err("sidecar turn config must be an object".to_owned());
+        }
         if turn_id.trim().is_empty() || prompt.trim().is_empty() {
             return Err("turn_id and prompt must not be empty".to_owned());
         }
@@ -519,6 +648,7 @@ impl SidecarManager {
             session_id: session_id.to_owned(),
             turn_id: turn_id.to_owned(),
             prompt: prompt.to_owned(),
+            config: config.cloned(),
         })
         .map(|_| ())
     }
@@ -577,12 +707,30 @@ impl SidecarManager {
                 let _ = tx.send(Err("sidecar session ended before RPC completed".to_owned()));
             }
         }
-        let res = state
-            .lifecycle
-            .end_session(now_ms())
-            .map_err(|err| err.to_string());
+        let generation = state.generation;
+        drop(state);
+        let sent = encode_request(&SidecarRequest::EndSession {
+            session_id: session_id.to_owned(),
+        })
+        .and_then(|line| {
+            let mut stdin = lock_unpoisoned(&self.inner.stdin);
+            if lock_unpoisoned(&self.inner.state).generation == generation {
+                write_request(&mut stdin, &line)
+            } else {
+                Err("sidecar generation changed before session cleanup".to_owned())
+            }
+        });
+        let mut state = lock_unpoisoned(&self.inner.state);
+        let res = if state.generation == generation {
+            state
+                .lifecycle
+                .end_session(now_ms())
+                .map_err(|err| err.to_string())
+        } else {
+            Err("sidecar generation changed before session cleanup".to_owned())
+        };
         self.inner.cv.notify_all();
-        res
+        sent.and(res)
     }
 
     /// Cleanly shut down the sidecar process (if running) and stop the idle
@@ -605,15 +753,10 @@ impl SidecarManager {
     }
 
     fn rollback_failed_start(&self, session_id: &str) {
-        let mut state = lock_unpoisoned(&self.inner.state);
-        state.pending_starts.remove(session_id);
-        if state.sessions.remove(session_id).is_some() {
-            let _ = state.lifecycle.end_session(now_ms());
-            self.inner.cv.notify_all();
-        }
+        let _ = self.end_session(session_id);
     }
 
-    fn ensure_running(&self) -> Result<(), String> {
+    fn ensure_running(&self) -> Result<MutexGuard<'_, ManagerState>, String> {
         let my_gen = {
             let mut state = lock_unpoisoned(&self.inner.state);
             loop {
@@ -630,7 +773,7 @@ impl SidecarManager {
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
                             continue;
                         }
-                        return Ok(());
+                        return Ok(state);
                     }
                     SidecarLifecycleState::Starting | SidecarLifecycleState::Draining { .. } => {
                         state = self
@@ -663,7 +806,7 @@ impl SidecarManager {
                     return Err(err.to_string());
                 }
                 self.inner.cv.notify_all();
-                Ok(())
+                Ok(state)
             }
             Err(err) => {
                 shutdown_child_handles(&self.inner, false);
@@ -683,36 +826,32 @@ impl SidecarManager {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
 
-        let mut child = command
-            .spawn()
-            .map_err(|err| format!("failed to spawn Node sidecar: {err}"))?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "sidecar stdin handle unavailable".to_owned())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "sidecar stdout handle unavailable".to_owned())?;
-
         let hello_line = SidecarRequest::Hello {
             protocol_version: SIDECAR_PROTOCOL_VERSION,
             client_version: self.inner.config.client_version.clone(),
         }
         .to_line()
         .map_err(|err| err.to_string())?;
-        stdin
+        let mut owned = SidecarChild::spawn(&mut command)
+            .map_err(|err| format!("failed to spawn Node sidecar: {err}"))?;
+        let (Some(mut stdin), Some(stdout)) =
+            (owned.process.stdin.take(), owned.process.stdout.take())
+        else {
+            owned.shutdown(Duration::ZERO);
+            return Err("sidecar stdio unavailable".to_owned());
+        };
+        if let Err(err) = stdin
             .write_all(hello_line.as_bytes())
             .and_then(|()| stdin.write_all(b"\n"))
             .and_then(|()| stdin.flush())
-            .map_err(|err| {
-                let _ = child.kill();
-                let _ = child.wait();
-                format!("failed to write sidecar hello frame: {err}")
-            })?;
+        {
+            drop(stdin);
+            owned.shutdown(Duration::ZERO);
+            return Err(format!("failed to write sidecar hello frame: {err}"));
+        }
 
         *lock_unpoisoned(&self.inner.stdin) = Some(stdin);
-        *lock_unpoisoned(&self.inner.child) = Some(child);
+        *lock_unpoisoned(&self.inner.child) = Some(owned);
 
         let (hello_tx, hello_rx) = mpsc::channel::<Result<String, String>>();
         let reader_inner = Arc::clone(&self.inner);
@@ -800,6 +939,12 @@ fn resolve_unpacked_asar_path(path: &Path) -> PathBuf {
 }
 
 fn build_sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> {
+    let mut command = sidecar_command(config)?;
+    super::remove_host_only_env(&mut command, std::env::vars_os().map(|(key, _)| key));
+    Ok(command)
+}
+
+fn sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> {
     if let Some(cmd) = std::env::var_os("PORACODE_SIDECAR_CMD")
         && !cmd.is_empty()
     {
@@ -842,9 +987,20 @@ fn send_request(
     stdin_mutex: &Mutex<Option<ChildStdin>>,
     req: &SidecarRequest,
 ) -> Result<(), String> {
+    let line = encode_request(req)?;
+    write_request(&mut lock_unpoisoned(stdin_mutex), &line)
+}
+
+fn encode_request(req: &SidecarRequest) -> Result<String, String> {
     let line = req.to_line().map_err(|err| err.to_string())?;
-    let mut guard = lock_unpoisoned(stdin_mutex);
-    let stdin = guard
+    if line.len() > MAX_REQUEST_BYTES {
+        return Err("Sidecar request exceeds the 4 MiB frame limit.".to_owned());
+    }
+    Ok(line)
+}
+
+fn write_request(stdin: &mut Option<ChildStdin>, line: &str) -> Result<(), String> {
+    let stdin = stdin
         .as_mut()
         .ok_or_else(|| "sidecar stdin is closed".to_owned())?;
     stdin
@@ -866,8 +1022,26 @@ fn reader_loop(
 
     loop {
         line.clear();
-        match reader.read_line(&mut line) {
+        match (&mut reader)
+            .take(MAX_REQUEST_BYTES as u64 + 1)
+            .read_line(&mut line)
+        {
             Ok(0) => break,
+            Ok(_) if line.len() > MAX_REQUEST_BYTES => {
+                if let Some(tx) = hello_tx.take() {
+                    let _ = tx.send(Err("Sidecar frame exceeds the 4 MiB limit.".to_owned()));
+                } else {
+                    broadcast_error(
+                        inner,
+                        generation,
+                        None,
+                        "oversized_frame",
+                        "Sidecar frame exceeds the 4 MiB limit.",
+                        true,
+                    );
+                }
+                break;
+            }
             Ok(_) => {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
@@ -880,7 +1054,14 @@ fn reader_loop(
                             let _ = tx.send(Err(err.to_string()));
                             break;
                         }
-                        broadcast_error(inner, None, "malformed_frame", &err.to_string(), false);
+                        broadcast_error(
+                            inner,
+                            generation,
+                            None,
+                            "malformed_frame",
+                            &err.to_string(),
+                            false,
+                        );
                         continue;
                     }
                 };
@@ -912,7 +1093,7 @@ fn reader_loop(
                     continue;
                 }
 
-                dispatch_sidecar_event(inner, event);
+                dispatch_sidecar_event(inner, generation, event);
             }
             Err(err) => {
                 if let Some(tx) = hello_tx.take() {
@@ -920,6 +1101,7 @@ fn reader_loop(
                 } else {
                     broadcast_error(
                         inner,
+                        generation,
                         None,
                         "io_error",
                         &format!("sidecar stdout read error: {err}"),
@@ -937,25 +1119,59 @@ fn reader_loop(
         ));
     }
 
-    let mut state = lock_unpoisoned(&inner.state);
-    for (_, tx) in state.pending_starts.drain() {
-        let _ = tx.send(Err(
-            "sidecar stream closed before session_started".to_owned()
-        ));
-    }
-    for (_, (_, tx)) in state.pending_rpcs.drain() {
-        let _ = tx.send(Err("sidecar stream closed before RPC completed".to_owned()));
-    }
-    state.reader_eof_gen = Some(generation);
-    inner.cv.notify_all();
+    finish_reader(inner, generation);
 }
 
-fn dispatch_sidecar_event(inner: &SidecarInner, event: SidecarEvent) {
+fn finish_reader(inner: &SidecarInner, generation: u64) {
+    let mut state = lock_unpoisoned(&inner.state);
+    let sinks: Vec<_> = if state.generation == generation
+        && matches!(
+            state.lifecycle.state(),
+            SidecarLifecycleState::Running { .. }
+        ) {
+        state.sessions.values().cloned().collect()
+    } else {
+        Vec::new()
+    };
+    if state.generation == generation {
+        for (_, tx) in state.pending_starts.drain() {
+            let _ = tx.send(Err(
+                "sidecar stream closed before session_started".to_owned()
+            ));
+        }
+        for (_, (_, tx)) in state.pending_rpcs.drain() {
+            let _ = tx.send(Err("sidecar stream closed before RPC completed".to_owned()));
+        }
+        state.reader_eof_gen = Some(generation);
+    }
+    inner.cv.notify_all();
+    drop(state);
+    for sink in sinks {
+        sink.on_error(
+            None,
+            "sidecar_eof",
+            "Sidecar process exited unexpectedly",
+            true,
+        );
+    }
+}
+
+fn event_state(
+    inner: &SidecarInner,
+    generation: u64,
+) -> Option<std::sync::MutexGuard<'_, ManagerState>> {
+    let state = lock_unpoisoned(&inner.state);
+    (state.generation == generation).then_some(state)
+}
+
+fn dispatch_sidecar_event(inner: &SidecarInner, generation: u64, event: SidecarEvent) {
     match event {
         SidecarEvent::Hello { .. } => {}
         SidecarEvent::SessionStarted { session_id } => {
             let (sink, waiter) = {
-                let mut state = lock_unpoisoned(&inner.state);
+                let Some(mut state) = event_state(inner, generation) else {
+                    return;
+                };
                 let waiter = state.pending_starts.remove(&session_id);
                 let sink = state.sessions.get(&session_id).cloned();
                 (sink, waiter)
@@ -972,10 +1188,11 @@ fn dispatch_sidecar_event(inner: &SidecarInner, event: SidecarEvent) {
             turn_id,
             delta,
         } => {
-            let sink = lock_unpoisoned(&inner.state)
-                .sessions
-                .get(&session_id)
-                .cloned();
+            let Some(state) = event_state(inner, generation) else {
+                return;
+            };
+            let sink = state.sessions.get(&session_id).cloned();
+            drop(state);
             if let Some(sink) = sink {
                 sink.on_text_delta(&session_id, &turn_id, &delta);
             }
@@ -987,11 +1204,13 @@ fn dispatch_sidecar_event(inner: &SidecarInner, event: SidecarEvent) {
             name,
             status,
             input,
+            result,
         } => {
-            let sink = lock_unpoisoned(&inner.state)
-                .sessions
-                .get(&session_id)
-                .cloned();
+            let Some(state) = event_state(inner, generation) else {
+                return;
+            };
+            let sink = state.sessions.get(&session_id).cloned();
+            drop(state);
             if let Some(sink) = sink {
                 sink.on_tool_call(
                     &session_id,
@@ -1000,7 +1219,22 @@ fn dispatch_sidecar_event(inner: &SidecarInner, event: SidecarEvent) {
                     &name,
                     status,
                     input.as_ref(),
+                    result.as_ref(),
                 );
+            }
+        }
+        SidecarEvent::RuntimeEvent {
+            session_id,
+            turn_id,
+            event,
+        } => {
+            let Some(state) = event_state(inner, generation) else {
+                return;
+            };
+            let sink = state.sessions.get(&session_id).cloned();
+            drop(state);
+            if let Some(sink) = sink {
+                sink.on_runtime_event(&session_id, &turn_id, &event);
             }
         }
         SidecarEvent::TurnCompleted {
@@ -1008,10 +1242,11 @@ fn dispatch_sidecar_event(inner: &SidecarInner, event: SidecarEvent) {
             turn_id,
             stop_reason,
         } => {
-            let sink = lock_unpoisoned(&inner.state)
-                .sessions
-                .get(&session_id)
-                .cloned();
+            let Some(state) = event_state(inner, generation) else {
+                return;
+            };
+            let sink = state.sessions.get(&session_id).cloned();
+            drop(state);
             if let Some(sink) = sink {
                 sink.on_turn_completed(&session_id, &turn_id, stop_reason.as_deref());
             }
@@ -1022,10 +1257,11 @@ fn dispatch_sidecar_event(inner: &SidecarInner, event: SidecarEvent) {
             method,
             params,
         } => {
-            let sink = lock_unpoisoned(&inner.state)
-                .sessions
-                .get(&session_id)
-                .cloned();
+            let Some(state) = event_state(inner, generation) else {
+                return;
+            };
+            let sink = state.sessions.get(&session_id).cloned();
+            drop(state);
             if let Some(sink) = sink {
                 sink.on_request_opened(&session_id, &request_id, &method, &params);
             }
@@ -1034,10 +1270,11 @@ fn dispatch_sidecar_event(inner: &SidecarInner, event: SidecarEvent) {
             session_id,
             request_id,
         } => {
-            let sink = lock_unpoisoned(&inner.state)
-                .sessions
-                .get(&session_id)
-                .cloned();
+            let Some(state) = event_state(inner, generation) else {
+                return;
+            };
+            let sink = state.sessions.get(&session_id).cloned();
+            drop(state);
             if let Some(sink) = sink {
                 sink.on_request_resolved(&session_id, &request_id);
             }
@@ -1048,10 +1285,11 @@ fn dispatch_sidecar_event(inner: &SidecarInner, event: SidecarEvent) {
             attention,
             provider_session_id,
         } => {
-            let sink = lock_unpoisoned(&inner.state)
-                .sessions
-                .get(&session_id)
-                .cloned();
+            let Some(state) = event_state(inner, generation) else {
+                return;
+            };
+            let sink = state.sessions.get(&session_id).cloned();
+            drop(state);
             if let Some(sink) = sink {
                 sink.on_session_status(
                     &session_id,
@@ -1061,6 +1299,23 @@ fn dispatch_sidecar_event(inner: &SidecarInner, event: SidecarEvent) {
                 );
             }
         }
+        SidecarEvent::SessionWarning {
+            session_id,
+            message,
+            presentation,
+        } => {
+            if presentation != "notice" || message.is_empty() || message.len() > 8192 {
+                return;
+            }
+            let Some(state) = event_state(inner, generation) else {
+                return;
+            };
+            let sink = state.sessions.get(&session_id).cloned();
+            drop(state);
+            if let Some(sink) = sink {
+                sink.on_session_warning(&session_id, &message);
+            }
+        }
         SidecarEvent::RpcResult {
             rpc_id,
             ok,
@@ -1068,7 +1323,11 @@ fn dispatch_sidecar_event(inner: &SidecarInner, event: SidecarEvent) {
             error,
             ..
         } => {
-            let waiter = lock_unpoisoned(&inner.state).pending_rpcs.remove(&rpc_id);
+            let Some(mut state) = event_state(inner, generation) else {
+                return;
+            };
+            let waiter = state.pending_rpcs.remove(&rpc_id);
+            drop(state);
             if let Some((_, tx)) = waiter {
                 if ok {
                     let _ = tx.send(Ok(result.unwrap_or(Value::Null)));
@@ -1084,25 +1343,38 @@ fn dispatch_sidecar_event(inner: &SidecarInner, event: SidecarEvent) {
             fatal,
         } => {
             if let Some(sid) = session_id.as_deref() {
-                let waiter = lock_unpoisoned(&inner.state).pending_starts.remove(sid);
+                let Some(mut state) = event_state(inner, generation) else {
+                    return;
+                };
+                let waiter = state.pending_starts.remove(sid);
                 if let Some(tx) = waiter {
                     let _ = tx.send(Err(format!("{code}: {message}")));
                 }
             }
-            broadcast_error(inner, session_id.as_deref(), &code, &message, fatal);
+            broadcast_error(
+                inner,
+                generation,
+                session_id.as_deref(),
+                &code,
+                &message,
+                fatal,
+            );
         }
     }
 }
 
 fn broadcast_error(
     inner: &SidecarInner,
+    generation: u64,
     session_id: Option<&str>,
     code: &str,
     message: &str,
     fatal: bool,
 ) {
     let sinks: Vec<Arc<dyn SidecarSessionSink>> = {
-        let state = lock_unpoisoned(&inner.state);
+        let Some(state) = event_state(inner, generation) else {
+            return;
+        };
         match session_id {
             Some(sid) => state.sessions.get(sid).cloned().into_iter().collect(),
             None => state.sessions.values().cloned().collect(),
@@ -1120,22 +1392,8 @@ fn shutdown_child_handles(inner: &SidecarInner, send_shutdown_frame: bool) {
     // Close stdin so the child sees EOF and can exit cleanly.
     drop(lock_unpoisoned(&inner.stdin).take());
 
-    if let Some(mut child) = lock_unpoisoned(&inner.child).take() {
-        let deadline = Instant::now() + SHUTDOWN_GRACE;
-        let mut exited = false;
-        while Instant::now() < deadline {
-            match child.try_wait() {
-                Ok(Some(_)) | Err(_) => {
-                    exited = true;
-                    break;
-                }
-                Ok(None) => thread::sleep(SHUTDOWN_POLL),
-            }
-        }
-        if !exited {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+    if let Some(child) = lock_unpoisoned(&inner.child).take() {
+        child.shutdown(SHUTDOWN_GRACE);
     }
 
     if let Some(handle) = lock_unpoisoned(&inner.reader_thread).take() {
@@ -1217,7 +1475,6 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
-    #[cfg(unix)]
     #[derive(Default)]
     struct RecordedEvents {
         started: Vec<String>,
@@ -1227,13 +1484,11 @@ mod tests {
         errors: Vec<(Option<String>, String, String, bool)>,
     }
 
-    #[cfg(unix)]
     struct RecordingSink {
         events: Mutex<RecordedEvents>,
         cv: Condvar,
     }
 
-    #[cfg(unix)]
     impl RecordingSink {
         fn new() -> Arc<Self> {
             Arc::new(Self {
@@ -1242,6 +1497,7 @@ mod tests {
             })
         }
 
+        #[cfg(unix)]
         fn wait_for_completed(&self, expected_count: usize, timeout: Duration) -> bool {
             let deadline = Instant::now() + timeout;
             let mut guard = lock_unpoisoned(&self.events);
@@ -1260,7 +1516,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     impl SidecarSessionSink for RecordingSink {
         fn on_session_started(&self, session_id: &str) {
             lock_unpoisoned(&self.events)
@@ -1286,6 +1541,7 @@ mod tests {
             name: &str,
             status: SidecarToolCallStatus,
             _input: Option<&Value>,
+            _result: Option<&Value>,
         ) {
             lock_unpoisoned(&self.events).tool_calls.push((
                 session_id.to_owned(),
@@ -1328,7 +1584,7 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> "{log}"
   case "$line" in
     *'"type":"hello"'*)
-      printf '%s\n' '{{"type":"hello","protocolVersion":1,"sidecarVersion":"test-1.0"}}'
+      printf '%s\n' '{{"type":"hello","protocolVersion":4,"sidecarVersion":"test-1.0"}}'
       ;;
     *'"type":"start_session"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
@@ -1367,6 +1623,65 @@ done
             fs::set_permissions(&script_path, perms).expect("chmod");
         }
         script_path
+    }
+
+    #[test]
+    fn oversized_prompt_is_rejected_before_writing_to_the_sidecar() {
+        let request = SidecarRequest::SendPrompt {
+            session_id: "s".to_owned(),
+            turn_id: "t".to_owned(),
+            prompt: "x".repeat(MAX_REQUEST_BYTES),
+            mcp_servers: Some(Vec::new()),
+            relay_path: None,
+            config: None,
+        };
+        let error = encode_request(&request).expect_err("oversized request");
+        assert!(error.contains("frame limit"));
+    }
+
+    #[test]
+    fn sidecar_environment_excludes_host_credentials() {
+        let keys = [
+            "poracode_hostd_framed_ipc_token",
+            "PoRaCoDe_BrOwSeR_McP_ToKeN",
+            "PROFILE_SETTING",
+        ];
+        let mut command = Command::new("unused");
+        for key in keys {
+            command.env(key, "fixture");
+        }
+        super::super::remove_host_only_env(&mut command, keys.map(std::ffi::OsString::from));
+        for (key, value) in command.get_envs() {
+            if key.to_str().is_some_and(super::super::host_only_env) {
+                assert!(value.is_none());
+            }
+        }
+        assert!(command.get_envs().any(|(key, value)| {
+            key == "PROFILE_SETTING" && value == Some(std::ffi::OsStr::new("fixture"))
+        }));
+
+        let manager = SidecarManager::new(SidecarHostConfig::new());
+        for key in &keys[..2] {
+            let env = BTreeMap::from([(key.to_string(), "fixture".to_owned())]);
+            assert_eq!(
+                manager
+                    .start_session_with_profile_env(
+                        "session",
+                        "thread",
+                        "claude",
+                        "/tmp",
+                        None,
+                        None,
+                        &[],
+                        Some(&env),
+                        None,
+                        None,
+                        RecordingSink::new(),
+                    )
+                    .expect_err("reserved profile key"),
+                "sidecar profile environment contains a reserved key"
+            );
+        }
     }
 
     #[test]
@@ -1419,6 +1734,367 @@ done
         assert_eq!(args, vec![unpacked_entry.as_os_str()]);
     }
 
+    #[test]
+    fn retired_reader_cannot_complete_or_clear_current_generation_waiters() {
+        let manager = SidecarManager::new(SidecarHostConfig::new());
+        let (start_tx, start_rx) = mpsc::channel();
+        let (rpc_tx, rpc_rx) = mpsc::channel();
+        {
+            let mut state = lock_unpoisoned(&manager.inner.state);
+            state.generation = 2;
+            state.pending_starts.insert("session".into(), start_tx);
+            state
+                .pending_rpcs
+                .insert("rpc".into(), (Some("session".into()), rpc_tx));
+        }
+        dispatch_sidecar_event(
+            &manager.inner,
+            1,
+            SidecarEvent::SessionStarted {
+                session_id: "session".into(),
+            },
+        );
+        dispatch_sidecar_event(
+            &manager.inner,
+            1,
+            SidecarEvent::RpcResult {
+                rpc_id: "rpc".into(),
+                session_id: Some("session".into()),
+                ok: true,
+                result: Some(Value::Null),
+                error: None,
+            },
+        );
+        finish_reader(&manager.inner, 1);
+        assert!(start_rx.try_recv().is_err());
+        assert!(rpc_rx.try_recv().is_err());
+        let state = lock_unpoisoned(&manager.inner.state);
+        assert_eq!(state.reader_eof_gen, None);
+        assert!(state.pending_starts.contains_key("session"));
+        assert!(state.pending_rpcs.contains_key("rpc"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unexpected_eof_notifies_active_sessions() {
+        let dir = TempDir::new().expect("tempdir");
+        let script =
+            write_fake_sidecar_script(&dir, &dir.path().join("marker"), &dir.path().join("log"));
+        let contents = fs::read_to_string(&script).expect("script");
+        let contents = contents.replace(
+            r#"*'"type":"send_prompt"'*)"#,
+            r#"*'"type":"send_prompt"'*) exit 1 #"#,
+        );
+        fs::write(&script, contents).expect("write script");
+        let manager = SidecarManager::new(
+            SidecarHostConfig::new()
+                .with_script_path(&script)
+                .with_node_executable("/bin/sh"),
+        );
+        let sink = RecordingSink::new();
+        manager
+            .start_session(
+                "s",
+                "t",
+                "cursor",
+                dir.path().to_str().expect("path"),
+                None,
+                None,
+                &[],
+                sink.clone(),
+            )
+            .expect("start");
+        manager.send_prompt("s", "turn", "hello").expect("prompt");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut events = lock_unpoisoned(&sink.events);
+        while events.errors.is_empty() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "missing EOF notification");
+            events = sink
+                .cv
+                .wait_timeout(events, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        assert!(
+            events
+                .errors
+                .iter()
+                .any(|(_, code, _, fatal)| code == "sidecar_eof" && *fatal)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_allows_provider_cleanup_to_finish() {
+        let dir = TempDir::new().expect("tempdir");
+        let marker = dir.path().join("marker.txt");
+        let script = write_fake_sidecar_script(&dir, &marker, &dir.path().join("requests.log"));
+        let source = fs::read_to_string(&script).expect("read script");
+        fs::write(
+            &script,
+            source.replace(
+                "      echo \"shutdown_received\"",
+                "      sleep 1\n      echo \"shutdown_received\"",
+            ),
+        )
+        .expect("write delayed shutdown fixture");
+        let manager = SidecarManager::new(
+            SidecarHostConfig::new()
+                .with_script_path(&script)
+                .with_node_executable("/bin/sh"),
+        );
+        manager
+            .start_session(
+                "session",
+                "thread",
+                "claude",
+                "/tmp",
+                None,
+                None,
+                &[],
+                RecordingSink::new(),
+            )
+            .expect("start");
+        manager.clean_shutdown();
+        assert!(
+            fs::read_to_string(marker)
+                .expect("read marker")
+                .contains("shutdown_received")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_session_sends_scoped_profile_environment() {
+        let dir = TempDir::new().expect("tempdir");
+        let log = dir.path().join("requests.log");
+        let script = write_fake_sidecar_script(&dir, &dir.path().join("marker.txt"), &log);
+        let manager = SidecarManager::new(
+            SidecarHostConfig::new()
+                .with_script_path(&script)
+                .with_node_executable("/bin/sh"),
+        );
+        let env = BTreeMap::from([("PROFILE_KEY".to_owned(), "fixture-value".to_owned())]);
+        manager
+            .start_session_with_profile_env(
+                "profile",
+                "thread",
+                "claude",
+                "/tmp",
+                None,
+                None,
+                &[],
+                Some(&env),
+                Some("large"),
+                None,
+                RecordingSink::new(),
+            )
+            .expect("start profile session");
+        let config = serde_json::json!({"model": "fixture-model", "fast": true});
+        manager
+            .send_prompt_with_mcp_and_config(
+                "profile",
+                "turn",
+                "fixture",
+                Some(vec![]),
+                Some(&config),
+                None,
+            )
+            .expect("send configured prompt");
+        manager.end_session("profile").expect("end profile session");
+        manager.clean_shutdown();
+        let requests = fs::read_to_string(log).expect("read requests");
+        let start = requests
+            .lines()
+            .find_map(|line| {
+                let frame: Value = serde_json::from_str(line).expect("request JSON");
+                (frame["type"] == "start_session").then_some(frame)
+            })
+            .expect("start frame");
+        assert_eq!(start["profileEnv"]["PROFILE_KEY"], "fixture-value");
+        assert_eq!(start["contextSize"], "large");
+        let prompt = requests
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("request JSON"))
+            .find(|frame| frame["type"] == "send_prompt")
+            .expect("prompt frame");
+        assert_eq!(prompt["config"], config);
+        assert_eq!(prompt["mcpServers"], serde_json::json!([]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exited_sidecar_does_not_leave_descendant_holding_stdout() {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "sleep 8 & echo ready"])
+            .stdout(Stdio::piped());
+        let mut child = SidecarChild::spawn(&mut command).expect("spawn");
+        let mut reader = BufReader::new(child.process.stdout.take().expect("stdout"));
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("ready");
+        assert_eq!(line.trim(), "ready");
+        let started = Instant::now();
+        child.shutdown(Duration::from_secs(2));
+        reader.read_to_end(&mut Vec::new()).expect("stdout EOF");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn forced_sidecar_shutdown_releases_descendant_stdout() {
+        const ROLE: &str = "PORACODE_TEST_SIDECAR_PROCESS_ROLE";
+        let mut command = Command::new(std::env::current_exe().expect("test binary"));
+        command.args(["--exact", "native_supervisor::sidecar_host::tests::forced_sidecar_shutdown_releases_descendant_stdout", "--nocapture"]);
+        match std::env::var(ROLE).as_deref() {
+            Ok("descendant") => {
+                println!("descendant-ready");
+                std::io::stdout().flush().expect("flush");
+                thread::sleep(Duration::from_secs(8));
+                return;
+            }
+            Ok("sidecar") => {
+                std::io::stdin().read_exact(&mut [0]).expect("start");
+                command
+                    .env(ROLE, "descendant")
+                    .status()
+                    .expect("descendant");
+                return;
+            }
+            _ => {}
+        }
+        command
+            .env(ROLE, "sidecar")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut child = SidecarChild::spawn(&mut command).expect("spawn");
+        child
+            .process
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(b"x")
+            .expect("signal");
+        let mut reader = BufReader::new(child.process.stdout.take().expect("stdout"));
+        assert!(
+            reader
+                .by_ref()
+                .lines()
+                .any(|line| line.is_ok_and(|text| text.contains("descendant-ready")))
+        );
+        let started = std::time::Instant::now();
+        child.shutdown(Duration::from_millis(50));
+        reader.read_to_end(&mut Vec::new()).expect("stdout EOF");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn ready_sidecar_keeps_state_locked_until_session_is_registered() {
+        let manager = SidecarManager::new(
+            SidecarHostConfig::new().with_policy(SidecarPolicy::new(60_000, 1)),
+        );
+        {
+            let mut state = lock_unpoisoned(&manager.inner.state);
+            state.lifecycle.begin_start().expect("begin start");
+            state.lifecycle.mark_ready(now_ms()).expect("mark ready");
+        }
+        let mut state = manager.ensure_running().expect("ready sidecar");
+        assert!(manager.inner.state.try_lock().is_err());
+        state.lifecycle.begin_session().expect("begin session");
+        assert!(!state.lifecycle.should_reap_idle(u64::MAX));
+        state.lifecycle.mark_stopped().expect("mark stopped");
+        drop(state);
+        manager.clean_shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn immediate_idle_reap_cannot_interrupt_session_admission() {
+        let dir = TempDir::new().expect("tempdir");
+        let script =
+            write_fake_sidecar_script(&dir, &dir.path().join("marker"), &dir.path().join("log"));
+        let manager = Arc::new(SidecarManager::new(
+            SidecarHostConfig::new()
+                .with_script_path(&script)
+                .with_node_executable("/bin/sh")
+                .with_policy(SidecarPolicy::new(0, 16)),
+        ));
+        let barrier = Arc::new(std::sync::Barrier::new(16));
+        let workers: Vec<_> = (0..16)
+            .map(|index| {
+                let manager = Arc::clone(&manager);
+                let barrier = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    let session = format!("session-{index}");
+                    barrier.wait();
+                    manager.start_session(
+                        &session,
+                        "thread",
+                        "claude",
+                        "/tmp",
+                        None,
+                        None,
+                        &[],
+                        RecordingSink::new(),
+                    )
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().expect("join worker").expect("start session");
+        }
+        assert_eq!(manager.active_session_count(), 16);
+        for index in 0..16 {
+            manager
+                .end_session(&format!("session-{index}"))
+                .expect("end session");
+        }
+        manager.clean_shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_start_releases_sidecar_session() {
+        let dir = TempDir::new().expect("tempdir");
+        let log = dir.path().join("requests.log");
+        let script = write_fake_sidecar_script(&dir, &dir.path().join("marker.txt"), &log);
+        let source = fs::read_to_string(&script).expect("read script");
+        fs::write(
+            &script,
+            source.replace(
+                r#""type":"session_started""#,
+                r#""type":"error","code":"start_failed","message":"fixture","fatal":false"#,
+            ),
+        )
+        .expect("write failed-start fixture");
+        let manager = SidecarManager::new(
+            SidecarHostConfig::new()
+                .with_script_path(&script)
+                .with_node_executable("/bin/sh"),
+        );
+        assert!(
+            manager
+                .start_session(
+                    "failed",
+                    "thread",
+                    "claude",
+                    "/tmp",
+                    None,
+                    None,
+                    &[],
+                    RecordingSink::new()
+                )
+                .is_err()
+        );
+        manager.clean_shutdown();
+        let requests = fs::read_to_string(log).expect("read requests");
+        assert!(requests.lines().any(|line| {
+            let frame: Value = serde_json::from_str(line).expect("request JSON");
+            frame["type"] == "end_session" && frame["sessionId"] == "failed"
+        }));
+    }
+
     #[cfg(unix)]
     #[test]
     fn lazy_spawn_handshake_events_cancel_and_idle_reap() {
@@ -1449,6 +2125,7 @@ done
                 dir.path().to_str().expect("utf8 path"),
                 Some("composer"),
                 None,
+                &[],
                 sink.clone(),
             )
             .expect("start_session");
@@ -1516,6 +2193,12 @@ done
         }
         assert_eq!(manager.state(), SidecarLifecycleState::Stopped);
 
+        let requests = fs::read_to_string(&log).expect("read requests");
+        assert!(requests.lines().any(|line| {
+            let frame: Value = serde_json::from_str(line).expect("request JSON");
+            frame["type"] == "end_session" && frame["sessionId"] == "sess-1"
+        }));
+
         let marker_contents = fs::read_to_string(&marker).expect("read marker");
         assert!(
             marker_contents.contains("shutdown_received"),
@@ -1535,6 +2218,7 @@ done
             opened: Mutex<Vec<(String, String, String, Value)>>,
             resolved: Mutex<Vec<(String, String)>>,
             statuses: Mutex<Vec<StatusRecord>>,
+            warnings: Mutex<Vec<(String, String)>>,
         }
         impl SidecarSessionSink for CaptureSink {
             fn on_session_started(&self, _: &str) {}
@@ -1547,10 +2231,14 @@ done
                 _: &str,
                 _: SidecarToolCallStatus,
                 _: Option<&Value>,
+                _: Option<&Value>,
             ) {
             }
             fn on_turn_completed(&self, _: &str, _: &str, _: Option<&str>) {}
             fn on_error(&self, _: Option<&str>, _: &str, _: &str, _: bool) {}
+            fn on_session_warning(&self, session_id: &str, message: &str) {
+                lock_unpoisoned(&self.warnings).push((session_id.to_owned(), message.to_owned()));
+            }
             fn on_request_opened(
                 &self,
                 session_id: &str,
@@ -1590,6 +2278,7 @@ done
             opened: Mutex::new(Vec::new()),
             resolved: Mutex::new(Vec::new()),
             statuses: Mutex::new(Vec::new()),
+            warnings: Mutex::new(Vec::new()),
         });
         let (rpc_tx, rpc_rx) = mpsc::channel();
         let (err_tx, err_rx) = mpsc::channel();
@@ -1607,6 +2296,7 @@ done
 
         dispatch_sidecar_event(
             &manager.inner,
+            0,
             SidecarEvent::RequestOpened {
                 session_id: "sess-1".to_owned(),
                 request_id: "req-1".to_owned(),
@@ -1616,6 +2306,7 @@ done
         );
         dispatch_sidecar_event(
             &manager.inner,
+            0,
             SidecarEvent::RequestResolved {
                 session_id: "sess-1".to_owned(),
                 request_id: "req-1".to_owned(),
@@ -1623,6 +2314,7 @@ done
         );
         dispatch_sidecar_event(
             &manager.inner,
+            0,
             SidecarEvent::SessionStatus {
                 session_id: "sess-1".to_owned(),
                 status: "working".to_owned(),
@@ -1632,6 +2324,36 @@ done
         );
         dispatch_sidecar_event(
             &manager.inner,
+            0,
+            SidecarEvent::TurnCompleted {
+                session_id: "sess-1".to_owned(),
+                turn_id: "turn-1".to_owned(),
+                stop_reason: None,
+            },
+        );
+        let warning = SidecarEvent::parse_line(
+            r#"{"type":"session_warning","sessionId":"sess-1","message":"Free space before resuming.","presentation":"notice"}"#,
+        ).expect("decode session warning");
+        dispatch_sidecar_event(&manager.inner, 0, warning);
+        dispatch_sidecar_event(
+            &manager.inner,
+            0,
+            SidecarEvent::SessionWarning {
+                session_id: "sess-1".to_owned(),
+                message: "hidden".to_owned(),
+                presentation: "unknown".to_owned(),
+            },
+        );
+        assert_eq!(
+            *lock_unpoisoned(&sink.warnings),
+            vec![(
+                "sess-1".to_owned(),
+                "Free space before resuming.".to_owned()
+            )]
+        );
+        dispatch_sidecar_event(
+            &manager.inner,
+            0,
             SidecarEvent::RpcResult {
                 rpc_id: "rpc-ok".to_owned(),
                 session_id: Some("sess-1".to_owned()),
@@ -1642,6 +2364,7 @@ done
         );
         dispatch_sidecar_event(
             &manager.inner,
+            0,
             SidecarEvent::RpcResult {
                 rpc_id: "rpc-err".to_owned(),
                 session_id: Some("sess-1".to_owned()),

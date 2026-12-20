@@ -58,6 +58,10 @@ pub struct ConfiguredAgentInstance {
     pub auth_mode: Option<String>,
     pub auth_env_var: Option<String>,
     pub auth_acknowledged_native: bool,
+    pub codex_home: Option<String>,
+    pub codex_local_model: Option<String>,
+    pub codex_local: bool,
+    pub claude_profile_config: Value,
     pub fallback_models: Vec<String>,
     pub fallback_modes: Vec<String>,
     pub command_version: Option<String>,
@@ -341,6 +345,17 @@ fn parse_single_agent_instance(
         auth_mode,
         auth_env_var,
         auth_acknowledged_native,
+        codex_home: cfg.and_then(|c| non_empty_trimmed(&c["homeDir"])),
+        codex_local_model: cfg.and_then(|c| non_empty_trimmed(&c["local"]["model"])),
+        codex_local: cfg.is_some_and(|c| !c["local"].is_null()),
+        claude_profile_config: if driver == "claude" {
+            serde_json::json!({
+                "configDir": cfg.and_then(|c| c.get("configDir")),
+                "local": cfg.and_then(|c| c.get("local"))
+            })
+        } else {
+            Value::Null
+        },
         fallback_models,
         fallback_modes,
         command_version,

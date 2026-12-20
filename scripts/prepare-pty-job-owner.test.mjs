@@ -10,6 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { after, test } from "node:test";
 import { preparePtyJobOwner } from "./prepare-pty-job-owner.mjs";
@@ -107,6 +108,7 @@ if (process.platform !== "win32" || !["x64", "arm64"].includes(process.arch)) {
       readPtyJobOwnerArtifact(outDir, hostTarget).artifact.sha256,
       manifest.targets[hostTarget].sha256,
     );
+    assert.equal(realpathSync.native(dirname(targetDirectory)), realpathSync.native(tmpdir()));
     assert.equal(existsSync(targetDirectory), false);
   });
 

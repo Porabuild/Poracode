@@ -126,6 +126,434 @@ function flushOutput(): Promise<void> {
 }
 
 describe("runSidecarLoop", () => {
+  it("accepts only scoped WSL relay files and pins the first relay identity", async () => {
+    const { driver, startSession, sendPrompt } = createDriver();
+    const harness = createHarness(driver);
+    await harness.nextEvent();
+    harness.send(HELLO_REQUEST);
+    const relayPath = "/mnt/c/Poracode/resources/poracode-mcp-relay.exe";
+    const server = {
+      id: "computer-use",
+      name: "computer_use",
+      enabled: true,
+      timeoutMs: 30000,
+      description: "",
+      transport: {
+        type: "stdio",
+        command: relayPath,
+        args: [
+          "--launch-file",
+          "C:\\Temp\\poracode-mcp-12345678-1234-1234-1234-123456789abc\\mcp.json",
+        ],
+        env: {},
+      },
+    };
+    const start = {
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+      wslLocation: { distro: "Ubuntu", linuxPath: "/work" },
+    };
+    for (const change of [
+      { wslLocation: { ...start.wslLocation, relayPath: "/mnt/c/../bad.exe" } },
+      { mcpServers: [server] },
+      {
+        wslLocation: { ...start.wslLocation, relayPath },
+        mcpServers: [{ ...server, transport: { ...server.transport, command: "/bin/sh" } }],
+      },
+      {
+        wslLocation: { ...start.wslLocation, relayPath },
+        mcpServers: [
+          {
+            ...server,
+            transport: {
+              ...server.transport,
+              args: ["--launch-file", "C:\\Temp\\other\\mcp.json"],
+            },
+          },
+        ],
+      },
+      {
+        wslLocation: { ...start.wslLocation, relayPath },
+        mcpServers: [{ ...server, transport: { ...server.transport, env: { KEY: "value" } } }],
+      },
+    ]) {
+      harness.send({ ...start, ...change });
+      await expect(harness.nextEvent()).resolves.toMatchObject({
+        type: "error",
+        code: "invalid_frame",
+      });
+    }
+    harness.send(start);
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    expect(startSession).toHaveBeenCalledWith(start);
+    const prompt = { type: "send_prompt", sessionId: "s", turnId: "one", prompt: "hello" };
+    harness.send({ ...prompt, relayPath, mcpServers: [server] });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "turn_completed",
+      turnId: "one",
+    });
+    expect(sendPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({ relayPath, mcpServers: [server] }),
+      expect.anything(),
+    );
+    harness.send({ ...prompt, turnId: "bad", relayPath: "/mnt/c/other.exe", mcpServers: [server] });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "error",
+      code: "turn_failed",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "turn_completed",
+      turnId: "bad",
+    });
+    harness.send({ ...prompt, turnId: "two", mcpServers: [] });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "turn_completed",
+      turnId: "two",
+    });
+    expect(sendPrompt).toHaveBeenLastCalledWith(
+      expect.objectContaining({ relayPath, mcpServers: [] }),
+      expect.anything(),
+    );
+    harness.close();
+    await harness.loop;
+    harness.dispose();
+  });
+
+  it("validates prompt and steer settings without forwarding unknown fields", async () => {
+    const { driver, sendPrompt } = createDriver();
+    const steerTurn = vi.fn<NonNullable<SidecarSessionDriver["steerTurn"]>>();
+    driver.steerTurn = steerTurn;
+    const harness = createHarness(driver);
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    const prompt = { type: "send_prompt", sessionId: "s", turnId: "turn", prompt: "hello" };
+    harness.send({ ...prompt, config: { model: "m", env: { TOKEN: "synthetic" } } });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "error",
+      code: "turn_failed",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "turn_completed",
+      stopReason: "failed",
+    });
+    expect(sendPrompt).not.toHaveBeenCalled();
+    const config = {
+      model: "m",
+      mode: "plan",
+      fast: false,
+      effort: "high",
+      sandboxMode: "read-only",
+    };
+    harness.send({ ...prompt, config });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "turn_completed" });
+    expect(sendPrompt).toHaveBeenCalledWith(expect.objectContaining({ config }), expect.anything());
+    const steer = {
+      type: "steer_turn",
+      rpcId: "r",
+      sessionId: "s",
+      turnId: "steer",
+      prompt: "pivot",
+    };
+    harness.send({ ...steer, config: { model: "m", fast: "true" } });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "error",
+      code: "invalid_frame",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "rpc_result", ok: false });
+    expect(steerTurn).not.toHaveBeenCalled();
+    harness.send({ ...steer, config });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "rpc_result", ok: true });
+    expect(steerTurn).toHaveBeenCalledWith(expect.objectContaining({ config }));
+    harness.close();
+    await harness.loop;
+    harness.dispose();
+  });
+
+  it("validates WSL locations and rejects conflicting startup options", async () => {
+    const { driver, startSession } = createDriver();
+    const harness = createHarness(driver);
+    await harness.nextEvent();
+    harness.send(HELLO_REQUEST);
+    const start = {
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/home/user/repo",
+      wslLocation: { distro: "Ubuntu", linuxPath: "/home/user/repo" },
+    };
+    for (const change of [
+      { cwd: "/different" },
+      { wslLocation: { distro: "-bad", linuxPath: "/home/user/repo" } },
+      { wslLocation: { distro: "Ubuntu", linuxPath: "/home/../repo" }, cwd: "/home/../repo" },
+      { profileEnv: {} },
+      { mcpServers: [{}] },
+    ]) {
+      harness.send({ ...start, ...change });
+      await expect(harness.nextEvent()).resolves.toMatchObject({
+        type: "error",
+        code: "invalid_frame",
+      });
+    }
+    expect(startSession).not.toHaveBeenCalled();
+    harness.send(start);
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    expect(startSession).toHaveBeenCalledWith(start);
+    harness.close();
+    await harness.loop;
+    harness.dispose();
+  });
+
+  it("passes only valid profile environment maps to the driver", async () => {
+    const { driver, startSession } = createDriver();
+    const harness = createHarness(driver);
+    await harness.nextEvent();
+    harness.send(HELLO_REQUEST);
+    const start = {
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+      contextSize: "200k",
+    };
+    harness.send({ ...start, profileEnv: { TOKEN: 123 } });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "error",
+      code: "invalid_frame",
+    });
+    harness.send({ ...start, contextSize: 200000 });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "error",
+      code: "invalid_frame",
+    });
+    expect(startSession).not.toHaveBeenCalled();
+    harness.send({ ...start, profileEnv: { TOKEN: "synthetic", EMPTY: "" } });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    expect(startSession).toHaveBeenCalledWith({
+      ...start,
+      profileEnv: { TOKEN: "synthetic", EMPTY: "" },
+    });
+    harness.close();
+    await harness.loop;
+    harness.dispose();
+  });
+
+  it("does not return profile secrets in startup errors", async () => {
+    const { driver, startSession } = createDriver();
+    startSession.mockRejectedValue(new Error("synthetic secret"));
+    const harness = createHarness(driver);
+    await harness.nextEvent();
+    harness.send(HELLO_REQUEST);
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+      profileEnv: { TOKEN: "synthetic secret" },
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      code: "session_start_failed",
+      message: "Sidecar provider session failed to start.",
+    });
+    harness.close();
+    await harness.loop;
+    harness.dispose();
+  });
+
+  it.each(["invalid MCP", "driver exception"])("reports %s as a failed turn", async (failure) => {
+    const { driver, sendPrompt } = createDriver();
+    sendPrompt.mockRejectedValue(new Error("provider failed"));
+    const harness = createHarness(driver);
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    harness.send({
+      type: "send_prompt",
+      sessionId: "s",
+      turnId: "turn",
+      prompt: "hello",
+      ...(failure === "invalid MCP" ? { mcpServers: "invalid" } : {}),
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "error",
+      code: "turn_failed",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "turn_completed",
+      sessionId: "s",
+      turnId: "turn",
+      stopReason: "failed",
+    });
+    expect(sendPrompt).toHaveBeenCalledTimes(failure === "invalid MCP" ? 0 : 1);
+    harness.close();
+    await harness.loop;
+    harness.dispose();
+  });
+
+  it("ends an active session without stopping the sidecar", async () => {
+    const { driver, sendPrompt, shutdown } = createDriver();
+    const endSession = vi.fn<NonNullable<SidecarSessionDriver["endSession"]>>();
+    driver.endSession = endSession;
+    sendPrompt.mockImplementation(
+      (_request, turn) =>
+        new Promise((resolve) =>
+          turn.signal.addEventListener("abort", () => resolve(), { once: true }),
+        ),
+    );
+    const harness = createHarness(driver);
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    harness.send({ type: "send_prompt", sessionId: "s", turnId: "turn", prompt: "hello" });
+    await flushOutput();
+    expect(sendPrompt).toHaveBeenCalledTimes(1);
+    harness.send({ type: "end_session", sessionId: "s" });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "turn_completed",
+      sessionId: "s",
+      turnId: "turn",
+      stopReason: SIDECAR_CANCELLED_STOP_REASON,
+    });
+    expect(endSession).toHaveBeenCalledExactlyOnceWith({ type: "end_session", sessionId: "s" });
+    expect(shutdown).not.toHaveBeenCalled();
+    harness.send({ type: "send_prompt", sessionId: "s", turnId: "other", prompt: "hello" });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "error",
+      code: "unknown_session",
+    });
+    harness.close();
+    await harness.loop;
+    harness.dispose();
+  });
+
+  it("accepts scoped browser and Chrome endpoints from the host", async () => {
+    const { driver, startSession } = createDriver();
+    const harness = createHarness(driver, { policy: TEST_POLICY });
+    await harness.nextEvent();
+    harness.send(HELLO_REQUEST);
+    const servers = ["browser", "chrome"].map((name) => ({
+      id: name,
+      name,
+      enabled: true,
+      timeoutMs: 30000,
+      description: "",
+      transport: {
+        type: "http",
+        url: "http://127.0.0.1:12345/mcp",
+        headers: { Authorization: "Bearer synthetic" },
+      },
+    }));
+    harness.send({
+      type: "start_session",
+      sessionId: "session-1",
+      threadId: "thread-1",
+      providerId: "claude",
+      cwd: "/work",
+      mcpServers: servers,
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    expect(startSession).toHaveBeenCalledWith(expect.objectContaining({ mcpServers: servers }));
+    harness.close();
+    await harness.loop;
+    harness.dispose();
+  });
+
+  it.each([
+    { id: "browser", name: "chrome", url: "http://127.0.0.1:12345/mcp" },
+    { id: "custom", name: "browser", url: "http://127.0.0.1:12345/mcp" },
+    { id: "browser", name: "browser", url: "http://example.test:12345/mcp" },
+    { id: "chrome", name: "chrome", url: "http://user:pass@127.0.0.1:12345/mcp" },
+    { id: "chrome", name: "chrome", url: "http://127.0.0.1:12345/mcp?token=synthetic" },
+  ])("rejects an invalid scoped endpoint %#", async ({ id, name, url }) => {
+    const { driver, startSession } = createDriver();
+    const harness = createHarness(driver, { policy: TEST_POLICY });
+    await harness.nextEvent();
+    harness.send(HELLO_REQUEST);
+    harness.send({
+      type: "start_session",
+      sessionId: "session-1",
+      threadId: "thread-1",
+      providerId: "claude",
+      cwd: "/work",
+      mcpServers: [
+        {
+          id,
+          name,
+          enabled: true,
+          timeoutMs: 30000,
+          transport: { type: "http", url, headers: { Authorization: "Bearer synthetic" } },
+        },
+      ],
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "error",
+      code: "invalid_frame",
+    });
+    expect(startSession).not.toHaveBeenCalled();
+    harness.close();
+    await harness.loop;
+    harness.dispose();
+  });
+
+  it("rejects computer-use endpoints containing user information", async () => {
+    const { driver, startSession } = createDriver();
+    const harness = createHarness(driver, { policy: TEST_POLICY });
+    await harness.nextEvent();
+    harness.send(HELLO_REQUEST);
+    harness.send({
+      type: "start_session",
+      sessionId: "session-1",
+      threadId: "thread-1",
+      providerId: "claude",
+      cwd: "/work",
+      mcpServers: [
+        {
+          id: "computer-use",
+          name: "computer_use",
+          enabled: true,
+          timeoutMs: 30000,
+          transport: {
+            type: "http",
+            url: "http://user:pass@127.0.0.1:12345/mcp",
+            headers: { Authorization: "Bearer example" },
+          },
+        },
+      ],
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "error",
+      code: "invalid_frame",
+    });
+    expect(startSession).not.toHaveBeenCalled();
+    harness.close();
+    await harness.loop;
+    harness.dispose();
+  });
+
   it("emits hello first and accepts the host handshake before exiting on EOF", async () => {
     const { driver, startSession, shutdown } = createDriver();
     const harness = createHarness(driver, {
@@ -165,6 +593,32 @@ describe("runSidecarLoop", () => {
       cwd: "/work",
       model: "test-model",
       resumeSessionId: "vendor-session-1",
+      mcpServers: [
+        {
+          id: "computer-use",
+          name: "computer_use",
+          enabled: true,
+          timeoutMs: 30000,
+          description: "",
+          transport: {
+            type: "http",
+            url: "http://127.0.0.1:12345/mcp",
+            headers: { Authorization: "Bearer example" },
+          },
+        },
+        {
+          id: "docs",
+          name: "docs",
+          enabled: true,
+          timeoutMs: 30000,
+          description: "",
+          transport: {
+            type: "http",
+            url: "https://example.test/mcp",
+            headers: { Authorization: "Bearer example" },
+          },
+        },
+      ],
     });
 
     await expect(harness.nextEvent()).resolves.toEqual({
@@ -179,6 +633,32 @@ describe("runSidecarLoop", () => {
       cwd: "/work",
       model: "test-model",
       resumeSessionId: "vendor-session-1",
+      mcpServers: [
+        {
+          id: "computer-use",
+          name: "computer_use",
+          enabled: true,
+          timeoutMs: 30000,
+          description: "",
+          transport: {
+            type: "http",
+            url: "http://127.0.0.1:12345/mcp",
+            headers: { Authorization: "Bearer example" },
+          },
+        },
+        {
+          id: "docs",
+          name: "docs",
+          enabled: true,
+          timeoutMs: 30000,
+          description: "",
+          transport: {
+            type: "http",
+            url: "https://example.test/mcp",
+            headers: { Authorization: "Bearer example" },
+          },
+        },
+      ],
     });
 
     sendPrompt.mockImplementation((request, turn) => {
@@ -187,6 +667,18 @@ describe("runSidecarLoop", () => {
         sessionId: request.sessionId,
         turnId: request.turnId,
         delta: "Hello",
+      });
+      turn.emit({
+        type: "runtime_event",
+        sessionId: request.sessionId,
+        turnId: request.turnId,
+        event: {
+          type: "content.delta",
+          threadId: "thread-1",
+          itemId: "reason-1",
+          stream: "reasoning_text",
+          delta: "Thinking",
+        },
       });
       turn.emit({
         type: "tool_call",
@@ -204,6 +696,7 @@ describe("runSidecarLoop", () => {
         toolCallId: "tool-1",
         name: "Read",
         status: "completed",
+        result: { text: "contents" },
       });
       return { stopReason: "end_turn" };
     });
@@ -222,6 +715,18 @@ describe("runSidecarLoop", () => {
       delta: "Hello",
     });
     await expect(harness.nextEvent()).resolves.toEqual({
+      type: "runtime_event",
+      sessionId: "session-1",
+      turnId: "turn-1",
+      event: {
+        type: "content.delta",
+        threadId: "thread-1",
+        itemId: "reason-1",
+        stream: "reasoning_text",
+        delta: "Thinking",
+      },
+    });
+    await expect(harness.nextEvent()).resolves.toEqual({
       type: "tool_call",
       sessionId: "session-1",
       turnId: "turn-1",
@@ -237,6 +742,7 @@ describe("runSidecarLoop", () => {
       toolCallId: "tool-1",
       name: "Read",
       status: "completed",
+      result: { text: "contents" },
     });
     await expect(harness.nextEvent()).resolves.toEqual({
       type: "turn_completed",

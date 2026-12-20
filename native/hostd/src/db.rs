@@ -9,15 +9,15 @@
 //! removes the sidecars itself on the true last close — before the owner lease
 //! is released, mirroring the standalone writer's clean close.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value, json};
 
 use poracode_hostdb_writer::migrations::transforms::sqlite_value_to_json;
-use poracode_hostdb_writer::writer::{OpError, execute_op};
+use poracode_hostdb_writer::writer::{OpError, RuntimeEpoch, execute_op};
 
 use crate::events::EventBus;
 
@@ -44,8 +44,10 @@ pub const PROMPT_INDEX_TEXT_LENGTH: usize = 300;
 pub enum SettingsUpdateError {
     /// The caller's expected version is stale.
     Conflict { current_version: i64 },
-    /// The patch (or the write itself) was invalid.
+    /// The patch was invalid.
     Invalid(String),
+    /// The settings could not be read or persisted.
+    Storage,
 }
 
 /// Outcome of a compare-and-set project-notes save.
@@ -85,8 +87,53 @@ pub enum SingleHistoryItem {
     Found(Value),
 }
 
-/// Row data needed by `acknowledge_runtime_gap`.
+pub(crate) struct RuntimeGapState {
+    pub gap: Option<Value>,
+    pub notice: Option<Value>,
+    pub acknowledged_token: Option<String>,
+}
+
+fn runtime_episode(value: &str) -> Option<uuid::Uuid> {
+    // The wire format accepts hyphenated UUIDs only, in either case.
+    if value.len() != 36 {
+        return None;
+    }
+    uuid::Uuid::parse_str(value).ok()
+}
+
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+fn validate_runtime_numbers(values: &[i64]) -> Result<(), String> {
+    if values.iter().all(|n| (0..=MAX_SAFE_INTEGER).contains(n)) {
+        Ok(())
+    } else {
+        Err("invalid runtime notice counter or timestamp".to_owned())
+    }
+}
+
+pub(crate) fn valid_runtime_notice_token(token: &str) -> bool {
+    if let Some(id) = token.strip_prefix("gap2:e") {
+        return runtime_episode(id).is_some();
+    }
+    token.strip_prefix("gap2:s").is_some_and(|epoch| {
+        epoch
+            .parse::<u64>()
+            .is_ok_and(|value| value <= MAX_SAFE_INTEGER as u64 && value.to_string() == epoch)
+    })
+}
+
+// Keep the wire vocabulary in sync with src/shared/runtimeHistoryNotice.ts.
+fn runtime_notice_reason(reason: &str) -> &str {
+    match reason {
+        "thread-events" | "thread-bytes" | "global-events" | "global-bytes" | "oversize"
+        | "age" | "degraded" | "rebase-dropped" | "shutdown" | "unclean-epoch" => reason,
+        _ => "degraded",
+    }
+}
+
+/// Row data needed by the runtime gap acknowledgement.
 #[derive(Debug, Clone)]
+
 pub struct RuntimeGapAckInputs {
     pub episode_id: String,
     pub reason: String,
@@ -95,9 +142,210 @@ pub struct RuntimeGapAckInputs {
     pub current_epoch: i64,
 }
 
+#[derive(Default)]
+struct RuntimeEvidence {
+    owner: RuntimeEpoch,
+    // At most one counter pair per affected thread, never the event payloads.
+    pending: HashMap<String, (usize, usize)>,
+}
+
+const DB_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl RuntimeEvidence {
+    fn record_refusal(
+        &mut self,
+        conn: &Connection,
+        thread_id: &str,
+        events: &[Value],
+    ) -> Result<(), String> {
+        let (count, bytes) = self.pending.entry(thread_id.to_owned()).or_default();
+        *count += events.len();
+        *bytes += crate::events::serialized_json_len(events);
+        self.retry_gap(conn, thread_id)
+    }
+
+    fn retry_gap(&mut self, conn: &Connection, thread_id: &str) -> Result<(), String> {
+        if !self.pending.contains_key(thread_id) {
+            return Ok(());
+        }
+        // Pending evidence already fences replay. Even the first refusal
+        // must not wait a second full busy timeout after a failed write.
+        // The connection mutex excludes other users until we restore the timeout.
+        conn.busy_timeout(std::time::Duration::ZERO)
+            .map_err(|e| e.to_string())?;
+        let retry = self.persist_gap(conn, thread_id);
+        conn.busy_timeout(DB_BUSY_TIMEOUT)
+            .map_err(|e| e.to_string())?;
+        retry
+    }
+
+    fn persist_gap(&mut self, conn: &Connection, thread_id: &str) -> Result<(), String> {
+        let Some(&(count, bytes)) = self.pending.get(thread_id) else {
+            return Ok(());
+        };
+        let RuntimeEpoch::Armed(epoch) = self.owner else {
+            return Err("runtime persistence unavailable".into());
+        };
+        self.owner
+            .record(
+                conn,
+                &json!({
+                    "currentEpoch":epoch,"threadId":thread_id,"reason":"degraded",
+                    "refusedEvents":count,"refusedBytes":bytes,
+                }),
+            )
+            .map_err(|err| err.message)?;
+        self.pending.remove(thread_id);
+        Ok(())
+    }
+}
+
+const STATE_BATCH_EVENTS: usize = 256;
+const STATE_BATCH_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Default)]
+struct PendingStates {
+    events: Vec<Value>,
+    overflow: Option<Connection>,
+    purge_missing: bool,
+    purge_threads: HashSet<String>,
+    failed: bool,
+    bytes: usize,
+    worker: Option<std::thread::JoinHandle<()>>,
+    closed: bool,
+}
+
+impl PendingStates {
+    fn is_empty(&self) -> bool {
+        self.events.is_empty() && self.overflow.is_none()
+    }
+
+    fn spill(&mut self, event: &Value) -> Result<(), String> {
+        // Keep the main writer independent of the temporary database. SQLite
+        // removes it on close. Limit the file to 64 MiB with a 256 KiB cache.
+        if self.overflow.is_none() {
+            let scratch = Connection::open("").map_err(|e| e.to_string())?;
+            scratch
+                .execute_batch(
+                    "PRAGMA page_size=4096;
+                 PRAGMA max_page_count=16384;
+                 PRAGMA cache_size=-256;
+                 CREATE TABLE states(thread_id TEXT NOT NULL, payload BLOB NOT NULL);
+                 CREATE INDEX states_thread ON states(thread_id);",
+                )
+                .map_err(|e| e.to_string())?;
+            self.overflow = Some(scratch);
+        }
+        let scratch = self.overflow.as_ref().ok_or("Missing state spill")?;
+        let payload = serde_json::to_vec(event).map_err(|e| e.to_string())?;
+        scratch
+            .execute(
+                "INSERT INTO states(thread_id,payload) VALUES (?,?)",
+                rusqlite::params![event["threadId"].as_str(), payload],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn purge_overflow(&mut self, conn: &Connection) -> Result<(), String> {
+        let Some(scratch) = &self.overflow else {
+            self.purge_missing = false;
+            self.purge_threads.clear();
+            return Ok(());
+        };
+        if !self.purge_missing && self.purge_threads.is_empty() {
+            return Ok(());
+        }
+        let result = (|| -> rusqlite::Result<()> {
+            let mut delete = scratch.prepare("DELETE FROM states WHERE thread_id=?")?;
+            for id in &self.purge_threads {
+                delete.execute([id])?;
+            }
+            if self.purge_missing {
+                let mut exists = conn.prepare("SELECT 1 FROM threads WHERE id=?")?;
+                let mut query = scratch.prepare(
+                    "SELECT DISTINCT thread_id FROM states WHERE thread_id >= ? ORDER BY thread_id LIMIT ?",
+                )?;
+                let mut lower_bound = String::new();
+                loop {
+                    let mut ids = query
+                        .query_map(
+                            rusqlite::params![lower_bound, STATE_BATCH_EVENTS as i64],
+                            |row| row.get::<_, String>(0),
+                        )?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    for id in &ids {
+                        if exists.query_row([id], |_| Ok(())).optional()?.is_none() {
+                            delete.execute([id])?;
+                        }
+                    }
+                    if ids.len() < STATE_BATCH_EVENTS {
+                        break;
+                    }
+                    lower_bound = ids.pop().unwrap_or_default();
+                    lower_bound.push('\0');
+                }
+            }
+            Ok(())
+        })();
+        if result.is_ok() {
+            self.purge_missing = false;
+            self.purge_threads.clear();
+        }
+        result.map_err(|e| e.to_string())
+    }
+
+    fn refill(&mut self) -> Result<(), String> {
+        let Some(scratch) = &self.overflow else {
+            return Ok(());
+        };
+        let mut batch = Vec::new();
+        let mut size = 0;
+        let mut last = 0i64;
+        {
+            let mut query = scratch
+                .prepare("SELECT rowid, payload FROM states ORDER BY rowid LIMIT ?")
+                .map_err(|e| e.to_string())?;
+            let mut rows = query
+                .query([STATE_BATCH_EVENTS as i64])
+                .map_err(|e| e.to_string())?;
+            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                let payload = row
+                    .get_ref(1)
+                    .map_err(|e| e.to_string())?
+                    .as_blob()
+                    .map_err(|e| e.to_string())?;
+                if size + payload.len() > STATE_BATCH_BYTES {
+                    break;
+                }
+                batch.push(serde_json::from_slice(payload).map_err(|e| e.to_string())?);
+                size += payload.len();
+                last = row.get(0).map_err(|e| e.to_string())?;
+            }
+        }
+        if batch.is_empty() {
+            self.overflow = None;
+        } else {
+            scratch
+                .execute("DELETE FROM states WHERE rowid <= ?", [last])
+                .map_err(|e| e.to_string())?;
+            self.events = batch;
+            self.bytes = size;
+        }
+        Ok(())
+    }
+}
+
 /// The embedded host database: one migrated SQLite connection behind a mutex.
 pub struct EmbeddedDb {
     conn: Mutex<Connection>,
+    // Always acquired after conn, so accepted states cannot overtake each other.
+    pending_states: Mutex<PendingStates>,
+    schedule_revision: Mutex<u64>,
+    schedule_wakeup: std::sync::Condvar,
+    notice_generation: std::sync::atomic::AtomicU64,
+    // Always acquired after the connection lock.
+    runtime: Mutex<RuntimeEvidence>,
     profile: Mutex<poracode_hostdb_writer::reader::profile::Rollups>,
 }
 
@@ -105,17 +353,92 @@ impl EmbeddedDb {
     /// Open (creating if needed) and migrate the database at `path`.
     pub fn open(path: &Path) -> Result<Self, String> {
         let conn = poracode_hostdb_writer::migrations::open_and_migrate(path)?;
-        let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
+        let _ = conn.busy_timeout(DB_BUSY_TIMEOUT);
         Ok(EmbeddedDb {
             conn: Mutex::new(conn),
+            pending_states: Mutex::default(),
+            schedule_revision: Mutex::default(),
+            schedule_wakeup: std::sync::Condvar::new(),
+            notice_generation: std::sync::atomic::AtomicU64::new(0),
+            runtime: Mutex::default(),
             profile: Mutex::default(),
         })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn managed_custody_session(
+        &self,
+        path: &Path,
+    ) -> Result<poracode_hostdb_writer::writer::custody::ManagedCustodySession, String> {
+        poracode_hostdb_writer::writer::custody::ManagedCustodySession::new(&self.lock(), path)
+            .map_err(|e| e.to_string())
+    }
+
+    // A later catalog mutation must never overtake a deferred state update.
+    fn drain_states(&self, conn: &Connection, wait: bool) -> Result<(), String> {
+        let mut pending = self
+            .pending_states
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(|e| e.into_inner());
+        self.flush_pending_states(conn, &mut pending, wait)?;
+        if !wait || pending.is_empty() {
+            Ok(())
+        } else {
+            Err("Thread state writer is busy.".into())
+        }
+    }
+
+    pub(crate) fn schedule_revision(&self) -> u64 {
+        *self
+            .schedule_revision
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn wake_schedules(&self) {
+        let mut revision = self
+            .schedule_revision
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *revision = revision.wrapping_add(1);
+        self.schedule_wakeup.notify_all();
+    }
+
+    pub(crate) fn wait_for_schedules(
+        &self,
+        revision: u64,
+        deadline: Option<u64>,
+        shutdown: &std::sync::atomic::AtomicBool,
+    ) {
+        let mut current = self
+            .schedule_revision
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        while *current == revision && !shutdown.load(std::sync::atomic::Ordering::Acquire) {
+            if let Some(deadline) = deadline {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+                if now >= deadline {
+                    break;
+                }
+                // Recheck wall time after clock changes without rereading SQLite.
+                let delay = std::time::Duration::from_millis((deadline - now).min(15_000));
+                current = self
+                    .schedule_wakeup
+                    .wait_timeout(current, delay)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            } else {
+                current = self
+                    .schedule_wakeup
+                    .wait(current)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+        }
     }
 
     /// Current `app_state.schema_version` (0 when unreadable).
@@ -127,25 +450,88 @@ impl EmbeddedDb {
     /// Arm the singleton `runtime_persistence_epoch` row on startup, advancing
     /// the epoch counter so live hosts and E2E gates observe `armed = 1`.
     pub fn arm_runtime_persistence_epoch(&self) -> Result<i64, String> {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
         let conn = self.lock();
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        let epoch: i64 = tx
-            .query_row(
-                "INSERT INTO runtime_persistence_epoch(id, epoch, armed, armed_at) \
-                 VALUES (1, 1, 1, ?1) \
-                 ON CONFLICT(id) DO UPDATE SET \
-                 epoch = epoch + 1, armed = 1, armed_at = excluded.armed_at \
-                 RETURNING epoch",
-                [now_ms],
-                |row| row.get(0),
-            )
+        poracode_hostdb_writer::migrations::validate_managed_profile(&conn)?;
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .owner
+            .arm(&conn)
+            .map_err(|e| e.message)?
+            .as_i64()
+            .ok_or_else(|| "invalid runtime epoch".into())
+    }
+
+    /// Touch each durable thread before admitting its first event in this boot.
+    pub(crate) fn touch_runtime_thread(&self, thread_id: &str) -> Result<(), String> {
+        let conn = self.lock();
+        let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let RuntimeEpoch::Armed(epoch) = runtime.owner else {
+            return Ok(());
+        };
+        let mut query = conn.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM thread_runtime_epoch_touches WHERE thread_id=? AND epoch=?)"
+        ).map_err(|e| e.to_string())?;
+        let touched = query
+            .query_row(rusqlite::params![thread_id, epoch], |row| {
+                row.get::<_, bool>(0)
+            })
             .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(epoch)
+        if !touched {
+            let previous_busy: i64 = conn
+                .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+            conn.busy_timeout(std::time::Duration::from_millis(250))
+                .map_err(|e| e.to_string())?;
+            let result = runtime.owner.touch(
+                &conn,
+                &json!({"currentEpoch":epoch, "threadIds":[thread_id]}),
+            );
+            conn.busy_timeout(std::time::Duration::from_millis(previous_busy.max(0) as u64))
+                .map_err(|e| e.to_string())?;
+            result.map_err(|e| e.message)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_runtime_admission_failure(
+        &self,
+        thread_id: &str,
+        events: &[Value],
+        bus: &EventBus,
+    ) -> Result<(), String> {
+        let conn = self.lock();
+        let exists = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?)",
+                [thread_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string());
+        if matches!(exists, Ok(false)) {
+            return Ok(());
+        }
+        bus.invalidate_thread_history(thread_id);
+        let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        runtime.record_refusal(&conn, thread_id, events)?;
+        exists.map(|_| ())
+    }
+
+    pub(crate) fn notice_generation(&self) -> u64 {
+        self.notice_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn lookup_notice(&self, thread_id: &str) -> (u64, Result<bool, String>) {
+        let conn = self.lock();
+        let found = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM thread_runtime_gap_notices WHERE thread_id=?)",
+                [thread_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string());
+        (self.notice_generation(), found)
     }
 
     /// Dispatch one writer op (the same surface the standalone
@@ -160,14 +546,138 @@ impl EmbeddedDb {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .read(&conn, op, params);
         }
-        execute_op(&conn, op, params)
+        if matches!(
+            op,
+            "sync_all"
+                | "sync_changes"
+                | "upsert_thread"
+                | "catalog_thread_patch"
+                | "set_threads_done"
+                | "touch_thread_updated_at"
+        ) {
+            self.drain_states(&conn, true).map_err(OpError::err)?;
+        } else if matches!(op, "read_thread" | "read_threads") {
+            self.drain_states(&conn, false).map_err(OpError::err)?;
+        }
+        let result = execute_op(&conn, op, params);
+        if result.is_ok()
+            && matches!(
+                op,
+                "upsert_schedule"
+                    | "upsert_schedule_reviewed"
+                    | "change_schedule_timer"
+                    | "delete_schedule"
+                    | "patch_schedule_runtime"
+                    | "sync_all"
+                    | "sync_changes"
+            )
+        {
+            self.wake_schedules();
+        }
+        let deleted = result.as_ref().is_ok_and(|receipt| {
+            matches!(op, "delete_project" | "delete_thread")
+                || matches!(
+                    op,
+                    "delete_project_reviewed"
+                        | "delete_thread_reviewed"
+                        | "sync_changes"
+                        | "sync_all"
+                ) && receipt["deletedIds"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty())
+        });
+        if deleted {
+            self.forget_deleted_runtime_evidence(&conn);
+        }
+        if deleted || (op == "acknowledge_runtime_gap" && result.is_ok()) {
+            self.notice_generation
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
+        result
+    }
+
+    fn forget_deleted_runtime_evidence(&self, conn: &Connection) {
+        let mut pending = self
+            .pending_states
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let deleted = |id: &str| {
+            matches!(
+                conn.query_row("SELECT 1 FROM threads WHERE id=?", [id], |_| Ok(())),
+                Err(rusqlite::Error::QueryReturnedNoRows)
+            )
+        };
+        if pending.overflow.is_some() {
+            pending.purge_missing = true;
+            if pending.purge_overflow(conn).is_err() {
+                eprintln!("could not purge deleted thread states from temporary storage");
+            }
+        }
+        pending
+            .events
+            .retain(|event| !event["threadId"].as_str().is_some_and(deleted));
+        pending.bytes = pending
+            .events
+            .iter()
+            .map(crate::events::serialized_json_len)
+            .sum();
+        let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        // A successful delete cascades to durable evidence. Retain the
+        // in-memory counters unless absence is confirmed under the same lock.
+        runtime.pending.retain(|id, _| !deleted(id));
     }
 
     /// Clean shutdown: TRUNCATE-checkpoint the WAL so the next open sees a
     /// quiescent file. WAL mode is deliberately kept (see `migrations::
     /// clean_shutdown`); SQLite removes the sidecars on the true last close.
     pub fn clean_shutdown(&self) {
+        let worker = {
+            let _conn = self.lock();
+            let mut pending = self
+                .pending_states
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.closed = true;
+            pending.worker.take()
+        };
+        if let Some(worker) = worker {
+            worker.thread().unpark();
+            let _ = worker.join();
+        }
         let conn = self.lock();
+        if self.drain_states(&conn, true).is_err()
+            || self
+                .pending_states
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .failed
+        {
+            eprintln!("thread states could not be persisted; retaining crash evidence");
+            let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            for id in runtime.pending.keys().cloned().collect::<Vec<_>>() {
+                let _ = runtime.retry_gap(&conn, &id);
+            }
+            if !runtime.pending.is_empty() {
+                eprintln!("runtime refusals could not be persisted");
+            }
+            poracode_hostdb_writer::migrations::clean_shutdown(&conn);
+            return;
+        }
+        let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if let RuntimeEpoch::Armed(epoch) = runtime.owner {
+            let pending: Vec<_> = runtime.pending.iter().map(|(id, (count, bytes))| json!({
+                "threadId":id, "reason":"degraded", "refusedEvents":count, "refusedBytes":bytes,
+            })).collect();
+            if runtime
+                .owner
+                .close(&conn, &json!({"currentEpoch":epoch,"pending":pending}))
+                .is_err()
+            {
+                eprintln!("runtime evidence could not be retired; retaining crash evidence");
+            } else {
+                runtime.pending.clear();
+            }
+        }
         poracode_hostdb_writer::migrations::clean_shutdown(&conn);
     }
 
@@ -221,6 +731,7 @@ impl EmbeddedDb {
     /// Threads in catalog order, optionally narrowed to one project.
     pub fn threads(&self, project_id: Option<&str>) -> Result<Value, String> {
         let conn = self.lock();
+        self.drain_states(&conn, false)?;
         threads_locked(&conn, project_id)
     }
 
@@ -229,6 +740,7 @@ impl EmbeddedDb {
     /// while another thread dispatches `execute_op`.
     pub fn snapshot(&self) -> Result<Value, String> {
         let conn = self.lock();
+        self.drain_states(&conn, false)?;
         let projects = projects_locked(&conn)?;
         let threads = threads_locked(&conn, None)?;
         Ok(json!({
@@ -276,6 +788,7 @@ impl EmbeddedDb {
     /// row is absent (the endpoint answers 404).
     pub fn thread_history(&self, thread_id: &str) -> Result<Option<Value>, String> {
         let conn = self.lock();
+        self.drain_states(&conn, false)?;
         let Some(thread) = thread_row_locked(&conn, thread_id)? else {
             return Ok(None);
         };
@@ -295,24 +808,23 @@ impl EmbeddedDb {
         })))
     }
 
-    /// Read current unacknowledged gap descriptor and acknowledged notice for a
-    /// thread from `thread_runtime_gaps` / `thread_runtime_gap_notices`, along
-    /// with raw ack inputs (`episode_id`, `reason`, `refused_events`,
-    /// `refused_bytes`, `current_epoch`).
     pub fn read_runtime_gap_and_notice(
         &self,
         thread_id: &str,
     ) -> Result<(Option<Value>, Option<Value>), String> {
+        let state = self.read_runtime_gap_state(thread_id)?;
+        Ok((state.gap, state.notice))
+    }
+
+    pub(crate) fn read_runtime_gap_state(
+        &self,
+        thread_id: &str,
+    ) -> Result<RuntimeGapState, String> {
         let conn = self.lock();
-        let current_epoch: i64 = conn
-            .query_row(
-                "SELECT epoch FROM runtime_persistence_epoch WHERE id = 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| format!("sqlite error: {e}"))?
-            .unwrap_or(0);
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retry_gap(&conn, thread_id)?;
         let gap_row: Option<(Option<String>, String, i64, i64, i64, i64)> = conn
             .query_row(
                 "SELECT episode_id, reason, refused_events, refused_bytes, epoch, created_at \
@@ -331,58 +843,78 @@ impl EmbeddedDb {
             )
             .optional()
             .map_err(|e| format!("sqlite error: {e}"))?;
-        let gap = gap_row.map(
-            |(episode_id, reason, refused_events, refused_bytes, epoch, created_at)| {
-                let is_exact = episode_id.is_some() && epoch == current_epoch;
-                let token = match episode_id {
-                    Some(ep) => format!("gap2:e{ep}"),
-                    None => format!("gap2:s{epoch}"),
-                };
-                json!({
-                    "token": token,
-                    "source": if is_exact { "exact" } else { "suspect" },
-                    "reason": reason,
+        // A previous boot's touch alone is not proof of lost history. The
+        // persisted episode UUID remains exact across owner epoch changes.
+        let gap = match gap_row {
+            Some((Some(episode), reason, refused_events, refused_bytes, _, created_at))
+                if let Some(episode) = runtime_episode(&episode) =>
+            {
+                validate_runtime_numbers(&[refused_events, refused_bytes, created_at])?;
+                Some(json!({
+                    "token": format!("gap2:e{episode}"),
+                    "source": "exact",
+                    "reason": runtime_notice_reason(&reason),
                     "refusedEvents": refused_events,
                     "refusedBytes": refused_bytes,
                     "createdAt": created_at,
-                })
-            },
-        );
-        let notice_row: Option<(String, String, i64, i64, i64, i64, i64)> = conn
+                }))
+            }
+            Some(_) => return Err("invalid runtime gap identity".to_owned()),
+            None => None,
+        };
+        let notice_row = conn
             .query_row(
                 "SELECT source, reason, refused_events, refused_bytes, acknowledged_count, \
-                        first_acknowledged_at, last_acknowledged_at \
-                 FROM thread_runtime_gap_notices WHERE thread_id = ?",
+             first_acknowledged_at, last_acknowledged_at, acknowledged_token \
+             FROM thread_runtime_gap_notices WHERE thread_id = ?",
                 [thread_id],
                 |row| {
                     Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, i64>(6)?,
+                        row.get::<_, String>(7)?,
                     ))
                 },
             )
             .optional()
             .map_err(|e| format!("sqlite error: {e}"))?;
-        let notice = notice_row.map(
-            |(source, reason, refused_events, refused_bytes, ack_count, first_at, last_at)| {
-                json!({
-                    "kind": "history-incomplete",
-                    "source": source,
-                    "reason": reason,
-                    "refusedEvents": refused_events,
-                    "refusedBytes": refused_bytes,
-                    "acknowledgedCount": ack_count,
-                    "firstAcknowledgedAt": first_at,
-                    "lastAcknowledgedAt": last_at,
-                })
-            },
-        );
-        Ok((gap, notice))
+        let (notice, acknowledged_token) =
+            if let Some((source, reason, events, bytes, count, first, last, token)) = notice_row {
+                validate_runtime_numbers(&[events, bytes, count, first, last])?;
+                if count == 0 {
+                    return Err("invalid runtime notice acknowledgement count".to_owned());
+                }
+                if !matches!(source.as_str(), "exact" | "suspect")
+                    || !valid_runtime_notice_token(&token)
+                {
+                    return Err("invalid runtime notice identity".to_owned());
+                }
+                (
+                    Some(json!({
+                        "kind": "history-incomplete",
+                        "source": source,
+                        "reason": runtime_notice_reason(&reason),
+                        "refusedEvents": events,
+                        "refusedBytes": bytes,
+                        "acknowledgedCount": count,
+                        "firstAcknowledgedAt": first,
+                        "lastAcknowledgedAt": last,
+                    })),
+                    Some(token),
+                )
+            } else {
+                (None, None)
+            };
+        Ok(RuntimeGapState {
+            gap,
+            notice,
+            acknowledged_token,
+        })
     }
 
     /// Read raw parameters needed by `acknowledge_runtime_gap` when matching the
@@ -393,6 +925,10 @@ impl EmbeddedDb {
         thread_id: &str,
     ) -> Result<Option<RuntimeGapAckInputs>, String> {
         let conn = self.lock();
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retry_gap(&conn, thread_id)?;
         let row: Option<(Option<String>, String, i64, i64, i64)> = conn
             .query_row(
                 "SELECT episode_id, reason, refused_events, refused_bytes, epoch \
@@ -410,9 +946,6 @@ impl EmbeddedDb {
             )
             .optional()
             .map_err(|e| format!("sqlite error: {e}"))?;
-        let Some((Some(episode_id), reason, refused_events, refused_bytes, gap_epoch)) = row else {
-            return Ok(None);
-        };
         let (mut current_epoch, armed): (i64, i64) = conn
             .query_row(
                 "SELECT epoch, armed FROM runtime_persistence_epoch WHERE id = 1",
@@ -422,21 +955,26 @@ impl EmbeddedDb {
             .optional()
             .map_err(|e| format!("sqlite error: {e}"))?
             .unwrap_or((0, 0));
+        let Some((Some(episode_id), reason, refused_events, refused_bytes, gap_epoch)) = row else {
+            return Ok(None);
+        };
+        validate_runtime_numbers(&[refused_events, refused_bytes])?;
+        let episode = runtime_episode(&episode_id).ok_or("invalid runtime gap identity")?;
         if armed == 0 {
             let next_epoch = current_epoch.max(gap_epoch).max(1);
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
                 .unwrap_or(0);
-            let _ = conn.execute(
+            conn.execute(
                 "UPDATE runtime_persistence_epoch SET epoch = ?, armed = 1, armed_at = ? WHERE id = 1",
                 rusqlite::params![next_epoch, now_ms],
-            );
+            ).map_err(|e|e.to_string())?;
             current_epoch = next_epoch;
         }
         Ok(Some(RuntimeGapAckInputs {
-            episode_id,
-            reason,
+            episode_id: episode.to_string(),
+            reason: runtime_notice_reason(&reason).to_owned(),
             refused_events,
             refused_bytes,
             current_epoch,
@@ -526,6 +1064,7 @@ impl EmbeddedDb {
     /// onto a thread row created by an external supervisor fixture.
     pub fn sync_created_thread_fields(&self, thread_id: &str, body: &Value) -> Result<(), String> {
         let conn = self.lock();
+        self.drain_states(&conn, true)?;
         let mode = body
             .get("presentationMode")
             .and_then(Value::as_str)
@@ -583,6 +1122,7 @@ impl EmbeddedDb {
         completed_turns_limit: i64,
     ) -> Result<Option<Value>, String> {
         let conn = self.lock();
+        self.drain_states(&conn, false)?;
         let thread = execute_op(&conn, "read_thread", &json!({ "id": thread_id }))
             .map_err(|error| error.message)?;
         if thread.is_null() {
@@ -639,8 +1179,275 @@ impl EmbeddedDb {
         })))
     }
 
-    /// Persist a supervisor `thread-state` event into the durable `threads` row.
-    pub fn persist_thread_state_event(&self, event: &Value) -> Result<bool, String> {
+    // Take the writer reservation before reading existing configuration. A
+    // different process holding SQLite's writer lock must not stall the event pump.
+    fn write_states(
+        &self,
+        conn: &Connection,
+        events: &[Value],
+        wait: bool,
+    ) -> Result<Option<bool>, String> {
+        let result = (|| -> rusqlite::Result<bool> {
+            if !wait {
+                conn.busy_timeout(std::time::Duration::ZERO)?;
+            }
+            let transaction = rusqlite::Transaction::new_unchecked(
+                conn,
+                rusqlite::TransactionBehavior::Immediate,
+            );
+            if !wait {
+                conn.busy_timeout(DB_BUSY_TIMEOUT)?;
+            }
+            let tx = transaction?;
+            let mut applied = false;
+            for event in events {
+                applied |= Self::apply_thread_state(&tx, event)?;
+            }
+            tx.commit()?;
+            Ok(applied)
+        })();
+        let applied = match result {
+            Ok(applied) => applied,
+            Err(e) if crate::ownership::is_busy_or_locked(&e) => return Ok(None),
+            // SQLITE_FULL rolls back the transaction. Preserve the batch for
+            // the bounded retry queue until capacity returns.
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        for event in events {
+            if event["status"] == "error"
+                && let Some(id) = event["threadId"].as_str()
+                && self
+                    .runtime
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .retry_gap(conn, id)
+                    .is_err()
+            {
+                eprintln!("runtime gap counts remain pending");
+            }
+        }
+        Ok(Some(applied))
+    }
+
+    fn flush_pending_states(
+        &self,
+        conn: &Connection,
+        pending: &mut PendingStates,
+        wait: bool,
+    ) -> Result<(), String> {
+        let mut failure = None;
+        loop {
+            pending.purge_overflow(conn)?;
+            if pending.events.is_empty() {
+                pending.refill()?;
+                if pending.events.is_empty() {
+                    break;
+                }
+            }
+            if let Err(err) = self.flush_state_batch(conn, pending, wait) {
+                failure.get_or_insert(err);
+            }
+            if !pending.events.is_empty() || pending.overflow.is_none() {
+                break;
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn flush_state_batch(
+        &self,
+        conn: &Connection,
+        pending: &mut PendingStates,
+        wait: bool,
+    ) -> Result<(), String> {
+        match self.write_states(conn, &pending.events, wait) {
+            Ok(None) => return Ok(()),
+            Ok(Some(_)) => {
+                pending.events.clear();
+                pending.bytes = 0;
+                return Ok(());
+            }
+            Err(_) => {}
+        }
+
+        // The batch rolled back. Isolate a failing thread so its updates
+        // cannot discard other threads' states or be overtaken by its own.
+        let mut events = std::mem::take(&mut pending.events).into_iter();
+        let mut failed_threads = HashSet::new();
+        let mut error = None;
+        pending.bytes = 0;
+        while let Some(event) = events.next() {
+            let id = event["threadId"].as_str().unwrap_or_default();
+            if failed_threads.contains(id) {
+                continue;
+            }
+            match self.write_states(conn, std::slice::from_ref(&event), false) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    pending.events.push(event);
+                    pending.events.extend(events.filter(|event| {
+                        !failed_threads.contains(event["threadId"].as_str().unwrap_or_default())
+                    }));
+                    pending.bytes = pending
+                        .events
+                        .iter()
+                        .map(crate::events::serialized_json_len)
+                        .sum();
+                    break;
+                }
+                Err(e) => {
+                    failed_threads.insert(id.to_owned());
+                    error.get_or_insert(e);
+                    pending.failed = true;
+                }
+            }
+        }
+        if !failed_threads.is_empty() && pending.overflow.is_some() {
+            pending.purge_threads.extend(failed_threads);
+        }
+        error.map_or(Ok(()), Err)
+    }
+
+    /// Accept a supervisor state in publication order, deferring on writer contention or a full disk.
+    pub fn persist_thread_state_event(self: &Arc<Self>, event: &Value) -> Result<bool, String> {
+        if !event["threadId"].is_string()
+            || !event["status"].is_string()
+            || !event["attention"].is_string()
+        {
+            return Ok(false);
+        }
+        let conn = self.lock();
+        let mut pending = self
+            .pending_states
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if pending.closed {
+            return Err("Thread state persistence is closed.".into());
+        }
+        if event["threadId"]
+            .as_str()
+            .is_some_and(|id| pending.purge_threads.contains(id))
+        {
+            pending.failed = true;
+            return Err("Thread state persistence failed for this thread.".into());
+        }
+        if pending.is_empty() {
+            match self.write_states(&conn, std::slice::from_ref(event), false) {
+                Ok(Some(applied)) => return Ok(applied),
+                Ok(None) => {}
+                Err(e) => {
+                    pending.failed = true;
+                    return Err(e);
+                }
+            }
+        }
+        let event = Value::Object(
+            [
+                "threadId",
+                "status",
+                "attention",
+                "agentKind",
+                "updatedAt",
+                "canResumeWithConfig",
+                "config",
+                "sessionRef",
+                "threadStatusSource",
+                "errorMessage",
+            ]
+            .into_iter()
+            .filter_map(|key| event.get(key).map(|v| (key.to_owned(), v.clone())))
+            .collect(),
+        );
+        let size = crate::events::serialized_json_len(&event);
+
+        if size > STATE_BATCH_BYTES {
+            pending.failed = true;
+            return Err("Thread state exceeds queue byte limit.".into());
+        }
+        if pending.overflow.is_none()
+            && (pending.events.len() >= STATE_BATCH_EVENTS
+                || pending.bytes.saturating_add(size) > STATE_BATCH_BYTES)
+        {
+            // Collapse only consecutive equivalent states per thread. An intervening
+            // transition must survive so turn start and end times are recorded.
+            let mut last = HashMap::<String, usize>::new();
+            for current in std::mem::take(&mut pending.events) {
+                if let Some(id) = current["threadId"].as_str() {
+                    if let Some(&index) = last.get(id) {
+                        let previous = &mut pending.events[index];
+                        if let (Some(a), Some(b)) = (previous.as_object(), current.as_object())
+                            && a.iter()
+                                .filter(|(k, _)| k.as_str() != "updatedAt")
+                                .eq(b.iter().filter(|(k, _)| k.as_str() != "updatedAt"))
+                        {
+                            if current["updatedAt"].as_str() > previous["updatedAt"].as_str() {
+                                previous["updatedAt"] = current["updatedAt"].clone();
+                            }
+                            continue;
+                        }
+                    }
+                    last.insert(id.to_owned(), pending.events.len());
+                }
+                pending.events.push(current);
+            }
+            pending.bytes = pending
+                .events
+                .iter()
+                .map(crate::events::serialized_json_len)
+                .sum();
+        }
+        // Once overflow starts, later updates must not overtake older rows.
+        if pending.overflow.is_some()
+            || pending.events.len() >= STATE_BATCH_EVENTS
+            || pending.bytes.saturating_add(size) > STATE_BATCH_BYTES
+        {
+            if let Err(err) = pending.spill(&event) {
+                pending.failed = true;
+                return Err(err);
+            }
+            return Ok(true);
+        }
+        if pending.worker.is_none() {
+            let db = Arc::downgrade(self);
+            let worker = std::thread::Builder::new()
+                .name("hostd-state-retry".into())
+                .spawn(move || {
+                    // SQLite has no cross-process unlock notification. Back off only
+                    // while writes are pending, and exit as soon as the queue drains.
+                    let mut delay = 20;
+                    loop {
+                        std::thread::park_timeout(std::time::Duration::from_millis(delay));
+                        let Some(db) = db.upgrade() else { return };
+                        let conn = db.lock();
+                        let mut pending =
+                            db.pending_states.lock().unwrap_or_else(|e| e.into_inner());
+                        if !pending.closed
+                            && db.flush_pending_states(&conn, &mut pending, false).is_err()
+                        {
+                            eprintln!("could not persist queued thread states");
+                        }
+                        if pending.closed || pending.is_empty() {
+                            pending.worker = None;
+                            return;
+                        }
+                        delay = (delay * 2).min(500);
+                    }
+                })
+                .map_err(|e| {
+                    pending.failed = true;
+                    e.to_string()
+                })?;
+            pending.worker = Some(worker);
+        }
+        pending.events.push(event);
+        pending.bytes += size;
+        Ok(true)
+    }
+
+    fn apply_thread_state(conn: &Connection, event: &Value) -> rusqlite::Result<bool> {
         let Some(thread_id) = event.get("threadId").and_then(Value::as_str) else {
             return Ok(false);
         };
@@ -650,7 +1457,6 @@ impl EmbeddedDb {
         let Some(attention) = event.get("attention").and_then(Value::as_str) else {
             return Ok(false);
         };
-        let conn = self.lock();
         struct ExistingThreadStateRow {
             agent_kind: String,
             status: String,
@@ -686,8 +1492,7 @@ impl EmbeddedDb {
                     })
                 },
             )
-            .optional()
-            .map_err(|e| format!("sqlite error: {e}"))?;
+            .optional()?;
         let Some(ExistingThreadStateRow {
             agent_kind: existing_agent,
             status: existing_status,
@@ -783,9 +1588,18 @@ impl EmbeddedDb {
                 next_last_end,
                 thread_id,
             ],
-        )
-        .map_err(|e| format!("sqlite error: {e}"))?;
+        )?;
         Ok(true)
+    }
+
+    pub(crate) fn legacy_shared_settings(&self) -> rusqlite::Result<Option<String>> {
+        self.lock()
+            .query_row(
+                "SELECT value FROM app_state WHERE key = ?",
+                [SETTINGS_KEY],
+                |row| row.get(0),
+            )
+            .optional()
     }
 
     /// Shared settings read from `app_state`: every key maps to its parsed
@@ -862,36 +1676,63 @@ impl EmbeddedDb {
             ));
         };
         let conn = self.lock();
-        let current_version = settings_version_locked(&conn);
+        let tx =
+            rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(|_| SettingsUpdateError::Storage)?;
+        let read_state = |key| -> Result<Option<String>, SettingsUpdateError> {
+            tx.query_row("SELECT value FROM app_state WHERE key = ?", [key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(|_| SettingsUpdateError::Storage)
+        };
+        let current_version = read_state(SETTINGS_VERSION_KEY)?
+            .map(|value| {
+                value
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| SettingsUpdateError::Storage)
+            })
+            .transpose()?
+            .unwrap_or(0);
         if let Some(expected) = expected_version
             && expected != current_version
         {
             return Err(SettingsUpdateError::Conflict { current_version });
         }
-        let mut merged = settings_object_locked(&conn);
+        let mut merged = read_state(SETTINGS_KEY)?
+            .map(|value| {
+                serde_json::from_str::<Map<String, Value>>(&value)
+                    .map_err(|_| SettingsUpdateError::Storage)
+            })
+            .transpose()?
+            .unwrap_or_default();
         for (key, value) in patch_map {
             merged.insert(key.clone(), value.clone());
         }
         let merged_value = Value::Object(merged);
-        let new_version = current_version + 1;
+        let new_version = current_version
+            .checked_add(1)
+            .ok_or(SettingsUpdateError::Storage)?;
         execute_op(
-            &conn,
+            &tx,
             "set_state",
             &json!({
                 "key": SETTINGS_KEY,
                 "value": merged_value.to_string(),
             }),
         )
-        .map_err(|error| SettingsUpdateError::Invalid(error.message))?;
+        .map_err(|_| SettingsUpdateError::Storage)?;
         execute_op(
-            &conn,
+            &tx,
             "set_state",
             &json!({
                 "key": SETTINGS_VERSION_KEY,
                 "value": new_version.to_string(),
             }),
         )
-        .map_err(|error| SettingsUpdateError::Invalid(error.message))?;
+        .map_err(|_| SettingsUpdateError::Storage)?;
+        tx.commit().map_err(|_| SettingsUpdateError::Storage)?;
         // Publish under the connection lock: the event seq order is the
         // commit order even when two PUTs race.
         events.publish(json!({
@@ -1009,6 +1850,7 @@ impl EmbeddedDb {
         let conn = self.lock();
         execute_op(&conn, "upsert_schedule", &json!({ "task": task }))
             .map_err(|error| error.message)?;
+        self.wake_schedules();
         let schedule = schedule_row_locked(&conn, schedule_id);
         events.publish(json!({
             "type": "schedule-upserted",
@@ -1026,6 +1868,7 @@ impl EmbeddedDb {
         execute_op(&conn, "delete_schedule", &json!({ "id": schedule_id }))
             .map_err(|error| error.message)?;
         if existed {
+            self.wake_schedules();
             events.publish(json!({
                 "type": "schedule-deleted",
                 "kind": "schedule-deleted",
@@ -1209,7 +2052,10 @@ impl EmbeddedDb {
         let existed = project_row_exists_locked(&conn, project_id)?;
         execute_op(&conn, "delete_project", &json!({ "projectId": project_id }))
             .map_err(|error| error.message)?;
+        self.forget_deleted_runtime_evidence(&conn);
         if existed {
+            self.notice_generation
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
             events.publish(json!({
                 "type": "project-deleted",
                 "kind": "project-deleted",
@@ -1233,6 +2079,7 @@ impl EmbeddedDb {
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| "thread id must be a non-empty string".to_owned())?;
         let conn = self.lock();
+        self.drain_states(&conn, true)?;
         execute_op(
             &conn,
             "upsert_thread",
@@ -1269,6 +2116,8 @@ impl EmbeddedDb {
             ));
         }
         let conn = self.lock();
+        self.drain_states(&conn, true)
+            .map_err(ForkThreadError::Db)?;
         if thread_row_locked(&conn, thread_id)
             .map_err(ForkThreadError::Db)?
             .is_some()
@@ -1459,6 +2308,7 @@ impl EmbeddedDb {
             return Err("thread id must be a non-empty string".to_owned());
         }
         let conn = self.lock();
+        self.drain_states(&conn, true)?;
         let changed = execute_op(
             &conn,
             "catalog_thread_patch",
@@ -1490,7 +2340,10 @@ impl EmbeddedDb {
         let existed = thread_row_locked(&conn, thread_id)?.is_some();
         execute_op(&conn, "delete_thread", &json!({ "threadId": thread_id }))
             .map_err(|error| error.message)?;
+        self.forget_deleted_runtime_evidence(&conn);
         if existed {
+            self.notice_generation
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
             events.publish(json!({
                 "type": "thread-deleted",
                 "kind": "thread-deleted",
@@ -1515,21 +2368,50 @@ impl EmbeddedDb {
             return Err("thread id must be a non-empty string".to_owned());
         }
         let conn = self.lock();
-        if thread_row_locked(&conn, thread_id)?.is_none() {
-            return Ok(None);
-        }
-        let result = execute_op(
-            &conn,
-            "apply_thread_runtime_events",
-            &json!({ "threadId": thread_id, "events": events }),
-        )
-        .map_err(|error| error.message)?;
-        if result.get("outcome").and_then(Value::as_str) != Some("committed") {
-            return Err(result
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("runtime event batch failed")
-                .to_owned());
+        let applied = (|| {
+            let (exists, gap) = conn
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1), EXISTS(SELECT 1 FROM thread_runtime_gaps WHERE thread_id=?1)")
+                .and_then(|mut q| q.query_row([thread_id], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?))))
+                .map_err(|e| e.to_string())?;
+            if !exists {
+                return Ok(false);
+            }
+            // A pending gap already fences this batch. Persist both counts
+            // together below instead of taking two write transactions.
+            if gap
+                || self
+                    .runtime
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pending
+                    .contains_key(thread_id)
+            {
+                return Err("unacknowledged runtime history gap".to_owned());
+            }
+            let result = execute_op(
+                &conn,
+                "apply_thread_runtime_events",
+                &json!({ "threadId": thread_id, "events": events }),
+            )
+            .map_err(|error| error.message)?;
+            if result["outcome"] != "committed" {
+                return Err(result
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("runtime event batch failed")
+                    .to_owned());
+            }
+            Ok(true)
+        })();
+        match applied {
+            Ok(false) => return Ok(None),
+            Ok(true) => {}
+            Err(error) => {
+                bus.invalidate_thread_history(thread_id);
+                let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                runtime.record_refusal(&conn, thread_id, events)?;
+                return Err(error);
+            }
         }
         if !events.is_empty() {
             bus.publish(json!({
@@ -1767,6 +2649,8 @@ impl EmbeddedDb {
         let has_more = rows.len() > limit;
         rows.truncate(limit);
         rows.reverse();
+        let estimated_bytes =
+            estimated_bytes.saturating_add(load_item_streams(&conn, thread_id, &mut rows)?);
         let items: Vec<Value> = rows.into_iter().map(item_row_view).collect();
         shrink_sqlite_memory_locked(&conn, estimated_bytes);
         drop(conn);
@@ -1795,11 +2679,12 @@ impl EmbeddedDb {
         if thread_row_locked(&conn, thread_id)?.is_none() {
             return Ok(SingleHistoryItem::ThreadMissing);
         }
-        let rows = query_rows(
+        let mut rows = query_rows(
             &conn,
             "SELECT * FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?",
             &[thread_id, item_id],
         )?;
+        load_item_streams(&conn, thread_id, &mut rows)?;
         Ok(match rows.into_iter().next() {
             Some(row) => SingleHistoryItem::Found(item_row_view(row)),
             None => SingleHistoryItem::ItemMissing,
@@ -2175,11 +3060,43 @@ fn project_row_locked(conn: &Connection, project_id: &str) -> Value {
 
 /// Runtime items and estimated byte size for one thread on the caller's locked connection.
 fn thread_items_locked(conn: &Connection, thread_id: &str) -> Result<(Vec<Value>, usize), String> {
-    query_rows_with_bytes(
+    let (mut rows, bytes) = query_rows_with_bytes(
         conn,
         "SELECT * FROM thread_runtime_items WHERE thread_id = ? ORDER BY position ASC",
         &[thread_id],
-    )
+    )?;
+    let extra = load_item_streams(conn, thread_id, &mut rows)?;
+    Ok((rows, bytes.saturating_add(extra)))
+}
+
+// The streams column holds only the seed. Indexed heads and retained tails
+// live in separate tables, including while a turn is still in progress.
+fn load_item_streams(
+    conn: &Connection,
+    thread_id: &str,
+    rows: &mut [Value],
+) -> Result<usize, String> {
+    let mut extra = 0usize;
+    for row in rows {
+        let item_id = row["item_id"].as_str().ok_or("missing runtime item id")?;
+        let seed = row["streams"].as_str();
+        let streams = poracode_hostdb_writer::export_session::live_streams(
+            conn, thread_id, item_id, seed, true,
+        )
+        .map_err(|e| e.message)?;
+        if let Some(streams) = streams {
+            let bytes: usize = streams
+                .as_object()
+                .into_iter()
+                .flat_map(|map| map.values())
+                .filter_map(Value::as_str)
+                .map(str::len)
+                .sum();
+            extra = extra.saturating_add(bytes.saturating_sub(seed.map_or(0, str::len)));
+            row["streams"] = streams;
+        }
+    }
+    Ok(extra)
 }
 
 /// Completed turns and estimated byte size for one thread on the caller's locked connection.
@@ -2286,24 +3203,6 @@ fn settings_version_locked(conn: &Connection) -> i64 {
     value
         .and_then(|text| text.trim().parse::<i64>().ok())
         .unwrap_or(0)
-}
-
-/// The parsed `shared-settings` object (empty when absent or not an object).
-fn settings_object_locked(conn: &Connection) -> Map<String, Value> {
-    let value: Option<String> = conn
-        .query_row(
-            "SELECT value FROM app_state WHERE key = ?",
-            [SETTINGS_KEY],
-            |row| row.get(0),
-        )
-        .ok();
-    value
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|parsed| match parsed {
-            Value::Object(map) => Some(map),
-            _ => None,
-        })
-        .unwrap_or_default()
 }
 
 fn project_row_exists_locked(conn: &Connection, project_id: &str) -> Result<bool, String> {
@@ -2657,6 +3556,29 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn missing_required_trigger_refuses_runtime_epoch_without_advancing_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open database");
+        db.lock()
+            .execute_batch(
+                "UPDATE runtime_persistence_epoch SET epoch=41, armed=0, armed_at=1 WHERE id=1;
+                 DROP TRIGGER runtime_payload_origin_insert_reset;",
+            )
+            .expect("remove required trigger");
+        assert!(db.arm_runtime_persistence_epoch().is_err());
+        let state: (i64, i64, i64) = db
+            .lock()
+            .query_row(
+                "SELECT epoch, armed, armed_at FROM runtime_persistence_epoch WHERE id=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("epoch state");
+        assert_eq!(state, (41, 0, 1));
+        db.clean_shutdown();
+    }
+
+    #[test]
     fn embedded_round_trip_through_writer_ops() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");
@@ -2737,6 +3659,34 @@ mod tests {
         db.clean_shutdown();
     }
 
+    #[test]
+    fn settings_update_rolls_back_both_keys_on_storage_failure() {
+        let bus = crate::events::EventBus::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.sqlite");
+        let db = EmbeddedDb::open(&path).expect("open");
+        db.update_shared_settings(&json!({"theme":"light"}), Some(0), &bus)
+            .expect("initial");
+        let (_, events) = bus.subscribe_v3(true);
+        let conn = Connection::open(path).expect("fixture connection");
+        conn.execute_batch(
+            "
+            CREATE TRIGGER deny_settings_version BEFORE UPDATE ON app_state
+            WHEN NEW.key = 'shared-settings-version'
+            BEGIN SELECT RAISE(ABORT, 'private storage detail'); END;
+        ",
+        )
+        .expect("trigger");
+        assert!(matches!(
+            db.update_shared_settings(&json!({"theme":"dark"}), Some(1), &bus),
+            Err(SettingsUpdateError::Storage)
+        ));
+        let settings = db.settings().expect("settings");
+        assert_eq!(settings["version"], 1);
+        assert_eq!(settings["settings"]["theme"], "light");
+        assert!(events.try_recv().is_err());
+        db.clean_shutdown();
+    }
     #[test]
     fn settings_update_merges_under_version_cas_and_rejects_stale_version() {
         let bus = crate::events::EventBus::new();
@@ -3100,6 +4050,1033 @@ mod tests {
             assert_eq!(mmap_size, 0);
             assert_eq!(journal_mode, "wal");
         }
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn runtime_write_failure_fences_replay_and_survives_reopen() {
+        let dir = tempfile::tempdir().expect("runtime gap fixture");
+        let path = dir.path().join("host.sqlite");
+        let db = EmbeddedDb::open(&path).expect("runtime gap fixture");
+        let bus = EventBus::new();
+        db.arm_runtime_persistence_epoch()
+            .expect("runtime gap fixture");
+        db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+            CREATE TABLE attempts(value INTEGER);
+            CREATE TRIGGER deny_gap BEFORE INSERT ON thread_runtime_gaps
+              BEGIN INSERT INTO attempts VALUES (1); SELECT RAISE(ABORT, 'disk full'); END;
+        ").expect("runtime gap fixture");
+        db.touch_runtime_thread("t").expect("runtime gap fixture");
+        let seq = bus.current_seq();
+        let events = [json!({"type":"content.delta","itemId":"item","stream":"assistant_text"})];
+        assert!(db.apply_thread_runtime_events("t", &events, &bus).is_err());
+        assert_eq!(bus.current_seq(), seq);
+        // total_changes counts trigger writes even when the transaction aborts.
+        let before = db.lock().total_changes();
+        for _ in 0..32 {
+            assert!(db.apply_thread_runtime_events("t", &events, &bus).is_err());
+        }
+        assert_eq!(db.lock().total_changes() - before, 32);
+        assert_eq!(bus.current_seq(), seq);
+        assert!(db.read_runtime_gap_and_notice("t").is_err());
+        db.lock()
+            .execute_batch("DROP TRIGGER deny_gap")
+            .expect("runtime gap fixture");
+        let gap = db
+            .read_runtime_gap_and_notice("t")
+            .expect("runtime gap fixture")
+            .0
+            .expect("runtime gap fixture");
+        assert_eq!(gap["refusedEvents"], 33);
+        assert_eq!(
+            gap["refusedBytes"],
+            33 * serde_json::to_vec(&events).expect("json").len()
+        );
+        assert_eq!(gap["reason"], "degraded");
+        assert_eq!(gap["source"], "exact");
+        let done = [json!({"type":"turn.completed","turnId":"done"})];
+        assert!(db.apply_thread_runtime_events("t", &done, &bus).is_err());
+        assert_eq!(bus.current_seq(), seq);
+        let updated = db
+            .read_runtime_gap_and_notice("t")
+            .expect("runtime gap fixture")
+            .0
+            .expect("runtime gap fixture");
+        assert_eq!(updated["token"], gap["token"]);
+        assert_eq!(updated["refusedEvents"], 34);
+        db.clean_shutdown();
+        drop(db);
+        let reopened = EmbeddedDb::open(&path).expect("runtime gap fixture");
+        reopened
+            .arm_runtime_persistence_epoch()
+            .expect("runtime gap fixture");
+        assert_eq!(
+            reopened
+                .read_runtime_gap_and_notice("t")
+                .expect("runtime gap fixture")
+                .0
+                .expect("runtime gap fixture"),
+            updated
+        );
+        reopened
+            .lock()
+            .execute_batch("DELETE FROM thread_runtime_gaps")
+            .expect("runtime gap fixture");
+        assert!(
+            reopened
+                .read_runtime_gap_and_notice("t")
+                .expect("runtime gap fixture")
+                .0
+                .is_none()
+        );
+        reopened
+            .touch_runtime_thread("t")
+            .expect("runtime gap fixture");
+        drop(reopened);
+        let crashed = EmbeddedDb::open(&path).expect("runtime gap fixture");
+        crashed
+            .arm_runtime_persistence_epoch()
+            .expect("runtime gap fixture");
+        assert!(
+            crashed
+                .read_runtime_gap_and_notice("t")
+                .expect("runtime gap fixture")
+                .0
+                .is_none()
+        );
+        assert!(
+            crashed
+                .read_runtime_gap_ack_inputs("t")
+                .expect("runtime gap fixture")
+                .is_none()
+        );
+        crashed
+            .lock()
+            .execute_batch(
+                "
+            CREATE TRIGGER deny_gap BEFORE INSERT ON thread_runtime_gaps
+              BEGIN SELECT RAISE(ABORT, 'disk full'); END;
+        ",
+            )
+            .expect("gap failure");
+        assert!(
+            crashed
+                .apply_thread_runtime_events("t", &events, &bus)
+                .is_err()
+        );
+        assert!(
+            crashed
+                .runtime
+                .lock()
+                .expect("runtime")
+                .pending
+                .contains_key("t")
+        );
+        assert!(crashed.delete_thread("t", &bus).expect("delete thread"));
+        assert!(crashed.runtime.lock().expect("runtime").pending.is_empty());
+        crashed.clean_shutdown();
+    }
+
+    #[test]
+    fn runtime_notice_reads_normalize_reasons_and_refuse_invalid_identities() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let db = EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open");
+        db.arm_runtime_persistence_epoch().expect("arm");
+        db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+            INSERT INTO thread_runtime_gaps(thread_id,episode_id,reason,refused_events,refused_bytes,epoch,created_at)
+              VALUES ('t','766DA4AB-0B20-4456-9CF0-7EE037449218','future',2,42,1,7);
+            INSERT INTO thread_runtime_gap_notices VALUES('t','gap2:s5','suspect','other',1,8,1,50,50);
+        ").expect("seed");
+        let state = db.read_runtime_gap_state("t").expect("state");
+        let gap = state.gap.expect("gap");
+        assert_eq!(gap["token"], "gap2:e766da4ab-0b20-4456-9cf0-7ee037449218");
+        assert_eq!(gap["reason"], "degraded");
+        assert_eq!(state.notice.expect("notice")["reason"], "degraded");
+        assert_eq!(state.acknowledged_token.as_deref(), Some("gap2:s5"));
+        let inputs = db
+            .read_runtime_gap_ack_inputs("t")
+            .expect("read")
+            .expect("inputs");
+        assert_eq!(inputs.episode_id, "766da4ab-0b20-4456-9cf0-7ee037449218");
+        assert_eq!(inputs.reason, "degraded");
+        db.lock()
+            .execute_batch("UPDATE thread_runtime_gaps SET refused_bytes=-1")
+            .expect("negative bytes");
+        assert!(db.read_runtime_gap_state("t").is_err());
+        assert!(db.read_runtime_gap_ack_inputs("t").is_err());
+        db.lock().execute_batch("UPDATE thread_runtime_gaps SET refused_bytes=42; UPDATE thread_runtime_gap_notices SET acknowledged_count=0").expect("zero count");
+        assert!(db.read_runtime_gap_state("t").is_err());
+        db.lock().execute_batch("UPDATE thread_runtime_gap_notices SET acknowledged_count=1, last_acknowledged_at=9007199254740992").expect("unsafe timestamp");
+        assert!(db.read_runtime_gap_state("t").is_err());
+        db.lock()
+            .execute_batch("UPDATE thread_runtime_gap_notices SET last_acknowledged_at=50")
+            .expect("restore notice");
+        db.read_runtime_gap_state("t").expect("valid notice");
+        for token in [
+            "gap2:s05",
+            "gap2:s9007199254740992",
+            "gap2:s+1",
+            "gap2:e766da4ab0b2044569cf07ee037449218",
+        ] {
+            db.lock()
+                .execute(
+                    "UPDATE thread_runtime_gap_notices SET acknowledged_token=?",
+                    [token],
+                )
+                .expect("corrupt token");
+            assert!(db.read_runtime_gap_and_notice("t").is_err());
+        }
+        db.lock().execute_batch("UPDATE thread_runtime_gap_notices SET acknowledged_token='gap2:s5', source='other'").expect("corrupt source");
+        assert!(db.read_runtime_gap_and_notice("t").is_err());
+        db.lock().execute_batch("DELETE FROM thread_runtime_gap_notices; UPDATE thread_runtime_gaps SET episode_id='766da4ab0b2044569cf07ee037449218'").expect("corrupt episode");
+        assert!(db.read_runtime_gap_and_notice("t").is_err());
+        assert!(db.read_runtime_gap_ack_inputs("t").is_err());
+    }
+
+    #[test]
+    fn uncommitted_refusal_after_process_exit_does_not_infer_a_gap() {
+        const CHILD_PATH: &str = "PORACODE_TEST_DB_CRASH_CHILD_PATH";
+        if let Some(path) = std::env::var_os(CHILD_PATH) {
+            let path = PathBuf::from(path);
+            let db = EmbeddedDb::open(&path).expect("open fixture");
+            db.arm_runtime_persistence_epoch().expect("arm");
+            db.lock().execute_batch("
+                INSERT INTO projects(id,name,location_kind,location_path,created_at)
+                  VALUES ('p','test','posix','/tmp','2026-01-01');
+                INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+                  VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+            ").expect("seed");
+            db.touch_runtime_thread("t").expect("touch");
+            let external = Connection::open(&path).expect("external");
+            external.execute_batch("BEGIN IMMEDIATE").expect("lock");
+            let bus = EventBus::new();
+            let events =
+                [json!({"type":"content.delta","itemId":"item","stream":"assistant_text"})];
+            assert!(db.apply_thread_runtime_events("t", &events, &bus).is_err());
+            assert!(
+                db.runtime
+                    .lock()
+                    .expect("runtime")
+                    .pending
+                    .contains_key("t")
+            );
+            assert!(db.read_runtime_gap_and_notice("t").is_err());
+            println!("REFUSAL_PENDING");
+            std::io::Write::flush(&mut std::io::stdout()).expect("flush marker");
+            // Exit without running clean_shutdown or destructors, while the writer is locked.
+            std::process::exit(0);
+        }
+
+        let dir = tempfile::tempdir().expect("crash fixture");
+        let path = dir.path().join("host.sqlite");
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "db::tests::uncommitted_refusal_after_process_exit_does_not_infer_a_gap",
+                "--nocapture",
+            ])
+            .env(CHILD_PATH, &path)
+            .output()
+            .expect("run crash fixture");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("REFUSAL_PENDING"),
+            "crash fixture failed: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let reopened = EmbeddedDb::open(&path).expect("reopen");
+        reopened
+            .arm_runtime_persistence_epoch()
+            .expect("arm next epoch");
+        // A surviving touch does not establish a committed history gap.
+        assert!(
+            reopened
+                .read_runtime_gap_and_notice("t")
+                .expect("read gap")
+                .0
+                .is_none()
+        );
+        let touches: i64 = reopened
+            .lock()
+            .query_row(
+                "SELECT count(*) FROM thread_runtime_epoch_touches WHERE thread_id='t'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read touches");
+        assert_eq!(touches, 1);
+        reopened.clean_shutdown();
+    }
+    #[test]
+    fn error_status_survives_transient_external_lock() {
+        let dir = tempfile::tempdir().expect("lock fixture");
+        let path = dir.path().join("host.sqlite");
+        let db = Arc::new(EmbeddedDb::open(&path).expect("open"));
+        db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("seed");
+        let external = Connection::open(&path).expect("external");
+        external.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        let event =
+            json!({"threadId":"t","status":"error","attention":"error","updatedAt":"2040-01-01"});
+        let unlock = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            external.execute_batch("ROLLBACK").expect("unlock");
+        });
+        assert!(
+            db.persist_thread_state_event(&event)
+                .expect("persist status")
+        );
+        db.update_thread_metadata("t", &json!({"updatedAt":"2030-01-01"}), &EventBus::new())
+            .expect("metadata");
+        unlock.join().expect("unlock thread");
+        let updated: String = db
+            .lock()
+            .query_row("SELECT updated_at FROM threads WHERE id='t'", [], |row| {
+                row.get(0)
+            })
+            .expect("timestamp");
+        assert_eq!(updated, "2030-01-01");
+        let status: String = db
+            .lock()
+            .query_row("SELECT status FROM threads WHERE id='t'", [], |row| {
+                row.get(0)
+            })
+            .expect("stored status");
+        assert_eq!(status, "error");
+
+        let external = Connection::open(&path).expect("external");
+        external.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        db.persist_thread_state_event(
+            &json!({"threadId":"t","status":"inactive","attention":"none","launchConfig":"unused"}),
+        )
+        .expect("defer");
+        {
+            let pending = db.pending_states.lock().expect("queue");
+            assert!(pending.events[0].get("launchConfig").is_none());
+        }
+        external.execute_batch("ROLLBACK").expect("release");
+        db.clean_shutdown();
+        assert!(db.pending_states.lock().expect("queue").worker.is_none());
+        let final_status: String = external
+            .query_row("SELECT status FROM threads WHERE id='t'", [], |row| {
+                row.get(0)
+            })
+            .expect("persisted");
+        assert_eq!(final_status, "inactive");
+    }
+
+    #[test]
+    fn failed_state_shutdown_preserves_pending_refusal_without_disarming() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let path = dir.path().join("host.sqlite");
+        let db = Arc::new(EmbeddedDb::open(&path).expect("open"));
+        let epoch = db.arm_runtime_persistence_epoch().expect("arm");
+        db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('a','p','a','test','{}','inactive','none','2026-01-01','2026-01-01'),
+                     ('b','p','b','test','{}','inactive','none','2026-01-01','2026-01-01');
+            CREATE TEMP TRIGGER reject_a_error BEFORE UPDATE ON threads
+              WHEN NEW.id='a' AND NEW.status='error'
+              BEGIN SELECT RAISE(ABORT, 'rejected'); END;
+        ").expect("seed");
+        assert!(db.persist_thread_state_event(&json!({"threadId":"a","status":"error","attention":"error","updatedAt":"2040-01-01"})).is_err());
+        let external = rusqlite::Connection::open(&path).expect("external");
+        external.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        let events = [json!({"type":"content.delta","itemId":"item","stream":"assistant_text"})];
+        assert!(
+            db.record_runtime_admission_failure("b", &events, &EventBus::new())
+                .is_err()
+        );
+        external.execute_batch("ROLLBACK").expect("release");
+        drop(external);
+        db.clean_shutdown();
+        drop(db);
+        let reopened = EmbeddedDb::open(&path).expect("reopen");
+        let conn = reopened.lock();
+        let state: (i64, i64) = conn
+            .query_row(
+                "SELECT epoch, armed FROM runtime_persistence_epoch WHERE id=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("epoch");
+        assert_eq!(state, (epoch, 1));
+        let counts: (i64, i64) = conn
+            .query_row(
+                "SELECT refused_events, refused_bytes FROM thread_runtime_gaps WHERE thread_id='b'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("refusal");
+        assert_eq!(
+            counts,
+            (1, crate::events::serialized_json_len(&events) as i64)
+        );
+    }
+
+    #[test]
+    fn status_queue_isolates_failed_thread_updates() {
+        let dir = tempfile::tempdir().expect("trigger fixture");
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open"));
+        let conn = db.lock();
+        conn.execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('a','p','a','test','{}','inactive','none','2026-01-01','2026-01-01'),
+                     ('b','p','b','test','{}','inactive','none','2026-01-01','2026-01-01');
+            CREATE TRIGGER reject_a_error BEFORE UPDATE ON threads
+              WHEN NEW.id='a' AND NEW.status='error'
+              BEGIN SELECT RAISE(ABORT, 'rejected'); END;
+        ").expect("seed");
+        {
+            let mut pending = db.pending_states.lock().expect("queue");
+            pending.events = vec![
+                json!({"threadId":"a","status":"working","attention":"none"}),
+                json!({"threadId":"a","status":"error","attention":"error"}),
+                json!({"threadId":"b","status":"error","attention":"error"}),
+                json!({"threadId":"a","status":"inactive","attention":"none"}),
+            ];
+            pending
+                .spill(&json!({"threadId":"a","status":"inactive","attention":"none"}))
+                .expect("spill failed thread");
+            pending
+                .spill(&json!({"threadId":"b","status":"working","attention":"none"}))
+                .expect("spill unrelated thread");
+            assert!(db.flush_pending_states(&conn, &mut pending, false).is_err());
+            assert!(pending.failed);
+            assert!(pending.events.is_empty());
+        }
+        let statuses: Vec<(String, String)> = conn
+            .prepare("SELECT id,status FROM threads ORDER BY id")
+            .expect("query")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query rows")
+            .collect::<Result<_, _>>()
+            .expect("read states");
+        assert_eq!(
+            statuses,
+            vec![
+                ("a".into(), "working".into()),
+                ("b".into(), "working".into())
+            ]
+        );
+        drop(conn);
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn status_queue_retries_after_sqlite_full() {
+        let dir = tempfile::tempdir().expect("disk fixture");
+        let db = Arc::new(EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open"));
+        let limit: i64 = {
+            let conn = db.lock();
+            conn.execute_batch("
+                INSERT INTO projects(id,name,location_kind,location_path,created_at)
+                  VALUES ('p','test','posix','/tmp','2026-01-01');
+                INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+                  VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+            ").expect("seed");
+            let limit = conn
+                .query_row("PRAGMA max_page_count", [], |row| row.get(0))
+                .expect("limit");
+            let pages: i64 = conn
+                .query_row("PRAGMA page_count", [], |row| row.get(0))
+                .expect("size");
+            conn.pragma_update(None, "max_page_count", pages)
+                .expect("cap database");
+            limit
+        };
+        db.persist_thread_state_event(&json!({
+            "threadId":"t","status":"working","attention":"none","config":{"test":"x".repeat(1_000_000)}
+        })).expect("queue on full disk");
+        db.persist_thread_state_event(&json!({
+            "threadId":"t","status":"error","attention":"error"
+        }))
+        .expect("queue terminal state");
+        {
+            let conn = db.lock();
+            db.drain_states(&conn, false).expect("retry while full");
+            assert_eq!(db.pending_states.lock().expect("queue").events.len(), 2);
+            conn.pragma_update(None, "max_page_count", limit)
+                .expect("restore capacity");
+            db.drain_states(&conn, true).expect("retry after recovery");
+            let result: (String, i64) = conn
+                .query_row(
+                    "SELECT status, length(config) FROM threads WHERE id='t'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .expect("read recovered state");
+            assert_eq!(result.0, "error");
+            assert!(result.1 > 1_000_000);
+        }
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn status_queue_drains_distinct_transitions_in_order_after_overflow() {
+        let dir = tempfile::tempdir().expect("lock fixture");
+        let path = dir.path().join("host.sqlite");
+        let db = Arc::new(EmbeddedDb::open(&path).expect("open"));
+        db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+            CREATE TABLE observed(seq INTEGER);
+            CREATE TRIGGER record_state AFTER UPDATE ON threads
+              BEGIN INSERT INTO observed VALUES(json_extract(NEW.config,'$.seq')); END;
+        ").expect("seed");
+        let writer = Connection::open(&path).expect("external");
+        writer.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        for seq in 0..600 {
+            db.persist_thread_state_event(&json!({
+                "threadId":"t","status":if seq % 2 == 0 {"working"} else {"inactive"},
+                "attention":"none","config":{"seq":seq}
+            }))
+            .expect("queue distinct state");
+        }
+        {
+            let pending = db.pending_states.lock().expect("queue");
+            assert_eq!(pending.events.len(), STATE_BATCH_EVENTS);
+            assert!(pending.overflow.is_some());
+        }
+        let conn = db.lock();
+        writer.execute_batch("COMMIT").expect("unlock");
+        db.drain_states(&conn, false)
+            .expect("drain available batches");
+        assert!(db.pending_states.lock().expect("queue").is_empty());
+        assert_eq!(
+            conn.query_row("SELECT MAX(seq) FROM observed", [], |row| row
+                .get::<_, i64>(0))
+                .expect("latest state"),
+            599
+        );
+        drop(conn);
+        db.persist_thread_state_event(&json!({
+            "threadId":"t","status":"error","attention":"error","config":{"seq":600}
+        }))
+        .expect("enqueue after drain");
+        db.clean_shutdown();
+        assert!(db.pending_states.lock().expect("queue").is_empty());
+        let seq = writer
+            .prepare("SELECT seq FROM observed ORDER BY rowid")
+            .expect("audit")
+            .query_map([], |row| row.get::<_, i32>(0))
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("rows");
+        assert_eq!(seq, (0..=600).collect::<Vec<_>>());
+        let status: String = writer
+            .query_row("SELECT status FROM threads WHERE id='t'", [], |row| {
+                row.get(0)
+            })
+            .expect("status");
+        assert_eq!(status, "error");
+    }
+
+    #[test]
+    fn status_queue_preserves_accepted_states_after_spill_refusal() {
+        let dir = tempfile::tempdir().expect("lock fixture");
+        let path = dir.path().join("host.sqlite");
+        let db = Arc::new(EmbeddedDb::open(&path).expect("open"));
+        db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+            CREATE TABLE observed(seq INTEGER);
+            CREATE TRIGGER record_state AFTER UPDATE ON threads
+              BEGIN INSERT INTO observed VALUES(json_extract(NEW.config,'$.seq')); END;
+        ").expect("seed");
+        let writer = Connection::open(&path).expect("external");
+        writer.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        for seq in 0..=STATE_BATCH_EVENTS {
+            db.persist_thread_state_event(&json!({
+                "threadId":"t","status":if seq % 2 == 0 {"working"} else {"inactive"},
+                "attention":"none","config":{"seq":seq}
+            }))
+            .expect("queue state");
+        }
+        {
+            let pending = db.pending_states.lock().expect("queue");
+            pending
+                .overflow
+                .as_ref()
+                .expect("scratch")
+                .execute_batch(
+                    "
+                CREATE TRIGGER reject_insert BEFORE INSERT ON states
+                  BEGIN SELECT RAISE(ABORT, 'scratch unavailable'); END;
+            ",
+                )
+                .expect("reject spill");
+        }
+        let refused = STATE_BATCH_EVENTS + 1;
+        assert!(
+            db.persist_thread_state_event(&json!({
+                "threadId":"t","status":"error","attention":"error","config":{"seq":refused}
+            }))
+            .is_err()
+        );
+        {
+            let pending = db.pending_states.lock().expect("queue");
+            pending
+                .overflow
+                .as_ref()
+                .expect("scratch retained")
+                .execute_batch("DROP TRIGGER reject_insert")
+                .expect("restore scratch");
+        }
+        db.persist_thread_state_event(&json!({
+            "threadId":"t","status":"error","attention":"error","config":{"seq":refused + 1}
+        }))
+        .expect("queue after refusal");
+        {
+            let conn = db.lock();
+            writer.execute_batch("COMMIT").expect("unlock");
+            db.drain_states(&conn, true).expect("drain after recovery");
+        }
+        db.clean_shutdown();
+        let seq = writer
+            .prepare("SELECT seq FROM observed ORDER BY rowid")
+            .expect("audit")
+            .query_map([], |row| row.get::<_, i64>(0))
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("rows");
+        let expected = (0..refused)
+            .chain(std::iter::once(refused + 1))
+            .map(|n| n as i64)
+            .collect::<Vec<_>>();
+        assert_eq!(seq, expected);
+    }
+
+    #[test]
+    fn status_queue_limits_spill_and_refill_bytes_without_truncating_accepted_rows() {
+        let mut pending = PendingStates::default();
+        for seq in 0..2 {
+            pending
+                .spill(&json!({
+                    "threadId":"t","status":"working","attention":"none",
+                    "config":{"seq":seq,"data":"x".repeat(STATE_BATCH_BYTES / 2)}
+                }))
+                .expect("spill");
+        }
+        let scratch = pending.overflow.as_ref().expect("scratch");
+        let pages: i64 = scratch
+            .query_row("PRAGMA page_count", [], |row| row.get(0))
+            .expect("size");
+        let limit: i64 = scratch
+            .query_row("PRAGMA max_page_count", [], |row| row.get(0))
+            .expect("cap");
+        assert_eq!(limit, 16384);
+        scratch
+            .pragma_update(None, "max_page_count", pages)
+            .expect("simulate capacity limit");
+        assert!(
+            pending
+                .spill(&json!({"threadId":"t","config":{"data":"x".repeat(1_000_000)}}))
+                .is_err()
+        );
+        for seq in 0..2 {
+            pending.refill().expect("refill");
+            assert_eq!(pending.events.len(), 1);
+            assert!(pending.bytes <= STATE_BATCH_BYTES);
+            assert_eq!(pending.events[0]["config"]["seq"], seq);
+            pending.events.clear();
+            pending.bytes = 0;
+        }
+        pending.refill().expect("release empty scratch");
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn status_queue_preserves_other_threads_when_scratch_purge_fails() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let db = EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open");
+        let conn = db.lock();
+        conn.execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('a','p','a','test','{}','inactive','none','2026-01-01','2026-01-01'),
+                     ('b','p','b','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("seed");
+        {
+            let mut pending = db.pending_states.lock().expect("queue");
+            for index in 0..=STATE_BATCH_EVENTS {
+                pending.spill(&json!({"threadId":format!("absent-{index}"),"status":"working","attention":"none"}))
+                    .expect("spill missing thread");
+            }
+            for id in ["a", "b"] {
+                pending
+                    .spill(&json!({"threadId":id,"status":"working","attention":"none"}))
+                    .expect("spill");
+            }
+            pending
+                .overflow
+                .as_ref()
+                .expect("scratch")
+                .execute_batch(
+                    "
+                CREATE TRIGGER reject_purge BEFORE DELETE ON states
+                  BEGIN SELECT RAISE(ABORT, 'scratch unavailable'); END;
+            ",
+                )
+                .expect("reject purge");
+        }
+        conn.execute("DELETE FROM threads WHERE id='a'", [])
+            .expect("delete");
+        db.forget_deleted_runtime_evidence(&conn);
+        assert!(db.drain_states(&conn, false).is_err());
+        db.pending_states
+            .lock()
+            .expect("queue")
+            .overflow
+            .as_ref()
+            .expect("scratch retained")
+            .execute_batch("DROP TRIGGER reject_purge")
+            .expect("restore scratch");
+        db.drain_states(&conn, true).expect("retry purge and drain");
+        let status: String = conn
+            .query_row("SELECT status FROM threads WHERE id='b'", [], |row| {
+                row.get(0)
+            })
+            .expect("status");
+        assert_eq!(status, "working");
+        drop(conn);
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn fork_uses_pending_source_configuration() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let db = EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open");
+        db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('source','p','source','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("seed");
+        db.pending_states.lock().expect("queue")
+            .spill(&json!({"threadId":"source","status":"working","attention":"none","config":{"model":"new"}}))
+            .expect("spill");
+        let fork = db
+            .fork_thread("fork", "source", "fork", None, 1, &EventBus::new())
+            .expect("fork");
+        assert_eq!(fork["config"]["model"], "new");
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn status_queue_does_not_replay_deleted_thread_on_recreation() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let db = EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open");
+        let conn = db.lock();
+        conn.execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('b','p','b','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("seed");
+        {
+            let mut pending = db.pending_states.lock().expect("queue");
+            for id in ["a", "b"] {
+                pending
+                    .spill(&json!({"threadId":id,"status":"working","attention":"none"}))
+                    .expect("spill");
+            }
+        }
+        db.forget_deleted_runtime_evidence(&conn);
+        conn.execute_batch("
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('a','p','new','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("recreate");
+        db.drain_states(&conn, false)
+            .expect("recover remaining states");
+        let active: String = conn
+            .query_row(
+                "SELECT group_concat(id) FROM threads WHERE status='working'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("active");
+        assert_eq!(active, "b");
+        drop(conn);
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn status_queue_preserves_final_state_when_full() {
+        let dir = tempfile::tempdir().expect("lock fixture");
+        let path = dir.path().join("host.sqlite");
+        let db = Arc::new(EmbeddedDb::open(&path).expect("open"));
+        db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("seed");
+        let external = Connection::open(&path).expect("external");
+        external.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        for i in 0..256 {
+            db.persist_thread_state_event(&json!({
+                "threadId":"t", "status":"working", "attention":"none",
+                "updatedAt":format!("2040-01-01T00:00:00.{i:03}Z")
+            }))
+            .expect("enqueue");
+        }
+        db.persist_thread_state_event(&json!({
+            "threadId":"t", "status":"error", "attention":"error", "errorMessage":"failed"
+        }))
+        .expect("enqueue final status");
+        external.execute_batch("COMMIT").expect("release lock");
+        db.clean_shutdown();
+        drop(db);
+        let reopened = EmbeddedDb::open(&path).expect("reopen");
+        let state: (String, String, Option<String>, Option<String>) = reopened.lock().query_row(
+            "SELECT status, attention, error_message, last_turn_ended_at FROM threads WHERE id='t'",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).expect("read state");
+        assert_eq!(
+            (state.0.as_str(), state.1.as_str(), state.2.as_deref()),
+            ("error", "error", Some("failed"))
+        );
+        assert!(state.3.is_some());
+        reopened.clean_shutdown();
+    }
+
+    #[test]
+    fn status_queue_preserves_order_across_a_long_writer_lock() {
+        let dir = tempfile::tempdir().expect("lock fixture");
+        let path = dir.path().join("host.sqlite");
+        let db = Arc::new(EmbeddedDb::open(&path).expect("open"));
+        db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("seed");
+        let external = Connection::open(&path).expect("external");
+        external.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        let start = std::time::Instant::now();
+        for status in ["working", "error"] {
+            assert!(
+                db.persist_thread_state_event(&json!({
+                    "threadId":"t","status":status,"attention":"none","errorMessage":"failed"
+                }))
+                .expect("enqueue")
+            );
+        }
+        assert!(db.thread_exists("t"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        std::thread::sleep(DB_BUSY_TIMEOUT + std::time::Duration::from_millis(100));
+        external.execute_batch("COMMIT").expect("release lock");
+        // Use the independent connection so this read cannot trigger a retry.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let restored: bool = external.query_row(
+                "SELECT status='error' AND error_message='failed' AND last_turn_ended_at IS NOT NULL FROM threads WHERE id='t'",
+                [], |row| row.get(0)
+            ).expect("read");
+            if restored {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn initial_runtime_touch_under_external_lock_is_bounded() {
+        let dir = tempfile::tempdir().expect("lock fixture");
+        let path = dir.path().join("host.sqlite");
+        let db = EmbeddedDb::open(&path).expect("open");
+        db.arm_runtime_persistence_epoch().expect("arm");
+        db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("seed");
+        let external = Connection::open(&path).expect("external");
+        external.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        let start = std::time::Instant::now();
+        assert!(db.touch_runtime_thread("t").is_err());
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        assert_eq!(
+            db.lock()
+                .pragma_query_value(None, "busy_timeout", |row| row.get::<_, i64>(0))
+                .expect("timeout"),
+            5000
+        );
+        external.execute_batch("ROLLBACK").expect("unlock");
+        db.touch_runtime_thread("t").expect("retry touch");
+        assert_eq!(
+            db.lock()
+                .pragma_query_value(None, "busy_timeout", |row| row.get::<_, i64>(0))
+                .expect("timeout"),
+            5000
+        );
+    }
+    #[test]
+    fn initial_runtime_write_under_external_lock_is_bounded() {
+        let dir = tempfile::tempdir().expect("lock fixture");
+        let path = dir.path().join("host.sqlite");
+        let db = EmbeddedDb::open(&path).expect("open");
+        let bus = EventBus::new();
+        db.arm_runtime_persistence_epoch().expect("arm");
+        db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("seed");
+        db.touch_runtime_thread("t").expect("touch");
+        let external = Connection::open(&path).expect("external");
+        external.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        let events = [json!({"type":"content.delta","itemId":"item","stream":"assistant_text"})];
+        let start = std::time::Instant::now();
+        assert!(db.apply_thread_runtime_events("t", &events, &bus).is_err());
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        assert_eq!(
+            db.lock()
+                .pragma_query_value(None, "busy_timeout", |row| row.get::<_, i64>(0))
+                .expect("timeout"),
+            5000
+        );
+        external.execute_batch("ROLLBACK").expect("unlock");
+        assert!(db.apply_thread_runtime_events("t", &events, &bus).is_err());
+        let gap = db
+            .read_runtime_gap_and_notice("t")
+            .expect("read gap")
+            .0
+            .expect("gap");
+        assert_eq!(gap["refusedEvents"], 2);
+    }
+
+    #[test]
+    fn external_writer_lock_preserves_parallel_refusal_counts_and_deletion() {
+        let dir = tempfile::tempdir().expect("lock fixture");
+        let path = dir.path().join("host.sqlite");
+        let db = std::sync::Arc::new(EmbeddedDb::open(&path).expect("open"));
+        let bus = std::sync::Arc::new(EventBus::new());
+        db.arm_runtime_persistence_epoch().expect("arm");
+        {
+            let conn = db.lock();
+            conn.execute_batch(
+                "INSERT INTO projects(id,name,location_kind,location_path,created_at)
+                VALUES ('p','test','posix','/tmp','2026-01-01');",
+            )
+            .expect("project");
+            for i in 0..32 {
+                conn.execute("INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+                    VALUES (?1,'p','test','test','{}','inactive','none','2026-01-01','2026-01-01')",
+                    [format!("t{i}")]).expect("thread");
+            }
+        }
+        let external = rusqlite::Connection::open(&path).expect("external connection");
+        external
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("lock writer");
+        let events = [json!({"type":"content.delta","itemId":"item","stream":"assistant_text"})];
+        let start = std::time::Instant::now();
+        for i in 0..32 {
+            assert!(
+                db.record_runtime_admission_failure(&format!("t{i}"), &events, &bus)
+                    .is_err()
+            );
+            if i == 0 {
+                eprintln!(
+                    "first refusal under external writer lock: {:?}",
+                    start.elapsed()
+                );
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        }
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(32));
+        std::thread::scope(|scope| {
+            for i in 0..32 {
+                let db = &db;
+                let bus = &bus;
+                let barrier = &barrier;
+                let events = &events;
+                scope.spawn(move || {
+                    let id = format!("t{i}");
+                    barrier.wait();
+                    for _ in 0..3 {
+                        assert!(db.apply_thread_runtime_events(&id, events, bus).is_err());
+                    }
+                    assert!(
+                        db.record_runtime_admission_failure(&id, events, bus)
+                            .is_err()
+                    );
+                });
+            }
+        });
+        assert_eq!(bus.current_seq(), 0);
+        assert_eq!(db.runtime.lock().expect("runtime").pending.len(), 32);
+        let start = std::time::Instant::now();
+        assert!(db.read_runtime_gap_and_notice("t1").is_err());
+        assert!(db.read_runtime_gap_ack_inputs("t2").is_err());
+        assert!(start.elapsed() < DB_BUSY_TIMEOUT);
+        let timeout: i64 = db
+            .lock()
+            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+            .expect("busy timeout");
+        assert_eq!(timeout, 5000);
+        external.execute_batch("ROLLBACK").expect("release writer");
+        assert!(
+            db.persist_thread_state_event(&json!({
+                "threadId":"t1","status":"error","attention":"error"
+            }))
+            .expect("persist failure state")
+        );
+        // Check the durable row independently, before a history read can retry it.
+        let refused: i64 = external
+            .query_row(
+                "SELECT refused_events FROM thread_runtime_gaps WHERE thread_id=?",
+                ["t1"],
+                |row| row.get(0),
+            )
+            .expect("persisted on error transition");
+        assert_eq!(refused, 5);
+        assert!(db.delete_thread("t0", &bus).expect("delete"));
+        let bytes = 5 * serde_json::to_vec(&events).expect("json").len();
+        for i in 1..32 {
+            let gap = db
+                .read_runtime_gap_and_notice(&format!("t{i}"))
+                .expect("recover")
+                .0
+                .expect("gap");
+            assert_eq!(gap["refusedEvents"], 5);
+            assert_eq!(gap["refusedBytes"], bytes);
+        }
+        assert!(db.runtime.lock().expect("runtime").pending.is_empty());
+        assert!(
+            db.read_runtime_gap_and_notice("t0")
+                .expect("deleted")
+                .0
+                .is_none()
+        );
         db.clean_shutdown();
     }
 

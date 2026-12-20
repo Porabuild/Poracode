@@ -102,6 +102,7 @@ void test("installServerRelease extracts, applies the overlay, and skips npm whe
   installServerRelease({
     tarball,
     releaseDir: join(root, "release-npm"),
+    npmResolution: { platform: "linux" },
     run: (command, args, options) => {
       commands.push({ command, args: [...args], cwd: options?.cwd });
       return Buffer.from("");
@@ -151,6 +152,7 @@ void test("installServerRelease installs with --ignore-scripts before applying t
   const result = installServerRelease({
     tarball,
     releaseDir,
+    npmResolution: { platform: "linux" },
     run: (command, args, options) => {
       if (command !== "npm") return execFileSync(command, args, options);
       npmCalls.push([...args]);
@@ -265,7 +267,10 @@ void test("writeCurrentSymlink replaces a POSIX link and creates a Windows junct
   mkdirSync(join(prefix, "releases", "b"), { recursive: true });
   writeCurrentSymlink(prefix, join(prefix, "releases", "a"));
   writeCurrentSymlink(prefix, join(prefix, "releases", "b"));
-  assert.equal(readlinkSync(join(prefix, "current")), join("releases", "b"));
+  assert.equal(
+    readlinkSync(join(prefix, "current")),
+    process.platform === "win32" ? join(prefix, "releases", "b") : join("releases", "b"),
+  );
 
   const calls = [];
   writeCurrentSymlink("C:\\p", "C:\\p\\releases\\b", {

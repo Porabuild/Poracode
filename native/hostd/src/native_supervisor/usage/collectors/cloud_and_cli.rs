@@ -1199,7 +1199,7 @@ pub fn collect_opencode(ctx: &CollectorContext) -> Value {
     Value::Object(snap)
 }
 
-// ── Antigravity CLI (`/usage --output-format json`) ────────────────────────
+// ── Antigravity quota reports ──────────────────────────────────────────────
 
 pub fn parse_antigravity_usage(body: &Value, now_ms: u64) -> Option<Value> {
     let container = body
@@ -1430,44 +1430,13 @@ pub fn pick_antigravity_rings(
 }
 
 pub fn collect_antigravity(ctx: &CollectorContext) -> Value {
-    let Some(bin) = resolve_binary("agy") else {
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
-    };
-    let args = vec![
-        "-p".to_owned(),
-        "/usage".to_owned(),
-        "--output-format".to_owned(),
-        "json".to_owned(),
-    ];
-    let mut cmd = command_for_binary(&bin, &args);
-    cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
-    let out = match run_command_with_timeout(cmd, Duration::from_secs(20)) {
-        Ok(out) => out,
-        Err(err) => {
-            return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
-        }
-    };
-    if !out.status.success() {
-        return classify_cli_exit_failure(&ctx.provider_id, &out, ctx.now_ms);
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let parsed = match serde_json::from_str::<Value>(stdout.trim()) {
-        Ok(parsed) => parsed,
-        Err(err) => {
-            return simple_snapshot(
-                &ctx.provider_id,
-                "error",
-                ctx.now_ms,
-                Some(&format!("invalid JSON output: {err}")),
-                None,
-            );
-        }
-    };
-    parse_antigravity_usage(&parsed, ctx.now_ms)
-        .map(|s| ctx.with_provider_id(s))
-        .unwrap_or_else(|| {
-            simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None)
-        })
+    simple_snapshot(
+        &ctx.provider_id,
+        "error",
+        ctx.now_ms,
+        Some("Antigravity usage is unavailable without a supported passive quota source."),
+        None,
+    )
 }
 
 // ── Muse (`muse usage --json`) ─────────────────────────────────────────────
@@ -1584,4 +1553,33 @@ pub fn collect_fx(ctx: &CollectorContext) -> Value {
         return parsed;
     }
     simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, None, None)
+}
+
+#[cfg(test)]
+mod antigravity_tests {
+    use super::*;
+
+    #[test]
+    fn passive_collection_reports_unavailable_without_a_quota_source()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let ctx = CollectorContext {
+            provider_id: "antigravity".into(),
+            secrets: std::sync::Arc::new(super::super::super::secrets::UsageSecretStore::new(
+                dir.path().to_path_buf(),
+            )),
+            http: ureq::Agent::config_builder().build().into(),
+            env_overrides: [("PATH".into(), dir.path().to_string_lossy().into_owned())]
+                .into_iter()
+                .collect(),
+            now_ms: 123,
+            isolated_home: true,
+        };
+        let snapshot = collect_antigravity(&ctx);
+        assert_eq!(snapshot["providerId"], "antigravity");
+        assert_eq!(snapshot["status"], "error");
+        assert_eq!(snapshot["windows"], json!([]));
+        assert_eq!(snapshot["fetchedAt"], 123);
+        Ok(())
+    }
 }

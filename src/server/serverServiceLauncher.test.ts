@@ -4,7 +4,6 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -17,11 +16,18 @@ mkdirSync("tmp", { recursive: true });
 const scratch = realpathSync.native(join(process.cwd(), "tmp"));
 const roots: string[] = [];
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-function fixture() {
+function fixture(alias?: "resources" | "helper") {
   const root = mkdtempSync(join(scratch, "service-launcher-admission-"));
   roots.push(root);
   const directory = join(root, "resources", "service-launcher");
-  mkdirSync(join(directory, "win32-x64"), { recursive: true });
+  const archDir = join(directory, "win32-x64");
+  if (alias) {
+    const target = join(root, "other directory");
+    mkdirSync(target);
+    mkdirSync(alias === "resources" ? join(root, "resources") : directory, { recursive: true });
+    symlinkSync(target, alias === "resources" ? directory : archDir, "junction");
+  }
+  if (alias !== "helper") mkdirSync(archDir, { recursive: true });
   // Header fixture only: never executed or described as a qualified helper.
   const bytes = Buffer.alloc(512);
   bytes.writeUInt16LE(0x5a4d, 0);
@@ -133,18 +139,11 @@ describe("immutable native service launcher admission", () => {
     },
   );
   it("refuses an aliased resource parent instead of adopting another artifact tree", () => {
-    const f = fixture();
-    const moved = join(f.root, "other resources");
-    renameSync(f.directory, moved);
-    symlinkSync(moved, f.directory, "junction");
+    const f = fixture("resources");
     expect(() => readServiceLauncher(f.root, "x64")).toThrow("no usable");
   });
   it("refuses an aliased helper directory instead of adopting another artifact tree", () => {
-    const f = fixture();
-    const moved = join(f.root, "other arch dir");
-    const archDir = join(f.directory, "win32-x64");
-    renameSync(archDir, moved);
-    symlinkSync(moved, archDir, "junction");
+    const f = fixture("helper");
     expect(() => readServiceLauncher(f.root, "x64")).toThrow("no usable");
   });
   it("refuses a traversal or private extra selector in a manifest entry", () => {

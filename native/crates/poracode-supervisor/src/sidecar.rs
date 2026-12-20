@@ -21,6 +21,7 @@
 //! from the opaque `provider_id` a request carries, and this module names no
 //! provider.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::de::DeserializeOwned;
@@ -28,7 +29,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Version of the request/event contract in this module.
-pub const SIDECAR_PROTOCOL_VERSION: u32 = 1;
+pub const SIDECAR_PROTOCOL_VERSION: u32 = 4;
+
+/// A validated WSL location for a provider launched inside a distribution.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarWslLocation {
+    pub distro: String,
+    pub linux_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_path: Option<String>,
+}
 
 /// How long a running sidecar with no sessions may stay resident by default.
 pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 60_000;
@@ -76,7 +87,7 @@ impl Default for SidecarPolicy {
 /// The `type` tag is snake_case and payload fields are camelCase, matching the
 /// host's other JSON wire contracts. Unknown fields are ignored so a newer
 /// sidecar can add data without breaking an older host.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
     tag = "type",
     rename_all = "snake_case",
@@ -102,12 +113,24 @@ pub enum SidecarRequest {
         provider_id: String,
         /// Absolute working directory for the agent.
         cwd: String,
+        /// Explicit WSL identity when the agent runs inside a distribution.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wsl_location: Option<SidecarWslLocation>,
         /// Model override, when the launch named one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         /// Vendor session id to resume, when the thread resumes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resume_session_id: Option<String>,
+        /// Validated user MCP configurations for this session.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mcp_servers: Vec<Value>,
+        /// Environment scoped to this provider session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile_env: Option<BTreeMap<String, String>>,
+        /// Provider context size override for this session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_size: Option<String>,
     },
     /// Send a user prompt to an existing session.
     SendPrompt {
@@ -117,6 +140,15 @@ pub enum SidecarRequest {
         turn_id: String,
         /// Prompt text.
         prompt: String,
+        /// Replacement MCP configuration for this turn, including an empty set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mcp_servers: Option<Vec<Value>>,
+        /// Verified WSL relay path when a turn adds scoped MCP servers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay_path: Option<String>,
+        /// Replacement provider configuration for this turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        config: Option<Value>,
     },
     /// Cancel the active turn of a session.
     Cancel {
@@ -125,6 +157,11 @@ pub enum SidecarRequest {
         /// Turn to cancel; `None` cancels whichever turn is active.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
+    },
+    /// Release the provider session and its resources in the sidecar.
+    EndSession {
+        /// Session to release.
+        session_id: String,
     },
     /// Deliver an interactive user/tool/permission reply for a pending server request.
     ResolveServerRequest {
@@ -147,6 +184,9 @@ pub enum SidecarRequest {
         turn_id: String,
         /// Steer prompt text.
         prompt: String,
+        /// Replacement provider configuration for this turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        config: Option<Value>,
     },
     /// Roll back conversation history by `num_turns` turns.
     Rollback {
@@ -177,6 +217,25 @@ pub enum SidecarRequest {
     },
     /// Ask the sidecar to exit after it settles its sessions.
     Shutdown,
+}
+
+impl fmt::Debug for SidecarRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self {
+            Self::Hello { .. } => "Hello",
+            Self::StartSession { .. } => "StartSession",
+            Self::SendPrompt { .. } => "SendPrompt",
+            Self::Cancel { .. } => "Cancel",
+            Self::EndSession { .. } => "EndSession",
+            Self::ResolveServerRequest { .. } => "ResolveServerRequest",
+            Self::SteerTurn { .. } => "SteerTurn",
+            Self::Rollback { .. } => "Rollback",
+            Self::CreateRevertAnchor { .. } => "CreateRevertAnchor",
+            Self::RestoreRevertAnchor { .. } => "RestoreRevertAnchor",
+            Self::Shutdown => "Shutdown",
+        };
+        formatter.debug_tuple(kind).field(&"[redacted]").finish()
+    }
 }
 
 impl SidecarRequest {
@@ -236,6 +295,18 @@ pub enum SidecarEvent {
         /// Structured tool input, when the agent reports it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input: Option<Value>,
+        /// Structured tool output, when reported.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<Value>,
+    },
+    /// An allowlisted canonical runtime update for one turn.
+    RuntimeEvent {
+        /// Session that produced the update.
+        session_id: String,
+        /// Turn that produced the update.
+        turn_id: String,
+        /// Only reasoning, consumption and context updates are accepted.
+        event: SidecarRuntimeEvent,
     },
     /// A turn finished and the session is idle again.
     TurnCompleted {
@@ -278,6 +349,15 @@ pub enum SidecarEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_session_id: Option<String>,
     },
+    /// An advisory that can arrive after the turn has completed.
+    SessionWarning {
+        /// Session that owns the warning.
+        session_id: String,
+        /// User-facing notice.
+        message: String,
+        /// Warning presentation requested by the sidecar.
+        presentation: String,
+    },
     /// Correlated reply to an interactive or control RPC (`resolve_server_request`,
     /// `steer_turn`, `rollback`, `create_revert_anchor`, `restore_revert_anchor`).
     RpcResult {
@@ -309,6 +389,137 @@ pub enum SidecarEvent {
     },
 }
 
+/// Canonical runtime updates supported by the sidecar bridge.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type")]
+pub enum SidecarRuntimeEvent {
+    /// Incremental reasoning text.
+    #[serde(rename = "content.delta", rename_all = "camelCase")]
+    ContentDelta {
+        /// Provider item identifier.
+        item_id: String,
+        /// Content stream kind.
+        stream: String,
+        /// Reasoning text.
+        delta: String,
+        /// Whether the text replaces the previous snapshot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replace: Option<bool>,
+    },
+    /// Token consumption reported by the provider.
+    #[serde(rename = "usage.spent")]
+    UsageSpent {
+        /// Canonical consumption record.
+        usage: Box<SidecarUsage>,
+    },
+    /// Current context occupancy.
+    #[serde(rename = "context.updated")]
+    ContextUpdated {
+        /// Canonical context usage.
+        usage: SidecarContextUsage,
+    },
+}
+
+/// Provider-reported consumption for a sidecar turn.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarUsage {
+    /// Counter semantics.
+    pub counter_kind: String,
+    /// Token count.
+    pub counter: u64,
+    /// Provider scope.
+    pub scope_id: String,
+    /// Counter epoch.
+    pub epoch: u64,
+    /// Whether this scope is newly created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<bool>,
+    /// Unique sample identifier.
+    pub sample_id: String,
+    /// Optional provider turn identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    /// Optional timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurred_at: Option<u64>,
+    /// Reported model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Consumption categories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<SidecarTokenCategories>,
+    /// Reported monetary cost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<SidecarMoney>,
+    /// Delegated provider attribution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<SidecarUsageHelper>,
+}
+
+/// Disjoint token consumption categories.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarTokenCategories {
+    /// Input tokens.
+    pub input: u64,
+    /// Output tokens.
+    pub output: u64,
+    /// Cache reads.
+    pub cache_read: u64,
+    /// Cache writes.
+    pub cache_write: u64,
+    /// One-hour cache writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h: Option<u64>,
+}
+
+/// Provider-reported monetary amount.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SidecarMoney {
+    /// Amount in the specified currency.
+    pub amount: serde_json::Number,
+    /// ISO currency code.
+    pub currency: String,
+}
+
+/// Attribution for delegated usage.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarUsageHelper {
+    /// Provider identifier.
+    pub agent_kind: String,
+    /// Optional crew role identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew_role_id: Option<String>,
+}
+
+/// Current context window occupancy.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarContextUsage {
+    /// Occupied tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_tokens: Option<u64>,
+    /// Context window size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    /// Occupancy breakdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakdown: Option<Vec<SidecarContextEntry>>,
+}
+
+/// One context occupancy category.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SidecarContextEntry {
+    /// Category identifier.
+    pub id: String,
+    /// Category label.
+    pub label: String,
+    /// Token count.
+    pub tokens: u64,
+}
+
 impl SidecarEvent {
     /// Parse one NDJSON line, ignoring surrounding whitespace.
     pub fn parse_line(line: &str) -> Result<Self, SidecarWireError> {
@@ -338,8 +549,6 @@ pub enum SidecarToolCallStatus {
 pub enum SidecarWireError {
     /// A line was not valid JSON for the expected frame type.
     MalformedJson {
-        /// Trimmed line that failed to parse.
-        line: String,
         /// Parser detail.
         message: String,
     },
@@ -350,8 +559,8 @@ pub enum SidecarWireError {
 impl fmt::Display for SidecarWireError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MalformedJson { line, message } => {
-                write!(formatter, "invalid sidecar NDJSON line ({message}): {line}")
+            Self::MalformedJson { message } => {
+                write!(formatter, "invalid sidecar NDJSON line ({message})")
             }
             Self::Encode(message) => {
                 write!(
@@ -624,6 +833,22 @@ impl SidecarLifecycle {
             .is_some_and(|elapsed| elapsed >= self.policy.idle_timeout_ms)
     }
 
+    /// Time until the idle deadline, or None when no deadline is active.
+    #[must_use]
+    pub fn idle_remaining_ms(&self, now_ms: u64) -> Option<u64> {
+        if !self.is_idle() {
+            return None;
+        }
+        let since = self.idle_since_ms?;
+        Some(if now_ms < since {
+            since
+                .saturating_sub(now_ms)
+                .saturating_add(self.policy.idle_timeout_ms)
+        } else {
+            self.policy.idle_timeout_ms.saturating_sub(now_ms - since)
+        })
+    }
+
     fn invalid_transition(&self, action: &'static str) -> SidecarLifecycleError {
         SidecarLifecycleError::InvalidTransition {
             from: self.state.as_str(),
@@ -644,8 +869,12 @@ where
 {
     let trimmed = line.trim();
     serde_json::from_str(trimmed).map_err(|error| SidecarWireError::MalformedJson {
-        line: trimmed.to_owned(),
-        message: error.to_string(),
+        message: format!(
+            "{:?} at {}:{}",
+            error.classify(),
+            error.line(),
+            error.column()
+        ),
     })
 }
 
@@ -675,8 +904,12 @@ mod tests {
             thread_id: "thread-1".to_owned(),
             provider_id: "cursor".to_owned(),
             cwd: "/tmp/work".to_owned(),
+            wsl_location: None,
             model: Some("composer".to_owned()),
             resume_session_id: None,
+            mcp_servers: Vec::new(),
+            profile_env: None,
+            context_size: None,
         }
     }
 
@@ -753,6 +986,10 @@ mod tests {
         lifecycle.end_session(10_000).expect("end");
 
         assert!(!lifecycle.should_reap_idle(10_000));
+        assert_eq!(lifecycle.idle_remaining_ms(10_000), Some(60_000));
+        assert_eq!(lifecycle.idle_remaining_ms(69_999), Some(1));
+        assert_eq!(lifecycle.idle_remaining_ms(70_000), Some(0));
+        assert_eq!(lifecycle.idle_remaining_ms(9_000), Some(61_000));
         assert!(!lifecycle.should_reap_idle(69_999));
         assert!(lifecycle.should_reap_idle(70_000));
         assert!(lifecycle.should_reap_idle(100_000));
@@ -785,6 +1022,7 @@ mod tests {
         let mut lifecycle = running_lifecycle(0);
         lifecycle.begin_session().expect("session");
         assert!(!lifecycle.is_idle());
+        assert_eq!(lifecycle.idle_remaining_ms(1_000), None);
         assert!(!lifecycle.should_reap_idle(1_000));
         assert!(!lifecycle.should_reap_idle(u64::MAX));
     }
@@ -1039,6 +1277,9 @@ mod tests {
                 session_id: "session-1".to_owned(),
                 turn_id: "turn-1".to_owned(),
                 prompt: "hello".to_owned(),
+                mcp_servers: None,
+                relay_path: None,
+                config: None,
             },
             SidecarRequest::Cancel {
                 session_id: "session-1".to_owned(),
@@ -1047,6 +1288,9 @@ mod tests {
             SidecarRequest::Cancel {
                 session_id: "session-1".to_owned(),
                 turn_id: None,
+            },
+            SidecarRequest::EndSession {
+                session_id: "session-1".to_owned(),
             },
             SidecarRequest::Shutdown,
         ];
@@ -1057,6 +1301,41 @@ mod tests {
                 SidecarRequest::parse_line(&line).expect("decode request"),
                 request
             );
+        }
+    }
+
+    #[test]
+    fn prompt_mcp_replacement_distinguishes_absent_and_empty_and_redacts_debug() {
+        for servers in [
+            None,
+            Some(vec![]),
+            Some(vec![json!({"token": "fixture-secret"})]),
+        ] {
+            let request = SidecarRequest::SendPrompt {
+                session_id: "session".to_owned(),
+                turn_id: "turn".to_owned(),
+                prompt: "fixture-prompt".to_owned(),
+                mcp_servers: servers.clone(),
+                relay_path: None,
+                config: Some(json!({"model": "fixture-model", "fast": true})),
+            };
+            let line = request.to_line().expect("encode prompt");
+            let wire: Value = serde_json::from_str(&line).expect("decode JSON");
+            assert_eq!(wire.get("mcpServers").is_some(), servers.is_some());
+            assert_eq!(
+                wire["config"],
+                json!({"model": "fixture-model", "fast": true})
+            );
+            if let Some(servers) = servers {
+                assert_eq!(wire["mcpServers"], Value::Array(servers));
+            }
+            assert_eq!(
+                SidecarRequest::parse_line(&line).expect("decode request"),
+                request
+            );
+            let debug = format!("{request:?}");
+            assert!(!debug.contains("fixture-secret"));
+            assert!(!debug.contains("fixture-prompt"));
         }
     }
 
@@ -1082,6 +1361,7 @@ mod tests {
                 name: "read_file".to_owned(),
                 status: SidecarToolCallStatus::Running,
                 input: Some(json!({ "path": "src/lib.rs" })),
+                result: None,
             },
             SidecarEvent::ToolCall {
                 session_id: "session-1".to_owned(),
@@ -1090,6 +1370,7 @@ mod tests {
                 name: "read_file".to_owned(),
                 status: SidecarToolCallStatus::Completed,
                 input: None,
+                result: None,
             },
             SidecarEvent::TurnCompleted {
                 session_id: "session-1".to_owned(),
@@ -1125,6 +1406,88 @@ mod tests {
     }
 
     #[test]
+    fn runtime_updates_accept_only_canonical_fields() {
+        let event = SidecarEvent::parse_line(
+            r#"{"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"usage.spent","threadId":"foreign","usage":{"counterKind":"per-call","counter":7,"scopeId":"scope","epoch":0,"sampleId":"sample","extra":"ignored"}}}"#,
+        )
+        .expect("decode usage");
+        let encoded: Value = serde_json::from_str(&event.to_line().expect("encode usage"))
+            .expect("decode encoded usage");
+        assert_eq!(encoded["event"]["usage"]["counter"], 7);
+        assert!(encoded["event"]["usage"].get("extra").is_none());
+        assert!(encoded["event"].get("threadId").is_none());
+        assert!(SidecarEvent::parse_line(
+            r#"{"type":"runtime_event","sessionId":"s","turnId":"t","event":{"type":"turn.completed"}}"#
+        ).is_err());
+        let tool = SidecarEvent::parse_line(
+            r#"{"type":"tool_call","sessionId":"s","turnId":"t","toolCallId":"c","name":"read","status":"completed","result":{"ok":true}}"#,
+        ).expect("decode tool result");
+        assert_eq!(
+            serde_json::from_str::<Value>(&tool.to_line().expect("encode tool")).expect("json")["result"]
+                ["ok"],
+            true
+        );
+    }
+
+    #[test]
+    fn wsl_location_round_trips_without_changing_local_frames() {
+        let mut request = cursor_start();
+        let local = request.to_line().expect("encode local");
+        assert!(!local.contains("wslLocation"));
+        if let SidecarRequest::StartSession {
+            wsl_location, cwd, ..
+        } = &mut request
+        {
+            *cwd = "/home/user/project".to_owned();
+            *wsl_location = Some(SidecarWslLocation {
+                relay_path: None,
+                distro: "Ubuntu".to_owned(),
+                linux_path: cwd.clone(),
+            });
+        }
+        let line = request.to_line().expect("encode WSL");
+        let frame: Value = serde_json::from_str(&line).expect("JSON frame");
+        assert_eq!(
+            frame["wslLocation"],
+            json!({"distro":"Ubuntu", "linuxPath":"/home/user/project"})
+        );
+        assert_eq!(
+            SidecarRequest::parse_line(&line).expect("decode WSL"),
+            request
+        );
+    }
+
+    #[test]
+    fn profile_environment_is_optional_and_redacted_from_diagnostics() {
+        let mut request = cursor_start();
+        if let SidecarRequest::StartSession {
+            profile_env,
+            context_size,
+            ..
+        } = &mut request
+        {
+            *profile_env = Some(BTreeMap::from([(
+                "PROFILE_KEY".to_owned(),
+                "secret-value".to_owned(),
+            )]));
+            *context_size = Some("large".to_owned());
+        }
+        let line = request.to_line().expect("encode profile");
+        assert!(line.contains("secret-value"));
+        assert!(line.contains(r#""contextSize":"large""#));
+        assert_eq!(
+            SidecarRequest::parse_line(&line).expect("decode profile"),
+            request
+        );
+        assert!(!format!("{request:?}").contains("secret-value"));
+        let error = SidecarRequest::parse_line(
+            r#"{"type":"secret-value","profileEnv":{"KEY":"secret-value"}}"#,
+        )
+        .expect_err("invalid request");
+        assert!(!format!("{error:?} {error}").contains("secret-value"));
+    }
+
+    #[test]
     fn wire_frames_use_snake_case_tags_and_camel_case_fields() {
         let line = cursor_start().to_line().expect("encode");
         let encoded: Value = serde_json::from_str(&line).expect("json");
@@ -1147,6 +1510,7 @@ mod tests {
             name: "read_file".to_owned(),
             status: SidecarToolCallStatus::Failed,
             input: None,
+            result: None,
         };
         let encoded: Value = serde_json::from_str(&event.to_line().expect("encode")).expect("json");
         assert_eq!(
@@ -1229,13 +1593,12 @@ mod tests {
     fn wire_errors_describe_the_problem() {
         let error = SidecarRequest::parse_line("not json").expect_err("invalid");
         match &error {
-            SidecarWireError::MalformedJson { line, message } => {
-                assert_eq!(line, "not json");
+            SidecarWireError::MalformedJson { message } => {
                 assert!(!message.is_empty());
             }
             SidecarWireError::Encode(message) => panic!("unexpected encode error: {message}"),
         }
-        assert!(error.to_string().contains("not json"));
+        assert!(!error.to_string().contains("not json"));
 
         let underflow = SidecarLifecycleError::SessionUnderflow;
         assert_eq!(underflow.to_string(), "no active sidecar session to end");
@@ -1268,6 +1631,7 @@ mod tests {
                 session_id: "s-1".into(),
                 turn_id: "t-2".into(),
                 prompt: "focus on tests".into(),
+                config: Some(json!({"effort": "high"})),
             },
             SidecarRequest::Rollback {
                 rpc_id: "rpc-3".into(),

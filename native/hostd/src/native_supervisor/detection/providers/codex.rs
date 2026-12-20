@@ -271,6 +271,13 @@ fn supports_codex_live_voice(user_agent: Option<&str>) -> bool {
     parse_semver_triplet(ver_part).is_some_and(|t| t >= (0, 153, 4))
 }
 
+fn has_codex_voices(voices: &Value) -> bool {
+    voices
+        .as_object()
+        .is_some_and(|versions| !versions.is_empty())
+        || voices.as_array().is_some_and(|items| !items.is_empty())
+}
+
 fn parse_codex_skills_list(res: &Value) -> (Vec<Value>, Vec<String>) {
     let mut slash_commands = Vec::new();
     let mut disabled_skill_names = Vec::new();
@@ -704,9 +711,7 @@ fn probe_codex_app_server(
 
     if is_chatgpt
         && supports_codex_live_voice(user_agent.as_deref())
-        && voices_msg
-            .and_then(|m| m["result"]["voices"].as_array().map(|a| !a.is_empty()))
-            .unwrap_or(false)
+        && voices_msg.is_some_and(|m| has_codex_voices(&m["result"]["voices"]))
     {
         caps.live_voice = Some(json!({ "transport": "webrtc", "dataChannel": "oai-events" }));
     }
@@ -722,6 +727,15 @@ fn probe_codex_app_server(
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_live_voice_accepts_versioned_voice_catalog() {
+        assert!(has_codex_voices(&json!({ "v1": ["cove"] })));
+        assert!(has_codex_voices(&json!(["cove"])));
+        assert!(!has_codex_voices(&json!({})));
+        assert!(!has_codex_voices(&json!([])));
+        assert!(!has_codex_voices(&Value::Null));
+    }
 
     #[test]
     fn parses_codex_models_efforts_fast_and_context() {

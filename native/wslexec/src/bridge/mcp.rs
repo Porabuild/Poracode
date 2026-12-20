@@ -340,6 +340,63 @@ fn rpc_error(status: StatusCode, message: &'static str) -> Response<Full<Bytes>>
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn dispatch_forwards_authenticated_request_and_session() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let upstream = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 4096];
+            loop {
+                let count = socket.read(&mut chunk).await.unwrap();
+                assert!(count > 0);
+                request.extend_from_slice(&chunk[..count]);
+                if request.ends_with(b"{\"method\":\"initialize\"}") {
+                    break;
+                }
+            }
+            let text = String::from_utf8(request).unwrap();
+            assert!(text.starts_with("POST /mcp HTTP/1.1"));
+            assert!(
+                text.to_ascii_lowercase()
+                    .contains("authorization: bearer synthetic-token")
+            );
+            assert!(
+                text.to_ascii_lowercase()
+                    .contains("mcp-session-id: agent-session")
+            );
+            let body = b"{\"jsonrpc\":\"2.0\",\"id\":41,\"result\":{\"ok\":true}}";
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: fixture-session\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(body).await.unwrap();
+        });
+        let response = dispatch(
+            format!("http://{address}/mcp").parse().unwrap(),
+            "synthetic-token".into(),
+            Bytes::from_static(b"{\"method\":\"initialize\"}"),
+            None,
+            Some(hyper::header::HeaderValue::from_static("agent-session")),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("mcp-session-id").unwrap(),
+            "fixture-session"
+        );
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"],
+            41
+        );
+        upstream.await.unwrap();
+    }
+
     #[test]
     fn localhost_origin_only() {
         assert!(is_local_origin("http://localhost:3000"));

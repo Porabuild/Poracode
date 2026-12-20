@@ -25,6 +25,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  watch,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -154,11 +155,34 @@ async function runInstalled({ windows, command, args, env }) {
   return stdout;
 }
 
-async function waitFor(predicate, timeoutMs, label) {
-  const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
-    await new Promise((resolveWait) => setTimeout(resolveWait, 500));
+// Windows retires the prefix by renaming it before the running CLI exits.
+// Observe its real parent so the junction and the retired tree cannot race cleanup.
+export async function waitForPrefixRemoval(parent, timeoutMs) {
+  const watcher = watch(parent);
+  let timer;
+  try {
+    await new Promise((resolveWait, reject) => {
+      const check = () => {
+        try {
+          const pending = readdirSync(parent).some(
+            (name) => name === "prefix" || name.startsWith(".poracode-uninstall-"),
+          );
+          if (!pending) resolveWait();
+        } catch (error) {
+          reject(error);
+        }
+      };
+      watcher.on("change", check);
+      watcher.on("error", reject);
+      timer = setTimeout(() => {
+        check();
+        reject(new Error("timed out waiting for the prefix removal"));
+      }, timeoutMs);
+      check();
+    });
+  } finally {
+    clearTimeout(timer);
+    watcher.close();
   }
 }
 
@@ -259,7 +283,7 @@ export async function qualifyInstaller({ archive, metadataPath, platform = proce
     if (!uninstall.removedCommands.some((removed) => removed === command)) {
       throw new Error(`uninstall kept the command: ${JSON.stringify(uninstall)}`);
     }
-    await waitFor(() => !existsSync(prefix), windows ? 60_000 : 5_000, "the prefix removal");
+    await waitForPrefixRemoval(join(root, "real"), windows ? 60_000 : 5_000);
     for (const name of profileEntries) {
       if (!existsSync(join(root, name))) throw new Error(`uninstall removed profile data ${name}`);
     }
@@ -271,7 +295,7 @@ export async function qualifyInstaller({ archive, metadataPath, platform = proce
     };
   } finally {
     await server.close();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: windows ? 5 : 0 });
   }
 }
 

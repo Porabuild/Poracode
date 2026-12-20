@@ -1,5 +1,82 @@
 //! Shared handshake fields, without imposing a serialization format.
 
+use std::io;
+use std::path::Path;
+use std::process::{Output, Stdio};
+use std::time::Duration;
+
+use tokio::io::AsyncReadExt;
+
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Bound both process lifetime and pipe drain, even if a descendant inherits stdout.
+pub fn probe(path: &Path, max_bytes: u64) -> io::Result<Output> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        // Synchronous host callbacks can already be on a Tokio worker.
+        return std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .spawn_scoped(scope, || run_hello(path, max_bytes, HELLO_TIMEOUT))?
+                .join()
+                .map_err(|_| io::Error::other("helper probe worker failed"))?
+        });
+    }
+    run_hello(path, max_bytes, HELLO_TIMEOUT)
+}
+
+fn run_hello(path: &Path, max_bytes: u64, timeout: Duration) -> io::Result<Output> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let mut command = tokio::process::Command::new(path);
+        #[cfg(windows)]
+        command.creation_flags(0x0000_0008); // DETACHED_PROCESS avoids allocating a hidden console per probe.
+        let mut child = command
+            .arg("--hello")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("helper stdout unavailable"))?;
+        let exchange = async {
+            let mut bytes = Vec::new();
+            let (_, status) = tokio::try_join!(
+                async {
+                    stdout
+                        .take(max_bytes.saturating_add(1))
+                        .read_to_end(&mut bytes)
+                        .await?;
+                    if bytes.len() as u64 > max_bytes {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "exceeded the output limit",
+                        ));
+                    }
+                    Ok(())
+                },
+                child.wait()
+            )?;
+            Ok(Output {
+                status,
+                stdout: bytes,
+                stderr: Vec::new(),
+            })
+        };
+        let result = tokio::time::timeout(timeout, exchange)
+            .await
+            .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "timed out")));
+        if result.is_err() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        result
+    })
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Hello<'a> {
     pub helper_version: &'a str,
@@ -16,6 +93,61 @@ impl Hello<'_> {
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn probe_from_runtime_reports_missing_executable() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let result = probe(&dir.path().join("missing-helper"), 1024);
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::NotFound));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_probe_is_hidden_and_bounds_output_and_exit() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("helper.rs");
+        let binary = dir.path().join("helper.exe");
+        std::fs::write(
+            &source,
+            r#"
+use std::io::Write;
+#[link(name = "kernel32")]
+extern "system" { fn GetConsoleWindow() -> isize; }
+#[link(name = "user32")]
+extern "system" { fn IsWindowVisible(hwnd: isize) -> i32; }
+fn main() {
+    if unsafe { IsWindowVisible(GetConsoleWindow()) } != 0 { std::process::exit(1); }
+    match std::fs::read_to_string(std::env::current_exe().unwrap().with_extension("mode")).unwrap().as_str() {
+        "overflow" => { let _ = std::io::stdout().write_all(&[0; 131072]); }
+        "stall" => std::thread::sleep(std::time::Duration::from_secs(30)),
+        _ => println!("ready"),
+    }
+}
+"#,
+        )?;
+        assert!(
+            std::process::Command::new("rustc")
+                .arg("--edition=2021")
+                .arg(&source)
+                .arg("-o")
+                .arg(&binary)
+                .status()?
+                .success()
+        );
+        let mode = binary.with_extension("mode");
+        std::fs::write(&mode, "ok")?;
+        assert_eq!(probe(&binary, 1024)?.stdout, b"ready\n");
+        std::fs::write(&mode, "overflow")?;
+        assert!(
+            matches!(probe(&binary, 1024), Err(error) if error.kind() == io::ErrorKind::InvalidData)
+        );
+        std::fs::write(&mode, "stall")?;
+        assert!(
+            matches!(run_hello(&binary, 1024, Duration::from_millis(200)), Err(error) if error.kind() == io::ErrorKind::TimedOut)
+        );
+        Ok(())
+    }
+
     #[test]
     fn protocol_compatibility_is_exact() {
         let hello = Hello {
@@ -25,5 +157,48 @@ mod tests {
         assert!(hello.supports_protocol(2));
         assert!(!hello.supports_protocol(1));
         assert!(!hello.supports_protocol(3));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod probe_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn script(directory: &Path, body: &str) -> std::path::PathBuf {
+        let path = directory.join("helper");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    #[test]
+    fn hello_drains_output_and_rejects_oversized_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = script(dir.path(), "head -c 131072 /dev/zero");
+        assert!(matches!(
+            run_hello(&path, 64 * 1024, Duration::from_secs(5)),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData
+        ));
+        let valid = tempfile::tempdir().unwrap();
+        let path = script(valid.path(), "printf 'hello\\n'");
+        assert_eq!(
+            run_hello(&path, 64 * 1024, Duration::from_secs(5))
+                .unwrap()
+                .stdout,
+            b"hello\n"
+        );
+    }
+
+    #[test]
+    fn hello_timeout_includes_stdout_held_by_a_descendant() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = script(dir.path(), "sleep 1 & exit 0");
+        assert!(matches!(
+            run_hello(&path, 64 * 1024, Duration::from_millis(100)),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut
+        ));
     }
 }

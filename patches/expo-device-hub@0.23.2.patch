@@ -1,6 +1,48 @@
 --- a/vendor/serve-emu/dist/scrcpy.js
 +++ b/vendor/serve-emu/dist/scrcpy.js
-@@ -248,19 +248,24 @@ async function removeForwards(runtime, timeouts, serial, target, knownPort) {
+@@ -66,21 +66,36 @@
+ function throwIfAborted(signal, fallback) {
+     if (signal.aborted) throw abortError(signal, fallback);
+ }
+-function runtimeFor(deps) {
++export function poracodeAdbSelector(serial, env = process.env) {
++    const transport = env.PORACODE_HUB_ANDROID_TRANSPORT;
++    const selected = env.PORACODE_HUB_ANDROID_SERIAL;
++    if (transport === undefined && selected === undefined) return [
++        "-s",
++        serial
++    ];
++    if (typeof transport !== "string" || !/^[1-9][0-9]{0,19}$/.test(transport) ||
++        typeof selected !== "string" || !selected || selected !== serial) {
++        throw new Error("The selected Android transport does not match the preview device.");
++    }
++    return [
++        "-t",
++        transport
++    ];
++}
++function runtimeFor(deps, serial) {
++    const selector = poracodeAdbSelector(serial);
+     return {
+         ensureServer: deps.ensureServer ?? ensureScrcpyServer,
+         serverFingerprint: deps.serverFingerprint ?? (async (path)=>createHash("sha256").update(await readFile(path)).digest("hex")),
+         runAdb: deps.runAdb ?? (async (serial, args, opts)=>execText("adb", [
+-                "-s",
+-                serial,
++                ...selector,
+                 ...args
+             ], {
+                 timeout: opts.timeoutMs,
+                 signal: opts.signal
+             })),
+         spawnAdb: deps.spawnAdb ?? ((serial, args)=>spawn("adb", [
+-                "-s",
+-                serial,
++                ...selector,
+                 ...args
+             ], {
+                 stdio: [
+@@ -248,19 +263,24 @@
          throw new AggregateError(errors, `Failed to remove adb forwards for ${target}`);
      }
  }
@@ -31,7 +73,7 @@
          await runAdbChecked(runtime, serial, [
              "shell",
              "mv",
-@@ -274,6 +279,9 @@ async function prepareDeviceServerJar(runtime, timeouts, serial, localJar, paths
+@@ -274,6 +294,9 @@
          paths.cache,
          paths.working
      ], timeouts.copyMs, signal);
@@ -41,7 +83,16 @@
  }
  async function removeWorkingJars(runtime, timeouts, serial, paths) {
      const cleanupController = new AbortController();
-@@ -679,7 +687,7 @@ async function startScrcpyTransport(opts, deps, video) {
+@@ -568,7 +591,7 @@
+     });
+ }
+ async function startScrcpyTransport(opts, deps, video) {
+-    const runtime = runtimeFor(deps);
++    const runtime = runtimeFor(deps, opts.serial);
+     const timeouts = {
+         ...DEFAULT_TIMEOUTS,
+         ...deps.timeouts
+@@ -679,7 +702,7 @@
              working: `/data/local/tmp/serve-emu-scrcpy-${scid}.jar`
          };
          jarPreparationStarted = true;

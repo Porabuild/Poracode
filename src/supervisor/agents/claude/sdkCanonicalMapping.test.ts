@@ -19,6 +19,32 @@ import { classifyToolItemType } from "./canonicalMapping/toolClassification";
 import { msg } from "@/shared/messages";
 import { readToolVideoSources } from "@/shared/chatVideo";
 
+it.each([
+  [["transcript"], "session transcript"],
+  [["global_config"], "global configuration"],
+  [["transcript", "global_config"], "session transcript and global configuration"],
+])("shows a notice when Claude loses %s writes", (lost, description) => {
+  const events = mapClaudeSdkMessage(
+    {
+      type: "system",
+      subtype: "session_writes_lost",
+      error_code: "ENOSPC",
+      lost,
+      session_id: "claude-session",
+      uuid: "notice",
+    } as unknown as SDKMessage,
+    createClaudeMapperState("thread-1"),
+  );
+  expect(events).toEqual([
+    {
+      type: "warning",
+      threadId: "thread-1",
+      message: `Claude could not save its ${description} because the disk or disk quota is full. Free space before resuming.`,
+      presentation: "notice",
+    },
+  ]);
+});
+
 function streamEvent(event: Record<string, unknown>): SDKMessage {
   return { type: "stream_event", session_id: "claude-session", event } as unknown as SDKMessage;
 }

@@ -181,6 +181,7 @@ describe("preview authority above responsive mounts", () => {
     view.rerender(<Probe session={session} enabled={false} />);
     view.rerender(<Probe session={session} />);
     expect(mocks.openDevicePreview).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("probe").dataset.preview).toBe("");
     await act(async () => close.resolve());
     await waitFor(() => expect(screen.getByTestId("probe").dataset.preview).toBe(next.id));
     expect(session.access).toBe("view");

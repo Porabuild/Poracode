@@ -24,7 +24,7 @@ import { runRustWriterBatchSync } from "@/shared/host/db/rustWriter";
 import { HOST_CONTROL_PROTOCOL_VERSION } from "@/shared/hostControlProtocol";
 import { createHostControlRequestProof } from "@/shared/hostOwnership/hostControlAuth";
 import type { SupervisorEvent } from "@/shared/ipc";
-import { IPC_PROCEDURE_MAP_VERSION } from "@/shared/ipc";
+import { IPC_PROCEDURE_MAP_VERSION, parseIpcProcedureArgs } from "@/shared/ipc";
 import { FramedIpcTransport } from "@/shared/ipc/transport/framedIpcTransport";
 import { RemoteDesktopClient } from "@/shared/remote/client";
 import type SqliteDatabase from "@/shared/sqliteCompat";
@@ -640,6 +640,7 @@ export function electronHost(
     | Promise<ReturnType<typeof bootstrapPayloadFor> | null>,
   preloadProcedures?: Record<string, (args: unknown[]) => unknown>,
 ): ElectronHostBridge {
+  const appState = new Map<string, string>();
   return {
     clientRuntimeVersion: PORACODE_CLIENT_RUNTIME_VERSION,
     arch: "x64",
@@ -654,7 +655,14 @@ export function electronHost(
       if (override) return override(args);
       if (name === "getManagedLoopbackBootstrap") return getBootstrap();
       if (name === "setRendererEventInterests") return null;
-      if (name === "dbGetState") return null;
+      if (name === "dbGetState") {
+        return appState.get(parseIpcProcedureArgs(name, args)) ?? null;
+      }
+      if (name === "dbSetState") {
+        const { key, value } = parseIpcProcedureArgs(name, args);
+        appState.set(key, value);
+        return;
+      }
       if (name === "dbGetLatestThreadGoalItem") return null;
       throw new Error(`unexpected IPC procedure ${name}`);
     }) as ElectronHostBridge["invokeProcedure"],

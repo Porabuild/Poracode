@@ -9,7 +9,7 @@ import {
 } from "./gitBurstWorktrees.ts";
 import { GIT_BURST_SEED_PROJECT_NAME, GIT_BURST_TMP_DIR } from "./gitBurstConfig.ts";
 import type { GitBurstSession } from "./gitBurstSession.ts";
-import { expectOk, type WorkloadProject } from "./sharedHostWorkload.ts";
+import { expectOk, workloadLocation, type WorkloadProject } from "./sharedHostWorkload.ts";
 
 /**
  * One-time fixture bootstrap for the §4 Git-burst cell, split into the two
@@ -53,7 +53,11 @@ export async function discoverGitBurstFixtureProject(
     const seeded = projects.find((entry) => entry.name === GIT_BURST_SEED_PROJECT_NAME);
     assert(seeded, `seeded project ${GIT_BURST_SEED_PROJECT_NAME} must exist`);
     const location = seeded?.location as { kind?: string; path?: string } | undefined;
-    assert.strictEqual(location?.kind, "posix", "seeded project must be a posix location");
+    assert.strictEqual(
+      location?.kind,
+      process.platform === "win32" ? "windows" : "posix",
+      "seeded project must use the native location kind",
+    );
     const project: WorkloadProject = {
       projectId: String(seeded?.id),
       locationPath: String(location?.path),
@@ -64,7 +68,7 @@ export async function discoverGitBurstFixtureProject(
       "seeded project must live in the isolated fixture repo",
     );
     const cold = await bootstrap.gitProcedure("git-status-cold", "getGitStatus", {
-      projectLocation: { kind: "posix", path: project.locationPath },
+      projectLocation: workloadLocation(project),
     });
     expectOk(cold.status, "warmup getGitStatus", cold.body);
     assert.strictEqual(

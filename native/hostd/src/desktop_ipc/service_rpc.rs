@@ -308,6 +308,9 @@ impl EmbeddedServiceSupport {
                     format!("Settings conflict at version {current_version}"),
                 ),
                 SettingsUpdateError::Invalid(msg) => ServiceRpcError::InvalidPayload(msg),
+                SettingsUpdateError::Storage => {
+                    ServiceRpcError::Failed("Settings storage is unavailable.".to_owned())
+                }
             })?;
         Ok(merged)
     }
@@ -860,17 +863,10 @@ impl HostdServiceContext {
                 return Ok(key);
             }
         }
-        if let Ok(env_b64) = std::env::var("PORACODE_SECRET_STORAGE_KEY") {
-            let trimmed = env_b64.trim();
-            if !trimmed.is_empty() {
-                let key = crate::managed_secret::decode_secret_storage_key(trimmed)
-                    .map_err(ServiceRpcError::Failed)?;
-                *self
-                    .secret_storage_key
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
-                return Ok(key);
-            }
+        if let Some(key) =
+            crate::managed_secret::configured_storage_key().map_err(ServiceRpcError::Failed)?
+        {
+            return Ok(key);
         }
         let key_path = self.support.base_dir.join("secret-key.headless");
         if let Ok(raw) = std::fs::read_to_string(&key_path)

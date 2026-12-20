@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,6 +22,15 @@ import {
   REMOTE_SOCKET_POLICY,
   RemoteSocketHealthMonitor,
 } from "../../src/shared/remote/socketPolicy.ts";
+
+function payloadCommand(path: string, prefix: string): string {
+  if (process.platform === "win32") {
+    const quoted = `'${path.replaceAll("'", "''")}'`;
+    return `$data=[IO.File]::ReadAllText(${quoted}); for ($i=0; $i -lt $data.Length; $i+=64) { [Console]::WriteLine($data.Substring($i,[Math]::Min(64,$data.Length-$i))) }; [Console]::WriteLine(); [Console]::WriteLine(('{0}-{1}' -f '${prefix}', 'READY'))\r`;
+  }
+  const quoted = `'${path.replaceAll("'", "'\\''")}'`;
+  return `cat ${quoted}; printf '\\n${prefix}-%s\\n' 'READY'\r`;
+}
 
 /**
  * Cursor-sync v2 on a real host + real PTY (RESUME-V2-DESIGN §12).
@@ -67,15 +77,14 @@ it("installs a full-window v2 baseline through a 32 kbps / 1.5 s RTT link", asyn
     });
     expectOk(started.status, "terminal start", started.body);
     expect((await healthy.watchTerminalReliable(shellId, "healthy-watch")).status).toBe("ready");
-    const quoted = `'${path.replaceAll("'", "'\\''")}'`;
     const written = await healthy.fetchJson("write", `/api/threads/${shellId}/terminal/write`, {
       method: "POST",
-      body: { data: `cat ${quoted}; printf '\\nV2-%s\\n' 'READY'\r` },
+      body: { data: payloadCommand(path, "V2") },
     });
     expectOk(written.status, "terminal write", written.body);
     await expect
       .poll(() => healthy.terminalState("healthy-watch")?.assembledText, { timeout: 20_000 })
-      .toContain("V2-READY\r\n");
+      .toMatch(/(?:^|[\r\n])V2-READY(?:\r|\n)/);
     const healthyText = healthy.terminalState("healthy-watch")!.assembledText;
 
     proxy = await ConstrainedTcpProxy.start({
@@ -150,7 +159,11 @@ it("installs a full-window v2 baseline through a 32 kbps / 1.5 s RTT link", asyn
     // Design test #1 assertions: the v1 failure modes are inverted.
     expect(errors).toEqual([]); // idle deadline never fired mid-stream
     expect(chunksSeen.length).toBeGreaterThan(1); // chunked, not one message
-    expect(healthyText).toContain(payload); // sanity on the recorder
+    const recorded =
+      process.platform === "win32"
+        ? stripVTControlCharacters(healthyText).replaceAll("\r", "").replaceAll("\n", "")
+        : healthyText;
+    expect(recorded).toContain(payload); // sanity on the recorder
     // The recorder keeps receiving live bytes after the slow client's
     // baseline froze; converge before comparing exact tails.
     const feedText = (): { text: string; cursor: number } => {
@@ -245,7 +258,12 @@ it("serves a resuming v2 client only the uncovered suffix on a real host", async
     const write = async (label: string) => {
       const result = await healthy.fetchJson("write", `/api/threads/${shellId}/terminal/write`, {
         method: "POST",
-        body: { data: `printf 'RESUME-%s-OK\\n' '${label}'\r` },
+        body: {
+          data:
+            process.platform === "win32"
+              ? `[Console]::WriteLine(('RESUME-{0}-OK' -f '${label}'))\r`
+              : `printf 'RESUME-%s-OK\\n' '${label}'\r`,
+        },
       });
       expectOk(result.status, "terminal write", result.body);
     };
@@ -270,7 +288,15 @@ it("serves a resuming v2 client only the uncovered suffix on a real host", async
           const result = await healthy.fetchJson(
             "write",
             `/api/threads/${shellId}/terminal/write`,
-            { method: "POST", body: { data: `printf 'WARM-%s-OK\\n' 'go'\r` } },
+            {
+              method: "POST",
+              body: {
+                data:
+                  process.platform === "win32"
+                    ? `[Console]::WriteLine(('WARM-{0}-OK' -f 'go'))\r`
+                    : `printf 'WARM-%s-OK\\n' 'go'\r`,
+              },
+            },
           );
           expectOk(result.status, "terminal write", result.body);
           return healthy.terminalState("healthy-watch")?.assembledText ?? "";
@@ -393,15 +419,14 @@ it("delivers the app heartbeat mid-baseline through the 32 kbps link", async () 
     });
     expectOk(started.status, "terminal start", started.body);
     expect((await healthy.watchTerminalReliable(shellId, "healthy-watch")).status).toBe("ready");
-    const quoted = `'${path.replaceAll("'", "'\\''")}'`;
     const written = await healthy.fetchJson("write", `/api/threads/${shellId}/terminal/write`, {
       method: "POST",
-      body: { data: `cat ${quoted}; printf '\\nHB-%s\\n' 'READY'\r` },
+      body: { data: payloadCommand(path, "HB") },
     });
     expectOk(written.status, "terminal write", written.body);
     await expect
       .poll(() => healthy.terminalState("healthy-watch")?.assembledText, { timeout: 20_000 })
-      .toContain("HB-READY\r\n");
+      .toMatch(/(?:^|[\r\n])HB-READY(?:\r|\n)/);
 
     proxy = await ConstrainedTcpProxy.start({
       label: "v2-heartbeat-32kbps",

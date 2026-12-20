@@ -74,11 +74,28 @@ function buildDirectWslEnvCommandArgs(
   command: string,
   args: string[],
   env: Record<string, string>,
-): string[] {
-  const exports = Object.entries(env)
-    .filter(([key]) => POSIX_ENV_NAME_RE.test(key))
-    .map(([key, value]) => `export ${key}=${quotePosixShellArg(value)}`)
-    .join("; ");
+): { args: string[]; hostEnv: NodeJS.ProcessEnv } {
+  // WSLENV forwards values without exposing them in the shell command or
+  // letting the guest's PATH and other settings affect the Windows launcher.
+  const hostEnv: NodeJS.ProcessEnv = {
+    SystemRoot: process.env.SystemRoot,
+    WINDIR: process.env.WINDIR,
+  };
+  const names: string[] = [];
+  const exports: string[] = [];
+  for (const [key, value] of Object.entries(env)) {
+    if (!POSIX_ENV_NAME_RE.test(key) || key.toUpperCase() === "WSLENV") continue;
+    const slot = `PORACODE_WSL_${names.length}`;
+    hostEnv[slot] = value;
+    names.push(`${slot}/u`);
+    exports.push(`export ${key}="$${slot}"; unset ${slot}`);
+  }
+  hostEnv.WSLENV = names.join(":");
+  // A fresh sidecar has no shell cache. Match the native WSL discovery path.
+  if (!env.PATH)
+    exports.push(`PATH="$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin:$HOME/.pnpm:$HOME/.volta/bin:$HOME/.asdf/shims:$HOME/.local/share/mise/shims:$HOME/.fnm/aliases/default/bin:$HOME/.kimi-code/bin:$HOME/.grok/bin:$HOME/.opencode2/node_modules/@opencode/cli/bin:/usr/local/bin:/usr/bin:/bin"
+for d in "$HOME/.nvm/versions/node/"*/bin; do [ -d "$d" ] && PATH="$d:$PATH"; done
+export PATH`);
   const exec = `exec ${[command, ...args].map(quotePosixShellArg).join(" ")}`;
   const rootArgs = claudeSdkPermissionArgs(args, 0, false);
   const rootExec = `exec ${[command, ...rootArgs].map(quotePosixShellArg).join(" ")}`;
@@ -88,7 +105,7 @@ function buildDirectWslEnvCommandArgs(
     rootArgs.length === args.length
       ? exec
       : `if [ "$(id -u)" = 0 ] && [ "\${IS_SANDBOX:-}" != 1 ] && [ -z "\${CLAUDE_CODE_BUBBLEWRAP:-}" ]; then ${rootExec}; fi; ${exec}`;
-  return ["/bin/sh", "-c", exports ? `${exports}; ${guardedExec}` : guardedExec];
+  return { args: ["/bin/sh", "-c", [...exports, guardedExec].join("; ")], hostEnv };
 }
 
 export function spawnClaudeInWsl(location: ProjectLocation, options: SpawnOptions): SpawnedProcess {
@@ -103,16 +120,9 @@ export function spawnClaudeInWsl(location: ProjectLocation, options: SpawnOption
   const env = capturedEnv
     ? { ...capturedEnv, ...filteredEnv(options.env) }
     : filteredEnv(options.env);
-  const args = [
-    "-d",
-    location.distro,
-    "--cd",
-    cwd,
-    "--",
-    ...buildDirectWslEnvCommandArgs(command, options.args, env),
-  ];
-  return spawn(getWslCommand(), args, {
-    env: process.env,
+  const { args, hostEnv } = buildDirectWslEnvCommandArgs(command, options.args, env);
+  return spawn(getWslCommand(), ["-d", location.distro, "--cd", cwd, "--exec", ...args], {
+    env: hostEnv,
     signal: options.signal,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,

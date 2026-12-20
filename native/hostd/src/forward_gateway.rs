@@ -11,7 +11,7 @@ use tokio::{
 use uuid::Uuid;
 
 #[path = "forward_gateway/tcp.rs"]
-mod tcp;
+pub(crate) mod tcp;
 
 const MAX_LINE_BYTES: usize = 16 * 1024;
 const AUTH_TIMEOUT_DEFAULT_MS: u64 = 10_000;

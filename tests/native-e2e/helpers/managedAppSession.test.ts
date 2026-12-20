@@ -259,7 +259,7 @@ describe("launcher lifecycle mapping", () => {
     });
     expect(() => extractJsonObject("no json here")).toThrow("produced no JSON manifest");
     expect(managedLauncherPath("/arms/a0")).toBe(
-      "/arms/a0/.agents/skills/interactive-testing/scripts/poracode-cdp.mjs",
+      join("/arms/a0", ".agents", "skills", "interactive-testing", "scripts", "poracode-cdp.mjs"),
     );
   });
 

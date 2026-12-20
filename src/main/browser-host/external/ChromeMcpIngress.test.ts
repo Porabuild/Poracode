@@ -435,4 +435,152 @@ describe("ChromeMcpIngress", () => {
       image: "data:image/jpeg;base64,bmV3",
     });
   });
+  it("binds Chrome calls to the granted identity and revokes the token on close", async () => {
+    const openTab = vi
+      .fn<(url?: string, options?: Record<string, unknown>) => Promise<unknown>>()
+      .mockResolvedValue({ tabId: 7, url: "https://example.test" });
+    ingress = new ChromeMcpIngress(listenerScope);
+    ingress.setConnectionAccessor(
+      () =>
+        ({
+          openTab,
+          status: () => ({ attachedTabId: null }),
+        }) as unknown as ExternalChromeConnection,
+    );
+    const info = await ingress.start();
+    const token = "c".repeat(64);
+    const grant = new AbortController();
+    const post = (body: unknown, headers: Record<string, string>, signal?: AbortSignal) =>
+      fetch(`${info.url}/mcp?thread=spoof&title=Spoof&disable=open&pooled=1`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
+        ...(signal ? { signal } : {}),
+      });
+    const registration = await post(
+      { token, threadId: "real-thread", title: "Real title", disabledTools: ["click"] },
+      { "X-Poracode-Token": info.token, "X-Poracode-Session-Scope": "1" },
+      grant.signal,
+    );
+    try {
+      expect(registration.status).toBe(200);
+      expect(registration.headers.get("X-Poracode-Session-Grant")).toBe("1");
+      const auth = { Authorization: `Bearer ${token}` };
+      const call = (name: string) => ({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: { url: "https://example.test" } },
+      });
+      const opened = await post(call("chrome_open"), auth);
+      expect(
+        ((await opened.json()) as { result: { isError?: boolean } }).result.isError,
+      ).toBeUndefined();
+      expect(openTab).toHaveBeenCalledWith(
+        "https://example.test",
+        expect.objectContaining({ groupKey: "real-thread", groupTitle: "Real title" }),
+      );
+      const disabled = await post(call("chrome_click"), auth);
+      expect(
+        ((await disabled.json()) as { result: { isError?: boolean; content: { text: string }[] } })
+          .result,
+      ).toMatchObject({ isError: true, content: [{ text: "Tool disabled by Poracode: click" }] });
+      ingress.setToolRestrictions(false, ["chrome_open"]);
+      const restricted = await post(call("chrome_open"), auth);
+      expect(((await restricted.json()) as { result: { isError?: boolean } }).result.isError).toBe(
+        true,
+      );
+      ingress.setToolRestrictions(true, []);
+      expect((await post(call("chrome_open"), auth)).status).toBe(403);
+      ingress.setToolRestrictions(false, []);
+      const stillDisabled = await post(call("chrome_click"), auth);
+      expect(
+        ((await stillDisabled.json()) as { result: { isError?: boolean } }).result.isError,
+      ).toBe(true);
+      const mixed = await post(call("chrome_open"), { ...auth, "X-Poracode-Token": info.token });
+      expect(mixed.status).toBeGreaterThanOrEqual(400);
+      const regrant = await post(
+        { token: "d".repeat(64), threadId: "other", disabledTools: [] },
+        { ...auth, "X-Poracode-Session-Scope": "1" },
+      );
+      expect(regrant.status).toBeGreaterThanOrEqual(400);
+      const batch = await post(
+        [call("chrome_click"), { jsonrpc: "2.0", id: 2, method: "ping" }],
+        auth,
+      );
+      expect(await batch.json()).toMatchObject([
+        {
+          id: 1,
+          result: { isError: true, content: [{ text: "Tool disabled by Poracode: click" }] },
+        },
+        { id: 2, result: {} },
+      ]);
+      expect(openTab).toHaveBeenCalledTimes(1);
+      await registration.body?.cancel();
+      grant.abort();
+      await vi.waitFor(async () => {
+        const late = await post({ jsonrpc: "2.0", id: 2, method: "ping" }, auth);
+        expect(late.status).toBeGreaterThanOrEqual(400);
+      });
+      expect(openTab).toHaveBeenCalledTimes(1);
+    } finally {
+      grant.abort();
+    }
+  });
+
+  it("does not activate or show a tab after the grant closes during attachment", async () => {
+    const attached = Promise.withResolvers<unknown>();
+    const attach = vi.fn<() => Promise<unknown>>(() => attached.promise);
+    const cdpSession = vi.fn<ExternalChromeConnection["cdpSession"]>();
+    const connection = {
+      status: () => ({ attachedTabId: null }),
+      isAttachedFor: () => true,
+      attach,
+      cdpSession,
+    } as unknown as ExternalChromeConnection;
+    ingress = new ChromeMcpIngress(listenerScope);
+    ingress.setConnectionAccessor(() => connection);
+    const info = await ingress.start();
+    const token = "f".repeat(64);
+    const registration = await fetch(`${info.url}/mcp`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${info.token}`,
+        "Content-Type": "application/json",
+        "X-Poracode-Session-Scope": "1",
+      },
+      body: JSON.stringify({ token, threadId: "thread", disabledTools: [] }),
+    });
+    const post = (body: unknown) =>
+      fetch(`${info.url}/mcp`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const action = post({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "chrome_enable",
+        arguments: { tabId: 7 },
+      },
+    }).catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(attach).toHaveBeenCalledOnce());
+      await registration.body?.cancel();
+      await vi.waitFor(async () => {
+        expect(
+          (await post({ jsonrpc: "2.0", id: 2, method: "ping" })).status,
+        ).toBeGreaterThanOrEqual(400);
+      });
+      attached.resolve({ tabId: 7 });
+      await action;
+      await ingress.dispose();
+      expect(cdpSession).not.toHaveBeenCalled();
+    } finally {
+      attached.resolve({ tabId: 7 });
+      await registration.body?.cancel().catch(() => undefined);
+    }
+  });
 });

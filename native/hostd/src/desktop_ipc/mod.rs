@@ -179,6 +179,12 @@ impl DesktopHostRouter {
         self
     }
 
+    /// Use the shared managed SSH service before serving.
+    pub fn with_managed_ssh(mut self, managed_ssh: Arc<ManagedSshService>) -> Self {
+        self.managed_ssh = managed_ssh;
+        self
+    }
+
     /// Replace the managed [`ComputerUseService`] instance before serving.
     pub fn with_computer_use(mut self, computer_use: Arc<ComputerUseService>) -> Self {
         self.computer_use = computer_use;
@@ -350,6 +356,7 @@ impl DesktopHostRouter {
         let join = std::thread::Builder::new()
             .name("hostd-desktop-event-bridge".to_owned())
             .spawn(move || {
+                let mut settings_sequence = 0;
                 while !stop_thread.load(Ordering::Acquire) {
                     let Ok(msg) = receiver.recv() else {
                         break;
@@ -363,7 +370,9 @@ impl DesktopHostRouter {
                     if supervisor.native_supervisor().is_some() {
                         supervisor.activity_projection().observe_event(&event);
                     }
-                    if let Some(native_event) = map_bus_event_to_native_event(&event) {
+                    if let Some(native_event) =
+                        map_bus_event_to_native_event(&event, &mut settings_sequence)
+                    {
                         let _ = sender_thread.send(&BackendHostOutboundMessage::NativeEvent {
                             event: native_event,
                         });
@@ -380,11 +389,27 @@ impl DesktopHostRouter {
     }
 }
 
-fn map_bus_event_to_native_event(event: &Value) -> Option<BackendNativeEvent> {
+fn map_bus_event_to_native_event(
+    event: &Value,
+    settings_sequence: &mut u64,
+) -> Option<BackendNativeEvent> {
     let event_type = event.get("type").and_then(Value::as_str)?;
     match event_type {
-        "settings-changed" => {
-            let settings = event.get("settings")?.clone();
+        "settings-changed" | "settings-updated" => {
+            let settings = event.get("settings")?;
+            // Settings notifications can reach the bus out of commit order.
+            let revision = if event_type == "settings-changed" {
+                "sequence"
+            } else {
+                "version"
+            };
+            if let Some(sequence) = event.get(revision).and_then(Value::as_u64) {
+                if sequence < *settings_sequence {
+                    return None;
+                }
+                *settings_sequence = sequence;
+            }
+            let settings = settings.clone();
             let plugin_inventory_changed = event
                 .get("pluginInventoryChanged")
                 .and_then(Value::as_bool)
@@ -576,6 +601,27 @@ mod tests {
     use serde_json::json;
     use std::time::Duration;
     use uuid::Uuid;
+
+    #[test]
+    fn desktop_permissions_ignore_older_settings_from_either_write_path() {
+        let mut sequence = 0;
+        let mut deliver = |event| map_bus_event_to_native_event(&event, &mut sequence).is_some();
+        assert!(deliver(
+            json!({"type":"settings-updated","version":4,"settings":{"disabledBuiltInMcpServers":{"browser":true}}})
+        ));
+        assert!(!deliver(
+            json!({"type":"settings-changed","sequence":3,"settings":{}})
+        ));
+        assert!(deliver(
+            json!({"type":"settings-changed","sequence":5,"settings":{"disabledBuiltInMcpServers":{"chrome":true}}})
+        ));
+        assert!(!deliver(
+            json!({"type":"settings-updated","version":4,"settings":{}})
+        ));
+        assert!(deliver(
+            json!({"type":"settings-updated","version":6,"settings":{}})
+        ));
+    }
 
     struct TestServiceContext {
         support: EmbeddedServiceSupport,

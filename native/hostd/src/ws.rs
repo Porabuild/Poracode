@@ -16,11 +16,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::http::HttpStream;
+use crate::http::Connection;
 
 use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
@@ -64,6 +64,18 @@ const MAX_V2_MAX_CHUNK_BYTES: u64 = 64 * 1024;
 const RSV_MASK: u8 = 0x70;
 const RSV1_BIT: u8 = 0x40;
 
+static WS_DRAIN: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+pub(crate) fn wait_for_ws_drain(active: &AtomicU64, timeout: Duration) {
+    let guard = WS_DRAIN.0.lock().unwrap_or_else(|e| e.into_inner());
+    drop(
+        WS_DRAIN
+            .1
+            .wait_timeout_while(guard, timeout, |_| active.load(Ordering::SeqCst) != 0)
+            .unwrap_or_else(|e| e.into_inner()),
+    );
+}
+
 /// One reserved slot in the server-wide upgraded-connection count. The HTTP
 /// dispatcher acquires it before consuming a ticket, so concurrent upgrades
 /// cannot over-admit; dropping the guard (every exit path) releases it.
@@ -93,7 +105,10 @@ impl WsReservation {
 
 impl Drop for WsReservation {
     fn drop(&mut self) {
-        self.active.fetch_sub(1, Ordering::SeqCst);
+        if self.active.fetch_sub(1, Ordering::SeqCst) == 1 {
+            let _guard = WS_DRAIN.0.lock().unwrap_or_else(|e| e.into_inner());
+            WS_DRAIN.1.notify_all();
+        }
     }
 }
 
@@ -111,59 +126,137 @@ pub(crate) type WsShutdownWakers = Arc<Mutex<Vec<(u64, WsWakeSender)>>>;
 
 static NEXT_WS_WAKER_ID: AtomicU64 = AtomicU64::new(1);
 
+static WS_DELIVERY_BYTES: AtomicUsize = AtomicUsize::new(0);
+const MAX_TOTAL_DELIVERY_BYTES: usize = 32 * 1024 * 1024;
+
+struct DeliveryMessage {
+    message: BusMessage,
+    bytes: usize,
+    queued: Arc<AtomicUsize>,
+}
+
+impl Drop for DeliveryMessage {
+    fn drop(&mut self) {
+        self.queued.fetch_sub(self.bytes, Ordering::AcqRel);
+        WS_DELIVERY_BYTES.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
+fn reserve_delivery_bytes(counter: &AtomicUsize, bytes: usize, limit: usize) -> bool {
+    counter
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            current.checked_add(bytes).filter(|next| *next <= limit)
+        })
+        .is_ok()
+}
+
+fn delivery_message_bytes(message: &BusMessage) -> usize {
+    struct Counter(usize);
+    impl Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let value = match message {
+        BusMessage::Shared(_, value)
+        | BusMessage::Desktop(_, value)
+        | BusMessage::TerminalOutput(value) => value,
+    };
+    let mut counter = Counter(64);
+    let _ = serde_json::to_writer(&mut counter, value);
+    counter.0
+}
+
 #[derive(Clone)]
-pub(crate) struct WsWakeSender {
+pub(crate) enum WsWakeSender {
     #[cfg(unix)]
-    write_fd: Arc<std::os::fd::OwnedFd>,
+    Pipe(Arc<std::os::fd::OwnedFd>),
+    #[cfg(windows)]
+    Datagram(Arc<std::net::UdpSocket>),
+    #[cfg(not(any(windows, unix)))]
+    Unsupported,
+    Disconnect(Arc<TcpStream>),
 }
 
 impl WsWakeSender {
     pub(crate) fn notify(&self) {
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            let byte: [u8; 1] = [1];
-            // SAFETY: `write_fd` is a valid non-blocking pipe write fd owned by
-            // `self.write_fd`; EAGAIN/EPIPE are benign because a queued byte already wakes poll.
-            #[allow(unsafe_code)]
-            unsafe {
-                let _ = libc::write(self.write_fd.as_raw_fd(), byte.as_ptr().cast(), 1);
+        match self {
+            Self::Disconnect(socket) => {
+                let _ = socket.shutdown(Shutdown::Both);
             }
+            #[cfg(windows)]
+            Self::Datagram(socket) => {
+                let _ = socket.send(&[1]);
+            }
+            #[cfg(unix)]
+            Self::Pipe(fd) => {
+                use std::os::fd::AsRawFd;
+                let byte: [u8; 1] = [1];
+                // SAFETY: fd is an owned nonblocking pipe. A full pipe already wakes poll.
+                #[allow(unsafe_code)]
+                unsafe {
+                    let _ = libc::write(fd.as_raw_fd(), byte.as_ptr().cast(), 1);
+                }
+            }
+            #[cfg(not(any(windows, unix)))]
+            Self::Unsupported => {}
         }
     }
 }
 
-struct WsWake {
+pub(crate) struct WsWake {
     #[cfg(unix)]
     read_fd: std::os::fd::OwnedFd,
+    #[cfg(windows)]
+    read_socket: std::net::UdpSocket,
     sender: WsWakeSender,
 }
 
 impl WsWake {
-    fn new() -> Option<Self> {
+    pub(crate) fn new() -> Option<Self> {
         #[cfg(unix)]
         {
             let (read_fd, write_fd) = crate::shutdown::cloexec_pipe(true, true).ok()?;
             Some(Self {
                 read_fd,
-                sender: WsWakeSender {
-                    write_fd: Arc::new(write_fd),
-                },
+                sender: WsWakeSender::Pipe(Arc::new(write_fd)),
             })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let read_socket = std::net::UdpSocket::bind(("127.0.0.1", 0)).ok()?;
+            let write_socket = std::net::UdpSocket::bind(("127.0.0.1", 0)).ok()?;
+            write_socket.connect(read_socket.local_addr().ok()?).ok()?;
+            read_socket.connect(write_socket.local_addr().ok()?).ok()?;
+            read_socket.set_nonblocking(true).ok()?;
+            write_socket.set_nonblocking(true).ok()?;
+            Some(Self {
+                read_socket,
+                sender: WsWakeSender::Datagram(Arc::new(write_socket)),
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             Some(Self {
-                sender: WsWakeSender {},
+                sender: WsWakeSender::Unsupported,
             })
         }
     }
 
-    fn sender(&self) -> WsWakeSender {
+    pub(crate) fn sender(&self) -> WsWakeSender {
         self.sender.clone()
     }
 
     fn drain(&self) {
+        #[cfg(windows)]
+        {
+            let mut buf = [0u8; 256];
+            while self.read_socket.recv(&mut buf).is_ok() {}
+        }
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
@@ -180,40 +273,122 @@ impl WsWake {
         }
     }
 
-    #[cfg(unix)]
-    fn wait_ready(&self, stream: &HttpStream, want_write: bool, timeout_ms: i32) {
-        use std::os::fd::AsRawFd;
-        let mut events = libc::POLLIN;
-        if want_write {
-            events |= libc::POLLOUT;
+    pub(crate) fn wait_ready(&self, stream: &TcpStream, want_write: bool, timeout_ms: i32) -> bool {
+        self.wait_interest(stream, true, want_write, timeout_ms)
+    }
+
+    pub(crate) fn wait_writable(&self, stream: &TcpStream, timeout_ms: i32) -> bool {
+        self.wait_interest(stream, false, true, timeout_ms)
+    }
+
+    #[cfg(any(windows, unix))]
+    pub(crate) fn wait_listener(&self, listener: &std::net::TcpListener) -> bool {
+        self.wait_interest(listener, true, false, -1)
+    }
+
+    #[cfg(windows)]
+    fn wait_interest(
+        &self,
+        stream: &impl std::os::windows::io::AsRawSocket,
+        read: bool,
+        write: bool,
+        timeout_ms: i32,
+    ) -> bool {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{
+            POLLRDNORM, POLLWRNORM, WSAEINTR, WSAGetLastError, WSAPOLLFD, WSAPoll,
+        };
+        let deadline =
+            (timeout_ms >= 0).then(|| Instant::now() + Duration::from_millis(timeout_ms as u64));
+        loop {
+            let timeout = deadline.map_or(-1, |at| {
+                at.saturating_duration_since(Instant::now())
+                    .as_nanos()
+                    .div_ceil(1_000_000)
+                    .min(i32::MAX as u128) as i32
+            });
+            let mut fds = [
+                WSAPOLLFD {
+                    fd: stream.as_raw_socket() as usize,
+                    events: if read { POLLRDNORM } else { 0 } | if write { POLLWRNORM } else { 0 },
+                    revents: 0,
+                },
+                WSAPOLLFD {
+                    fd: self.read_socket.as_raw_socket() as usize,
+                    events: POLLRDNORM,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: fds contains two initialized socket descriptors whose owners remain alive.
+            #[allow(unsafe_code)]
+            let result = unsafe { WSAPoll(fds.as_mut_ptr(), 2, timeout) };
+            if result >= 0 {
+                return result > 0 && fds[0].revents != 0;
+            }
+            // SAFETY: WSAGetLastError has no preconditions.
+            #[allow(unsafe_code)]
+            let error = unsafe { WSAGetLastError() };
+            if error != WSAEINTR || deadline.is_some_and(|at| Instant::now() >= at) {
+                return false;
+            }
         }
-        let mut fds = [
-            libc::pollfd {
-                fd: stream.as_raw_fd(),
-                events,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: self.read_fd.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        // SAFETY: `fds` points to 2 initialized `pollfd` structs with valid fds.
-        #[allow(unsafe_code)]
-        unsafe {
-            let _ = libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms);
+    }
+
+    #[cfg(unix)]
+    fn wait_interest(
+        &self,
+        stream: &impl std::os::fd::AsRawFd,
+        read: bool,
+        write: bool,
+        timeout_ms: i32,
+    ) -> bool {
+        use std::os::fd::AsRawFd;
+        let deadline =
+            (timeout_ms >= 0).then(|| Instant::now() + Duration::from_millis(timeout_ms as u64));
+        loop {
+            let timeout = deadline.map_or(-1, |at| {
+                at.saturating_duration_since(Instant::now())
+                    .as_nanos()
+                    .div_ceil(1_000_000)
+                    .min(i32::MAX as u128) as i32
+            });
+            let events =
+                if read { libc::POLLIN } else { 0 } | if write { libc::POLLOUT } else { 0 };
+            let mut fds = [
+                libc::pollfd {
+                    fd: stream.as_raw_fd(),
+                    events,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: self.read_fd.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: `fds` points to 2 initialized `pollfd` structs with valid fds.
+            #[allow(unsafe_code)]
+            let result =
+                unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+            if result >= 0 {
+                return result > 0 && fds[0].revents != 0;
+            }
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+                || deadline.is_some_and(|at| Instant::now() >= at)
+            {
+                return false;
+            }
         }
     }
 }
 
-struct WsShutdownGuard {
+pub(crate) struct WsShutdownGuard {
     registry: Option<WsShutdownWakers>,
     id: u64,
 }
 
 impl WsShutdownGuard {
-    fn register(registry: Option<&WsShutdownWakers>, sender: WsWakeSender) -> Self {
+    pub(crate) fn register(registry: Option<&WsShutdownWakers>, sender: WsWakeSender) -> Self {
         let id = NEXT_WS_WAKER_ID.fetch_add(1, Ordering::Relaxed);
         if let Some(reg) = registry {
             reg.lock()
@@ -378,6 +553,8 @@ pub(crate) struct ReplayCursor {
 #[derive(Clone, Default)]
 pub(crate) struct WsConnectionOptions {
     pub desktop_internal: bool,
+    pub notices_capable: bool,
+    pub notice_db: Option<Arc<crate::db::EmbeddedDb>>,
     pub catalog_changes_bounded: bool,
     pub initial_thread_interests: Option<Vec<String>>,
     pub scopes: HashSet<String>,
@@ -444,7 +621,7 @@ pub(crate) fn serve_connection(
         .map(|s| (*s).to_owned())
         .collect();
     serve_connection_v3(
-        HttpStream::from(stream),
+        Connection::from(stream),
         leftover,
         key,
         reservation,
@@ -461,7 +638,7 @@ pub(crate) fn serve_connection(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn serve_connection_v3(
-    stream: HttpStream,
+    stream: impl Into<crate::http::Connection>,
     leftover: Vec<u8>,
     key: &str,
     _reservation: WsReservation,
@@ -471,6 +648,7 @@ pub(crate) fn serve_connection_v3(
     revocation: WsRevocation,
     options: WsConnectionOptions,
 ) {
+    let mut stream = stream.into();
     let _ = stream.set_nodelay(true);
     let accept = compute_accept(key);
     let permessage_deflate = options.permessage_deflate_header.is_some();
@@ -486,15 +664,6 @@ pub(crate) fn serve_connection_v3(
          Sec-WebSocket-Accept: {accept}\r\n\
          {ext_line}\r\n"
     );
-    let mut stream = stream;
-    if stream.write_all(handshake.as_bytes()).is_err() {
-        return;
-    }
-    let _ = stream.flush();
-    let _ = stream.set_nonblocking(true);
-    let _ = stream.set_read_timeout(None);
-    let _ = stream.set_write_timeout(None);
-
     let Ok(outbound_stream) = stream.try_clone() else {
         return;
     };
@@ -529,6 +698,10 @@ pub(crate) fn serve_connection_v3(
         wake: wake_sender,
         deflate_encoder: None,
         desktop_internal: options.desktop_internal,
+        notice_gate: NoticeGate::new(
+            options.desktop_internal || options.notices_capable,
+            options.notice_db.clone(),
+        ),
         catalog_changes_bounded: options.catalog_changes_bounded,
         events_sent_seq: 0,
         desktop_sent_seq: 0,
@@ -540,7 +713,12 @@ pub(crate) fn serve_connection_v3(
         pending_v2_baselines: HashMap::new(),
         watched_threads: Arc::clone(&watched_threads),
     }));
-    let (delivery_tx, delivery_rx) = std::sync::mpsc::channel::<BusMessage>();
+    let Ok(outbound_stream_for_sink) = stream.try_clone() else {
+        return;
+    };
+    let (delivery_tx, delivery_rx) = std::sync::mpsc::channel::<Option<DeliveryMessage>>();
+    let delivery_stop = delivery_tx.clone();
+    let delivery_bytes = Arc::new(AtomicUsize::new(0));
 
     let connection_id = {
         // Hold `outbound` across sink registration + `ready` + replay so any
@@ -549,6 +727,8 @@ pub(crate) fn serve_connection_v3(
         let mut out = lock_outbound(&outbound);
         let closed_for_sink = Arc::clone(&closed_flag);
         let watched_for_sink = Arc::clone(&watched_threads);
+        let queued_for_sink = Arc::clone(&delivery_bytes);
+        let stream_for_sink = outbound_stream_for_sink;
         let sink: V3LiveSink = Arc::new(move |msg: &BusMessage| {
             if closed_for_sink.load(Ordering::Acquire) {
                 return;
@@ -561,7 +741,24 @@ pub(crate) fn serve_connection_v3(
                     return;
                 }
             }
-            let _ = delivery_tx.send(msg.clone());
+            let bytes = delivery_message_bytes(msg);
+            let local = reserve_delivery_bytes(&queued_for_sink, bytes, max_outbound_bytes);
+            let global = local
+                && reserve_delivery_bytes(&WS_DELIVERY_BYTES, bytes, MAX_TOTAL_DELIVERY_BYTES);
+            if !global {
+                if local {
+                    queued_for_sink.fetch_sub(bytes, Ordering::AcqRel);
+                }
+                closed_for_sink.store(true, Ordering::Release);
+                let _ = stream_for_sink.shutdown(Shutdown::Both);
+                return;
+            }
+            let delivery = DeliveryMessage {
+                message: msg.clone(),
+                bytes,
+                queued: Arc::clone(&queued_for_sink),
+            };
+            let _ = delivery_tx.send(Some(delivery));
         });
         let sub = bus.subscribe_v3_sink_and_plan(
             options.desktop_internal,
@@ -571,6 +768,18 @@ pub(crate) fn serve_connection_v3(
             sink,
         );
         let connection_id = sub.connection_id;
+        // A live-only client may publish as soon as it sees 101. Subscribe
+        // first so those events queue behind ready and any replay.
+        if stream.write_all(handshake.as_bytes()).is_err()
+            || stream.flush().is_err()
+            || stream.set_nonblocking(true).is_err()
+        {
+            drop(out);
+            bus.unsubscribe(&connection_id);
+            return;
+        }
+        let _ = stream.set_read_timeout(None);
+        let _ = stream.set_write_timeout(None);
         out.events_sent_seq = sub.current_seq;
         out.desktop_sent_seq = sub.current_desktop_seq;
 
@@ -675,21 +884,37 @@ pub(crate) fn serve_connection_v3(
         .name("poracode-ws-out".to_owned())
         .stack_size(512 * 1024)
         .spawn(move || {
-            'delivery: while let Ok(first) = delivery_rx.recv() {
+            'delivery: while let Ok(Some(first)) = delivery_rx.recv() {
                 if closed_for_delivery.load(Ordering::Acquire) {
                     break;
                 }
                 let mut batch = vec![first];
                 while batch.len() < MAX_DELIVERY_DRAIN_BATCH {
                     match delivery_rx.try_recv() {
-                        Ok(next) => batch.push(next),
+                        Ok(Some(next)) => batch.push(next),
+                        Ok(None) => break 'delivery,
                         Err(_) => break,
                     }
                 }
-                let merged = coalesce_bus_batch(batch);
+                // Keep the reservation with each sequenced event until gaps close.
+                let (terminals, controls): (Vec<_>, Vec<_>) = batch
+                    .into_iter()
+                    .partition(|msg| matches!(msg.message, BusMessage::TerminalOutput(_)));
+                let merged =
+                    coalesce_bus_batch(terminals.iter().map(|m| m.message.clone()).collect());
                 let mut guard = lock_outbound(&outbound_for_delivery);
-                for msg in &merged {
-                    if closed_for_delivery.load(Ordering::Acquire) || !guard.deliver(msg) {
+                for delivery in controls {
+                    if closed_for_delivery.load(Ordering::Acquire) || !guard.deliver(delivery) {
+                        guard.close_abort();
+                        break 'delivery;
+                    }
+                }
+                for msg in merged {
+                    if let BusMessage::TerminalOutput(event) = msg
+                        && (closed_for_delivery.load(Ordering::Acquire)
+                            || (!guard.revoked.load(Ordering::SeqCst)
+                                && !guard.send_terminal_output_event(&event)))
+                    {
                         guard.close_abort();
                         break 'delivery;
                     }
@@ -843,6 +1068,7 @@ pub(crate) fn serve_connection_v3(
         }
     }
     closed_flag.store(true, Ordering::Release);
+    let _ = delivery_stop.send(None);
     lock_outbound(&outbound).closed = true;
     bus.unsubscribe(&connection_id);
     if let Some(handle) = delivery_handle {
@@ -874,8 +1100,94 @@ fn is_empty_runtime_event_envelope(event: &Value) -> bool {
     }
 }
 
+// Cache only within a database generation. Failed lookups are never cached.
+struct NoticeGate {
+    capable: bool,
+    db: Option<Arc<crate::db::EmbeddedDb>>,
+    generation: u64,
+    cache: HashMap<String, bool>,
+}
+
+impl NoticeGate {
+    fn new(capable: bool, db: Option<Arc<crate::db::EmbeddedDb>>) -> Self {
+        Self {
+            capable,
+            db,
+            generation: 0,
+            cache: HashMap::new(),
+        }
+    }
+
+    fn gated(&mut self, thread_id: &str) -> bool {
+        if self.capable {
+            return false;
+        }
+        let Some(db) = &self.db else {
+            return true;
+        };
+        let generation = db.notice_generation();
+        if self.generation != generation {
+            self.cache.clear();
+            self.generation = generation;
+        }
+        if let Some(value) = self.cache.get(thread_id) {
+            return *value;
+        }
+        let (generation, result) = db.lookup_notice(thread_id);
+        if generation != self.generation {
+            self.cache.clear();
+            self.generation = generation;
+        }
+        match result {
+            Ok(value) => {
+                if self.cache.len() >= 4096 {
+                    self.cache.clear();
+                }
+                self.cache.insert(thread_id.to_owned(), value);
+                value
+            }
+            Err(_) => true,
+        }
+    }
+
+    fn filter(&mut self, mut event: Value) -> Value {
+        if self.capable {
+            return event;
+        }
+        match event.get("type").and_then(Value::as_str) {
+            Some("thread-runtime-event") => {
+                if let Some(id) = event.get("threadId").and_then(Value::as_str)
+                    && self.gated(id)
+                {
+                    return json!({"type":"thread-runtime-events", "threadId":id, "events":[]});
+                }
+            }
+            Some("thread-runtime-events") => {
+                if let Some(id) = event.get("threadId").and_then(Value::as_str)
+                    && self.gated(id)
+                {
+                    event["events"] = json!([]);
+                }
+            }
+            Some("thread-runtime-events-multi") => {
+                if let Some(batches) = event.get_mut("batches").and_then(Value::as_array_mut) {
+                    for batch in batches {
+                        if let Some(id) = batch.get("threadId").and_then(Value::as_str)
+                            && self.gated(id)
+                        {
+                            batch["events"] = json!([]);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        event
+    }
+}
+
 struct WsOutbound {
-    stream: HttpStream,
+    stream: crate::http::Connection,
     outbound: Vec<u8>,
     outbound_pos: usize,
     max_outbound_bytes: usize,
@@ -886,11 +1198,12 @@ struct WsOutbound {
     wake: Option<WsWakeSender>,
     deflate_encoder: Option<DeflateEncoder<Vec<u8>>>,
     desktop_internal: bool,
+    notice_gate: NoticeGate,
     catalog_changes_bounded: bool,
     events_sent_seq: u64,
     desktop_sent_seq: u64,
-    pending_shared: BTreeMap<u64, Value>,
-    pending_desktop: BTreeMap<u64, Value>,
+    pending_shared: BTreeMap<u64, DeliveryMessage>,
+    pending_desktop: BTreeMap<u64, DeliveryMessage>,
     thread_interests: Option<HashSet<String>>,
     git_interests: Option<Vec<crate::ws_scoping::GitStateInterest>>,
     terminal_watches: HashMap<String, TerminalWatchMode>,
@@ -908,6 +1221,7 @@ impl WsOutbound {
 
     fn pending_outbound_bytes(&self) -> usize {
         self.outbound.len().saturating_sub(self.outbound_pos)
+            + usize::from(self.stream.wants_write())
     }
 
     fn close_abort(&mut self) {
@@ -928,6 +1242,11 @@ impl WsOutbound {
                 Err(err) if err.kind() == ErrorKind::WouldBlock => break,
                 Err(_) => return false,
             }
+        }
+        match self.stream.flush() {
+            Ok(()) => {}
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {}
+            Err(_) => return false,
         }
         if self.outbound_pos >= self.outbound.len() {
             self.outbound.clear();
@@ -1002,18 +1321,34 @@ impl WsOutbound {
             if !self.flush_outbound() {
                 break;
             }
-            if self.pending_outbound_bytes() > 0 {
-                std::thread::sleep(Duration::from_millis(FLUSH_POLL_MS));
+            if self.pending_outbound_bytes() > 0
+                && crate::http::wait_socket(self.stream.socket(), true, Some(deadline)).is_err()
+            {
+                break;
             }
         }
         self.closed = true;
         self.closed_flag.store(true, Ordering::Release);
     }
 
-    fn filter_outbound_event(&self, event: &Value) -> Option<(Value, Vec<String>)> {
+    fn filter_outbound_event(&mut self, event: &Value) -> Option<(Value, Vec<String>)> {
         let event_type = event.get("type").and_then(Value::as_str);
         if event_type.is_some_and(crate::ws_scoping::is_desktop_internal_event_type) {
             return None;
+        }
+        if matches!(event_type, Some("settings-changed" | "settings-updated")) {
+            let mut projected = event.clone();
+            if let Some(settings) = projected.get_mut("settings") {
+                *settings = crate::app_controls::redact_shared_settings(settings);
+            }
+            return Some((projected, Vec::new()));
+        }
+        if event_type == Some("settings-subject-changed") {
+            let mut projected = event.clone();
+            if let Some(fields) = projected.as_object_mut() {
+                fields.remove("value");
+            }
+            return Some((projected, Vec::new()));
         }
         if self.catalog_changes_bounded && event_type == Some("remote-projects-changed") {
             return Some((
@@ -1048,29 +1383,34 @@ impl WsOutbound {
             if self.desktop_internal && is_empty_runtime_event_envelope(&scoped.event) {
                 return None;
             }
-            return Some((scoped.event, scoped.omitted_runtime_thread_ids));
+            return Some((
+                self.notice_gate.filter(scoped.event),
+                scoped.omitted_runtime_thread_ids,
+            ));
         }
-        Some((event.clone(), Vec::new()))
+        Some((self.notice_gate.filter(event.clone()), Vec::new()))
     }
 
-    fn deliver(&mut self, msg: &BusMessage) -> bool {
+    fn deliver(&mut self, delivery: DeliveryMessage) -> bool {
         if self.closed {
             return false;
         }
         if self.revoked.load(Ordering::SeqCst) {
             return true;
         }
-        match msg {
-            BusMessage::Shared(seq, event) => {
+        match &delivery.message {
+            BusMessage::Shared(seq, _) => {
                 if *seq <= self.events_sent_seq {
                     return true;
                 }
-                self.pending_shared.insert(*seq, event.clone());
-                while let Some(next_event) = self.pending_shared.remove(&(self.events_sent_seq + 1))
-                {
+                self.pending_shared.insert(*seq, delivery);
+                while let Some(next) = self.pending_shared.remove(&(self.events_sent_seq + 1)) {
+                    let BusMessage::Shared(_, next_event) = &next.message else {
+                        return false;
+                    };
                     let next_seq = self.events_sent_seq + 1;
                     self.events_sent_seq = next_seq;
-                    let Some((filtered, omitted)) = self.filter_outbound_event(&next_event) else {
+                    let Some((filtered, omitted)) = self.filter_outbound_event(next_event) else {
                         continue;
                     };
                     let mut frame = json!({
@@ -1090,14 +1430,15 @@ impl WsOutbound {
                 }
                 true
             }
-            BusMessage::Desktop(dseq, event) => {
+            BusMessage::Desktop(dseq, _) => {
                 if !self.desktop_internal || *dseq <= self.desktop_sent_seq {
                     return true;
                 }
-                self.pending_desktop.insert(*dseq, event.clone());
-                while let Some(next_event) =
-                    self.pending_desktop.remove(&(self.desktop_sent_seq + 1))
-                {
+                self.pending_desktop.insert(*dseq, delivery);
+                while let Some(next) = self.pending_desktop.remove(&(self.desktop_sent_seq + 1)) {
+                    let BusMessage::Desktop(_, next_event) = &next.message else {
+                        return false;
+                    };
                     let next_dseq = self.desktop_sent_seq + 1;
                     self.desktop_sent_seq = next_dseq;
                     let frame = json!({
@@ -1629,7 +1970,7 @@ struct Frame {
 }
 
 struct FrameReader {
-    stream: HttpStream,
+    stream: crate::http::Connection,
     buffer: Vec<u8>,
     pos: usize,
     revoked: Arc<AtomicBool>,
@@ -1781,7 +2122,7 @@ impl FrameReader {
                                 ReadOutcome::Closed
                             };
                         }
-                        #[cfg(unix)]
+                        #[cfg(any(unix, windows))]
                         if let Some(wake) = &self.wake {
                             let timeout_ms = if self.has_shutdown_wake {
                                 -1
@@ -1790,10 +2131,9 @@ impl FrameReader {
                             } else {
                                 IDLE_POLL_MS as i32
                             };
-                            wake.wait_ready(&self.stream, pending_bytes > 0, timeout_ms);
+                            wake.wait_ready(self.stream.socket(), pending_bytes > 0, timeout_ms);
                             continue;
                         }
-                        #[cfg(not(unix))]
                         let _ = self.has_shutdown_wake;
                         let wait_ms = if pending_bytes > 0 {
                             FLUSH_POLL_MS
@@ -2014,6 +2354,239 @@ fn encode_ws_frame(opcode: u8, payload: &[u8], compressed: bool) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn listener_wakes_for_connections_and_shutdown_without_a_loopback_dial() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let wake = WsWake::new().expect("wake");
+        let _peer = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        assert!(wake.wait_listener(&listener));
+        let _accepted = listener.accept().expect("accept");
+        wake.sender().notify();
+        assert!(!wake.wait_listener(&listener));
+        assert_eq!(
+            listener.accept().expect_err("no shutdown dial").kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn settings_events_are_redacted_for_websocket_delivery() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let _client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        let mut out = WsOutbound {
+            stream: server.into(),
+            outbound: Vec::new(),
+            outbound_pos: 0,
+            max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,
+            permessage_deflate: false,
+            closed: false,
+            closed_flag: Arc::new(AtomicBool::new(false)),
+            revoked: Arc::new(AtomicBool::new(false)),
+            wake: None,
+            deflate_encoder: None,
+            desktop_internal: false,
+            notice_gate: NoticeGate::new(true, None),
+            catalog_changes_bounded: false,
+            events_sent_seq: 0,
+            desktop_sent_seq: 0,
+            pending_shared: BTreeMap::new(),
+            pending_desktop: BTreeMap::new(),
+            thread_interests: None,
+            git_interests: None,
+            terminal_watches: HashMap::new(),
+            pending_v2_baselines: HashMap::new(),
+            watched_threads: Arc::new(Mutex::new(HashSet::new())),
+        };
+        for event_type in ["settings-changed", "settings-updated"] {
+            let event = json!({
+                "type": event_type,
+                "settings": {"agentSettings": {"grok": {"sdkApiKey": "secret"}}, "themeMode": "dark"}
+            });
+            let (projected, _) = out.filter_outbound_event(&event).expect("event");
+            assert_eq!(
+                projected["settings"]["agentSettings"]["grok"]["sdkApiKey"],
+                crate::app_controls::REDACTED_VALUE
+            );
+            assert_eq!(projected["settings"]["themeMode"], "dark");
+        }
+        let event = json!({"type":"settings-subject-changed", "subject":{"field":"sdkApiKey"}, "value":"secret"});
+        let (projected, _) = out.filter_outbound_event(&event).expect("event");
+        assert!(projected.get("value").is_none());
+        assert_eq!(projected["subject"], event["subject"]);
+    }
+
+    #[test]
+    fn notice_gate_rechecks_a_cached_clean_thread_after_acknowledgement() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let path = dir.path().join("host.sqlite");
+        let db = Arc::new(crate::db::EmbeddedDb::open(&path).expect("fixture"));
+        let epoch = db.arm_runtime_persistence_epoch().expect("arm");
+        let mut gate = NoticeGate::new(false, Some(Arc::clone(&db)));
+        rusqlite::Connection::open(path).expect("fixture").execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+            INSERT INTO thread_runtime_gaps(thread_id,episode_id,refused_events,refused_bytes,reason,epoch,created_at)
+              VALUES('t','aaaabbbb-1111-4444-8888-111111111111',2,10,'age',1,70);
+        ").expect("seed gap");
+        assert!(!gate.gated("t"));
+        let ack = db
+            .execute_op(
+                "acknowledge_runtime_gap",
+                &json!({
+                    "threadId":"t","episodeId":"aaaabbbb-1111-4444-8888-111111111111",
+                    "currentEpoch":epoch,"reason":"age","refusedEvents":2,"refusedBytes":10,
+                    "extraEvents":0,"extraBytes":0,"now":77
+                }),
+            )
+            .expect("acknowledge");
+        assert!(!ack.is_null());
+        assert!(gate.gated("t"));
+        assert!(!gate.gated("other"));
+        db.delete_thread("t", &crate::events::EventBus::new())
+            .expect("delete");
+        assert!(!gate.gated("t"));
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn notice_gate_preserves_envelopes_for_legacy_clients() {
+        let single =
+            json!({"type":"thread-runtime-event","threadId":"t","event":{"type":"content.delta"}});
+        let multi = json!({"type":"thread-runtime-events-multi","batches":[
+            {"threadId":"t","events":[{"type":"content.delta"}]}
+        ]});
+        let mut legacy = NoticeGate::new(false, None);
+        assert_eq!(
+            legacy.filter(single.clone()),
+            json!({"type":"thread-runtime-events","threadId":"t","events":[]})
+        );
+        assert_eq!(
+            legacy.filter(multi.clone())["batches"][0]["events"],
+            json!([])
+        );
+        assert_eq!(
+            legacy.filter(json!({"type":"unrelated"})),
+            json!({"type":"unrelated"})
+        );
+        let mut capable = NoticeGate::new(true, None);
+        assert_eq!(capable.filter(single.clone()), single);
+        assert_eq!(capable.filter(multi.clone()), multi);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_wake_waits_for_socket_or_notification() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("Windows readiness test");
+        let mut client = TcpStream::connect(listener.local_addr().expect("Windows readiness test"))
+            .expect("Windows readiness test");
+        let (server, _) = listener.accept().expect("Windows readiness test");
+        let wake = WsWake::new().expect("Windows readiness test");
+        let sender = wake.sender();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            wake.wait_ready(&server, false, -1);
+            wake.drain();
+            tx.send(()).expect("Windows readiness test");
+            wake.wait_ready(&server, false, -1);
+            tx.send(()).expect("Windows readiness test");
+        });
+        sender.notify();
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("Windows readiness test");
+        client.write_all(b"x").expect("Windows readiness test");
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("Windows readiness test");
+        worker.join().expect("Windows readiness test");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_wake_reports_peer_disconnect() {
+        use std::io::Read;
+        use std::net::TcpListener;
+        for shutdown in 0..4 {
+            for _ in 0..20 {
+                let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+                let client =
+                    TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+                let (mut server, _) = listener.accept().expect("accept");
+                server.set_nonblocking(true).expect("nonblocking");
+                let wake = WsWake::new().expect("wake");
+                let (started_tx, started_rx) = std::sync::mpsc::channel();
+                let worker = std::thread::spawn(move || {
+                    started_tx.send(()).expect("started");
+                    assert!(
+                        wake.wait_ready(&server, false, 3000),
+                        "peer disconnect did not wake poll"
+                    );
+                    let mut byte = [0];
+                    let disconnected = match server.read(&mut byte) {
+                        Ok(0) => true,
+                        Err(error) => matches!(
+                            error.kind(),
+                            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                        ),
+                        _ => false,
+                    };
+                    assert!(disconnected, "read did not report disconnect");
+                });
+                started_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("worker started");
+                let clone = client.try_clone().expect("clone");
+                match shutdown {
+                    0 => {
+                        drop(clone);
+                        drop(client);
+                    }
+                    1 => {
+                        client.shutdown(Shutdown::Both).expect("shutdown");
+                        drop(clone);
+                        drop(client);
+                    }
+                    2 => {
+                        clone.shutdown(Shutdown::Both).expect("shutdown clone");
+                        drop(client);
+                        drop(clone);
+                    }
+                    _ => {
+                        clone.shutdown(Shutdown::Both).expect("shutdown clone");
+                        worker.join().expect("worker");
+                        continue;
+                    }
+                }
+                worker.join().expect("worker");
+            }
+        }
+    }
+
+    #[test]
+    fn delivery_budget_rejects_overflow_and_releases_on_drop() {
+        let queued = Arc::new(AtomicUsize::new(0));
+        let message = BusMessage::Shared(1, json!({"type": "test"}));
+        let bytes = delivery_message_bytes(&message);
+        assert!(reserve_delivery_bytes(&queued, bytes, bytes));
+        assert!(!reserve_delivery_bytes(&queued, 1, bytes));
+        assert!(reserve_delivery_bytes(
+            &WS_DELIVERY_BYTES,
+            bytes,
+            usize::MAX
+        ));
+        let delivery = DeliveryMessage {
+            message,
+            bytes,
+            queued: Arc::clone(&queued),
+        };
+        drop(delivery);
+        assert_eq!(queued.load(Ordering::Acquire), 0);
+    }
+
     struct TestPair {
         client: TcpStream,
         // A protocol error can leave unread bytes on the server. On Windows,
@@ -2139,6 +2712,8 @@ mod tests {
                 String::from_utf8_lossy(&head)
             );
         }
+        // Desktop clients can publish immediately in the socket open callback.
+        assert_eq!(pair.bus.subscriber_count(), 1, "101 before subscription");
         let _ = pair.read_server_frame();
         pair
     }
@@ -2346,6 +2921,28 @@ mod tests {
     }
 
     #[test]
+    fn drain_wait_wakes_when_last_reservation_drops() {
+        let active = Arc::new(AtomicU64::new(0));
+        let reservation = WsReservation::try_acquire(&active, 1).expect("reserve slot");
+        let waiting = active.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            wait_for_ws_drain(&waiting, Duration::from_secs(5));
+            done_tx.send(()).expect("signal drain");
+        });
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_millis(50)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        drop(reservation);
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("drain wakes before its deadline");
+        worker.join().expect("drain worker");
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn reservation_guard_is_exclusive_and_released_on_drop() {
         let active = Arc::new(AtomicU64::new(0));
         let reservation = WsReservation::try_acquire(&active, 1).expect("first reservation");
@@ -2375,18 +2972,43 @@ mod tests {
         assert_eq!(active.load(Ordering::SeqCst), 1);
         let shutdown = AtomicBool::new(false);
         let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
+        let bus = Arc::new(EventBus::new());
         serve_connection(
             server,
             Vec::new(),
             "dGhlIHNhbXBsZSBub25jZQ==",
             reservation,
             &shutdown,
-            &Arc::new(EventBus::new()),
+            &bus,
             ReplayCursor::default(),
             WsRevocation::register(&revocations, TEST_SESSION_ID.to_owned()),
         );
         assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(bus.subscriber_count(), 0);
         drop(client);
+    }
+
+    #[test]
+    fn delivery_stops_while_publisher_retains_sink() {
+        let mut pair = spawn_pair();
+        let retained_sink = pair.bus.retain_v3_sink_for_test().expect("live sink");
+        pair.bus.publish(json!({"type": "test-event"}));
+        let (opcode, payload) = pair.read_server_frame();
+        assert_eq!(opcode, OP_TEXT);
+        assert!(String::from_utf8_lossy(&payload).contains("test-event"));
+        pair.client.shutdown(Shutdown::Both).expect("close client");
+        let handle = pair.handle.take().expect("server thread");
+        let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+        let joiner = std::thread::spawn(move || {
+            let _ = finished_tx.send(handle.join());
+        });
+        let result = finished_rx.recv_timeout(Duration::from_secs(5));
+        drop(retained_sink);
+        result
+            .expect("handler stopped with sink retained")
+            .expect("server thread");
+        joiner.join().expect("joiner");
+        assert_eq!(pair.active.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -2575,7 +3197,7 @@ mod tests {
             let res = WsReservation::try_acquire(&active_t, 16).expect("res");
             let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
             serve_connection_v3(
-                crate::http::HttpStream::Plain(server),
+                server,
                 Vec::new(),
                 "dGhlIHNhbXBsZSBub25jZQ==",
                 res,
@@ -2701,7 +3323,7 @@ mod tests {
             let res = WsReservation::try_acquire(&active_t, 16).expect("res");
             let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
             serve_connection_v3(
-                crate::http::HttpStream::Plain(server),
+                server,
                 Vec::new(),
                 "dGhlIHNhbXBsZSBub25jZQ==",
                 res,
@@ -2766,7 +3388,7 @@ mod tests {
             let res = WsReservation::try_acquire(&active_t, 16).expect("res");
             let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
             serve_connection_v3(
-                crate::http::HttpStream::Plain(server),
+                server,
                 Vec::new(),
                 "dGhlIHNhbXBsZSBub25jZQ==",
                 res,
@@ -2943,7 +3565,7 @@ mod tests {
             }
         });
         let mut out = WsOutbound {
-            stream: crate::http::HttpStream::Plain(server),
+            stream: server.into(),
             outbound: vec![b'x'; MAX_RETAINED_OUTBOUND_CAPACITY + 32_768],
             outbound_pos: 0,
             max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,
@@ -2954,6 +3576,7 @@ mod tests {
             wake: None,
             deflate_encoder: None,
             desktop_internal: false,
+            notice_gate: NoticeGate::new(true, None),
             catalog_changes_bounded: false,
             events_sent_seq: 0,
             desktop_sent_seq: 0,
@@ -2969,6 +3592,29 @@ mod tests {
         assert!(out.flush_outbound());
         assert_eq!(out.outbound.len(), 0);
         assert_eq!(out.outbound.capacity(), 0);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let send = |out: &mut WsOutbound, seq| {
+            let message = BusMessage::Shared(
+                seq,
+                json!({"type":"thread-state","threadId":"t","status":"working"}),
+            );
+            let bytes = delivery_message_bytes(&message);
+            assert!(reserve_delivery_bytes(&queued, bytes, usize::MAX));
+            assert!(reserve_delivery_bytes(
+                &WS_DELIVERY_BYTES,
+                bytes,
+                usize::MAX
+            ));
+            assert!(out.deliver(DeliveryMessage {
+                message,
+                bytes,
+                queued: Arc::clone(&queued)
+            }));
+        };
+        send(&mut out, 2);
+        assert!(queued.load(Ordering::Acquire) > 0);
+        send(&mut out, 1);
+        assert_eq!(queued.load(Ordering::Acquire), 0);
         drop(out);
         let _ = drain.join();
     }
@@ -2996,7 +3642,7 @@ mod tests {
             let res = WsReservation::try_acquire(&active_t, 16).expect("res");
             let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
             serve_connection_v3(
-                crate::http::HttpStream::Plain(server),
+                server,
                 Vec::new(),
                 "dGhlIHNhbXBsZSBub25jZQ==",
                 res,
@@ -3073,7 +3719,7 @@ mod tests {
             ..Default::default()
         };
         let outbound = Mutex::new(WsOutbound {
-            stream: crate::http::HttpStream::Plain(server),
+            stream: server.into(),
             outbound: Vec::new(),
             outbound_pos: 0,
             max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,
@@ -3084,6 +3730,7 @@ mod tests {
             wake: None,
             deflate_encoder: None,
             desktop_internal: false,
+            notice_gate: NoticeGate::new(true, None),
             catalog_changes_bounded: false,
             events_sent_seq: 0,
             desktop_sent_seq: 0,

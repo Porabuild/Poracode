@@ -75,7 +75,7 @@ it.each([false, true])(
             .join(",")})`,
         );
       }
-      expect(project.location.kind).toBe("posix");
+      expect(project.location.kind).toBe(process.platform === "win32" ? "windows" : "posix");
       utimesSync(
         join(project.location.path, "README.md"),
         new Date(2000, 0, 1),

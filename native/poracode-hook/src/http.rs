@@ -4,7 +4,7 @@
 //! avoids a TLS/HTTP stack, which keeps startup and binary size at the level of
 //! a few milliseconds — the whole point of the Rust forwarder.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
@@ -64,6 +64,9 @@ fn parse_http_url(url: &str) -> Result<ParsedHttpUrl, String> {
 /// POST `body` once. Success is any `2xx` status or `426 Upgrade Required`,
 /// matching the supervisor hook ingress contract.
 pub fn post_once(url: &str, secret: &str, body: &str, timeout: Duration) -> PostOutcome {
+    if url.contains(['\r', '\n']) || secret.contains(['\r', '\n']) {
+        return PostOutcome::failure("invalid hook request");
+    }
     let Ok(parsed) = parse_http_url(url) else {
         return PostOutcome::failure("invalid hook URL");
     };
@@ -73,7 +76,7 @@ pub fn post_once(url: &str, secret: &str, body: &str, timeout: Duration) -> Post
     let Some(address) = addresses.next() else {
         return PostOutcome::failure("hook host did not resolve");
     };
-    let Ok(stream) = TcpStream::connect_timeout(&address, timeout) else {
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, timeout) else {
         return PostOutcome::failure("hook connection failed");
     };
     if stream.set_write_timeout(Some(timeout)).is_err()
@@ -81,9 +84,6 @@ pub fn post_once(url: &str, secret: &str, body: &str, timeout: Duration) -> Post
     {
         return PostOutcome::failure("hook socket timeout setup failed");
     }
-    let Ok(mut writer) = stream.try_clone() else {
-        return PostOutcome::failure("hook socket clone failed");
-    };
     let request = format!(
         "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nAuthorization: Bearer {secret}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}",
         path = parsed.path,
@@ -91,19 +91,21 @@ pub fn post_once(url: &str, secret: &str, body: &str, timeout: Duration) -> Post
         length = body.len(),
         body = body,
     );
-    if writer.write_all(request.as_bytes()).is_err() {
+    if stream.write_all(request.as_bytes()).is_err() {
         return PostOutcome::failure("hook request write failed");
     }
-    if writer.flush().is_err() {
-        return PostOutcome::failure("hook request flush failed");
-    }
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(stream.take(8192));
     let mut status_line = String::new();
     if reader.read_line(&mut status_line).is_err() {
         return PostOutcome::failure("hook response timeout");
     }
+    if !status_line.ends_with('\n') {
+        return PostOutcome::failure("missing or oversized hook response status");
+    }
     let mut parts = status_line.split_whitespace();
-    let _http = parts.next();
+    if !matches!(parts.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+        return PostOutcome::failure("hook response was not HTTP");
+    }
     let status = parts.next().and_then(|code| code.parse::<u16>().ok());
     match status {
         Some(status) if (200..300).contains(&status) || status == 426 => PostOutcome {

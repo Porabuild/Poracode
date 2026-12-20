@@ -126,6 +126,53 @@ pub fn run_ssh_owner_status(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Request shutdown only if discovery still names the expected owner.
+pub fn run_host_stop_generation(root: &Path, generation: &str) -> Result<(), String> {
+    if Uuid::parse_str(generation).is_err() {
+        return Err("Invalid host owner generation.".into());
+    }
+    call_host_control_for_generation(root, "shutdown", json!({}), Some(generation))?;
+    println!("stopped");
+    Ok(())
+}
+
+/// Query or admit the exact authenticated staged owner.
+pub fn run_upgrade_control(
+    root: &Path,
+    generation: &str,
+    identity: Option<(&str, &str)>,
+) -> Result<(), String> {
+    if Uuid::parse_str(generation).is_err() || root.as_os_str().is_empty() {
+        return Err("Invalid host owner generation or root.".into());
+    }
+    let (operation, payload) = if let Some((version, sha)) = identity {
+        if version.is_empty()
+            || version.len() > 128
+            || version.chars().any(char::is_control)
+            || sha.len() != 64
+            || !sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err("Invalid expected build identity.".into());
+        }
+        (
+            "admit",
+            json!({"expectedVersion":version,"expectedEntrypointSha256":sha}),
+        )
+    } else {
+        ("upgrade-status", json!({}))
+    };
+    let reply = call_host_control_for_generation(root, operation, payload, Some(generation))?;
+    let result = reply
+        .get("result")
+        .filter(|v| v.is_object())
+        .ok_or("Missing host status result.")?;
+    println!(
+        "{}",
+        serde_json::to_string(result).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
 /// Request graceful shutdown of the live `HostControlServer` under `root`.
 pub fn run_host_stop(root: &Path) -> Result<(), String> {
     call_host_control(root, "shutdown", json!({}))?;
@@ -510,7 +557,19 @@ fn now_ms() -> u64 {
 }
 
 fn call_host_control(root: &Path, operation: &str, payload: Value) -> Result<Value, String> {
+    call_host_control_for_generation(root, operation, payload, None)
+}
+
+fn call_host_control_for_generation(
+    root: &Path,
+    operation: &str,
+    payload: Value,
+    expected_generation: Option<&str>,
+) -> Result<Value, String> {
     let discovery = read_host_control_discovery(root)?;
+    if expected_generation.is_some_and(|expected| expected != discovery.owner_generation) {
+        return Err("Host control owner generation changed.".into());
+    }
     let request_id = Uuid::new_v4().to_string();
     let request_body = json!({
         "version": HOST_CONTROL_PROTOCOL_VERSION,
@@ -538,7 +597,12 @@ fn call_host_control(root: &Path, operation: &str, payload: Value) -> Result<Val
     let addr = SocketAddr::from(([127, 0, 0, 1], discovery.port));
     let mut stream = TcpStream::connect_timeout(&addr, CONTROL_TIMEOUT)
         .map_err(|error| format!("Unable to reach host control server: {error}"))?;
-    let _ = stream.set_read_timeout(Some(CONTROL_TIMEOUT));
+    let read_timeout = if operation == "upgrade-status" {
+        Duration::from_secs(15)
+    } else {
+        CONTROL_TIMEOUT
+    };
+    let _ = stream.set_read_timeout(Some(read_timeout));
     let _ = stream.set_write_timeout(Some(CONTROL_TIMEOUT));
 
     let head = format!(
@@ -631,7 +695,7 @@ fn format_owner_status_fields(resp: &Value) -> Result<String, String> {
         .get("endpoint")
         .and_then(Value::as_str)
         .and_then(|raw| Url::parse(raw).ok())
-        .and_then(|parsed| parsed.port())
+        .and_then(|parsed| parsed.port_or_known_default())
         .map(|value| value.to_string())
         .unwrap_or_default();
     Ok(format!(
@@ -732,6 +796,9 @@ mod tests {
                 "endpoint": "http://127.0.0.1:49200/"
             }
         });
+        let mut ipv6 = resp.clone();
+        ipv6["result"]["endpoint"] = json!("https://[::1]:443");
+        assert!(format_owner_status_fields(&ipv6)?.contains("port=443\n"));
         let formatted = format_owner_status_fields(&resp)?;
         assert_eq!(
             formatted,
@@ -791,7 +858,17 @@ mod tests {
 
         // Query using both the `.host-v1` path and the profile namespace sibling.
         let profile_path = dir.path().join("profile");
-        let describe = call_host_control(&profile_path, "describe", json!({}))?;
+        let wrong_generation = Uuid::new_v4().to_string();
+        assert!(
+            call_host_control_for_generation(&root, "shutdown", json!({}), Some(&wrong_generation))
+                .is_err()
+        );
+        let describe = call_host_control_for_generation(
+            &profile_path,
+            "describe",
+            json!({}),
+            Some(lease.generation()),
+        )?;
         let status_text = format_owner_status_fields(&describe)?;
         assert!(status_text.contains("ok=1\n"));
         assert!(status_text.contains("port=49210\n"));

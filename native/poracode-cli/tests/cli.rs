@@ -325,11 +325,11 @@ fn service_status_reports_the_platform_manager_and_owner_state() {
     assert!(output.status.success(), "{}", stderr(&output));
     let payload = json(&output);
     let expected_manager = if cfg!(target_os = "macos") {
-        "launchd"
+        "launchd-agent"
     } else if cfg!(target_os = "linux") {
         "systemd"
     } else if cfg!(windows) {
-        "windows-service"
+        "windows-task"
     } else {
         "unknown"
     };
@@ -1157,8 +1157,469 @@ fn write_traversal_targz(dest: &Path, member_name: &str) {
 }
 
 #[cfg(unix)]
+fn uninstall_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prefix = dir.path().join("prefix");
+    let release = prefix.join("releases").join("initial");
+    write_executable(&release.join("bin/poracode"), "#!/bin/sh\nexit 0\n");
+    std::fs::write(
+        release.join("standalone.json"),
+        r#"{"formatVersion":2,"kind":"poracode-standalone-runtime","version":"1.0.0"}"#,
+    )
+    .expect("marker");
+    std::os::unix::fs::symlink(Path::new("releases/initial"), prefix.join("current"))
+        .expect("current");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).expect("bin");
+    (dir, prefix, bin)
+}
+
+#[cfg(unix)]
 #[test]
-fn upgrade_rejects_unsafe_tarballs_and_installs_safe_release() {
+fn uninstall_preserves_foreign_commands_and_refuses_unowned_prefix_entries() {
+    let (dir, prefix, bin) = uninstall_fixture();
+    let foreign = dir.path().join("foreign");
+    std::fs::create_dir_all(foreign.join("current/bin")).expect("foreign bin");
+    std::fs::write(foreign.join("current/bin/poracode"), "foreign").expect("foreign");
+    let command = bin.join("poracode");
+    std::os::unix::fs::symlink(foreign.join("current/bin/poracode"), &command)
+        .expect("foreign link");
+    let other = bin.join("poracode-other");
+    std::os::unix::fs::symlink(prefix.join("current/bin/poracode"), &other).expect("other link");
+    let unknown = prefix.join("personal.txt");
+    std::fs::write(&unknown, "keep").expect("personal data");
+    let uninstall = || {
+        output_command(
+            cli()
+                .args(["uninstall", "--yes", "--json", "--prefix"])
+                .arg(&prefix)
+                .arg("--bin-dir")
+                .arg(&bin)
+                .env("PORACODE_BASE_DIR", dir.path().join("profile")),
+        )
+        .expect("uninstall fixture")
+    };
+    assert!(!uninstall().status.success());
+    assert!(unknown.is_file());
+    assert!(command.is_file());
+    std::fs::remove_file(unknown).expect("remove fixture data");
+    let output = uninstall();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!prefix.exists());
+    assert!(command.is_file());
+    assert!(std::fs::symlink_metadata(other).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn uninstall_refuses_uncertain_owner_and_profile_inside_prefix() {
+    let (dir, prefix, bin) = uninstall_fixture();
+    let profile = dir.path().join("profile");
+    let root = dir.path().join("profile.host-v1");
+    std::fs::create_dir(&root).expect("root");
+    std::fs::write(root.join(".host-owner.json"), "{invalid").expect("owner");
+    let uninstall = |profile: &Path| {
+        output_command(
+            cli()
+                .args(["uninstall", "--yes", "--prefix"])
+                .arg(&prefix)
+                .arg("--bin-dir")
+                .arg(&bin)
+                .env("PORACODE_BASE_DIR", profile),
+        )
+        .expect("uninstall fixture")
+    };
+    assert!(!uninstall(&profile).status.success());
+    assert!(prefix.is_dir());
+    std::fs::remove_file(root.join(".host-owner.json")).expect("remove fixture owner");
+    assert!(
+        !uninstall(&prefix.join("releases/initial/profile"))
+            .status
+            .success()
+    );
+    assert!(prefix.is_dir());
+}
+
+#[test]
+fn upgrade_and_uninstall_refuse_an_existing_install_lock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prefix = dir.path().join("prefix");
+    let bin = dir.path().join("bin");
+    let archive = dir.path().join("release.tar.gz");
+    std::fs::create_dir(&prefix).unwrap();
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(&archive, "must not be extracted").unwrap();
+    let lock = prefix.join("upgrade.lock");
+    let record = serde_json::json!({
+        "formatVersion": 1, "token": "holder-generation", "pid": std::process::id(),
+        "processIdentity": null, "hostname": "fixture",
+        "acquiredAt": "2026-01-01T00:00:00.000Z", "releaseId": "active"
+    })
+    .to_string();
+    std::fs::write(&lock, &record).unwrap();
+    let mut upgrade = cli();
+    upgrade.args(["upgrade", "--from"]).arg(archive);
+    let mut uninstall = cli();
+    uninstall.args(["uninstall", "--yes", "--bin-dir"]).arg(bin);
+    for mut command in [upgrade, uninstall] {
+        let output = output_command(command.arg("--prefix").arg(&prefix)).unwrap();
+        assert!(!output.status.success());
+        assert!(
+            stderr(&output).contains("upgrade.lock"),
+            "{}",
+            stderr(&output)
+        );
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), record);
+    }
+}
+
+fn canonical_fixture_path(path: &std::path::Path) -> std::path::PathBuf {
+    let path = std::fs::canonicalize(path).expect("canonical fixture path");
+    let text = path.to_string_lossy();
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        return std::path::PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(path) = text.strip_prefix(r"\\?\") {
+        return std::path::PathBuf::from(path);
+    }
+    path
+}
+
+#[test]
+fn upgrade_recovery_preserves_data_and_refuses_unsafe_requests() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prefix = dir.path().join("prefix");
+    let release = prefix.join("releases").join("candidate");
+    let profile = dir.path().join("profile");
+    let root = dir.path().join("profile.host-v1");
+    std::fs::create_dir_all(&release).expect("candidate");
+    std::fs::create_dir(&root).expect("profile root");
+    std::fs::write(release.join("keep"), b"release data").expect("release data");
+    std::fs::write(root.join("state.sqlite"), b"profile data").expect("profile data");
+    let prefix = canonical_fixture_path(&prefix);
+    let release = canonical_fixture_path(&release);
+    let root = canonical_fixture_path(&root);
+    let journal_path = prefix.join("upgrade-journal.json");
+    let journal = serde_json::json!({
+        "formatVersion": 1, "prefix": prefix, "releaseId": "candidate",
+        "releaseDir": release, "previousTarget": null, "phase": "staged",
+        "updatedAt": "2026-01-01T00:00:00Z", "detail": null, "backupPath": null,
+        "expectedVersion": null, "expectedEntrypointSha256": null,
+        "forwardOnlyMigration": true, "nativeProfileRoot": root
+    });
+    let original = journal.to_string();
+    std::fs::write(&journal_path, &original).expect("journal");
+    let upgrade = |args: &[&str]| {
+        output_command(
+            cli()
+                .arg("upgrade")
+                .args(args)
+                .arg("--prefix")
+                .arg(&prefix)
+                .arg("--json")
+                .env("PORACODE_BASE_DIR", &profile),
+        )
+        .expect("run recovery")
+    };
+    let resume = upgrade(&["--resume"]);
+    assert!(!resume.status.success());
+    assert!(
+        json(&resume)["detail"]
+            .as_str()
+            .expect("detail")
+            .contains("requires --from")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&journal_path).expect("journal"),
+        original
+    );
+
+    let unconfirmed = upgrade(&["--abandon-journal"]);
+    assert_eq!(unconfirmed.status.code(), Some(2));
+    assert_eq!(
+        std::fs::read_to_string(&journal_path).expect("journal"),
+        original
+    );
+
+    let mut wrong_profile = journal.clone();
+    wrong_profile["nativeProfileRoot"] = serde_json::json!(prefix);
+    let wrong = wrong_profile.to_string();
+    std::fs::write(&journal_path, &wrong).expect("wrong profile journal");
+    let rejected = upgrade(&["--abandon-journal", "--confirm"]);
+    assert!(!rejected.status.success());
+    assert!(
+        json(&rejected)["detail"]
+            .as_str()
+            .expect("detail")
+            .contains("prefix and profile")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&journal_path).expect("journal"),
+        wrong
+    );
+
+    let mut unknown_phase = journal.clone();
+    unknown_phase["phase"] = serde_json::json!("unknown");
+    let unknown = unknown_phase.to_string();
+    std::fs::write(&journal_path, &unknown).expect("unknown phase journal");
+    let rejected = upgrade(&["--abandon-journal", "--confirm"]);
+    assert!(!rejected.status.success());
+    assert!(
+        json(&rejected)["detail"]
+            .as_str()
+            .expect("detail")
+            .contains("Invalid or unsupported")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&journal_path).expect("journal"),
+        unknown
+    );
+
+    std::fs::write(&journal_path, "{invalid").expect("malformed journal");
+    assert!(
+        !upgrade(&["--abandon-journal", "--confirm"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&journal_path).expect("journal"),
+        "{invalid"
+    );
+
+    std::fs::write(&journal_path, &original).expect("restore journal");
+    let lock = prefix.join("upgrade.lock");
+    std::fs::write(&lock, "held").expect("held lock");
+    let blocked = upgrade(&["--abandon-journal", "--confirm"]);
+    assert!(!blocked.status.success());
+    assert!(
+        json(&blocked)["detail"]
+            .as_str()
+            .expect("detail")
+            .contains("locked")
+    );
+    assert_eq!(std::fs::read_to_string(&lock).expect("lock"), "held");
+    assert_eq!(
+        std::fs::read_to_string(&journal_path).expect("journal"),
+        original
+    );
+    std::fs::remove_file(lock).expect("remove lock");
+
+    let abandoned = upgrade(&["--abandon-journal", "--confirm"]);
+    assert!(abandoned.status.success(), "{}", stdout(&abandoned));
+    assert_eq!(json(&abandoned)["outcome"], "unchanged");
+    assert!(!journal_path.exists());
+    assert!(!prefix.join("current").exists());
+    assert_eq!(
+        std::fs::read(release.join("keep")).expect("release data"),
+        b"release data"
+    );
+    assert_eq!(
+        std::fs::read(root.join("state.sqlite")).expect("profile data"),
+        b"profile data"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_refuses_malformed_owner_without_swapping_or_leaving_a_release() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prefix = dir.path().join("prefix");
+    let initial = prefix.join("releases").join("initial");
+    std::fs::create_dir_all(&initial).expect("initial release");
+    std::os::unix::fs::symlink(
+        Path::new("releases").join("initial"),
+        prefix.join("current"),
+    )
+    .expect("current link");
+    let profile = dir.path().join("profile");
+    let root = dir.path().join("profile.host-v1");
+    std::fs::create_dir_all(&root).expect("profile root");
+    std::fs::write(root.join(".host-owner.json"), "{invalid").expect("invalid owner record");
+    let stage = dir.path().join("stage");
+    std::fs::create_dir(&stage).expect("stage");
+    write_executable(&stage.join("bin/poracode"), "#!/bin/sh\nexit 1\n");
+    let target = poracode_cli::resolve::target_ids()
+        .into_iter()
+        .next()
+        .expect("host target");
+    write_executable(
+        &stage
+            .join("resources/hostd")
+            .join(target)
+            .join(poracode_cli::resolve::binary_file_name("poracode-hostd")),
+        "#!/bin/sh\nprintf '%s\\n' '{\"helper\":\"poracode-hostd\",\"helperVersion\":\"1.0.0\",\"capabilities\":[\"upgrade-admission-v1\"]}'\n",
+    );
+    std::fs::write(stage.join("package.json"), "{}").expect("package");
+    let archive = dir.path().join("release.tar.gz");
+    let packed = status_command(
+        Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&stage)
+            .arg("."),
+    )
+    .expect("pack release");
+    assert!(packed.success());
+    let output = output_command(
+        cli()
+            .args([
+                "upgrade",
+                "--from",
+                &archive.to_string_lossy(),
+                "--prefix",
+                &prefix.to_string_lossy(),
+                "--json",
+            ])
+            .env("PORACODE_BASE_DIR", &profile),
+    )
+    .expect("run upgrade");
+    assert!(!output.status.success());
+    assert!(
+        json(&output)["detail"]
+            .as_str()
+            .expect("detail")
+            .contains("owner state is uncertain")
+    );
+    assert_eq!(
+        std::fs::read_link(prefix.join("current")).expect("current link"),
+        Path::new("releases").join("initial")
+    );
+    assert_eq!(
+        std::fs::read_dir(prefix.join("releases"))
+            .expect("releases")
+            .count(),
+        1
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn killed_upgrade_reclaims_lock_without_removing_staged_or_profile_data() {
+    struct Interrupted {
+        child: Child,
+        gate: std::path::PathBuf,
+    }
+    impl Drop for Interrupted {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = std::fs::write(&self.gate, b"release");
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prefix = dir.path().join("prefix");
+    let profile = dir.path().join("profile");
+    let root = dir.path().join("profile.host-v1");
+    std::fs::create_dir_all(prefix.join("releases")).expect("releases");
+    std::fs::create_dir(&root).expect("profile root");
+    std::fs::write(root.join("state.sqlite"), b"profile data").expect("profile data");
+    let archive = dir.path().join("candidate.tar.gz");
+    write_traversal_targz(&archive, "file");
+
+    let real_tar =
+        output_command(Command::new("sh").args(["-c", "command -v tar"])).expect("locate tar");
+    assert!(real_tar.status.success());
+    let bin = dir.path().join("bin");
+    let marker = dir.path().join("extracting");
+    let gate = dir.path().join("release-extractor");
+    let done = dir.path().join("extractor-done");
+    write_executable(
+        &bin.join("tar"),
+        "#!/bin/sh\ncase \"$1\" in\n-xzf|-xf)\n  : > \"$MARKER\"\n  i=0\n  while [ ! -e \"$GATE\" ] && [ \"$i\" -lt 200 ]; do /bin/sleep 0.1; i=$((i+1)); done\n  : > \"$DONE\"\n  exit 1;;\nesac\nexec \"$REAL_TAR\" \"$@\"\n",
+    );
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .expect("fixture PATH");
+    let child = spawn_command(
+        cli()
+            .args(["upgrade", "--from"])
+            .arg(&archive)
+            .arg("--prefix")
+            .arg(&prefix)
+            .env("PORACODE_BASE_DIR", &profile)
+            .env("PATH", path)
+            .env("REAL_TAR", stdout(&real_tar).trim())
+            .env("MARKER", &marker)
+            .env("GATE", &gate)
+            .env("DONE", &done)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .expect("start upgrade");
+    let mut interrupted = Interrupted {
+        child,
+        gate: gate.clone(),
+    };
+    // The marker is empty, so wait for its existence rather than its contents.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !marker.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "upgrade did not reach extraction"
+        );
+        assert!(
+            interrupted
+                .child
+                .try_wait()
+                .expect("upgrade status")
+                .is_none()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    interrupted.child.kill().expect("kill upgrade");
+    assert!(
+        !interrupted
+            .child
+            .wait()
+            .expect("wait for upgrade")
+            .success()
+    );
+    std::fs::write(&gate, b"release").expect("release extractor");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "extractor did not exit"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let journal = prefix.join("upgrade-journal.json");
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(&journal).expect("journal")).expect("JSON");
+    assert_eq!(record["phase"], "staging");
+    assert!(prefix.join("upgrade.lock").exists());
+    let release = std::path::PathBuf::from(record["releaseDir"].as_str().expect("release"));
+    std::fs::write(release.join("keep"), b"staged data").expect("staged data");
+    let recovered = output_command(
+        cli()
+            .args([
+                "upgrade",
+                "--abandon-journal",
+                "--confirm",
+                "--json",
+                "--prefix",
+            ])
+            .arg(&prefix)
+            .env("PORACODE_BASE_DIR", &profile),
+    )
+    .expect("recover interrupted upgrade");
+    assert!(recovered.status.success(), "{}", stdout(&recovered));
+    assert_eq!(json(&recovered)["outcome"], "unchanged");
+    assert!(!journal.exists());
+    assert!(!prefix.join("upgrade.lock").exists());
+    assert_eq!(std::fs::read(release.join("keep")).unwrap(), b"staged data");
+    assert_eq!(
+        std::fs::read(root.join("state.sqlite")).unwrap(),
+        b"profile data"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_rejects_unsafe_tarballs_and_cli_only_release() {
     let dir = tempfile::tempdir().expect("tempdir");
     let prefix = dir.path().join("prefix");
     let initial_release = prefix.join("releases").join("initial");
@@ -1220,18 +1681,18 @@ fn upgrade_rejects_unsafe_tarballs_and_installs_safe_release() {
         Path::new("releases").join("initial")
     );
 
-    // 3. Accept valid tarball, extract, swap current, spawn detached daemon, and record PID.
-    let valid_stage = dir.path().join("valid-stage");
+    // 3. A CLI-only archive cannot provide verified native admission.
+    let valid_stage = dir.path().join("cli-only-stage");
     write_executable(
         &valid_stage.join("bin").join("poracode"),
-        "#!/bin/sh\nsleep 30\n",
+        "#!/bin/sh\nexit 1\n",
     );
     std::fs::write(
         valid_stage.join("package.json"),
         r#"{"name":"poracode","version":"2.0.0-upgrade.1"}"#,
     )
     .expect("write package.json");
-    let valid_tar = dir.path().join("valid.tar.gz");
+    let valid_tar = dir.path().join("cli-only.tar.gz");
     let valid_status = status_command(
         Command::new("tar")
             .arg("-czf")
@@ -1240,43 +1701,31 @@ fn upgrade_rejects_unsafe_tarballs_and_installs_safe_release() {
             .arg(&valid_stage)
             .arg("."),
     )
-    .expect("pack valid tarball");
+    .expect("pack CLI-only tarball");
     assert!(valid_status.success());
 
     let profile = dir.path().join("profile");
     let upgrade_out = output_command(
         cli()
-            .args([
-                "upgrade",
-                "--from",
-                &valid_tar.to_string_lossy(),
-                "--prefix",
-                &prefix.to_string_lossy(),
-                "--json",
-            ])
+            .args(["upgrade", "--from"])
+            .arg(&valid_tar)
+            .arg("--prefix")
+            .arg(&prefix)
+            .arg("--json")
             .env("PORACODE_BASE_DIR", &profile),
     )
-    .expect("run valid upgrade");
-    assert!(upgrade_out.status.success(), "{}", stderr(&upgrade_out));
-    let payload = json(&upgrade_out);
-    assert_eq!(payload["ok"], Value::Bool(true));
-    assert_eq!(payload["rolledBack"], Value::Bool(false));
-    let canonical_prefix = std::fs::canonicalize(&prefix).expect("canonical prefix");
+    .expect("run CLI-only upgrade");
+    assert!(!upgrade_out.status.success());
+    assert_eq!(json(&upgrade_out)["ok"], false);
     assert_eq!(
-        payload["current"],
-        canonical_prefix.join("current").to_string_lossy().as_ref()
+        std::fs::read_link(prefix.join("current")).expect("current link"),
+        Path::new("releases").join("initial")
     );
-
-    let current_target = std::fs::read_link(prefix.join("current")).expect("current link after");
-    assert_ne!(current_target, Path::new("releases").join("initial"));
-    assert!(prefix.join("current").join("package.json").is_file());
-
-    let pid_text =
-        std::fs::read_to_string(prefix.join("poracode-server.pid")).expect("read server pid");
-    let pid: i32 = pid_text.trim().parse().expect("parse server pid");
-    assert!(pid > 0);
-    // Clean up the detached test process spawned by upgrade.
-    unsafe {
-        libc::kill(pid, libc::SIGKILL);
-    }
+    assert!(!prefix.join("poracode-server.pid").exists());
+    assert_eq!(
+        std::fs::read_dir(prefix.join("releases"))
+            .expect("releases")
+            .count(),
+        1
+    );
 }

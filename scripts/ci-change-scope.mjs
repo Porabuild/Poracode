@@ -53,7 +53,15 @@ function classifyKnownChanges(changed) {
   const gitHelper =
     rustWorkspace || helperRuntime || changed.some((path) => GIT_HELPER_PATH.test(path));
   const hostServices =
-    rustWorkspace || helperRuntime || changed.some((path) => HOST_SERVICES_PATH.test(path));
+    rustWorkspace ||
+    helperRuntime ||
+    changed.some(
+      (path) =>
+        HOST_SERVICES_PATH.test(path) ||
+        /^src\/shared\/(?:sshRemoteShell\.ts|sshRemoteScripts\.ts|remote\/protocol\/core\.ts)$/u.test(
+          path,
+        ),
+    );
   const nativeContract = changed.some(
     (path) =>
       !SHARED_RENDERER_ONLY_PATH.has(path) &&

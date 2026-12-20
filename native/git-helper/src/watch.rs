@@ -659,7 +659,6 @@ mod tests {
     #[test]
     fn preserves_noise_and_scope_filters() {
         for name in [
-            "index",
             "index.lock",
             "FETCH_HEAD",
             "logs/HEAD",
@@ -671,6 +670,7 @@ mod tests {
             assert!(git_noise(name), "{name}");
         }
         for name in [
+            "index",
             "HEAD",
             "refs/heads/topic",
             "worktrees/topic/HEAD",

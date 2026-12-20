@@ -49,6 +49,12 @@ fn prepare(tx: &Transaction<'_>, input: &Value) -> OpResult<Value> {
     {
         return Err(failed("Invalid re-adoption request"));
     }
+    super::inventory_v6::require_open(
+        tx,
+        &input["authority"],
+        &executor_id,
+        Some(controller_incarnation),
+    )?;
 
     let existing: Option<bool>=tx.query_row(
         "SELECT kind='re-adopt' AND execution_generation_id=?2 AND scope_key=?3 AND request_digest=?4
@@ -158,6 +164,7 @@ fn mark_dispatching(tx: &Transaction<'_>, input: &Value) -> OpResult<Value> {
     {
         return Err(failed("Re-adoption cannot be dispatched"));
     }
+    super::inventory_v6::require_open(tx, authority, &current_executor, opened_incarnation)?;
     let current: i64 = tx
         .query_row(
             "SELECT highest_assigned FROM execution_sequence WHERE id=1",

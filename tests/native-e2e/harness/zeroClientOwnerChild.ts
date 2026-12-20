@@ -32,8 +32,17 @@ async function serve(): Promise<void> {
     await hostd.dispose();
     process.exit(0);
   };
+  process.on("message", (message: unknown) => {
+    if (
+      message &&
+      typeof message === "object" &&
+      (message as { type?: string }).type === "shutdown"
+    )
+      void shutdown();
+  });
   process.on("SIGTERM", () => void shutdown());
   process.on("SIGINT", () => void shutdown());
+  process.on("disconnect", () => void shutdown());
 
   process.send?.({
     type: "ready",

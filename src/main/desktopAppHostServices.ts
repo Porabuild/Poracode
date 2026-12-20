@@ -53,13 +53,12 @@ export interface DesktopHostServices {
 
 /**
  * Resolve the immutable release archive the artifact pipeline may ship
- * (`resources/ssh-runtime-archive/{manifest.json,<archive>}`). A development
- * checkout has none; the host stages the bundle on first SSH connect.
+ * (`resources/ssh-runtime-archive/{manifest.json,<archive>}`). Local native
+ * rebuilds can leave an archive with a matching JavaScript source hash.
  */
 export function resolvePreassembledSshRuntimeArchiveDir(): string | undefined {
-  const dir = app.isPackaged
-    ? join(process.resourcesPath, "ssh-runtime-archive")
-    : join(__dirname, "..", "..", "resources", "ssh-runtime-archive");
+  if (!app.isPackaged) return undefined;
+  const dir = join(process.resourcesPath, "ssh-runtime-archive");
   return existsSync(join(dir, "manifest.json")) ? dir : undefined;
 }
 

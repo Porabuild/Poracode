@@ -16,12 +16,12 @@
 //! mode and piped stdio for `"pipe"` mode.
 
 use std::collections::BTreeMap;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,16 @@ use poracode_framing::{Frame, FrameDecoder, FrameError, FrameLimit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
+
+mod lifecycle;
+mod recovery;
+
+pub trait ExecdRecovery: std::fmt::Debug + Send + Sync {
+    fn migration_id(&self) -> &str;
+    fn bind_store(&self, store_id: &str) -> Result<(), String>;
+    fn commit(&self, action: &str, payload: Value) -> Result<Value, String>;
+    fn read(&self, action: &str, payload: Value) -> Result<Value, String>;
+}
 
 /// `poracode-execd` wire protocol version.
 pub const EXECD_PROTOCOL_VERSION: u64 = 5;
@@ -84,7 +94,7 @@ pub struct ExpectedExecdIdentity {
 }
 
 /// Configuration for constructing an [`ExecdClient`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ExecdClientConfig {
     pub state_dir: PathBuf,
     pub root_id: String,
@@ -97,9 +107,110 @@ pub struct ExecdClientConfig {
     pub control_key: Option<[u8; 32]>,
     pub executor_instance_id: Option<String>,
     pub expected_identity: Option<ExpectedExecdIdentity>,
+    pub recovery: Option<Arc<dyn ExecdRecovery>>,
+}
+
+impl std::fmt::Debug for ExecdClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExecdClientConfig")
+            .field("state_dir", &self.state_dir)
+            .field("root_id", &self.root_id)
+            .field("authority_instance_id", &self.authority_instance_id)
+            .field("root_epoch", &self.root_epoch)
+            .field("incarnation", &self.incarnation)
+            .field("execd_binary", &self.execd_binary)
+            .field("force_direct_fallback", &self.force_direct_fallback)
+            .field("reconnect_endpoint", &self.reconnect_endpoint)
+            .field("control_key", &self.control_key.map(|_| "[redacted]"))
+            .field("executor_instance_id", &self.executor_instance_id)
+            .field("expected_identity", &self.expected_identity)
+            .field("recovery", &self.recovery)
+            .finish()
+    }
 }
 
 impl ExecdClientConfig {
+    pub fn bind_reconnect(&mut self, binding: &Value, store_id: &str) -> Result<(), String> {
+        const INVALID: &str = "Invalid managed executor binding.";
+        let fields = [
+            "executorInstanceId",
+            "rootId",
+            "pipeEndpoint",
+            "controlKey",
+            "highestMintedControllerIncarnation",
+            "executorStoreId",
+            "pid",
+            "bootId",
+            "creationTicks",
+        ];
+        if !binding
+            .as_object()
+            .is_some_and(|o| o.len() == fields.len() && fields.iter().all(|k| o.contains_key(*k)))
+            || binding["rootId"].as_str() != Some(self.root_id.as_str())
+            || binding["executorStoreId"].as_str() != Some(store_id)
+            || binding["highestMintedControllerIncarnation"]
+                .as_u64()
+                .is_none_or(|n| !(1..=9_007_199_254_740_991).contains(&n))
+        {
+            return Err(INVALID.into());
+        }
+        let canonical_uuid = |field: &str| -> Result<String, String> {
+            let text = binding[field].as_str().ok_or(INVALID)?;
+            let id = Uuid::parse_str(text).map_err(|_| INVALID)?;
+            if id.is_nil() || id.to_string() != text {
+                return Err(INVALID.into());
+            }
+            Ok(text.to_owned())
+        };
+        let executor = canonical_uuid("executorInstanceId")?;
+        let store = canonical_uuid("executorStoreId")?;
+        let boot_id = canonical_uuid("bootId")?;
+        if store != store_id || canonical_uuid("rootId")? != self.root_id {
+            return Err(INVALID.into());
+        }
+        let endpoint = select_endpoint(&self.state_dir, &self.root_id, &executor);
+        if endpoint.is_empty() || binding["pipeEndpoint"].as_str() != Some(endpoint.as_str()) {
+            return Err(INVALID.into());
+        }
+        let key_text = binding["controlKey"].as_str().ok_or(INVALID)?;
+        let key = decode_hex_32(key_text)
+            .filter(|key| to_hex_lower(key) == key_text && key.iter().any(|b| *b != 0))
+            .ok_or(INVALID)?;
+        let pid = binding["pid"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or(INVALID)?;
+        let creation = binding["creationTicks"]
+            .as_str()
+            .filter(|s| {
+                !s.starts_with('0')
+                    && s.len() <= 20
+                    && s.bytes().all(|b| b.is_ascii_digit())
+                    && s.parse::<u64>().is_ok()
+            })
+            .ok_or(INVALID)?;
+        let identity = ExpectedExecdIdentity {
+            executor_store_id: store,
+            pid,
+            creation_ticks: creation.to_owned(),
+            boot_id,
+        };
+        self.reconnect_endpoint = Some(endpoint);
+        self.control_key = Some(key);
+        self.executor_instance_id = Some(executor);
+        self.expected_identity = Some(identity);
+        Ok(())
+    }
+
+    fn protocol_version(&self) -> u64 {
+        if self.recovery.is_some() {
+            6
+        } else {
+            EXECD_PROTOCOL_VERSION
+        }
+    }
+
     /// Minimal configuration for local or test use; auto-discovers `poracode-execd`
     /// unless `force_direct_fallback` is set.
     pub fn new(state_dir: impl Into<PathBuf>) -> Self {
@@ -115,6 +226,7 @@ impl ExecdClientConfig {
             control_key: None,
             executor_instance_id: None,
             expected_identity: None,
+            recovery: None,
         }
     }
 
@@ -194,6 +306,8 @@ pub struct ExecutionCallbacks {
     pub on_status: Option<JsonEventCallback>,
     pub on_auto_response: Option<JsonEventCallback>,
     pub on_exit: ExitCallback,
+    pub on_start_unconfirmed: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub on_retired: Option<Arc<dyn Fn() + Send + Sync>>,
     pub on_error: Option<ErrorCallback>,
 }
 
@@ -208,6 +322,8 @@ impl ExecutionCallbacks {
             on_status: None,
             on_auto_response: None,
             on_exit: Arc::new(on_exit),
+            on_start_unconfirmed: None,
+            on_retired: None,
             on_error: None,
         }
     }
@@ -216,6 +332,7 @@ impl ExecutionCallbacks {
 /// One item reported in `execd` `barrier` or `inventory` replies.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct ExecdInventoryItem {
     pub operation_id: String,
     pub operation_seq: u64,
@@ -237,6 +354,7 @@ pub struct ExecdInventoryItem {
     pub final_from_byte: Option<u64>,
     #[serde(default)]
     pub final_to_byte: Option<u64>,
+    pub proof: Value,
 }
 
 /// Inventory reply returned by `ExecdClient::inventory`.
@@ -372,6 +490,14 @@ pub fn compute_connect_transcript(
     transcript
 }
 
+fn compute_recovery_transcript(migration_id: &str, v5: &[u8]) -> Vec<u8> {
+    let mut transcript = b"execd-v6\0".to_vec();
+    transcript.extend_from_slice(migration_id.as_bytes());
+    transcript.push(0);
+    transcript.extend_from_slice(&v5[b"execd-v3\0".len()..]);
+    transcript
+}
+
 /// Compute lowercase-hex HMAC-SHA256 using `aws_lc_rs::hmac`.
 pub fn sign_hmac_sha256_hex(key_bytes: &[u8; 32], message: &[u8]) -> String {
     let key = hmac::Key::new(hmac::HMAC_SHA256, key_bytes);
@@ -472,6 +598,8 @@ fn terminate_windows_pid(pid: u32) {
 
 struct DirectInner {
     pid: Option<u32>,
+    #[cfg(target_os = "linux")]
+    pty_custody_confirmed: Option<bool>,
     #[cfg(unix)]
     master_fd: Option<i32>,
     #[cfg(unix)]
@@ -622,6 +750,18 @@ impl DirectProcessExecution {
     }
 
     pub fn signal(&self, sig: i32) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if self.mode == StartMode::Pty {
+            let guard = lock_unpoisoned(&self.state.0);
+            let Some(pid) = guard.pid else {
+                return Ok(());
+            };
+            if poracode_terminal::linux_session::scan_session(pid, Some(sig)).is_err() {
+                let _ = poracode_terminal::linux_session::signal_owned_group(pid, sig);
+                return Err("Could not verify PTY session signaling.".to_owned());
+            }
+            return Ok(());
+        }
         #[cfg(unix)]
         {
             let pid = lock_unpoisoned(&self.state.0).pid;
@@ -698,6 +838,21 @@ impl DirectProcessExecution {
                     guard = next;
                 }
             }
+        }
+        #[cfg(target_os = "linux")]
+        if self.mode == StartMode::Pty {
+            let mut list = lock_unpoisoned(&self.worker_handles);
+            let mut pending = Vec::new();
+            for handle in list.drain(..) {
+                if handle.is_finished() {
+                    let _ = handle.join();
+                } else {
+                    pending.push(handle);
+                }
+            }
+            *list = pending;
+            let guard = lock_unpoisoned(&self.state.0);
+            return Ok(guard.exited && guard.pty_custody_confirmed == Some(true));
         }
         let handles: Vec<JoinHandle<()>> = {
             let mut list = lock_unpoisoned(&self.worker_handles);
@@ -838,6 +993,8 @@ impl DirectProcessExecution {
             let state = Arc::new((
                 Mutex::new(DirectInner {
                     pid: Some(pid),
+                    #[cfg(target_os = "linux")]
+                    pty_custody_confirmed: Some(false),
                     master_fd: Some(master_fd),
                     writer: Some(master_file),
                     exited: false,
@@ -865,7 +1022,17 @@ impl DirectProcessExecution {
                     let mut reader = reader_file;
                     let mut buf = [0u8; 16 * 1024];
                     let mut cursor: u64 = 0;
+                    #[cfg(target_os = "linux")]
+                    let mut drain_deadline = None;
                     loop {
+                        #[cfg(target_os = "linux")]
+                        if reader_exited.load(Ordering::Acquire) {
+                            let deadline = *drain_deadline
+                                .get_or_insert_with(|| Instant::now() + Duration::from_millis(250));
+                            if Instant::now() >= deadline {
+                                break;
+                            }
+                        }
                         let mut pfd = libc::pollfd {
                             fd: reader.as_raw_fd(),
                             events: libc::POLLIN | libc::POLLHUP,
@@ -918,6 +1085,45 @@ impl DirectProcessExecution {
                 .name("direct-pty-wait".to_owned())
                 .spawn(move || {
                     let mut child = child;
+                    #[cfg(target_os = "linux")]
+                    let (code, confirmed) = {
+                        let observed =
+                            poracode_terminal::linux_session::wait_for_exit_unreaped(pid as i32);
+                        let mut guard = lock_unpoisoned(&wait_state.0);
+                        let mut confirmed = false;
+                        if observed.is_ok() {
+                            let deadline = Instant::now() + DIRECT_CLOSE_GRACE;
+                            let mut empty = false;
+                            while Instant::now() < deadline {
+                                match poracode_terminal::linux_session::scan_session(
+                                    pid,
+                                    Some(libc::SIGKILL),
+                                ) {
+                                    Ok(false) if empty => {
+                                        confirmed = true;
+                                        break;
+                                    }
+                                    Ok(false) => empty = true,
+                                    Ok(true) => empty = false,
+                                    Err(_) => {
+                                        let _ =
+                                            poracode_terminal::linux_session::signal_owned_group(
+                                                pid,
+                                                libc::SIGKILL,
+                                            );
+                                        break;
+                                    }
+                                }
+                                thread::sleep(Duration::from_millis(25));
+                            }
+                        }
+                        guard.pid = None;
+                        guard.pty_custody_confirmed = Some(confirmed);
+                        drop(guard);
+                        let code = wait_child_exit_code(&mut child);
+                        (code, confirmed && code.is_some())
+                    };
+                    #[cfg(not(target_os = "linux"))]
                     let code = wait_child_exit_code(&mut child);
                     child_exited.store(true, Ordering::Release);
                     // Wait for the PTY reader to drain buffered output before
@@ -931,6 +1137,13 @@ impl DirectProcessExecution {
                     guard.exit_code = code;
                     wait_state.1.notify_all();
                     drop(guard);
+                    #[cfg(target_os = "linux")]
+                    if !confirmed {
+                        if let Some(on_error) = &wait_callbacks.on_error {
+                            on_error("PTY session retirement could not be confirmed.");
+                        }
+                        return;
+                    }
                     (wait_callbacks.on_exit)(code);
                 })
                 .map_err(|e| format!("Failed to spawn PTY waiter thread: {e}"))?;
@@ -971,6 +1184,8 @@ impl DirectProcessExecution {
             let state = Arc::new((
                 Mutex::new(DirectInner {
                     pid: Some(pid),
+                    #[cfg(target_os = "linux")]
+                    pty_custody_confirmed: None,
                     master_fd: None,
                     writer: writer_file,
                     exited: false,
@@ -1195,7 +1410,7 @@ impl ExecdExecutionHandle {
 
     pub fn stream_generation_id(&self) -> &str {
         match &self.backend {
-            ExecutionBackend::Execd(e) => &e.stream_generation_id,
+            ExecutionBackend::Execd(e) => e.stream_id(),
             ExecutionBackend::Direct(d) => d.stream_generation_id(),
         }
     }
@@ -1299,25 +1514,67 @@ struct ExecdManagedExecution {
     execution_generation_id: String,
     lease_id: String,
     stream_generation_id: String,
+    preserved_stream: Option<String>,
+    readopt_operation: Option<(String, u64)>,
+    readopt_evidence: Option<Value>,
+    readopted_stream: OnceLock<String>,
     scope_key: String,
     mode: StartMode,
     pid: AtomicU64,
     next_input_seq: AtomicU64,
+    acknowledged: AtomicU64,
     exited: AtomicBool,
     retired: AtomicBool,
+    close_requested: AtomicBool,
     retired_cv: (Mutex<Option<bool>>, Condvar),
 }
 
 impl ExecdManagedExecution {
+    fn stream_id(&self) -> &str {
+        self.readopted_stream
+            .get()
+            .map_or(&self.stream_generation_id, String::as_str)
+    }
+
+    fn select_readopted_stream(&self, value: &Value) -> Result<(), String> {
+        let reply: ExecdReadopted = serde_json::from_value(value.clone())
+            .map_err(|e| format!("Invalid execd readopted reply: {e}"))?;
+        let valid_operation = self.readopt_operation.as_ref().is_some_and(|(id, seq)| {
+            reply.operation_id.eq_ignore_ascii_case(id) && reply.operation_seq == *seq
+        });
+        let valid_stream = match reply.continuity.as_str() {
+            "preserved" => self
+                .preserved_stream
+                .as_ref()
+                .is_some_and(|id| reply.stream_generation_id.eq_ignore_ascii_case(id)),
+            "replaced" => reply
+                .stream_generation_id
+                .eq_ignore_ascii_case(&self.stream_generation_id),
+            _ => false,
+        };
+        if !valid_operation
+            || !valid_stream
+            || !reply
+                .execution_generation_id
+                .eq_ignore_ascii_case(&self.execution_generation_id)
+            || !reply.lease_id.eq_ignore_ascii_case(&self.lease_id)
+        {
+            return Err("Executor readopted identity differs.".to_owned());
+        }
+        self.readopted_stream
+            .set(reply.stream_generation_id)
+            .map_err(|_| "Duplicate executor readoption.".to_owned())
+    }
+
     fn execution_fields(&self) -> Value {
         json!({
-            "v": EXECD_PROTOCOL_VERSION,
+            "v": self.client.protocol_version(),
             "rootId": self.client.root_id,
             "operationId": self.operation_id,
             "operationSeq": self.operation_seq,
             "executionGenerationId": self.execution_generation_id,
             "leaseId": self.lease_id,
-            "streamGenerationId": self.stream_generation_id,
+            "streamGenerationId": self.stream_id(),
         })
     }
 
@@ -1377,11 +1634,27 @@ impl ExecdManagedExecution {
                 json!(committed_high_water_byte),
             );
         }
-        self.client.send_json_line(&frame)
+        self.client.send_json_line(&frame)?;
+        self.acknowledged
+            .fetch_max(committed_high_water_byte, Ordering::AcqRel);
+        // Provider readers can finish through their handle after the slot retired.
+        let mut retired = lock_unpoisoned(&self.client.retired_acks);
+        if !retired.is_empty() {
+            let key = self.execution_generation_id.to_ascii_lowercase();
+            if retired
+                .get(&key)
+                .is_some_and(|(_, end, _)| committed_high_water_byte >= *end)
+            {
+                retired.remove(&key);
+            }
+        }
+        Ok(())
     }
 
     fn send_renew(&self) -> Result<(), String> {
-        if self.exited.load(Ordering::Acquire) || self.retired.load(Ordering::Acquire) {
+        // Serialize the enqueue with close even for an earlier lease snapshot.
+        let outcome = lock_unpoisoned(&self.retired_cv.0);
+        if outcome.is_some() || self.close_requested.load(Ordering::Acquire) {
             return Ok(());
         }
         self.send_simple_action("renew")
@@ -1396,6 +1669,7 @@ impl ExecdManagedExecution {
 
     fn mark_retirement_unconfirmed(&self) {
         let mut guard = lock_unpoisoned(&self.retired_cv.0);
+        self.close_requested.store(true, Ordering::Release);
         if guard.is_none() {
             *guard = Some(false);
             self.retired_cv.1.notify_all();
@@ -1403,31 +1677,54 @@ impl ExecdManagedExecution {
     }
 
     fn close(&self) -> Result<bool, String> {
-        let outcome_known = lock_unpoisoned(&self.retired_cv.0).is_some();
-        if !outcome_known && !self.retired.load(Ordering::Acquire) {
+        self.request_close()?;
+        Ok(self.wait_for_retirement(Instant::now() + SHUTDOWN_DRAIN_TIMEOUT))
+    }
+
+    fn request_close(&self) -> Result<(), String> {
+        let guard = lock_unpoisoned(&self.retired_cv.0);
+        if guard.is_none()
+            && !self.retired.load(Ordering::Acquire)
+            && !self.close_requested.swap(true, Ordering::AcqRel)
+        {
             let mut frame = self.execution_fields();
-            if let Some(obj) = frame.as_object_mut() {
-                obj.insert("type".to_owned(), json!("close"));
-            }
-            let _ = self.client.send_json_line(&frame);
-            let deadline = Instant::now() + SHUTDOWN_DRAIN_TIMEOUT;
-            let mut guard = lock_unpoisoned(&self.retired_cv.0);
-            while guard.is_none() {
-                let now = Instant::now();
-                if now >= deadline {
-                    break;
-                }
-                let (next, _) = self
-                    .retired_cv
-                    .1
-                    .wait_timeout(guard, deadline.saturating_duration_since(now))
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard = next;
+            frame["type"] = json!("close");
+            if let Err(error) = self.client.send_json_line(&frame) {
+                self.close_requested.store(false, Ordering::Release);
+                self.retired_cv.1.notify_all();
+                return Err(error);
             }
         }
-        let retired = self.retired.load(Ordering::Acquire);
-        self.client.forget_execution(&self.execution_generation_id);
-        Ok(retired)
+        Ok(())
+    }
+
+    fn wait_for_retirement(&self, deadline: Instant) -> bool {
+        let mut guard = lock_unpoisoned(&self.retired_cv.0);
+        while guard.is_none() {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let (next, _) = self
+                .retired_cv
+                .1
+                .wait_timeout(guard, deadline.saturating_duration_since(now))
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard = next;
+        }
+        // A timeout does not transfer custody. Keep the slot for a late
+        // retirement frame and allow concurrent closes to join this request.
+        self.retired.load(Ordering::Acquire)
+    }
+
+    fn drain_all(active: &[Arc<Self>], timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        for exec in active {
+            let _ = exec.request_close();
+        }
+        for exec in active {
+            exec.wait_for_retirement(deadline);
+        }
     }
 }
 
@@ -1442,6 +1739,7 @@ struct PendingReply {
 }
 
 struct ExecutionSlot {
+    admitted: bool,
     execution: Arc<ExecdManagedExecution>,
     callbacks: ExecutionCallbacks,
     start_waiter: Option<mpsc::Sender<Result<Value, String>>>,
@@ -1453,18 +1751,76 @@ struct ExecdConnection {
     root_id: String,
     authority: ExecdAuthority,
     identity: ServiceIdentity,
+    recovery: Option<Arc<dyn ExecdRecovery>>,
+    recovery_receipt: Mutex<Option<recovery::FencedInventory>>,
+    incarnation: u64,
     barrier_items: Mutex<Vec<ExecdInventoryItem>>,
     next_op_seq: AtomicU64,
+    admission_order: Mutex<()>,
+    pipe_custody: AtomicBool,
     cmd_tx: Mutex<Option<tokio::sync::mpsc::UnboundedSender<IoCommand>>>,
     pending_global: Mutex<Option<PendingReply>>,
     executions: Mutex<HashMap<String, ExecutionSlot>>,
+    retired_acks: Mutex<HashMap<String, (Value, u64, Instant)>>,
     child: Mutex<Option<Child>>,
     worker: Mutex<Option<JoinHandle<()>>>,
     stopping: AtomicBool,
     failed: AtomicBool,
 }
 
+impl ExecutionSlot {
+    fn needs_renewal(&self) -> bool {
+        self.admitted
+            && !self.execution.close_requested.load(Ordering::Acquire)
+            && !self.execution.exited.load(Ordering::Acquire)
+    }
+}
+
 impl ExecdConnection {
+    fn protocol_version(&self) -> u64 {
+        if self.recovery.is_some() {
+            6
+        } else {
+            EXECD_PROTOCOL_VERSION
+        }
+    }
+
+    fn validate_execution_event(
+        &self,
+        value: &Value,
+        execution: &ExecdManagedExecution,
+    ) -> Result<(), String> {
+        let fields = execution.execution_fields();
+        if [
+            "v",
+            "rootId",
+            "operationId",
+            "operationSeq",
+            "executionGenerationId",
+            "leaseId",
+            "streamGenerationId",
+        ]
+        .iter()
+        .any(|key| value.get(*key) != fields.get(*key))
+        {
+            return Err("Executor event identity differs from the durable launch.".into());
+        }
+        Ok(())
+    }
+
+    fn renew_leases(&self) {
+        let active: Vec<Arc<ExecdManagedExecution>> = {
+            lock_unpoisoned(&self.executions)
+                .values()
+                .filter(|slot| slot.needs_renewal())
+                .map(|s| Arc::clone(&s.execution))
+                .collect()
+        };
+        for exec in active {
+            let _ = exec.send_renew();
+        }
+    }
+
     fn send_json_line(&self, value: &Value) -> Result<(), String> {
         if self.failed.load(Ordering::Acquire) {
             return Err("Executor service connection is closed.".to_owned());
@@ -1543,6 +1899,7 @@ impl ExecdConnection {
         self.cancel_pending_global(reason);
         let slots: Vec<ExecutionSlot> = {
             let mut map = lock_unpoisoned(&self.executions);
+            lock_unpoisoned(&self.retired_acks).clear();
             map.drain().map(|(_, slot)| slot).collect()
         };
         for mut slot in slots {
@@ -1552,7 +1909,7 @@ impl ExecdConnection {
             if let Some(waiter) = slot.readopt_waiter.take() {
                 let _ = waiter.send(Err(reason.to_owned()));
             }
-            slot.execution.mark_retired();
+            slot.execution.mark_retirement_unconfirmed();
             if let Some(cb) = &slot.callbacks.on_error {
                 cb(reason);
             }
@@ -1588,7 +1945,7 @@ impl ExecdConnection {
                     }
                     (
                         slot.callbacks.clone(),
-                        slot.execution.stream_generation_id.clone(),
+                        slot.execution.stream_id().to_owned(),
                         slot.execution.scope_key.clone(),
                     )
                 };
@@ -1609,8 +1966,12 @@ impl ExecdConnection {
                 Ok(())
             }
             DecodedWireFrame::Json(payload) => {
-                let value: Value = serde_json::from_slice(payload)
-                    .map_err(|e| format!("Invalid execd JSON reply: {e}"))?;
+                let value: Value = if self.recovery.is_some() {
+                    recovery::parse(payload)?
+                } else {
+                    serde_json::from_slice(payload)
+                        .map_err(|e| format!("Invalid execd JSON reply: {e}"))?
+                };
                 self.handle_json_value(&value)
             }
         }
@@ -1632,8 +1993,23 @@ impl ExecdConnection {
                 "readopted" => {
                     let waiter = {
                         let mut map = lock_unpoisoned(&self.executions);
-                        map.get_mut(&key)
-                            .and_then(|slot| slot.readopt_waiter.take())
+                        if let Some(slot) = map.get_mut(&key)
+                            && slot.readopt_waiter.is_some()
+                        {
+                            slot.execution.select_readopted_stream(value)?;
+                            if let Some(evidence) = &slot.execution.readopt_evidence {
+                                let (operation, _) = slot
+                                    .execution
+                                    .readopt_operation
+                                    .as_ref()
+                                    .ok_or("Missing readoption operation.")?;
+                                lifecycle::complete_readopt(self, operation, evidence)?;
+                            }
+                            slot.admitted = true;
+                            slot.readopt_waiter.take()
+                        } else {
+                            None
+                        }
                     };
                     if let Some(tx) = waiter {
                         let _ = tx.send(Ok(value.clone()));
@@ -1641,13 +2017,57 @@ impl ExecdConnection {
                     return Ok(());
                 }
                 "started" => {
+                    if self.recovery.is_some() {
+                        let execution = lock_unpoisoned(&self.executions)
+                            .get(&key)
+                            .map(|slot| Arc::clone(&slot.execution))
+                            .ok_or("Unknown executor start.")?;
+                        self.validate_execution_event(value, &execution)?;
+                        let pid = value["pid"]
+                            .as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .filter(|n| *n > 0)
+                            .ok_or("Invalid executor process ID.")?;
+                        let creation = value["creationTicks"]
+                            .as_str()
+                            .filter(|s| {
+                                !s.is_empty()
+                                    && s.len() <= 20
+                                    && !s.starts_with('0')
+                                    && s.bytes().all(|b| b.is_ascii_digit())
+                            })
+                            .ok_or("Invalid executor process creation time.")?;
+                        let job = if cfg!(windows) {
+                            format!(
+                                "Local\\poracode-execd-{}-{}",
+                                self.root_id, execution.execution_generation_id
+                            )
+                        } else {
+                            format!(
+                                "pgid:{pid}:{}",
+                                execution.execution_generation_id.to_ascii_lowercase()
+                            )
+                        };
+                        lifecycle::started(
+                            self,
+                            &execution.operation_id,
+                            &execution.lease_id,
+                            pid,
+                            creation,
+                            &job,
+                        )?;
+                    }
                     let waiter = {
                         let mut map = lock_unpoisoned(&self.executions);
                         if let Some(slot) = map.get_mut(&key) {
                             if let Some(pid) = value.get("pid").and_then(Value::as_u64) {
                                 slot.execution.pid.store(pid, Ordering::Release);
                             }
-                            slot.start_waiter.take()
+                            let waiter = slot.start_waiter.take();
+                            if waiter.is_some() {
+                                slot.admitted = true;
+                            }
+                            waiter
                         } else {
                             None
                         }
@@ -1674,7 +2094,7 @@ impl ExecdConnection {
                         }
                         (
                             slot.callbacks.clone(),
-                            slot.execution.stream_generation_id.clone(),
+                            slot.execution.stream_id().to_owned(),
                             slot.execution.scope_key.clone(),
                         )
                     };
@@ -1743,13 +2163,59 @@ impl ExecdConnection {
                     }
                     return Ok(());
                 }
+                "orphan-retired" if self.recovery.is_some() => {
+                    return recovery::orphan_retired(self, value);
+                }
                 "retired" => {
-                    let exec = {
-                        let map = lock_unpoisoned(&self.executions);
-                        map.get(&key).map(|slot| Arc::clone(&slot.execution))
-                    };
-                    if let Some(exec) = exec {
-                        exec.mark_retired();
+                    if self.recovery.is_some() {
+                        let execution = lock_unpoisoned(&self.executions)
+                            .get(&key)
+                            .map(|slot| Arc::clone(&slot.execution))
+                            .ok_or("Unknown executor retirement.")?;
+                        self.validate_execution_event(value, &execution)?;
+                        let mut proof = value
+                            .get("proof")
+                            .cloned()
+                            .ok_or("Missing executor retirement proof.")?;
+                        if !proof.is_object() {
+                            return Err("Invalid executor retirement proof.".into());
+                        }
+                        proof["leaseId"] = json!(execution.lease_id);
+                        proof["operationSeq"] = json!(execution.operation_seq);
+                        lifecycle::retire(self, &execution.operation_id, &proof, None)?;
+                    }
+                    // Keep the handoff atomic with send_output_ack's active then retired lookup.
+                    let mut executions = lock_unpoisoned(&self.executions);
+                    if let Some(slot) = executions.remove(&key) {
+                        let mut retired = lock_unpoisoned(&self.retired_acks);
+                        if slot.execution.acknowledged.load(Ordering::Acquire) < slot.output_cursor
+                        {
+                            let now = Instant::now();
+                            retired.retain(|_, (_, _, at)| {
+                                now.duration_since(*at) < Duration::from_secs(300)
+                            });
+                            if retired.len() >= 4096
+                                && let Some(oldest) = retired
+                                    .iter()
+                                    .min_by_key(|(_, (_, _, at))| *at)
+                                    .map(|(key, _)| key.clone())
+                            {
+                                retired.remove(&oldest);
+                            }
+                            retired.insert(
+                                key,
+                                (slot.execution.execution_fields(), slot.output_cursor, now),
+                            );
+                        }
+                        drop(retired);
+                        drop(executions);
+                        if !slot.execution.exited.swap(true, Ordering::AcqRel) {
+                            (slot.callbacks.on_exit)(None);
+                        }
+                        if let Some(on_retired) = slot.callbacks.on_retired {
+                            on_retired();
+                        }
+                        slot.execution.mark_retired();
                     }
                     return Ok(());
                 }
@@ -1761,6 +2227,55 @@ impl ExecdConnection {
                         .and_then(Value::as_str)
                         .unwrap_or("executor execution error")
                         .to_owned();
+                    if self.recovery.is_some() {
+                        let execution = lock_unpoisoned(&self.executions)
+                            .get(&key)
+                            .map(|slot| Arc::clone(&slot.execution));
+                        let Some(execution) = execution else {
+                            let valid_identity = [
+                                "operationId",
+                                "executionGenerationId",
+                                "leaseId",
+                                "streamGenerationId",
+                            ]
+                            .iter()
+                            .all(|field| {
+                                value[*field].as_str().is_some_and(|text| {
+                                    Uuid::parse_str(text)
+                                        .is_ok_and(|id| !id.is_nil() && id.to_string() == text)
+                                })
+                            });
+                            if code == "control"
+                                && detail == "stale execution control"
+                                && value["v"] == 6
+                                && value["rootId"] == self.root_id
+                                && value["operationSeq"]
+                                    .as_u64()
+                                    .is_some_and(|seq| (1..=9_007_199_254_740_991).contains(&seq))
+                                && valid_identity
+                            {
+                                return Ok(());
+                            }
+                            return Err("Unknown executor error.".into());
+                        };
+                        self.validate_execution_event(value, &execution)?;
+                        let pending_start = lock_unpoisoned(&self.executions)
+                            .get(&key)
+                            .is_some_and(|slot| slot.start_waiter.is_some());
+                        if pending_start
+                            && code == "launch"
+                            && detail == "terminal launch not admitted"
+                        {
+                            lifecycle::not_admitted(
+                                self,
+                                &execution.operation_id,
+                                &execution.lease_id,
+                                execution.operation_seq,
+                            )?;
+                        } else if pending_start {
+                            lifecycle::ambiguous(self, &execution.operation_id)?;
+                        }
+                    }
                     let (exec, start_w, readopt_w, on_err) = {
                         let mut map = lock_unpoisoned(&self.executions);
                         if let Some(slot) = map.get_mut(&key) {
@@ -1806,8 +2321,16 @@ impl ExecdConnection {
             return Ok(());
         }
 
-        if let Some(pending) = lock_unpoisoned(&self.pending_global).take() {
+        let pending = lock_unpoisoned(&self.pending_global).take();
+        if let Some(pending) = pending {
             if pending.expected_type == kind {
+                if kind == "opened"
+                    && self.recovery.is_some()
+                    && let Err(error) = recovery::opened(self, value)
+                {
+                    let _ = pending.tx.send(Err(error.clone()));
+                    return Err(error);
+                }
                 let _ = pending.tx.send(Ok(value.clone()));
             } else {
                 let _ = pending.tx.send(Err(format!(
@@ -1821,9 +2344,10 @@ impl ExecdConnection {
 }
 
 enum ClientBackend {
+    Unavailable(String),
     Execd(Arc<ExecdConnection>),
     Direct {
-        executions: Mutex<HashMap<String, Arc<DirectProcessExecution>>>,
+        executions: Arc<Mutex<HashMap<String, Arc<DirectProcessExecution>>>>,
     },
 }
 
@@ -1836,12 +2360,21 @@ pub struct ExecdClient {
 }
 
 impl ExecdClient {
+    pub fn unavailable(reason: String) -> Self {
+        Self {
+            config: ExecdClientConfig::new("."),
+            backend: ClientBackend::Unavailable(reason),
+            extra_env: Mutex::default(),
+            closed: AtomicBool::new(false),
+        }
+    }
+
     /// Resolve the `poracode-execd` binary path using:
     /// 1. explicit path if provided and exists,
     /// 2. `PORACODE_EXECD_PATH` / `PORACODE_EXECD_BIN` env vars,
     /// 3. sibling to `std::env::current_exe()`,
     /// 4. `resources/execd/<target>/poracode-execd` (or `execd-v1`) relative to
-    ///    current exe ancestors or cwd.
+    ///    current exe ancestors.
     pub fn resolve_execd_binary(explicit: Option<&Path>) -> Option<PathBuf> {
         if let Some(path) = explicit
             && is_executable_file(path)
@@ -1872,9 +2405,6 @@ impl ExecdClient {
                 ["poracode-execd", "execd-v1"]
             };
             let mut roots = Vec::new();
-            if let Ok(cwd) = std::env::current_dir() {
-                roots.push(cwd);
-            }
             if let Ok(exe) = std::env::current_exe() {
                 let mut cur = exe.parent();
                 for _ in 0..4 {
@@ -1900,11 +2430,14 @@ impl ExecdClient {
     /// available (unless `force_direct_fallback` is set), otherwise initializing
     /// portable direct-process fallback.
     pub fn new(config: ExecdClientConfig) -> Result<Self, String> {
+        if config.recovery.is_some() && config.force_direct_fallback {
+            return Err("Managed recovery cannot use direct execution.".into());
+        }
         if config.force_direct_fallback {
             return Ok(Self {
                 config,
                 backend: ClientBackend::Direct {
-                    executions: Mutex::new(HashMap::new()),
+                    executions: Arc::new(Mutex::new(HashMap::new())),
                 },
                 extra_env: Mutex::new(BTreeMap::new()),
                 closed: AtomicBool::new(false),
@@ -1926,10 +2459,13 @@ impl ExecdClient {
         }
 
         let Some(binary) = Self::resolve_execd_binary(config.execd_binary.as_deref()) else {
+            if config.recovery.is_some() {
+                return Err("Managed executor is unavailable.".into());
+            }
             return Ok(Self {
                 config,
                 backend: ClientBackend::Direct {
-                    executions: Mutex::new(HashMap::new()),
+                    executions: Arc::new(Mutex::new(HashMap::new())),
                 },
                 extra_env: Mutex::new(BTreeMap::new()),
                 closed: AtomicBool::new(false),
@@ -1949,19 +2485,73 @@ impl ExecdClient {
     pub fn merge_extra_env(&self, extra_env: &BTreeMap<String, String>) {
         let mut guard = lock_unpoisoned(&self.extra_env);
         for (key, value) in extra_env {
+            if super::host_only_env(key) {
+                continue;
+            }
             guard.insert(key.clone(), value.clone());
         }
     }
 
     pub fn is_execd_connected(&self) -> bool {
         match &self.backend {
+            ClientBackend::Unavailable(_) => false,
             ClientBackend::Execd(conn) => !conn.failed.load(Ordering::Acquire),
             ClientBackend::Direct { .. } => false,
         }
     }
 
+    pub fn thread_scopes_clear(&self, thread_id: &str) -> bool {
+        // Shells and terminal threads use the raw ID. Structured providers
+        // retain their launch prefix even when the host session is gone.
+        let scopes: Vec<_> = [
+            "",
+            "acp:",
+            "codex:",
+            "devin:",
+            "muse:",
+            "pi:",
+            "claude-stream:",
+            "opencode:",
+        ]
+        .iter()
+        .map(|prefix| format!("{prefix}{thread_id}"))
+        .collect();
+        match &self.backend {
+            ClientBackend::Unavailable(_) => false,
+            ClientBackend::Direct { executions } => !lock_unpoisoned(executions)
+                .values()
+                .any(|execution| scopes.contains(&execution.scope_key)),
+            ClientBackend::Execd(conn) => {
+                let _admission = lock_unpoisoned(&conn.admission_order);
+                if conn.failed.load(Ordering::Acquire) || self.closed.load(Ordering::Acquire) {
+                    return false;
+                }
+                if let Some(owner) = &conn.recovery {
+                    let mut scopes = scopes;
+                    scopes.retain(|scope| scope.encode_utf16().count() <= 200);
+                    return owner
+                        .read(
+                            "executionScopesClear",
+                            json!({
+                                "authority":recovery::authority(conn), "scopeKeys":scopes,
+                            }),
+                        )
+                        .is_ok_and(|clear| clear == true);
+                }
+                !lock_unpoisoned(&conn.executions)
+                    .values()
+                    .any(|slot| scopes.contains(&slot.execution.scope_key))
+                    && !lock_unpoisoned(&conn.barrier_items).iter().any(|item| {
+                        scopes.contains(&item.scope_key)
+                            && !matches!(item.state.as_str(), "retired" | "not-admitted")
+                    })
+            }
+        }
+    }
+
     pub fn barrier_items(&self) -> Vec<ExecdInventoryItem> {
         match &self.backend {
+            ClientBackend::Unavailable(_) => Vec::new(),
             ClientBackend::Execd(conn) => lock_unpoisoned(&conn.barrier_items).clone(),
             ClientBackend::Direct { .. } => Vec::new(),
         }
@@ -1969,17 +2559,20 @@ impl ExecdClient {
 
     pub fn inventory(&self) -> Result<ExecdInventory, String> {
         match &self.backend {
+            ClientBackend::Unavailable(reason) => Err(reason.clone()),
             ClientBackend::Execd(conn) => {
+                if conn.recovery.is_some() {
+                    return Err("Managed inventory requires a paged recovery snapshot.".into());
+                }
                 let req = json!({
-                    "v": EXECD_PROTOCOL_VERSION,
+                    "v": conn.protocol_version(),
                     "rootId": conn.root_id,
                     "rootEpoch": conn.authority.root_epoch,
                     "authorityInstanceId": conn.authority.authority_instance_id,
                     "type": "inventory",
                 });
                 let reply = conn.request_global("inventory", &req)?;
-                serde_json::from_value(reply)
-                    .map_err(|e| format!("Invalid execd inventory reply: {e}"))
+                decode_inventory(conn, reply)
             }
             ClientBackend::Direct { .. } => Ok(ExecdInventory {
                 executor_store_id: self.config.root_id.clone(),
@@ -1998,28 +2591,67 @@ impl ExecdClient {
         if self.closed.load(Ordering::Acquire) {
             return Err("ExecdClient is shut down.".to_owned());
         }
+        // WSL launches explicitly select the environment allowed across the distro boundary.
+        if !(cfg!(windows)
+            && std::path::Path::new(&params.command)
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("wsl.exe")))
         {
             let env_guard = lock_unpoisoned(&self.extra_env);
             for (k, v) in env_guard.iter() {
                 params.env.entry(k.clone()).or_insert_with(|| v.clone());
             }
         }
+        params.env.retain(|name, _| !super::host_only_env(name));
         let execution_generation_id = Uuid::new_v4().to_string();
         match &self.backend {
+            ClientBackend::Unavailable(reason) => Err(reason.clone()),
             ClientBackend::Direct { executions } => {
+                let mut active = lock_unpoisoned(executions);
+                if self.closed.load(Ordering::Acquire) {
+                    return Err("ExecdClient is shut down.".to_owned());
+                }
+                let mut callbacks = callbacks;
+                let on_exit = callbacks.on_exit.clone();
+                let active_weak = Arc::downgrade(executions);
+                let key = execution_generation_id.clone();
+                callbacks.on_exit = Arc::new(move |code| {
+                    if let Some(active) = active_weak.upgrade() {
+                        lock_unpoisoned(&active).remove(&key);
+                    }
+                    on_exit(code);
+                });
                 let direct = DirectProcessExecution::spawn(
                     &params,
                     execution_generation_id.clone(),
                     callbacks,
                 )?;
-                lock_unpoisoned(executions).insert(execution_generation_id, Arc::clone(&direct));
+                active.insert(execution_generation_id, Arc::clone(&direct));
                 Ok(Arc::new(ExecdExecutionHandle {
                     backend: ExecutionBackend::Direct(direct),
                 }))
             }
             ClientBackend::Execd(conn) => {
-                let op_seq = conn.next_op_seq.fetch_add(1, Ordering::AcqRel);
-                let lease_id = Uuid::new_v4().to_string();
+                #[cfg(windows)]
+                if params.mode == StartMode::Pipe && !conn.pipe_custody.load(Ordering::Acquire) {
+                    return Err("Connected executor does not support pipe custody; update the executor helper.".to_owned());
+                }
+                let mut admission = Some(lock_unpoisoned(&conn.admission_order));
+                if self.closed.load(Ordering::Acquire) {
+                    return Err("ExecdClient is shut down.".to_owned());
+                }
+                let on_start_unconfirmed = callbacks.on_start_unconfirmed.clone();
+                let (op_seq, lease_id) = if conn.recovery.is_some() {
+                    let (seq, lease) = lifecycle::admit(conn, &execution_generation_id, &params)?;
+                    conn.next_op_seq
+                        .fetch_max(seq.saturating_add(1), Ordering::AcqRel);
+                    (seq, lease)
+                } else {
+                    (
+                        conn.next_op_seq.fetch_add(1, Ordering::AcqRel),
+                        Uuid::new_v4().to_string(),
+                    )
+                };
                 let stream_generation_id = Uuid::new_v4().to_string();
                 let managed = Arc::new(ExecdManagedExecution {
                     client: Arc::clone(conn),
@@ -2028,12 +2660,18 @@ impl ExecdClient {
                     execution_generation_id: execution_generation_id.clone(),
                     lease_id,
                     stream_generation_id,
+                    preserved_stream: None,
+                    readopt_operation: None,
+                    readopt_evidence: None,
+                    readopted_stream: OnceLock::new(),
                     scope_key: params.scope_key.clone(),
                     mode: params.mode,
                     pid: AtomicU64::new(0),
                     next_input_seq: AtomicU64::new(1),
+                    acknowledged: AtomicU64::new(0),
                     exited: AtomicBool::new(false),
                     retired: AtomicBool::new(false),
+                    close_requested: AtomicBool::new(false),
                     retired_cv: (Mutex::new(None), Condvar::new()),
                 });
 
@@ -2043,6 +2681,7 @@ impl ExecdClient {
                     map.insert(
                         execution_generation_id.to_ascii_lowercase(),
                         ExecutionSlot {
+                            admitted: false,
                             execution: Arc::clone(&managed),
                             callbacks,
                             start_waiter: Some(start_tx),
@@ -2054,7 +2693,7 @@ impl ExecdClient {
 
                 let sanitized_env = sanitize_env(&params.env);
                 let mut frame = json!({
-                    "v": EXECD_PROTOCOL_VERSION,
+                    "v": conn.protocol_version(),
                     "rootId": conn.root_id,
                     "rootEpoch": conn.authority.root_epoch,
                     "authorityInstanceId": conn.authority.authority_instance_id,
@@ -2082,19 +2721,46 @@ impl ExecdClient {
                     }
                 }
                 if let Err(err) = conn.send_json_line(&frame) {
+                    if conn.recovery.is_some() {
+                        lifecycle::not_attempted(
+                            conn,
+                            &execution_generation_id,
+                            &managed.lease_id,
+                            op_seq,
+                        )?;
+                    }
                     conn.forget_execution(&execution_generation_id);
                     return Err(err);
+                }
+                if conn.recovery.is_none() {
+                    admission.take();
                 }
                 match start_rx.recv_timeout(CONTROL_REQUEST_TIMEOUT) {
                     Ok(Ok(_started)) => Ok(Arc::new(ExecdExecutionHandle {
                         backend: ExecutionBackend::Execd(managed),
                     })),
                     Ok(Err(err)) => {
+                        if conn.failed.load(Ordering::Acquire) {
+                            if conn.recovery.is_some() {
+                                lifecycle::ambiguous(conn, &execution_generation_id)?;
+                            }
+                            if let Some(unconfirmed) = on_start_unconfirmed {
+                                unconfirmed();
+                            }
+                        }
                         conn.forget_execution(&execution_generation_id);
                         Err(err)
                     }
                     Err(_) => {
-                        conn.forget_execution(&execution_generation_id);
+                        // The executor may already have admitted this generation.
+                        // Queue the close behind start and keep late replies routed.
+                        if conn.recovery.is_some() {
+                            lifecycle::ambiguous(conn, &execution_generation_id)?;
+                        }
+                        if let Some(unconfirmed) = on_start_unconfirmed {
+                            unconfirmed();
+                        }
+                        let _ = managed.close();
                         Err("Timed out waiting for execd started reply.".to_owned())
                     }
                 }
@@ -2112,6 +2778,10 @@ impl ExecdClient {
         let ClientBackend::Execd(conn) = &self.backend else {
             return Err("Readoption requires an active poracode-execd custody session.".to_owned());
         };
+        let admission = lock_unpoisoned(&conn.admission_order);
+        if self.closed.load(Ordering::Acquire) {
+            return Err("ExecdClient is shut down.".to_owned());
+        }
         let pid = item
             .pid
             .ok_or_else(|| "Orphaned inventory item is missing pid.".to_owned())?;
@@ -2121,9 +2791,26 @@ impl ExecdClient {
             .ok_or_else(|| "Orphaned inventory item is missing creationTicks.".to_owned())?;
         let new_lease_id = Uuid::new_v4().to_string();
         let new_stream_id = Uuid::new_v4().to_string();
+        let readopt_operation_id = Uuid::new_v4().to_string();
         let preserved = preserved_stream_generation_id
             .map(str::to_owned)
             .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let (readopt_operation_seq, readopt_evidence) = if conn.recovery.is_some() {
+            let (seq, evidence) = lifecycle::prepare_readopt(
+                conn,
+                &readopt_operation_id,
+                item,
+                &new_lease_id,
+                &new_stream_id,
+                &preserved,
+                committed_high_water_byte,
+            )?;
+            conn.next_op_seq
+                .fetch_max(seq.saturating_add(1), Ordering::AcqRel);
+            (seq, Some(evidence))
+        } else {
+            (conn.next_op_seq.fetch_add(1, Ordering::AcqRel), None)
+        };
 
         let managed = Arc::new(ExecdManagedExecution {
             client: Arc::clone(conn),
@@ -2132,12 +2819,18 @@ impl ExecdClient {
             execution_generation_id: item.execution_generation_id.clone(),
             lease_id: new_lease_id.clone(),
             stream_generation_id: new_stream_id.clone(),
+            preserved_stream: preserved_stream_generation_id.map(str::to_owned),
+            readopt_operation: Some((readopt_operation_id.clone(), readopt_operation_seq)),
+            readopt_evidence,
+            readopted_stream: OnceLock::new(),
             scope_key: item.scope_key.clone(),
             mode: StartMode::Pty,
             pid: AtomicU64::new(u64::from(pid)),
             next_input_seq: AtomicU64::new(1),
+            acknowledged: AtomicU64::new(0),
             exited: AtomicBool::new(false),
             retired: AtomicBool::new(false),
+            close_requested: AtomicBool::new(false),
             retired_cv: (Mutex::new(None), Condvar::new()),
         });
 
@@ -2151,6 +2844,7 @@ impl ExecdClient {
             map.insert(
                 key,
                 ExecutionSlot {
+                    admitted: false,
                     execution: Arc::clone(&managed),
                     callbacks,
                     start_waiter: None,
@@ -2161,12 +2855,12 @@ impl ExecdClient {
         }
 
         let req = json!({
-            "v": EXECD_PROTOCOL_VERSION,
+            "v": conn.protocol_version(),
             "rootId": conn.root_id,
             "rootEpoch": conn.authority.root_epoch,
             "authorityInstanceId": conn.authority.authority_instance_id,
-            "operationId": item.operation_id,
-            "operationSeq": item.operation_seq,
+            "operationId": readopt_operation_id,
+            "operationSeq": readopt_operation_seq,
             "executionGenerationId": item.execution_generation_id,
             "leaseId": item.lease_id,
             "streamGenerationId": new_stream_id,
@@ -2175,28 +2869,63 @@ impl ExecdClient {
             "executorStoreId": conn.identity.executor_store_id,
             "pid": pid,
             "creationTicks": creation_ticks,
-            "incarnation": self.config.incarnation,
+            "incarnation": conn.incarnation,
             "newLeaseId": new_lease_id,
             "committedHighWaterByte": committed_high_water_byte,
             "preservedStreamGenerationId": preserved,
         });
         if let Err(err) = conn.send_json_line(&req) {
+            if conn.recovery.is_some() {
+                lifecycle::ambiguous_readopt(conn, &readopt_operation_id)?;
+            }
             conn.forget_execution(&item.execution_generation_id);
             return Err(err);
+        }
+        if conn.recovery.is_none() {
+            drop(admission);
         }
         let reply = match rx.recv_timeout(CONTROL_REQUEST_TIMEOUT) {
             Ok(Ok(val)) => val,
             Ok(Err(err)) => {
+                if conn.recovery.is_some() {
+                    lifecycle::ambiguous_readopt(conn, &readopt_operation_id)?;
+                }
                 conn.forget_execution(&item.execution_generation_id);
                 return Err(err);
             }
             Err(_) => {
+                if conn.recovery.is_some() {
+                    lifecycle::ambiguous_readopt(conn, &readopt_operation_id)?;
+                }
                 conn.forget_execution(&item.execution_generation_id);
                 return Err("Timed out waiting for execd readopted reply.".to_owned());
             }
         };
         let parsed: ExecdReadopted = serde_json::from_value(reply)
             .map_err(|e| format!("Invalid execd readopted reply: {e}"))?;
+        if self.closed.load(Ordering::Acquire) {
+            return Err("ExecdClient is shut down.".to_owned());
+        }
+        if parsed.continuity == "preserved" {
+            if committed_high_water_byte < parsed.retained_from_byte
+                || committed_high_water_byte > parsed.retained_to_byte
+                || parsed.replay_from_byte != committed_high_water_byte
+            {
+                let _ = managed.close();
+                return Err("Executor readoption cursor differs.".to_owned());
+            }
+            let outcome = lock_unpoisoned(&managed.retired_cv.0);
+            if outcome.is_some()
+                || managed.close_requested.load(Ordering::Acquire)
+                || self.closed.load(Ordering::Acquire)
+            {
+                return Err("ExecdClient is shut down.".to_owned());
+            }
+            if committed_high_water_byte > 0 {
+                managed.send_output_ack(committed_high_water_byte)?;
+            }
+            drop(outcome);
+        }
         managed.next_input_seq.store(
             parsed.highest_input_seq.saturating_add(1),
             Ordering::Release,
@@ -2218,11 +2947,24 @@ impl ExecdClient {
             return Ok(());
         };
         let key = execution_generation_id.to_ascii_lowercase();
-        let exec = lock_unpoisoned(&conn.executions)
-            .get(&key)
-            .map(|slot| Arc::clone(&slot.execution));
-        if let Some(exec) = exec {
-            exec.send_output_ack(committed_high_water_byte)?;
+        let map = lock_unpoisoned(&conn.executions);
+        if let Some(slot) = map.get(&key) {
+            return slot.execution.send_output_ack(committed_high_water_byte);
+        }
+        let mut retired = lock_unpoisoned(&conn.retired_acks);
+        if let Some((fields, high_water, _)) = retired.get(&key) {
+            let mut frame = fields.clone();
+            if let Some(obj) = frame.as_object_mut() {
+                obj.insert("type".to_owned(), json!("output-ack"));
+                obj.insert(
+                    "committedHighWaterByte".to_owned(),
+                    json!(committed_high_water_byte),
+                );
+            }
+            conn.send_json_line(&frame)?;
+            if committed_high_water_byte >= *high_water {
+                retired.remove(&key);
+            }
         }
         Ok(())
     }
@@ -2232,6 +2974,7 @@ impl ExecdClient {
             return Ok(());
         }
         match &self.backend {
+            ClientBackend::Unavailable(_) => Ok(()),
             ClientBackend::Direct { executions } => {
                 let active: Vec<Arc<DirectProcessExecution>> = {
                     let mut map = lock_unpoisoned(executions);
@@ -2244,28 +2987,69 @@ impl ExecdClient {
             }
             ClientBackend::Execd(conn) => {
                 let active: Vec<Arc<ExecdManagedExecution>> = {
+                    let _admission = lock_unpoisoned(&conn.admission_order);
                     let map = lock_unpoisoned(&conn.executions);
                     map.values()
+                        // The daemon's global shutdown drains pending readoptions.
+                        // A per-execution close needs the stream chosen by its reply.
+                        .filter(|slot| slot.admitted || slot.execution.readopt_operation.is_none())
                         .map(|slot| Arc::clone(&slot.execution))
                         .collect()
                 };
-                for exec in active {
-                    let _ = exec.close();
-                }
+                ExecdManagedExecution::drain_all(&active, SHUTDOWN_DRAIN_TIMEOUT);
+                let mut failure = if conn.recovery.is_some()
+                    && active
+                        .iter()
+                        .any(|execution| !execution.retired.load(Ordering::Acquire))
+                {
+                    Some("Managed executor retirement was not confirmed.".to_owned())
+                } else {
+                    None
+                };
                 conn.stopping.store(true, Ordering::Release);
                 if !conn.failed.load(Ordering::Acquire) {
                     let req = json!({
-                        "v": EXECD_PROTOCOL_VERSION,
+                        "v": conn.protocol_version(),
                         "rootId": conn.root_id,
                         "rootEpoch": conn.authority.root_epoch,
                         "authorityInstanceId": conn.authority.authority_instance_id,
                         "type": "shutdown",
                     });
-                    let _ = conn.request_global_with_timeout(
+                    let reply = conn.request_global_with_timeout(
                         "shutdown-complete",
                         &req,
                         SHUTDOWN_REQUEST_TIMEOUT,
                     );
+                    if conn.recovery.is_some() {
+                        match reply {
+                            Ok(value) if value["v"] == 6 && value["rootId"] == conn.root_id => {}
+                            Ok(value) => {
+                                failure.get_or_insert_with(|| format!(
+                                    "Managed executor shutdown reply identity differs (version={}, root={}).",
+                                    value["v"] == 6, value["rootId"] == conn.root_id
+                                ));
+                            }
+                            Err(error) => {
+                                let reason = match error.as_str() {
+                                    "Timed out waiting for execd shutdown-complete reply." => {
+                                        "timeout"
+                                    }
+                                    "Executor service connection is closed."
+                                    | "Executor service pipe disconnected." => "connection closed",
+                                    _ => "request failed",
+                                };
+                                failure.get_or_insert_with(|| {
+                                    format!(
+                                        "Managed executor shutdown was not confirmed ({reason})."
+                                    )
+                                });
+                            }
+                        }
+                    }
+                } else if conn.recovery.is_some() {
+                    failure.get_or_insert_with(|| {
+                        "Managed executor connection failed before shutdown.".to_owned()
+                    });
                 }
                 if let Some(tx) = lock_unpoisoned(&conn.cmd_tx).take() {
                     let _ = tx.send(IoCommand::Shutdown);
@@ -2277,11 +3061,23 @@ impl ExecdClient {
                     let deadline = Instant::now() + SHUTDOWN_DRAIN_TIMEOUT;
                     loop {
                         match child.try_wait() {
-                            Ok(Some(_)) => break,
+                            Ok(Some(status)) => {
+                                if conn.recovery.is_some() && !status.success() {
+                                    failure.get_or_insert_with(|| {
+                                        "Managed executor exited unsuccessfully.".to_owned()
+                                    });
+                                }
+                                break;
+                            }
                             Ok(None) if Instant::now() < deadline => {
                                 thread::sleep(Duration::from_millis(20));
                             }
                             Ok(None) | Err(_) => {
+                                if conn.recovery.is_some() {
+                                    failure.get_or_insert_with(|| {
+                                        "Managed executor did not exit cleanly.".to_owned()
+                                    });
+                                }
                                 let _ = child.kill();
                                 let _ = child.wait();
                                 break;
@@ -2289,7 +3085,7 @@ impl ExecdClient {
                         }
                     }
                 }
-                Ok(())
+                failure.map_or(Ok(()), Err)
             }
         }
     }
@@ -2364,20 +3160,31 @@ fn spawn_and_connect_execd(
         None => random_key_32()?,
     };
     let endpoint = select_endpoint(&config.state_dir, &config.root_id, &executor_instance_id);
+    let mut active_config = config.clone();
+    active_config.incarnation = recovery::provision(
+        config,
+        &endpoint,
+        &executor_instance_id,
+        &to_hex_lower(&control_key),
+    )?;
 
     let mut attempt = 0;
     let mut store_mode = initial_mode;
     let (child, ready_identity) = loop {
         attempt += 1;
-        let provisioning = json!({
+        let mut provisioning = json!({
             "rootId": config.root_id,
             "executorInstanceId": executor_instance_id,
             "pipeEndpoint": endpoint,
             "controlKey": to_hex_lower(&control_key),
-            "protocolVersion": EXECD_PROTOCOL_VERSION,
+            "protocolVersion": config.protocol_version(),
             "storeMode": store_mode,
         });
+        if let Some(recovery) = &config.recovery {
+            provisioning["migrationId"] = json!(recovery.migration_id());
+        }
         let mut cmd = Command::new(binary);
+        super::remove_host_only_env(&mut cmd, std::env::vars_os().map(|(key, _)| key));
         cmd.args(["--serve"])
             .arg(&config.state_dir)
             .env("PORACODE_EXECD_BINARY_FRAMING", "1")
@@ -2405,7 +3212,8 @@ fn spawn_and_connect_execd(
             .stdout
             .take()
             .ok_or_else(|| "execd stdout pipe unavailable".to_owned())?;
-        let ready_res = read_service_ready_line(stdout, &config.root_id, &executor_instance_id);
+        let ready_res =
+            read_service_ready_line(stdout, &config.root_id, &executor_instance_id, config);
         match ready_res {
             Ok(identity) => {
                 break (
@@ -2442,7 +3250,7 @@ fn spawn_and_connect_execd(
         }
     };
 
-    establish_pipe_connection(config, ready_identity, child)
+    establish_pipe_connection(&active_config, ready_identity, child)
 }
 
 fn connect_existing_execd(
@@ -2451,6 +3259,13 @@ fn connect_existing_execd(
     executor_instance_id: &str,
     control_key: [u8; 32],
 ) -> Result<Arc<ExecdConnection>, String> {
+    let mut active_config = config.clone();
+    active_config.incarnation = recovery::provision(
+        config,
+        endpoint,
+        executor_instance_id,
+        &to_hex_lower(&control_key),
+    )?;
     let identity = if let Some(exp) = &config.expected_identity {
         ServiceIdentity {
             from_service_ready: false,
@@ -2478,7 +3293,7 @@ fn connect_existing_execd(
             control_key,
         }
     };
-    establish_pipe_connection(config, identity, None)
+    establish_pipe_connection(&active_config, identity, None)
 }
 
 enum ReadyError {
@@ -2499,6 +3314,7 @@ fn read_service_ready_line(
     stdout: std::process::ChildStdout,
     root_id: &str,
     executor_instance_id: &str,
+    config: &ExecdClientConfig,
 ) -> Result<ReadyFields, ReadyError> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -2528,7 +3344,10 @@ fn read_service_ready_line(
     if value.get("type").and_then(Value::as_str) != Some("service-ready")
         || value.get("rootId").and_then(Value::as_str) != Some(root_id)
         || value.get("executorInstanceId").and_then(Value::as_str) != Some(executor_instance_id)
-        || value.get("protocolVersion").and_then(Value::as_u64) != Some(EXECD_PROTOCOL_VERSION)
+        || value.get("protocolVersion").and_then(Value::as_u64) != Some(config.protocol_version())
+        || config.recovery.as_ref().is_some_and(|recovery| {
+            value.get("migrationId").and_then(Value::as_str) != Some(recovery.migration_id())
+        })
     {
         return Err(ReadyError::Fatal(
             "Executor service-ready identity or protocol differs.".to_owned(),
@@ -2584,71 +3403,103 @@ fn establish_pipe_connection(
     };
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let conn = Arc::new(ExecdConnection {
+        recovery: config.recovery.clone(),
+        recovery_receipt: Mutex::new(None),
+        incarnation: config.incarnation,
         root_id: config.root_id.clone(),
         authority: authority.clone(),
         identity: identity.clone(),
         barrier_items: Mutex::new(Vec::new()),
         next_op_seq: AtomicU64::new(identity.highest_admitted_operation_seq.saturating_add(1)),
+        admission_order: Mutex::new(()),
+        pipe_custody: AtomicBool::new(false),
         cmd_tx: Mutex::new(Some(cmd_tx)),
         pending_global: Mutex::new(None),
         executions: Mutex::new(HashMap::new()),
+        retired_acks: Mutex::new(HashMap::new()),
         child: Mutex::new(child),
         worker: Mutex::new(None),
         stopping: AtomicBool::new(false),
         failed: AtomicBool::new(false),
     });
 
-    let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
-    let conn_worker = Arc::clone(&conn);
-    let incarnation = config.incarnation;
-    let expected = config.expected_identity.clone();
-    let handle = thread::Builder::new()
-        .name("execd-io".to_owned())
-        .spawn(move || {
-            let rt = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(rt) => rt,
-                Err(e) => {
-                    let _ = init_tx.send(Err(format!("Failed to build execd tokio runtime: {e}")));
-                    return;
-                }
-            };
-            rt.block_on(run_execd_io_loop(
-                conn_worker,
-                incarnation,
-                expected,
-                cmd_rx,
-                init_tx,
-            ));
-        })
-        .map_err(|e| format!("Failed to spawn execd I/O worker: {e}"))?;
+    let cancel_setup = Arc::new(tokio::sync::Notify::new());
+    let result = (|| {
+        let cancelled = Arc::clone(&cancel_setup);
+        let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
+        let conn_worker = Arc::clone(&conn);
+        let incarnation = config.incarnation;
+        let expected = config.expected_identity.clone();
+        let handle = thread::Builder::new()
+            .name("execd-io".to_owned())
+            .spawn(move || {
+                let rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        let _ =
+                            init_tx.send(Err(format!("Failed to build execd tokio runtime: {e}")));
+                        return;
+                    }
+                };
+                rt.block_on(async {
+                    tokio::select! {
+                        _ = cancelled.notified() => {}
+                        _ = run_execd_io_loop(conn_worker, incarnation, expected, cmd_rx, init_tx) => {}
+                    }
+                });
+            })
+            .map_err(|e| format!("Failed to spawn execd I/O worker: {e}"))?;
 
-    *lock_unpoisoned(&conn.worker) = Some(handle);
-    match init_rx.recv_timeout(HANDSHAKE_TIMEOUT + Duration::from_secs(5)) {
-        Ok(Ok(())) => {
-            // Send `open` to activate authority after `barrier`.
-            let open_req = json!({
-                "v": EXECD_PROTOCOL_VERSION,
-                "rootId": conn.root_id,
-                "rootEpoch": conn.authority.root_epoch,
-                "authorityInstanceId": conn.authority.authority_instance_id,
-                "type": "open",
-            });
-            conn.request_global("opened", &open_req)?;
-            Ok(conn)
+        *lock_unpoisoned(&conn.worker) = Some(handle);
+        let timeout = if conn.recovery.is_some() {
+            Duration::from_secs(120)
+        } else {
+            HANDSHAKE_TIMEOUT + Duration::from_secs(5)
+        };
+        match init_rx.recv_timeout(timeout) {
+            Ok(Ok(())) => {
+                if conn.recovery.is_some() {
+                    recovery::open(&conn)?;
+                    return Ok(Arc::clone(&conn));
+                }
+                // Send `open` to activate authority after `barrier`.
+                let open_req = json!({
+                    "v": conn.protocol_version(),
+                    "rootId": conn.root_id,
+                    "rootEpoch": conn.authority.root_epoch,
+                    "authorityInstanceId": conn.authority.authority_instance_id,
+                    "type": "open",
+                });
+                conn.request_global("opened", &open_req)?;
+                Ok(Arc::clone(&conn))
+            }
+            Ok(Err(err)) => {
+                conn.fail_all(&err);
+                Err(err)
+            }
+            Err(_) => {
+                let err = "Timed out during execd pipe handshake.".to_owned();
+                conn.fail_all(&err);
+                Err(err)
+            }
         }
-        Ok(Err(err)) => {
-            conn.fail_all(&err);
-            Err(err)
+    })();
+    if result.is_err() {
+        // Only a newly spawned service is ours to terminate. An existing
+        // service may still own executions awaiting readoption.
+        if let Some(mut child) = lock_unpoisoned(&conn.child).take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
-        Err(_) => {
-            let err = "Timed out during execd pipe handshake.".to_owned();
-            conn.fail_all(&err);
-            Err(err)
+        cancel_setup.notify_one();
+        if let Some(worker) = lock_unpoisoned(&conn.worker).take() {
+            let _ = worker.join();
         }
     }
+    result
 }
 
 async fn run_execd_io_loop(
@@ -2733,7 +3584,11 @@ async fn run_execd_io_loop(
         || challenge_val.get("pipeEndpoint").and_then(Value::as_str)
             != Some(conn.identity.endpoint.as_str())
         || challenge_val.get("protocolVersion").and_then(Value::as_u64)
-            != Some(EXECD_PROTOCOL_VERSION)
+            != Some(conn.protocol_version())
+        || conn.recovery.as_ref().is_some_and(|recovery| {
+            challenge_val.get("migrationId").and_then(Value::as_str)
+                != Some(recovery.migration_id())
+        })
     {
         let _ = init_tx.send(Err(
             "Executor server-challenge identity mismatch.".to_owned()
@@ -2771,6 +3626,17 @@ async fn run_execd_io_loop(
         return;
     }
 
+    conn.pipe_custody.store(
+        challenge_val
+            .get("capabilities")
+            .and_then(Value::as_array)
+            .is_some_and(|caps| {
+                caps.iter()
+                    .any(|cap| cap.as_str() == Some("pipe-custody-v1"))
+            }),
+        Ordering::Release,
+    );
+
     // 2. Compute clientProof and send `connect`.
     let client_nonce = match random_hex(24) {
         Ok(n) => n,
@@ -2779,7 +3645,7 @@ async fn run_execd_io_loop(
             return;
         }
     };
-    let transcript = compute_connect_transcript(
+    let mut transcript = compute_connect_transcript(
         &challenge_bytes,
         &conn.identity.endpoint,
         &conn.root_id,
@@ -2788,21 +3654,27 @@ async fn run_execd_io_loop(
         incarnation,
         &client_nonce,
     );
+    if let Some(recovery) = &conn.recovery {
+        transcript = compute_recovery_transcript(recovery.migration_id(), &transcript);
+    }
     let client_proof = sign_hmac_sha256_hex(&conn.identity.control_key, &transcript);
     let mut server_transcript = transcript;
     server_transcript.push(1);
 
-    let connect_frame = json!({
+    let mut connect_frame = json!({
         "type": "connect",
         "rootId": conn.root_id,
         "executorInstanceId": conn.identity.executor_instance_id,
-        "protocolVersion": EXECD_PROTOCOL_VERSION,
+        "protocolVersion": conn.protocol_version(),
         "clientNonce": client_nonce,
         "rootEpoch": conn.authority.root_epoch,
         "authorityInstanceId": conn.authority.authority_instance_id,
         "incarnation": incarnation,
         "clientProof": client_proof,
     });
+    if let Some(recovery) = &conn.recovery {
+        connect_frame["migrationId"] = json!(recovery.migration_id());
+    }
     let connect_line = format!("{connect_frame}\n");
     if let Err(e) = writer.write_all(connect_line.as_bytes()).await {
         let _ = init_tx.send(Err(format!("Failed to write execd connect frame: {e}")));
@@ -2841,11 +3713,16 @@ async fn run_execd_io_loop(
         let _ = init_tx.send(Err("Executor serverProof verification failed.".to_owned()));
         return;
     }
+    if let Err(err) = recovery::record(&conn, &challenge_val) {
+        let _ = init_tx.send(Err(err));
+        return;
+    }
 
     // 4. After `connect-accept`, binary framing is active. Decode `barrier`
     //    (supporting both Frame::Json binary frames and NDJSON fallback).
     let mut decoder = ExecdWireDecoder::new();
     let mut seen_barrier = false;
+    let mut transfer = recovery::Transfer::new(Arc::clone(&conn));
     if !wire_buf.is_empty() {
         let tail = std::mem::take(&mut wire_buf);
         if tail.first() == Some(&b'{') {
@@ -2908,8 +3785,7 @@ async fn run_execd_io_loop(
     let _writer_guard = AbortOnDrop(writer_task);
 
     let mut read_chunk = vec![0u8; 64 * 1024];
-    let mut renewal_tick = tokio::time::interval(LEASE_RENEWAL_INTERVAL);
-    renewal_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut renewal_tick: Option<tokio::time::Interval> = None;
 
     loop {
         // Drain any complete frames already buffered before reading more.
@@ -2917,7 +3793,11 @@ async fn run_execd_io_loop(
             while let Some(pos) = wire_buf.iter().position(|b| *b == b'\n') {
                 let line = wire_buf[..pos].to_vec();
                 wire_buf.drain(..=pos);
-                let val: Value = match serde_json::from_slice(&line) {
+                let val: Value = match if conn.recovery.is_some() {
+                    recovery::parse(&line)
+                } else {
+                    serde_json::from_slice(&line).map_err(|e| e.to_string())
+                } {
                     Ok(v) => v,
                     Err(e) => {
                         let msg = format!("Malformed execd NDJSON frame: {e}");
@@ -2928,9 +3808,28 @@ async fn run_execd_io_loop(
                         return;
                     }
                 };
+                if !seen_barrier && conn.recovery.is_some() {
+                    match transfer.receive(&conn, val, line.len()) {
+                        Ok(true) => {
+                            seen_barrier = true;
+                            let _ = init_tx.send(Ok(()));
+                        }
+                        Ok(false) => {}
+                        Err(msg) => {
+                            let _ = init_tx.send(Err(msg.clone()));
+                            conn.fail_all(&msg);
+                            return;
+                        }
+                    }
+                    continue;
+                }
                 if !seen_barrier {
                     if val.get("type").and_then(Value::as_str) == Some("barrier") {
-                        record_barrier(&conn, &val);
+                        if let Err(msg) = record_barrier(&conn, val) {
+                            let _ = init_tx.send(Err(msg.clone()));
+                            conn.fail_all(&msg);
+                            return;
+                        }
                         seen_barrier = true;
                         let _ = init_tx.send(Ok(()));
                     } else {
@@ -2951,12 +3850,39 @@ async fn run_execd_io_loop(
         loop {
             match decoder.next_binary() {
                 Ok(Some(frame)) => {
+                    if !seen_barrier && conn.recovery.is_some() {
+                        let DecodedWireFrame::Json(payload) = frame else {
+                            let msg = "Unexpected executor recovery frame.".to_owned();
+                            let _ = init_tx.send(Err(msg.clone()));
+                            conn.fail_all(&msg);
+                            return;
+                        };
+                        let result = recovery::parse(payload)
+                            .and_then(|val| transfer.receive(&conn, val, payload.len()));
+                        match result {
+                            Ok(true) => {
+                                seen_barrier = true;
+                                let _ = init_tx.send(Ok(()));
+                            }
+                            Ok(false) => {}
+                            Err(msg) => {
+                                let _ = init_tx.send(Err(msg.clone()));
+                                conn.fail_all(&msg);
+                                return;
+                            }
+                        }
+                        continue;
+                    }
                     if !seen_barrier
                         && let DecodedWireFrame::Json(payload) = frame
                         && let Ok(val) = serde_json::from_slice::<Value>(payload)
                         && val.get("type").and_then(Value::as_str) == Some("barrier")
                     {
-                        record_barrier(&conn, &val);
+                        if let Err(msg) = record_barrier(&conn, val) {
+                            let _ = init_tx.send(Err(msg.clone()));
+                            conn.fail_all(&msg);
+                            return;
+                        }
                         seen_barrier = true;
                         let _ = init_tx.send(Ok(()));
                         continue;
@@ -2981,6 +3907,21 @@ async fn run_execd_io_loop(
             }
         }
 
+        let renew_needed = seen_barrier
+            && !conn.stopping.load(Ordering::Acquire)
+            && lock_unpoisoned(&conn.executions)
+                .values()
+                .any(ExecutionSlot::needs_renewal);
+        if renew_needed && renewal_tick.is_none() {
+            let mut tick = tokio::time::interval_at(
+                tokio::time::Instant::now() + LEASE_RENEWAL_INTERVAL,
+                LEASE_RENEWAL_INTERVAL,
+            );
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            renewal_tick = Some(tick);
+        } else if !renew_needed {
+            renewal_tick = None;
+        }
         tokio::select! {
             biased;
             writer_res = &mut writer_done_rx => {
@@ -2992,18 +3933,10 @@ async fn run_execd_io_loop(
                 }
                 return;
             }
-            _ = renewal_tick.tick() => {
-                if seen_barrier && !conn.stopping.load(Ordering::Acquire) {
-                    let active: Vec<Arc<ExecdManagedExecution>> = {
-                        lock_unpoisoned(&conn.executions)
-                            .values()
-                            .map(|s| Arc::clone(&s.execution))
-                            .collect()
-                    };
-                    for exec in active {
-                        let _ = exec.send_renew();
-                    }
-                }
+            // Only this reader admits leases, on started/readopted. An overdue
+            // tick must never overtake a pending start or readoption.
+            _ = async { if let Some(tick) = &mut renewal_tick { tick.tick().await; } }, if renew_needed => {
+                conn.renew_leases();
             }
             read_res = reader.read(&mut read_chunk) => {
                 match read_res {
@@ -3046,19 +3979,176 @@ async fn run_execd_io_loop(
     }
 }
 
-fn record_barrier(conn: &ExecdConnection, barrier: &Value) {
-    if let Some(seq) = barrier
-        .get("highestAdmittedOperationSeq")
-        .and_then(Value::as_u64)
+fn decode_inventory(conn: &ExecdConnection, frame: Value) -> Result<ExecdInventory, String> {
+    const FRAME_FIELDS: &[&str] = &[
+        "v",
+        "rootId",
+        "type",
+        "rootEpoch",
+        "authorityInstanceId",
+        "executorStoreId",
+        "highestAcceptedEpoch",
+        "highestAdmittedOperationSeq",
+        "items",
+    ];
+    const ITEM_FIELDS: &[&str] = &[
+        "operationId",
+        "operationSeq",
+        "executionGenerationId",
+        "leaseId",
+        "scopeKey",
+        "state",
+        "pid",
+        "creationTicks",
+        "jobName",
+        "remainingLeaseMs",
+        "exitCode",
+        "finalFromByte",
+        "finalToByte",
+        "proof",
+    ];
+    let exact_fields = |value: &Value, fields: &[&str]| {
+        value.as_object().is_some_and(|object| {
+            object.len() == fields.len() && fields.iter().all(|field| object.contains_key(*field))
+        })
+    };
+    if !exact_fields(&frame, FRAME_FIELDS)
+        || frame["v"].as_u64() != Some(EXECD_PROTOCOL_VERSION)
+        || !matches!(frame["type"].as_str(), Some("barrier" | "inventory"))
+        || frame["rootId"].as_str() != Some(conn.root_id.as_str())
+        || frame["rootId"].as_str() != Some(conn.authority.root_id.as_str())
+        || frame["rootEpoch"].as_u64() != Some(conn.authority.root_epoch)
+        || frame["authorityInstanceId"].as_str()
+            != Some(conn.authority.authority_instance_id.as_str())
+        || !frame["items"].as_array().is_some_and(|items| {
+            items.len() <= 4096 && items.iter().all(|item| exact_fields(item, ITEM_FIELDS))
+        })
     {
-        let next = seq.saturating_add(1);
-        let _ = conn.next_op_seq.fetch_max(next, Ordering::AcqRel);
+        return Err("Invalid executor inventory envelope or authority.".into());
     }
-    if let Some(items_val) = barrier.get("items")
-        && let Ok(items) = serde_json::from_value::<Vec<ExecdInventoryItem>>(items_val.clone())
+    let inventory: ExecdInventory =
+        serde_json::from_value(frame).map_err(|e| format!("Invalid execd inventory reply: {e}"))?;
+    let valid_uuid = |value: &str| {
+        Uuid::parse_str(value).is_ok_and(|id| {
+            let bytes = id.as_bytes();
+            id.hyphenated().to_string().eq_ignore_ascii_case(value)
+                && (bytes.iter().all(|byte| *byte == 0)
+                    || bytes.iter().all(|byte| *byte == 0xff)
+                    || ((1..=8).contains(&(bytes[6] >> 4)) && bytes[8] & 0xc0 == 0x80))
+        })
+    };
+    const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+    if !valid_uuid(&inventory.executor_store_id)
+        || !valid_uuid(&conn.root_id)
+        || !valid_uuid(&conn.authority.authority_instance_id)
+        || conn.authority.root_epoch == 0
+        || conn.authority.root_epoch > MAX_SAFE_INTEGER
+        || inventory.highest_accepted_epoch > conn.authority.root_epoch
+        || inventory.highest_admitted_operation_seq > MAX_SAFE_INTEGER
+        || (!conn.identity.executor_store_id.is_empty()
+            && inventory.executor_store_id != conn.identity.executor_store_id)
+        || inventory.highest_admitted_operation_seq < conn.identity.highest_admitted_operation_seq
+        || inventory.highest_accepted_epoch < conn.identity.highest_accepted_epoch
     {
-        *lock_unpoisoned(&conn.barrier_items) = items;
+        return Err("Executor inventory identity or high-water mark changed.".into());
     }
+    let retired_proof = json!({
+        "executorConfirmed": true, "kernelEmpty": true,
+        "resourcesJoined": true, "launchEffectsFenced": true
+    });
+    let mut previous_seq = 0;
+    let mut operations = HashSet::new();
+    let mut generations = HashSet::new();
+    let mut leases = HashSet::new();
+    let mut jobs = HashSet::new();
+    let mut processes = HashSet::new();
+    for item in &inventory.items {
+        let valid_ticks = item.creation_ticks.as_deref().is_none_or(|ticks| {
+            !ticks.is_empty()
+                && !ticks.starts_with('0')
+                && ticks.len() <= 20
+                && ticks.bytes().all(|byte| byte.is_ascii_digit())
+        });
+        let valid_text = |text: &str, max: usize| {
+            !text.is_empty() && text.encode_utf16().count() <= max && !text.contains('\0')
+        };
+        let valid_range = match (item.final_from_byte, item.final_to_byte) {
+            (None, None) => true,
+            (Some(from), Some(to)) => {
+                from <= to
+                    && to <= MAX_SAFE_INTEGER
+                    && matches!(item.state.as_str(), "retired" | "unresolved")
+            }
+            _ => false,
+        };
+        if item.operation_seq == 0
+            || item.operation_seq > inventory.highest_admitted_operation_seq
+            || item.operation_seq <= previous_seq
+            || !valid_uuid(&item.operation_id)
+            || !valid_uuid(&item.execution_generation_id)
+            || !valid_uuid(&item.lease_id)
+            || !item
+                .operation_id
+                .eq_ignore_ascii_case(&item.execution_generation_id)
+            || !operations.insert(item.operation_id.to_ascii_lowercase())
+            || !generations.insert(item.execution_generation_id.to_ascii_lowercase())
+            || !leases.insert(item.lease_id.to_ascii_lowercase())
+            || item
+                .job_name
+                .as_ref()
+                .is_some_and(|job| !valid_text(job, 512) || !jobs.insert(job.to_ascii_lowercase()))
+            || !valid_text(&item.scope_key, 200)
+            || !valid_ticks
+            || item.pid == Some(0)
+            || item.pid.is_some() != item.creation_ticks.is_some()
+            || (!matches!(item.state.as_str(), "retired" | "not-admitted")
+                && item
+                    .pid
+                    .zip(item.creation_ticks.as_ref())
+                    .is_some_and(|(pid, ticks)| !processes.insert((pid, ticks.clone()))))
+            || item
+                .remaining_lease_ms
+                .is_some_and(|ms| ms > MAX_SAFE_INTEGER)
+            || item
+                .exit_code
+                .is_some_and(|code| code.unsigned_abs() > MAX_SAFE_INTEGER)
+            || !matches!(
+                item.state.as_str(),
+                "starting"
+                    | "running"
+                    | "orphaned"
+                    | "exited"
+                    | "retiring"
+                    | "retired"
+                    | "unresolved"
+                    | "not-admitted"
+            )
+            || (item.state == "orphaned"
+                && (item.pid.is_none() || item.remaining_lease_ms.is_none()))
+            || (matches!(item.state.as_str(), "running" | "exited") && item.pid.is_none())
+            || (item.state == "not-admitted" && item.pid.is_some())
+            || (item.exit_code.is_some()
+                && !matches!(
+                    item.state.as_str(),
+                    "exited" | "retiring" | "retired" | "unresolved"
+                ))
+            || !valid_range
+            || (item.state == "retired" && item.proof != retired_proof)
+            || (item.state != "retired" && !item.proof.is_null())
+        {
+            return Err("Invalid executor inventory sequence or retirement proof.".into());
+        }
+        previous_seq = item.operation_seq;
+    }
+    Ok(inventory)
+}
+
+fn record_barrier(conn: &ExecdConnection, barrier: Value) -> Result<(), String> {
+    let inventory = decode_inventory(conn, barrier)?;
+    let next = inventory.highest_admitted_operation_seq.saturating_add(1);
+    conn.next_op_seq.fetch_max(next, Ordering::AcqRel);
+    *lock_unpoisoned(&conn.barrier_items) = inventory.items;
+    Ok(())
 }
 
 async fn read_ndjson_line<R: tokio::io::AsyncRead + Unpin>(
@@ -3107,6 +4197,154 @@ async fn read_ndjson_line<R: tokio::io::AsyncRead + Unpin>(
 mod tests {
     use super::*;
     use poracode_framing::{encode_json_frame, encode_pty_output_frame};
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn direct_execution_does_not_inherit_the_host_storage_key() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let client = ExecdClient::new(ExecdClientConfig::direct_only(temp.path())).expect("client");
+        client.merge_extra_env(&BTreeMap::from([
+            ("PORACODE_SECRET_STORAGE_KEY".into(), "fixture".into()),
+            ("PORACODE_COMPUTER_USE_MCP_TOKEN".into(), "fixture".into()),
+            ("PORACODE_BROWSER_MCP_TOKEN".into(), "fixture".into()),
+            ("SYNTHETIC_KEEP".into(), "ok".into()),
+        ]));
+        #[cfg(windows)]
+        let (command, args) = (
+            "cmd.exe",
+            vec![
+                "/d",
+                "/c",
+                "if defined PORACODE_SECRET_STORAGE_KEY (exit /b 9) else if defined PORACODE_COMPUTER_USE_MCP_TOKEN (exit /b 7) else if defined PORACODE_BROWSER_MCP_TOKEN (exit /b 6) else if defined PORACODE_CHROME_MCP_TOKEN (exit /b 5) else if defined SYNTHETIC_KEEP (exit /b 0) else (exit /b 8)",
+            ],
+        );
+        #[cfg(unix)]
+        let (command, args) = (
+            "/bin/sh",
+            vec![
+                "-c",
+                r#"test -z "$PORACODE_SECRET_STORAGE_KEY" && test -z "$poracode_secret_storage_key" && test -z "$PORACODE_COMPUTER_USE_MCP_TOKEN" && test -z "$PORACODE_BROWSER_MCP_TOKEN" && test -z "$PORACODE_CHROME_MCP_TOKEN" && test "$SYNTHETIC_KEEP" = ok"#,
+            ],
+        );
+        let mut params = ExecdStartParams::new(
+            "thread:key-isolation",
+            command,
+            temp.path().to_string_lossy(),
+        );
+        params.mode = StartMode::Pipe;
+        params.args = args.into_iter().map(str::to_owned).collect();
+        params
+            .env
+            .insert("poracode_secret_storage_key".into(), "fixture".into());
+        params
+            .env
+            .insert("PORACODE_CHROME_MCP_TOKEN".into(), "fixture".into());
+        let (tx, rx) = mpsc::channel();
+        let callbacks = ExecutionCallbacks::new(
+            |_| {},
+            move |code| {
+                let _ = tx.send(code);
+            },
+        );
+        let handle = client.open_execution(params, callbacks).expect("open");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).expect("exit"),
+            Some(0)
+        );
+        handle.close().expect("close");
+        client.clean_shutdown().expect("shutdown");
+    }
+
+    #[test]
+    fn failed_spawned_execd_handshake_reaps_owned_child() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        #[cfg(unix)]
+        let endpoint = dir.path().join("missing.sock").display().to_string();
+        #[cfg(windows)]
+        let endpoint = format!(r"\\.\pipe\poracode-test-{}", Uuid::new_v4());
+        #[cfg(not(any(unix, windows)))]
+        return;
+
+        #[cfg(windows)]
+        let server = {
+            let endpoint = endpoint.clone();
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let worker = thread::spawn(move || {
+                use tokio::io::AsyncWriteExt;
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime");
+                rt.block_on(async {
+                    let mut pipe = tokio::net::windows::named_pipe::ServerOptions::new()
+                        .create(endpoint)
+                        .expect("pipe");
+                    ready_tx.send(()).expect("ready");
+                    pipe.connect().await.expect("connect");
+                    pipe.write_all(b"{}\n").await.expect("challenge");
+                });
+            });
+            ready_rx.recv().expect("pipe ready");
+            worker
+        };
+
+        #[cfg(any(unix, windows))]
+        {
+            #[cfg(unix)]
+            let mut command = Command::new("sh");
+            #[cfg(windows)]
+            let mut command = Command::new("cmd.exe");
+            #[cfg(windows)]
+            command.args(["/D", "/Q"]);
+            let child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("child");
+            let pid = child.id();
+            #[cfg(windows)]
+            let process = unsafe {
+                windows::Win32::System::Threading::OpenProcess(
+                    windows::Win32::System::Threading::PROCESS_SYNCHRONIZE,
+                    false,
+                    pid,
+                )
+                .expect("process handle")
+            };
+            let config = ExecdClientConfig::new(dir.path());
+            let identity = ServiceIdentity {
+                from_service_ready: true,
+                endpoint,
+                control_key: [7; 32],
+                executor_store_id: "store".into(),
+                pid,
+                creation_ticks: "1".into(),
+                boot_id: "boot".into(),
+                executor_instance_id: "instance".into(),
+                highest_accepted_epoch: 0,
+                highest_admitted_operation_seq: 0,
+            };
+            assert!(establish_pipe_connection(&config, identity, Some(child)).is_err());
+            #[cfg(unix)]
+            {
+                // Signal zero checks whether the owned child was reaped.
+                let result = unsafe { libc::kill(pid as i32, 0) };
+                assert!(
+                    result != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                );
+            }
+            #[cfg(windows)]
+            unsafe {
+                use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+                use windows::Win32::System::Threading::WaitForSingleObject;
+                assert_eq!(WaitForSingleObject(process, 0), WAIT_OBJECT_0);
+                let _ = CloseHandle(process);
+            }
+            #[cfg(windows)]
+            server.join().expect("server");
+        }
+    }
 
     #[test]
     fn binary_pty_frame_decoding_retains_one_copy_slices_across_split_reads() {
@@ -3221,6 +4459,37 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn direct_natural_exits_release_registry_entries() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let client = ExecdClient::new(ExecdClientConfig::direct_only(temp.path()))
+            .expect("create direct client");
+        for _ in 0..100 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let callbacks = ExecutionCallbacks::new(
+                |_| {},
+                move |code| {
+                    tx.send(code).unwrap();
+                },
+            );
+            let mut params =
+                ExecdStartParams::new("thread:test-exit", "/bin/sh", temp.path().to_string_lossy());
+            params.mode = StartMode::Pipe;
+            params.args = vec!["-c".to_owned(), "exit 0".to_owned()];
+            let handle = client
+                .open_execution(params, callbacks)
+                .expect("open execution");
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Some(0));
+            assert!(matches!(
+                &client.backend,
+                ClientBackend::Direct { executions } if lock_unpoisoned(executions).is_empty()
+            ));
+            drop(handle);
+        }
+        client.clean_shutdown().expect("clean shutdown");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn direct_pty_fallback_spawn_write_read_resize_and_exit_lifecycle() {
         let temp = tempfile::tempdir().expect("tempdir");
         let client = ExecdClient::new(ExecdClientConfig::direct_only(temp.path()))
@@ -3289,6 +4558,81 @@ mod tests {
             "expected stty size '32 100' after resize in output: {collected:?}"
         );
 
+        client.clean_shutdown().expect("clean shutdown");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn direct_pty_close_retires_background_process_group() {
+        use std::os::unix::io::{AsRawFd, FromRawFd};
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let client = ExecdClient::new(ExecdClientConfig::direct_only(temp.path()))
+            .expect("create direct client");
+        let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>();
+        let callbacks = ExecutionCallbacks::new(
+            move |chunk| {
+                let _ = output_tx.send(chunk.data.to_vec());
+            },
+            |_| {},
+        );
+        let mut params =
+            ExecdStartParams::new("shell:test-job", "/bin/sh", temp.path().to_string_lossy());
+        params.args = vec!["-i".into(), "-c".into(),
+            "set -m; (trap '' TERM HUP; exec sleep 30) </dev/null >/dev/null 2>&1 & printf 'CHILD:%s\\n' \"$!\"; wait".into()];
+        params.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let handle = client.open_execution(params, callbacks).expect("open PTY");
+        let leader = handle.pid().expect("leader");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut output = Vec::new();
+        let child = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let chunk = output_rx
+                .recv_timeout(remaining)
+                .expect("background job output");
+            output.extend_from_slice(&chunk);
+            let text = String::from_utf8_lossy(&output);
+            if let Some((_, rest)) = text.split_once("CHILD:") {
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                if rest[digits.len()..].starts_with(['\r', '\n']) {
+                    break digits.parse::<u32>().expect("child pid");
+                }
+            }
+        };
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child, 0) };
+        assert!(fd >= 0, "open child pidfd");
+        let fd = unsafe { std::fs::File::from_raw_fd(fd as i32) };
+        let separate_group = unsafe {
+            libc::getsid(child as i32) == leader as i32
+                && libc::getpgid(child as i32) != leader as i32
+        };
+        let closed = handle.close();
+        let mut poll = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let child_exited =
+            unsafe { libc::poll(&mut poll, 1, 1000) > 0 && poll.revents & libc::POLLIN != 0 };
+        if !child_exited {
+            unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    fd.as_raw_fd(),
+                    libc::SIGKILL,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0,
+                );
+            }
+        }
+        assert!(
+            separate_group,
+            "background job must have its own process group"
+        );
+        assert!(
+            closed.expect("close PTY") && child_exited,
+            "close must retire the owned session"
+        );
         client.clean_shutdown().expect("clean shutdown");
     }
 
@@ -3361,6 +4705,7 @@ mod tests {
         let orphan_gen_id = Uuid::new_v4().to_string();
         let orphan_op_id = orphan_gen_id.clone();
         let orphan_lease_id = Uuid::new_v4().to_string();
+        let preserved = Uuid::new_v4().to_string();
         let control_key = [0x5au8; 32];
 
         let root_srv = root_id.clone();
@@ -3371,6 +4716,7 @@ mod tests {
         let orphan_gen_srv = orphan_gen_id.clone();
         let orphan_op_srv = orphan_op_id.clone();
         let orphan_lease_srv = orphan_lease_id.clone();
+        let preserved_srv = preserved.clone();
 
         let server_thread = thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept");
@@ -3444,7 +4790,12 @@ mod tests {
                     "state": "orphaned",
                     "pid": 9001,
                     "creationTicks": "555",
+                    "jobName": "pgid:9001",
                     "remainingLeaseMs": 15000,
+                    "exitCode": null,
+                    "finalFromByte": null,
+                    "finalToByte": null,
+                    "proof": null,
                 }],
             });
             writer
@@ -3552,6 +4903,10 @@ mod tests {
                             .unwrap();
                     }
                     "readopt" => {
+                        assert_ne!(req["operationId"], orphan_op_srv);
+                        assert!(req["operationSeq"].as_u64().unwrap() > 5);
+                        assert_eq!(req["committedHighWaterByte"], 11);
+                        assert_eq!(req["preservedStreamGenerationId"], preserved_srv);
                         let rep = json!({
                             "v": 5,
                             "rootId": root_srv,
@@ -3562,9 +4917,9 @@ mod tests {
                             "streamGenerationId": req["preservedStreamGenerationId"],
                             "type": "readopted",
                             "retainedFromByte": 0,
-                            "retainedToByte": 0,
-                            "disconnectByte": 0,
-                            "replayFromByte": 0,
+                            "retainedToByte": 11,
+                            "disconnectByte": 11,
+                            "replayFromByte": 11,
                             "continuity": "preserved",
                             "highestInputSeq": 2,
                             "cols": 80,
@@ -3578,6 +4933,11 @@ mod tests {
                             .unwrap();
                     }
                     "close" => {
+                        if req["executionGenerationId"] == orphan_gen_srv {
+                            assert_eq!(req["operationId"], orphan_op_srv);
+                            assert_eq!(req["operationSeq"], 4);
+                            assert_eq!(req["streamGenerationId"], preserved_srv);
+                        }
                         let exited = json!({
                             "v": 5,
                             "rootId": root_srv,
@@ -3611,6 +4971,12 @@ mod tests {
                                     .unwrap(),
                             )
                             .unwrap();
+                    }
+                    "output-ack" if req["executionGenerationId"] == orphan_gen_srv => {
+                        assert_eq!(req["operationId"], orphan_op_srv);
+                        assert_eq!(req["operationSeq"], 4);
+                        assert_eq!(req["streamGenerationId"], preserved_srv);
+                        assert_eq!(req["committedHighWaterByte"], 11);
                     }
                     "shutdown" => {
                         let rep = json!({
@@ -3654,11 +5020,10 @@ mod tests {
         assert_eq!(barrier[0].state, "orphaned");
 
         // Readopt orphaned item.
-        let preserved = Uuid::new_v4().to_string();
         let (readopted, orphan_handle) = client
             .readopt(
                 &barrier[0],
-                0,
+                11,
                 Some(&preserved),
                 ExecutionCallbacks::new(|_| {}, |_| {}),
             )
@@ -3712,9 +5077,661 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_starts_are_sent_in_operation_sequence_order() {
+        let conn = Arc::new(ExecdConnection {
+            recovery: None,
+            recovery_receipt: Mutex::new(None),
+            incarnation: 1,
+            root_id: "root".to_owned(),
+            authority: ExecdAuthority {
+                root_id: "root".to_owned(),
+                root_epoch: 1,
+                authority_instance_id: "auth".to_owned(),
+            },
+            identity: ServiceIdentity {
+                from_service_ready: true,
+                endpoint: "test".to_owned(),
+                control_key: [7; 32],
+                executor_store_id: "store".to_owned(),
+                pid: 1,
+                creation_ticks: "1".to_owned(),
+                boot_id: "boot".to_owned(),
+                executor_instance_id: "inst".to_owned(),
+                highest_accepted_epoch: 0,
+                highest_admitted_operation_seq: 0,
+            },
+            barrier_items: Mutex::new(Vec::new()),
+            next_op_seq: AtomicU64::new(1),
+            admission_order: Mutex::new(()),
+            pipe_custody: AtomicBool::new(false),
+            cmd_tx: Mutex::new(None),
+            pending_global: Mutex::new(None),
+            executions: Mutex::new(HashMap::new()),
+            retired_acks: Mutex::new(HashMap::new()),
+            child: Mutex::new(None),
+            worker: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+        });
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *lock_unpoisoned(&conn.cmd_tx) = Some(tx);
+        let client = Arc::new(ExecdClient {
+            config: ExecdClientConfig::direct_only(Path::new(".")),
+            extra_env: Mutex::default(),
+            backend: ClientBackend::Execd(Arc::clone(&conn)),
+            closed: AtomicBool::new(false),
+        });
+        #[cfg(windows)]
+        {
+            let mut params = ExecdStartParams::new("scope", "test", ".");
+            params.mode = StartMode::Pipe;
+            let error = client
+                .open_execution(params, ExecutionCallbacks::new(|_| {}, |_| {}))
+                .err()
+                .expect("legacy executor must reject pipe starts");
+            assert!(error.contains("does not support pipe custody"));
+            assert!(rx.try_recv().is_err());
+        }
+        let barrier = Arc::new(std::sync::Barrier::new(33));
+        let workers: Vec<_> = (0..32)
+            .map(|_| {
+                let client = Arc::clone(&client);
+                let barrier = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    barrier.wait();
+                    let params = ExecdStartParams::new("scope", "test", ".");
+                    client
+                        .open_execution(params, ExecutionCallbacks::new(|_| {}, |_| {}))
+                        .unwrap()
+                })
+            })
+            .collect();
+        barrier.wait();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        for seq in 1..=32 {
+            let command = runtime
+                .block_on(async { tokio::time::timeout(Duration::from_secs(5), rx.recv()).await })
+                .expect("start deadline");
+            let frame = command
+                .and_then(|command| match command {
+                    IoCommand::SendFrame(frame) => Some(frame),
+                    IoCommand::Shutdown => None,
+                })
+                .expect("missing start");
+            let frame: Value = serde_json::from_str(&frame).unwrap();
+            assert_eq!(frame["type"], "start");
+            assert_eq!(frame["operationSeq"], seq);
+            conn.handle_json_value(&json!({
+                "type": "started", "executionGenerationId": frame["executionGenerationId"], "pid": 1
+            }))
+            .unwrap();
+        }
+        let handles: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
+        let pending = {
+            let client = Arc::clone(&client);
+            thread::spawn(move || {
+                let mut callbacks = ExecutionCallbacks::new(|_| {}, |_| {});
+                let uncertain = Arc::new(AtomicBool::new(false));
+                let flag = Arc::clone(&uncertain);
+                callbacks.on_start_unconfirmed =
+                    Some(Arc::new(move || flag.store(true, Ordering::Release)));
+                assert!(
+                    client
+                        .open_execution(ExecdStartParams::new("scope", "test", "."), callbacks)
+                        .is_err()
+                );
+                assert!(uncertain.load(Ordering::Acquire));
+            })
+        };
+        assert!(matches!(rx.blocking_recv(), Some(IoCommand::SendFrame(_))));
+        conn.fail_all("disconnected before started");
+        pending.join().unwrap();
+        client.closed.store(true, Ordering::Release);
+        drop(handles);
+        lock_unpoisoned(&conn.executions).clear();
+    }
+
+    fn managed_test_connection() -> (
+        Arc<ExecdConnection>,
+        tokio::sync::mpsc::UnboundedReceiver<IoCommand>,
+    ) {
+        let conn = Arc::new(ExecdConnection {
+            recovery: None,
+            recovery_receipt: Mutex::new(None),
+            incarnation: 1,
+            root_id: "00000000-0000-4000-8000-000000000001".to_owned(),
+            authority: ExecdAuthority {
+                root_id: "00000000-0000-4000-8000-000000000001".to_owned(),
+                root_epoch: 1,
+                authority_instance_id: "00000000-0000-4000-8000-000000000002".to_owned(),
+            },
+            identity: ServiceIdentity {
+                from_service_ready: true,
+                endpoint: "test".to_owned(),
+                control_key: [7; 32],
+                executor_store_id: "00000000-0000-4000-8000-000000000003".to_owned(),
+                pid: 1,
+                creation_ticks: "1".to_owned(),
+                boot_id: "boot".to_owned(),
+                executor_instance_id: "inst".to_owned(),
+                highest_accepted_epoch: 0,
+                highest_admitted_operation_seq: 0,
+            },
+            barrier_items: Mutex::new(Vec::new()),
+            next_op_seq: AtomicU64::new(1),
+            admission_order: Mutex::new(()),
+            pipe_custody: AtomicBool::new(false),
+            cmd_tx: Mutex::new(None),
+            pending_global: Mutex::new(None),
+            executions: Mutex::new(HashMap::new()),
+            retired_acks: Mutex::new(HashMap::new()),
+            child: Mutex::new(None),
+            worker: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+        });
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        *lock_unpoisoned(&conn.cmd_tx) = Some(tx);
+        (conn, rx)
+    }
+
+    #[test]
+    fn late_stale_control_is_inert_only_without_an_active_slot() {
+        #[derive(Debug)]
+        struct NoWrites;
+        impl ExecdRecovery for NoWrites {
+            fn migration_id(&self) -> &str {
+                "unused"
+            }
+            fn bind_store(&self, _: &str) -> Result<(), String> {
+                Err("unused".into())
+            }
+            fn commit(&self, _: &str, _: Value) -> Result<Value, String> {
+                Err("unused".into())
+            }
+            fn read(&self, _: &str, _: Value) -> Result<Value, String> {
+                Err("unused".into())
+            }
+        }
+        let (mut conn, _rx) = managed_test_connection();
+        Arc::get_mut(&mut conn).expect("unique connection").recovery = Some(Arc::new(NoWrites));
+        let frame = json!({"v":6,"rootId":conn.root_id,"type":"error","code":"control",
+            "detail":"stale execution control","operationId":"00000000-0000-4000-8000-000000000004",
+            "executionGenerationId":"00000000-0000-4000-8000-000000000004","operationSeq":1,
+            "leaseId":"00000000-0000-4000-8000-000000000005",
+            "streamGenerationId":"00000000-0000-4000-8000-000000000006"});
+        assert!(conn.handle_json_value(&frame).is_ok());
+        let mut malformed = frame.clone();
+        malformed["leaseId"] = json!("invalid");
+        assert!(conn.handle_json_value(&malformed).is_err());
+        let mut different = frame.clone();
+        different["detail"] = json!("retirement unconfirmed");
+        assert!(conn.handle_json_value(&different).is_err());
+
+        let mut execution = managed_test_execution(&conn, 1);
+        let active = Arc::get_mut(&mut execution).expect("unique execution");
+        active.execution_generation_id = frame["executionGenerationId"]
+            .as_str()
+            .expect("generation")
+            .into();
+        active.operation_id = frame["operationId"].as_str().expect("operation").into();
+        active.stream_generation_id = frame["streamGenerationId"].as_str().expect("stream").into();
+        lock_unpoisoned(&conn.executions).insert(
+            active.execution_generation_id.clone(),
+            ExecutionSlot {
+                admitted: true,
+                execution,
+                callbacks: ExecutionCallbacks::new(|_| {}, |_| {}),
+                start_waiter: None,
+                readopt_waiter: None,
+                output_cursor: 0,
+            },
+        );
+        assert!(conn.handle_json_value(&frame).is_err());
+    }
+
+    #[test]
+    fn barrier_preserves_proof_and_rejects_partial_inventory_before_advancing() {
+        let (conn, _rx) = managed_test_connection();
+        let proof = json!({
+            "executorConfirmed": true, "kernelEmpty": true,
+            "resourcesJoined": true, "launchEffectsFenced": true
+        });
+        let mut frame = json!({
+            "v":5, "type":"barrier", "rootId":conn.root_id, "rootEpoch":1,
+            "authorityInstanceId":conn.authority.authority_instance_id,
+            "executorStoreId":conn.identity.executor_store_id, "highestAcceptedEpoch":1,
+            "highestAdmittedOperationSeq":4,
+            "items":[{"operationId":"00000000-0000-4000-8000-000000000004","operationSeq":4,
+                "executionGenerationId":"00000000-0000-4000-8000-000000000004",
+                "leaseId":"00000000-0000-4000-8000-000000000005","scopeKey":"scope","state":"retired",
+                "pid":null,"creationTicks":null,"jobName":null,"remainingLeaseMs":null,
+                "exitCode":null,"finalFromByte":null,"finalToByte":null,"proof":proof}]
+        });
+        record_barrier(&conn, frame.clone()).unwrap();
+        let recorded = lock_unpoisoned(&conn.barrier_items).clone();
+        assert_eq!(serde_json::to_value(&recorded).unwrap()[0]["proof"], proof);
+        frame["highestAdmittedOperationSeq"] = json!(9);
+        frame["items"][0]["proof"]["kernelEmpty"] = json!(false);
+        assert!(record_barrier(&conn, frame.clone()).is_err());
+        frame["items"][0]["proof"] = Value::Null;
+        assert!(record_barrier(&conn, frame.clone()).is_err());
+        frame["items"][0]["state"] = json!("unresolved");
+        assert!(decode_inventory(&conn, frame.clone()).is_ok());
+        frame["items"][0]["proof"] = proof;
+        assert!(record_barrier(&conn, frame.clone()).is_err());
+        frame["items"][0].as_object_mut().unwrap().remove("proof");
+        assert!(record_barrier(&conn, frame.clone()).is_err());
+        frame["items"] = Value::Null;
+        assert!(record_barrier(&conn, frame).is_err());
+        assert_eq!(conn.next_op_seq.load(Ordering::Acquire), 5);
+        assert_eq!(*lock_unpoisoned(&conn.barrier_items), recorded);
+    }
+
+    #[test]
+    fn inventory_rejects_wrong_authority_wire_and_overlapping_rows() {
+        let (conn, _rx) = managed_test_connection();
+        let item = json!({
+            "operationId":"00000000-0000-4000-8000-000000000004", "operationSeq":2,
+            "executionGenerationId":"00000000-0000-4000-8000-000000000004",
+            "leaseId":"00000000-0000-4000-8000-000000000005", "scopeKey":"scope",
+            "state":"orphaned", "pid":42, "creationTicks":"123", "jobName":"pgid:42",
+            "remainingLeaseMs":10, "exitCode":null, "finalFromByte":null,
+            "finalToByte":null, "proof":null
+        });
+        let mut second = item.clone();
+        second["operationId"] = json!("00000000-0000-4000-8000-000000000006");
+        second["executionGenerationId"] = second["operationId"].clone();
+        second["leaseId"] = json!("00000000-0000-4000-8000-000000000007");
+        second["operationSeq"] = json!(4);
+        second["pid"] = json!(43);
+        second["jobName"] = json!("pgid:43");
+        let frame = json!({
+            "v":5, "type":"inventory", "rootId":conn.root_id, "rootEpoch":1,
+            "authorityInstanceId":conn.authority.authority_instance_id,
+            "executorStoreId":conn.identity.executor_store_id, "highestAcceptedEpoch":1,
+            "highestAdmittedOperationSeq":5, "items":[item, second]
+        });
+        assert!(decode_inventory(&conn, frame.clone()).is_ok());
+        for (path, value) in [
+            ("/v", json!(6)),
+            ("/type", json!("opened")),
+            ("/rootId", json!("00000000-0000-4000-8000-000000000008")),
+            ("/rootEpoch", json!(2)),
+            (
+                "/authorityInstanceId",
+                json!("00000000-0000-4000-8000-000000000009"),
+            ),
+            ("/executorStoreId", json!("not-a-uuid")),
+            ("/highestAcceptedEpoch", json!(2)),
+            ("/items/1/operationSeq", json!(2)),
+            ("/items/1/operationSeq", json!(1)),
+            ("/items/1/leaseId", frame["items"][0]["leaseId"].clone()),
+            (
+                "/items/1/operationId",
+                frame["items"][0]["operationId"].clone(),
+            ),
+            (
+                "/items/1/executionGenerationId",
+                frame["items"][0]["executionGenerationId"].clone(),
+            ),
+            ("/items/1/jobName", frame["items"][0]["jobName"].clone()),
+            ("/items/1/pid", json!(42)),
+            ("/items/0/state", json!("unknown")),
+            ("/items/0/proof", json!({"executorConfirmed":true})),
+            ("/items/0/remainingLeaseMs", Value::Null),
+            ("/items/0/finalFromByte", json!(0)),
+        ] {
+            let mut invalid = frame.clone();
+            *invalid.pointer_mut(path).expect("fixture field") = value;
+            assert!(decode_inventory(&conn, invalid).is_err(), "{path}");
+        }
+        let mut missing = frame.clone();
+        missing["items"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("exitCode");
+        assert!(decode_inventory(&conn, missing).is_err());
+        let mut extra = frame;
+        extra["items"][0]["extra"] = json!(true);
+        assert!(decode_inventory(&conn, extra).is_err());
+    }
+
+    fn managed_test_execution(conn: &Arc<ExecdConnection>, i: u64) -> Arc<ExecdManagedExecution> {
+        let key = i.to_string();
+        Arc::new(ExecdManagedExecution {
+            client: Arc::clone(conn),
+            operation_id: key.clone(),
+            operation_seq: i,
+            execution_generation_id: key.clone(),
+            lease_id: "lease".to_owned(),
+            stream_generation_id: "stream".to_owned(),
+            preserved_stream: None,
+            readopt_operation: None,
+            readopt_evidence: None,
+            readopted_stream: OnceLock::new(),
+            scope_key: "scope".to_owned(),
+            mode: StartMode::Pipe,
+            pid: AtomicU64::new(1),
+            next_input_seq: AtomicU64::new(1),
+            acknowledged: AtomicU64::new(0),
+            exited: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
+            close_requested: AtomicBool::new(false),
+            retired_cv: (Mutex::new(None), Condvar::new()),
+        })
+    }
+
+    #[test]
+    fn shutdown_leaves_pending_readoption_to_global_drain() {
+        let (conn, mut rx) = managed_test_connection();
+        let mut execution = managed_test_execution(&conn, 1);
+        Arc::get_mut(&mut execution).unwrap().readopt_operation = Some(("readopt".to_owned(), 2));
+        let (tx, _reply) = mpsc::channel();
+        lock_unpoisoned(&conn.executions).insert(
+            "1".to_owned(),
+            ExecutionSlot {
+                admitted: false,
+                execution,
+                callbacks: ExecutionCallbacks::new(|_| {}, |_| {}),
+                start_waiter: None,
+                readopt_waiter: Some(tx),
+                output_cursor: 0,
+            },
+        );
+        let client = ExecdClient {
+            config: ExecdClientConfig::direct_only(Path::new(".")),
+            extra_env: Mutex::default(),
+            backend: ClientBackend::Execd(Arc::clone(&conn)),
+            closed: AtomicBool::new(false),
+        };
+        let worker = thread::spawn(move || client.clean_shutdown());
+        let frame = rx
+            .blocking_recv()
+            .and_then(|command| match command {
+                IoCommand::SendFrame(frame) => Some(frame),
+                IoCommand::Shutdown => None,
+            })
+            .expect("missing shutdown");
+        assert_eq!(
+            serde_json::from_str::<Value>(&frame).unwrap()["type"],
+            "shutdown"
+        );
+        conn.handle_json_value(&json!({"type":"shutdown-complete"}))
+            .unwrap();
+        worker.join().unwrap().unwrap();
+        conn.forget_execution("1");
+    }
+
+    #[test]
+    fn failed_close_enqueue_can_be_retried_without_claiming_retirement() {
+        let (conn, rx) = managed_test_connection();
+        let execution = managed_test_execution(&conn, 1);
+        drop(rx);
+        assert!(execution.request_close().is_err());
+        assert!(!execution.close_requested.load(Ordering::Acquire));
+        assert!(lock_unpoisoned(&execution.retired_cv.0).is_none());
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *lock_unpoisoned(&conn.cmd_tx) = Some(tx);
+        execution.request_close().expect("retry close");
+        assert!(matches!(rx.try_recv(), Ok(IoCommand::SendFrame(_))));
+        execution.mark_retired();
+        assert!(execution.close().expect("confirmed close"));
+    }
+
+    #[test]
+    fn shutdown_sends_every_close_before_waiting_for_retirement() {
+        let (conn, mut rx) = managed_test_connection();
+        let active = [
+            managed_test_execution(&conn, 1),
+            managed_test_execution(&conn, 2),
+        ];
+        let draining = active.clone();
+        let worker = thread::spawn(move || {
+            ExecdManagedExecution::drain_all(&draining, SHUTDOWN_DRAIN_TIMEOUT)
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            for exec in &active {
+                let frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                    .await
+                    .unwrap()
+                    .and_then(|command| match command {
+                        IoCommand::SendFrame(frame) => Some(frame),
+                        IoCommand::Shutdown => None,
+                    })
+                    .expect("missing close");
+                let value: Value = serde_json::from_str(&frame).unwrap();
+                assert_eq!(value["type"], "close");
+                assert_eq!(value["executionGenerationId"], exec.execution_generation_id);
+            }
+        });
+        active[0].mark_retirement_unconfirmed();
+        active[1].mark_retired();
+        worker.join().unwrap();
+        assert!(!active[0].retired.load(Ordering::Acquire));
+        assert!(active[1].retired.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn concurrent_output_ack_survives_retirement_handoff() {
+        let (conn, mut rx) = managed_test_connection();
+        let client = ExecdClient {
+            config: ExecdClientConfig::direct_only(Path::new(".")),
+            extra_env: Mutex::default(),
+            backend: ClientBackend::Execd(Arc::clone(&conn)),
+            closed: AtomicBool::new(true),
+        };
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for i in 0..1000 {
+                    let key = i.to_string();
+                    barrier.wait();
+                    client.send_output_ack(&key, 1).unwrap();
+                }
+            });
+            for i in 0..1000 {
+                let key = i.to_string();
+                lock_unpoisoned(&conn.executions).insert(
+                    key.clone(),
+                    ExecutionSlot {
+                        admitted: true,
+                        execution: managed_test_execution(&conn, i),
+                        callbacks: ExecutionCallbacks::new(|_| {}, |_| {}),
+                        start_waiter: None,
+                        readopt_waiter: None,
+                        output_cursor: 1,
+                    },
+                );
+                let event = json!({"type":"retired","executionGenerationId":key});
+                barrier.wait();
+                conn.handle_json_value(&event).unwrap();
+            }
+        });
+        for i in 0..1000 {
+            let frame = match rx.try_recv().expect("missing output ack") {
+                IoCommand::SendFrame(frame) => Some(frame),
+                IoCommand::Shutdown => None,
+            }
+            .expect("expected output ack");
+            let frame: Value = serde_json::from_str(&frame).unwrap();
+            assert_eq!(frame["type"], "output-ack");
+            assert_eq!(frame["executionGenerationId"], i.to_string());
+        }
+        assert!(lock_unpoisoned(&conn.retired_acks).is_empty());
+    }
+
+    #[test]
+    fn direct_handle_late_ack_releases_retired_tail() {
+        let (conn, mut rx) = managed_test_connection();
+        let execution = managed_test_execution(&conn, 42);
+        let key = execution.execution_generation_id.clone();
+        let handle = ExecdExecutionHandle {
+            backend: ExecutionBackend::Execd(Arc::clone(&execution)),
+        };
+        lock_unpoisoned(&conn.executions).insert(
+            key.clone(),
+            ExecutionSlot {
+                admitted: true,
+                execution,
+                callbacks: ExecutionCallbacks::new(|_| {}, |_| {}),
+                start_waiter: None,
+                readopt_waiter: None,
+                output_cursor: 10,
+            },
+        );
+        conn.handle_json_value(&json!({"type":"retired", "executionGenerationId":key}))
+            .expect("retirement");
+        assert!(lock_unpoisoned(&conn.retired_acks).contains_key(&key));
+        for high_water in [4, 10] {
+            handle.send_output_ack(high_water).expect("late ack");
+            let frame = rx
+                .try_recv()
+                .ok()
+                .and_then(|command| match command {
+                    IoCommand::SendFrame(frame) => Some(frame),
+                    IoCommand::Shutdown => None,
+                })
+                .expect("late ack frame");
+            let frame: Value = serde_json::from_str(&frame).expect("ack frame");
+            assert_eq!(frame["type"], "output-ack");
+            assert_eq!(frame["executionGenerationId"], key);
+            assert_eq!(frame["committedHighWaterByte"], high_water);
+            assert_eq!(
+                lock_unpoisoned(&conn.retired_acks).contains_key(&key),
+                high_water < 10
+            );
+        }
+    }
+
+    #[test]
+    fn managed_retirement_releases_callbacks_and_accepts_duplicate_retirement() {
+        let (conn, mut rx) = managed_test_connection();
+        for i in 0..1000 {
+            let key = i.to_string();
+            let mut execution = managed_test_execution(&conn, i);
+            if i == 1 {
+                let execution = Arc::get_mut(&mut execution).expect("unique execution");
+                execution.preserved_stream = Some("preserved".to_owned());
+                execution.readopt_operation = Some(("readopt".to_owned(), 100));
+            }
+            let payload = Arc::new(vec![0u8; 1024]);
+            let weak = Arc::downgrade(&payload);
+            let callbacks = ExecutionCallbacks::new(
+                move |_| {
+                    let _ = payload.len();
+                },
+                |_| {},
+            );
+            lock_unpoisoned(&conn.executions).insert(
+                key.clone(),
+                ExecutionSlot {
+                    admitted: false,
+                    execution: Arc::clone(&execution),
+                    callbacks,
+                    start_waiter: None,
+                    readopt_waiter: None,
+                    output_cursor: 1,
+                },
+            );
+            if i < 2 {
+                let (tx, reply) = mpsc::channel();
+                let kind = {
+                    let mut map = lock_unpoisoned(&conn.executions);
+                    let slot = map.get_mut(&key).unwrap();
+                    assert!(!slot.admitted);
+                    if i == 0 {
+                        slot.start_waiter = Some(tx);
+                        "started"
+                    } else {
+                        slot.readopt_waiter = Some(tx);
+                        "readopted"
+                    }
+                };
+                conn.renew_leases();
+                assert!(rx.try_recv().is_err());
+                let response = if i == 1 {
+                    json!({
+                        "type":kind, "operationId":"readopt", "operationSeq":100,
+                        "executionGenerationId":key, "leaseId":"lease",
+                        "streamGenerationId":"preserved", "continuity":"preserved",
+                        "retainedFromByte":0, "retainedToByte":1, "disconnectByte":1,
+                        "replayFromByte":1, "highestInputSeq":0, "cols":80, "rows":24
+                    })
+                } else {
+                    json!({"type":kind, "executionGenerationId":key})
+                };
+                conn.handle_json_value(&response).unwrap();
+                assert!(reply.try_recv().unwrap().is_ok());
+                conn.renew_leases();
+                let frame = match rx.try_recv().unwrap() {
+                    IoCommand::SendFrame(frame) => Some(frame),
+                    IoCommand::Shutdown => None,
+                }
+                .expect("expected renewal");
+                assert_eq!(
+                    serde_json::from_str::<Value>(&frame).unwrap()["type"],
+                    "renew"
+                );
+            }
+            if i != 0 {
+                execution.send_output_ack(1).unwrap();
+                assert!(matches!(rx.try_recv(), Ok(IoCommand::SendFrame(_))));
+            }
+            conn.handle_json_value(
+                &json!({"type": "exited", "executionGenerationId": key, "exitCode": 0}),
+            )
+            .unwrap();
+            conn.handle_json_value(&json!({"type": "retired", "executionGenerationId": key}))
+                .unwrap();
+            conn.handle_json_value(&json!({"type": "retired", "executionGenerationId": key}))
+                .unwrap();
+            assert!(execution.retired.load(Ordering::Acquire));
+            assert!(lock_unpoisoned(&conn.executions).is_empty());
+            assert!(weak.upgrade().is_none());
+            if i == 0 {
+                assert!(lock_unpoisoned(&conn.retired_acks).contains_key(&key));
+                let client = ExecdClient {
+                    config: ExecdClientConfig::direct_only(Path::new(".")),
+                    extra_env: Mutex::default(),
+                    backend: ClientBackend::Execd(Arc::clone(&conn)),
+                    closed: AtomicBool::new(true),
+                };
+                client.send_output_ack(&key, 1).unwrap();
+                let frame = rx
+                    .try_recv()
+                    .ok()
+                    .and_then(|command| match command {
+                        IoCommand::SendFrame(frame) => Some(frame),
+                        IoCommand::Shutdown => None,
+                    })
+                    .expect("missing late ack");
+                let frame: Value = serde_json::from_str(&frame).unwrap();
+                assert_eq!(frame["type"], "output-ack");
+                assert_eq!(frame["committedHighWaterByte"], 1);
+            }
+            assert!(lock_unpoisoned(&conn.retired_acks).is_empty());
+        }
+    }
+
+    #[test]
     fn clean_shutdown_unblocks_promptly_when_io_loop_exits_while_stopping() {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = Arc::new(ExecdConnection {
+            recovery: None,
+            recovery_receipt: Mutex::new(None),
+            incarnation: 1,
             root_id: "root-1".to_owned(),
             authority: ExecdAuthority {
                 root_id: "root-1".to_owned(),
@@ -3735,9 +5752,12 @@ mod tests {
             },
             barrier_items: Mutex::new(Vec::new()),
             next_op_seq: AtomicU64::new(1),
+            admission_order: Mutex::new(()),
+            pipe_custody: AtomicBool::new(false),
             cmd_tx: Mutex::new(None),
             pending_global: Mutex::new(None),
             executions: Mutex::new(HashMap::new()),
+            retired_acks: Mutex::new(HashMap::new()),
             child: Mutex::new(None),
             worker: Mutex::new(None),
             stopping: AtomicBool::new(true),
@@ -3775,6 +5795,9 @@ mod tests {
     fn execd_retirement_error_unblocks_close_immediately_as_unconfirmed() {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = Arc::new(ExecdConnection {
+            recovery: None,
+            recovery_receipt: Mutex::new(None),
+            incarnation: 1,
             root_id: "root-ret".to_owned(),
             authority: ExecdAuthority {
                 root_id: "root-ret".to_owned(),
@@ -3795,6 +5818,9 @@ mod tests {
             },
             barrier_items: Mutex::new(Vec::new()),
             next_op_seq: AtomicU64::new(1),
+            admission_order: Mutex::new(()),
+            pipe_custody: AtomicBool::new(false),
+            retired_acks: Mutex::new(HashMap::new()),
             cmd_tx: Mutex::new(None),
             pending_global: Mutex::new(None),
             executions: Mutex::new(HashMap::new()),
@@ -3813,17 +5839,24 @@ mod tests {
             execution_generation_id: gen_id.clone(),
             lease_id: "00000000-0000-4000-8000-000000000002".to_owned(),
             stream_generation_id: "00000000-0000-4000-8000-000000000003".to_owned(),
+            preserved_stream: None,
+            readopt_operation: None,
+            readopt_evidence: None,
+            readopted_stream: OnceLock::new(),
             scope_key: "scope".to_owned(),
             mode: StartMode::Pty,
             pid: AtomicU64::new(42),
             next_input_seq: AtomicU64::new(1),
+            acknowledged: AtomicU64::new(0),
             exited: AtomicBool::new(false),
             retired: AtomicBool::new(false),
+            close_requested: AtomicBool::new(false),
             retired_cv: (Mutex::new(None), Condvar::new()),
         });
         lock_unpoisoned(&conn.executions).insert(
             gen_id.to_ascii_lowercase(),
             ExecutionSlot {
+                admitted: false,
                 execution: Arc::clone(&exec),
                 callbacks: ExecutionCallbacks::new(|_| {}, |_| {}),
                 start_waiter: None,
@@ -3850,5 +5883,18 @@ mod tests {
         let confirmed = handle.join().expect("close thread").expect("close ok");
         assert!(!confirmed);
         assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(!exec.close().expect("unconfirmed close"));
+        lock_unpoisoned(&conn.executions)
+            .get_mut(&gen_id)
+            .unwrap()
+            .admitted = true;
+        conn.renew_leases();
+        exec.send_renew().expect("stale renewal snapshot");
+        assert!(cmd_rx.try_recv().is_err());
+        assert!(lock_unpoisoned(&conn.executions).contains_key(&gen_id));
+        conn.handle_json_value(&json!({"type":"retired", "executionGenerationId":gen_id}))
+            .unwrap();
+        assert!(exec.close().expect("late retirement"));
+        assert!(lock_unpoisoned(&conn.executions).is_empty());
     }
 }

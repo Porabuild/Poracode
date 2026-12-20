@@ -4,7 +4,7 @@ use std::{
     io,
     path::Path,
 };
-pub(super) fn open_regular_file(path: &Path) -> io::Result<File> {
+pub(crate) fn open_regular_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

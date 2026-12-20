@@ -155,6 +155,16 @@ pub struct SubagentRun {
     collected: bool,
 }
 
+/// A run summary that does not copy its retained transcript.
+pub struct SubagentRunSummary {
+    /// Stable run identifier.
+    pub run_id: String,
+    /// Caller-supplied label.
+    pub label: String,
+    /// Current lifecycle status.
+    pub status: SubagentRunStatus,
+}
+
 impl SubagentRun {
     /// Stable run id chosen by the caller.
     pub fn run_id(&self) -> &str {
@@ -343,6 +353,33 @@ impl SubagentRegistry {
         self.lock().runs.get(run_id).cloned()
     }
 
+    /// One run snapshot with at most `max_utf16_units` of trailing transcript.
+    pub fn run_tail(&self, run_id: &str, max_utf16_units: usize) -> Option<SubagentRun> {
+        let state = self.lock();
+        let run = state.runs.get(run_id)?;
+        let mut units = 0;
+        let mut start = run.transcript_tail.len();
+        for (index, ch) in run.transcript_tail.char_indices().rev() {
+            let width = ch.len_utf16();
+            if width > max_utf16_units - units {
+                break;
+            }
+            units += width;
+            start = index;
+        }
+        Some(SubagentRun {
+            run_id: run.run_id.clone(),
+            parent_thread_id: run.parent_thread_id.clone(),
+            child_thread_id: run.child_thread_id.clone(),
+            label: run.label.clone(),
+            status: run.status,
+            transcript_tail: run.transcript_tail[start..].to_owned(),
+            transcript_truncated: run.transcript_truncated || start > 0,
+            sequence: run.sequence,
+            collected: run.collected,
+        })
+    }
+
     /// Every run owned by `parent_thread_id`, in registration order.
     pub fn runs_for_parent(&self, parent_thread_id: &str) -> Vec<SubagentRun> {
         let mut runs: Vec<SubagentRun> = self
@@ -354,6 +391,24 @@ impl SubagentRegistry {
             .collect();
         runs.sort_by_key(|run| run.sequence);
         runs
+    }
+
+    /// List owned runs without copying transcript contents.
+    pub fn summaries_for_parent(&self, parent_thread_id: &str) -> Vec<SubagentRunSummary> {
+        let state = self.lock();
+        let mut runs: Vec<_> = state
+            .runs
+            .values()
+            .filter(|run| run.parent_thread_id == parent_thread_id)
+            .collect();
+        runs.sort_by_key(|run| run.sequence);
+        runs.into_iter()
+            .map(|run| SubagentRunSummary {
+                run_id: run.run_id.clone(),
+                label: run.label.clone(),
+                status: run.status,
+            })
+            .collect()
     }
 
     /// Number of live children for one parent.
@@ -506,6 +561,25 @@ mod tests {
             "😀b",
             "a non-BMP scalar is two UTF-16 units"
         );
+    }
+
+    #[test]
+    fn run_tail_copies_only_requested_utf16_suffix() {
+        let registry = SubagentRegistry::new(limits());
+        registry.register("p", "r", "c", "label").expect("register");
+        registry.append_transcript("r", "a😀b").expect("append");
+        let full = registry.run_tail("r", 4).expect("run");
+        assert_eq!(full.transcript_tail(), "a😀b");
+        assert!(!full.transcript_truncated());
+        let tail = registry.run_tail("r", 2).expect("run");
+        assert_eq!(tail.transcript_tail(), "b");
+        assert!(tail.transcript_truncated());
+        assert_eq!(tail.label(), "label");
+        assert_eq!(
+            registry.run_tail("r", 0).expect("run").transcript_tail(),
+            ""
+        );
+        assert!(registry.run_tail("missing", 2).is_none());
     }
 
     #[test]

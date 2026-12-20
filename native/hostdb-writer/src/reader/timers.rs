@@ -44,6 +44,13 @@ pub(crate) fn admit(conn: &Connection, input: &Value) -> OpResult<Value> {
     let Some(row) = get(conn, &id)? else {
         return Ok(json!("missing"));
     };
+    if let Some(scheduled_for) = input.get("scheduledFor").and_then(Value::as_str)
+        && (row.enabled != 1
+            || row.next_run_at.as_deref() != Some(scheduled_for)
+            || task["updatedAt"].as_str() != Some(row.updated_at.as_str()))
+    {
+        return Ok(json!("stale"));
+    }
     let raw = required_json_column(&row.config, "scheduled_tasks.config")?;
     let held = &task["config"];
     if [held, &raw].iter().any(|cfg| {

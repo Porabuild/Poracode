@@ -1,12 +1,26 @@
+import { cpus, platform } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostLoadSampler } from "./hostLoadSampler.ts";
 import { readProcessOutput } from "./asyncSampling.ts";
+import { windowsProcessProbe } from "./windowsProcessSampler.ts";
+
+vi.mock("./windowsProcessSampler.ts", () => ({
+  windowsProcessProbe: {
+    acquire: vi.fn<typeof windowsProcessProbe.acquire>(),
+    release: vi.fn<typeof windowsProcessProbe.release>(),
+    read: vi.fn<typeof windowsProcessProbe.read>(),
+  },
+}));
 
 vi.mock("./asyncSampling.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./asyncSampling.ts")>()),
   readProcessOutput: vi.fn<typeof readProcessOutput>(),
 }));
-vi.mock("node:os", () => ({ cpus: () => Array(8), loadavg: () => [0, 0, 0] }));
+vi.mock("node:os", () => ({
+  cpus: vi.fn<typeof cpus>(() => Array(8)),
+  loadavg: () => [0, 0, 0],
+  platform: vi.fn<typeof platform>(() => "linux"),
+}));
 
 afterEach(() => vi.clearAllMocks());
 
@@ -19,6 +33,108 @@ async function sample(output: string, status = 0) {
 }
 
 describe("HostLoadSampler", () => {
+  it("measures Windows CPU deltas and fails closed when the process probe is unavailable", async () => {
+    const cpu = (user: number, idle: number) => ({
+      model: "test",
+      speed: 1000,
+      times: { user, idle, nice: 0, sys: 0, irq: 0 },
+    });
+    vi.useFakeTimers();
+    vi.mocked(platform).mockReturnValue("win32");
+    vi.mocked(cpus).mockReturnValue([cpu(100, 100)]);
+    vi.mocked(windowsProcessProbe.read).mockResolvedValue(null);
+    const sampler = new HostLoadSampler();
+    try {
+      sampler.start(100);
+      await vi.advanceTimersByTimeAsync(1);
+      vi.mocked(cpus).mockReturnValue([cpu(125, 175)]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sampler.allSamples().map((row) => row.systemCpuPercent)).toEqual([null, 25, null]);
+      expect(sampler.allSamples()[1]).toMatchObject({
+        load1: null,
+        load5: null,
+        foreignBuildProcesses: null,
+        contaminated: true,
+      });
+      expect(await sampler.summary()).toMatchObject({
+        peakLoad1: null,
+        contaminatedSamples: 3,
+        probeFailures: 3,
+      });
+      expect(readProcessOutput).not.toHaveBeenCalled();
+    } finally {
+      await sampler.stop();
+      vi.mocked(cpus).mockReset();
+      vi.mocked(platform).mockReset();
+      vi.useRealTimers();
+    }
+  });
+  it("counts foreign Windows build images while excluding the worker's descendants", async () => {
+    vi.useFakeTimers();
+    vi.mocked(platform).mockReturnValue("win32");
+    const cpu = {
+      model: "test",
+      speed: 1000,
+      times: { user: 100, idle: 100, nice: 0, sys: 0, irq: 0 },
+    };
+    vi.mocked(cpus).mockReturnValue([cpu]);
+    const rows = [
+      {
+        pid: process.pid,
+        ppid: 1,
+        imageName: "node.exe",
+        started: "1",
+        cpuMs: 0,
+        counterResolutionMs: 1,
+        rssKb: 0,
+      },
+      {
+        pid: process.pid + 1,
+        ppid: process.pid,
+        imageName: "cargo.exe",
+        started: "2",
+        cpuMs: 0,
+        counterResolutionMs: 1,
+        rssKb: 0,
+      },
+      {
+        pid: process.pid + 2,
+        ppid: 1,
+        imageName: "rustc.exe",
+        started: "3",
+        cpuMs: 0,
+        counterResolutionMs: 1,
+        rssKb: 0,
+      },
+    ];
+    vi.mocked(windowsProcessProbe.read).mockResolvedValue(rows);
+    const sampler = new HostLoadSampler();
+    try {
+      sampler.start(100);
+      await vi.advanceTimersByTimeAsync(1);
+      cpu.times.idle += 100;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(sampler.allSamples()[1]).toMatchObject({
+        foreignBuildProcesses: 1,
+        contaminated: true,
+      });
+      vi.mocked(windowsProcessProbe.read).mockResolvedValue(rows.slice(0, 2));
+      cpu.times.idle += 100;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(sampler.allSamples()[2]).toMatchObject({
+        foreignBuildProcesses: 0,
+        contaminated: false,
+      });
+      cpu.times.user += 100;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(sampler.allSamples()[3]).toMatchObject({ systemCpuPercent: 100, contaminated: true });
+    } finally {
+      await sampler.stop();
+      vi.mocked(cpus).mockReset();
+      vi.mocked(platform).mockReset();
+      vi.useRealTimers();
+    }
+  });
   it.each([false, true])(
     "includes a pending scenario probe before serialization (failed: %s)",
     async (failed) => {

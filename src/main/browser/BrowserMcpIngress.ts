@@ -44,7 +44,10 @@ export class BrowserMcpIngress {
       // <webview> stays alive off-screen (see BrowserHost "background" mode),
       // so the agent works headless without stealing the user's UI. Hence no
       // onBeforeToolCall reveal hook.
-      buildContext: (identity) => this.buildContext(identity),
+      buildContext: (identity, signal) => this.buildContext(identity, signal),
+      onSessionReleased: (threadId) => {
+        this.getManager?.()?.setAutomationSession(threadId, false);
+      },
       contextUnavailableMessage: "browser panel not ready",
       dispatchTool: (name, args, ctx) => this.dispatchWithVision(name, args, ctx),
       formatToolResult,
@@ -76,6 +79,7 @@ export class BrowserMcpIngress {
     }
     let tabId = typeof args.tabId === "string" ? args.tabId : ctx.manager.getActiveTab()?.tabId;
     const capture = async () => {
+      if (ctx.signal?.aborted) return null;
       const tab = tabId ? ctx.manager.getTab(tabId) : null;
       if (!tab || tab.isDestroyed() || !tab.isAttached()) return null;
       const shot = (await runScreenshotTool(ctx, {
@@ -85,7 +89,7 @@ export class BrowserMcpIngress {
         maxDimension: 960,
         maxBytes: 2 * 1024 * 1024,
       })) as { mimeType?: string; base64?: string };
-      return shot.base64 && shot.mimeType
+      return !ctx.signal?.aborted && shot.base64 && shot.mimeType
         ? { image: `data:${shot.mimeType};base64,${shot.base64}` }
         : null;
     };
@@ -117,11 +121,17 @@ export class BrowserMcpIngress {
     }
   }
 
+  setToolRestrictions(disabled: boolean, tools: readonly string[]): void {
+    this.ingress.setToolRestrictions(disabled, tools);
+  }
+
   setAllowEval(allow: boolean): void {
+    if (this.allowEval && !allow) this.ingress.cancelRequests();
     this.allowEval = allow;
   }
 
   setAllowDataAccess(allow: boolean): void {
+    if (this.allowDataAccess && !allow) this.ingress.cancelRequests();
     this.allowDataAccess = allow;
   }
 
@@ -137,11 +147,12 @@ export class BrowserMcpIngress {
     return this.ingress.dispose();
   }
 
-  private buildContext(identity: McpThreadIdentity): ToolContext | null {
+  private buildContext(identity: McpThreadIdentity, signal: AbortSignal): ToolContext | null {
     const manager = this.getManager?.();
     if (!manager) return null;
     return {
       manager,
+      signal,
       disabledTools: (identity.disabledTools ?? []).map(normalizeToolName),
       allowEval: this.allowEval,
       allowDataAccess: this.allowDataAccess,

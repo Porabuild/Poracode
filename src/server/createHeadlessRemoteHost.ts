@@ -122,6 +122,8 @@ function buildHostdServeArgs(paths: HostRootPaths, options: HeadlessRemoteHostOp
     "--exit-on-stdin-eof",
     "--supervisor-executable",
     process.execPath,
+    "--supervisor-entry",
+    options.supervisorPath,
   ];
   const webRoot = resolveBundledWebClientDir();
   if (webRoot && existsSync(webRoot)) {
@@ -236,9 +238,25 @@ export async function createHeadlessRemoteHost(
         } catch {
           // Ignore closed stdin during shutdown.
         }
-        await awaitProcessTermination(proc, {
-          graceMs: 8_000,
-        });
+        // --exit-on-stdin-eof drains the writer and releases the owner lease.
+        // On Windows tree termination uses taskkill /F, so give EOF time to finish.
+        if (proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null) {
+          await new Promise<void>((resolve) => {
+            const done = () => {
+              clearTimeout(timer);
+              proc.off("exit", done);
+              resolve();
+            };
+            const timer = setTimeout(done, 8_000);
+            proc.once("exit", done);
+          });
+        }
+        await awaitProcessTermination(proc, { graceMs: 1_000 });
+        if (readyInfo && proc.exitCode !== 0) {
+          throw new Error(
+            `poracode-hostd shutdown failed (code=${proc.exitCode}, signal=${proc.signalCode})`,
+          );
+        }
       }
     } finally {
       activeHeadlessHost = false;
@@ -254,12 +272,15 @@ export async function createHeadlessRemoteHost(
     });
     child = proc;
 
-    const stderrChunks: string[] = [];
+    const maxDiagnosticChars = 16_384;
+    const maxStartupLineChars = 65_536;
+    let stderrTail = "";
     proc.stderr?.on("data", (chunk: Buffer | string) => {
-      stderrChunks.push(chunk.toString("utf8"));
+      if (!readyInfo) stderrTail = (stderrTail + chunk.toString("utf8")).slice(-maxDiagnosticChars);
     });
 
     let stdoutBuffer = "";
+    let skippingLine = false;
     const startupResult = await new Promise<{ ownerGeneration: string; staging: boolean }>(
       (resolve, reject) => {
         let settled = false;
@@ -267,9 +288,7 @@ export async function createHeadlessRemoteHost(
           finishReject(new Error("Headless startup was aborted."));
         };
         const timeout = setTimeout(() => {
-          finishReject(
-            new Error(`poracode-hostd --serve startup timed out: ${stderrChunks.join("")}`),
-          );
+          finishReject(new Error(`poracode-hostd --serve startup timed out: ${stderrTail}`));
         }, 20_000);
         timeout.unref();
 
@@ -294,10 +313,28 @@ export async function createHeadlessRemoteHost(
         options.signal?.addEventListener("abort", onAbort, { once: true });
 
         proc.stdout?.on("data", (chunk: Buffer | string) => {
-          stdoutBuffer += chunk.toString("utf8");
-          const lines = stdoutBuffer.split("\n");
-          stdoutBuffer = lines.pop() ?? "";
-          for (const raw of lines) {
+          if (readyInfo) return;
+          const data = chunk.toString("utf8");
+          let offset = 0;
+          while (offset < data.length) {
+            const newline = data.indexOf("\n", offset);
+            const end = newline < 0 ? data.length : newline;
+            if (!skippingLine) {
+              if (stdoutBuffer.length + end - offset > maxStartupLineChars) {
+                stdoutBuffer = "";
+                skippingLine = true;
+              } else {
+                stdoutBuffer += data.slice(offset, end);
+              }
+            }
+            if (newline < 0) break;
+            const raw = stdoutBuffer;
+            stdoutBuffer = "";
+            offset = newline + 1;
+            if (skippingLine) {
+              skippingLine = false;
+              continue;
+            }
             const line = raw.trim();
             if (!line) continue;
             try {
@@ -313,12 +350,14 @@ export async function createHeadlessRemoteHost(
                   staging: true,
                 });
               } else if (msg.type === "ready" && msg.host && typeof msg.port === "number") {
+                stderrTail = "";
                 readyInfo = buildInfo(msg.host, msg.port, options);
                 readyPromise.resolve(readyInfo);
                 finishResolve({
                   ownerGeneration: msg.ownerGeneration ?? randomUUID(),
                   staging: false,
                 });
+                return;
               }
             } catch {
               // Non-JSON log output is ignored by the ready parser.
@@ -329,7 +368,7 @@ export async function createHeadlessRemoteHost(
         proc.once("error", (err) => finishReject(err));
         proc.once("exit", (code, signal) => {
           const err = new Error(
-            `poracode-hostd --serve exited (code=${code}, signal=${signal}): ${stderrChunks.join("")}`,
+            `poracode-hostd --serve exited (code=${code}, signal=${signal}): ${stderrTail}`,
           );
           readyPromise.reject(err);
           finishReject(err);

@@ -128,7 +128,12 @@ export function plan(paths, hosted = [], platform = process.platform) {
               name: step.name,
               cmd: expand(step.run),
               cwd: step["working-directory"] ?? job.defaults?.run?.["working-directory"] ?? ".",
-              env: Object.fromEntries(Object.entries(env).map(([k, v]) => [k, expand(v)])),
+              env: Object.fromEntries(
+                Object.entries(env).map(([k, v]) => [
+                  k,
+                  v === "${{ runner.temp }}" ? "@RUNNER_TEMP@" : expand(v),
+                ]),
+              ),
               cleanup,
             });
           }

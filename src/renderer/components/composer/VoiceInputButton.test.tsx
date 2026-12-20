@@ -402,7 +402,7 @@ describe("VoiceInputButton", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start voice input" }));
     await screen.findByRole("button", { name: "Stop voice input" });
     expect(ref.current?.isDictating?.()).toBe(true);
-    expect(onDictatingChange).toHaveBeenLastCalledWith(true);
+    await waitFor(() => expect(onDictatingChange).toHaveBeenLastCalledWith(true));
 
     let outcome: Promise<string> | undefined;
     act(() => {

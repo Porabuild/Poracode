@@ -93,14 +93,17 @@ fn spawn_hostd_with_env(root: &Path, extra: &[&str], env: &[(&str, &str)]) -> Ru
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .expect("spawn hostd");
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().expect("hostd stdout");
-    let ready_line = line_reader(stdout)
-        .recv_timeout(Duration::from_secs(45))
-        .expect("ready line");
+    let ready = line_reader(stdout).recv_timeout(Duration::from_secs(45));
+    if ready.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let ready_line = ready.expect("ready line");
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_eq!(ready["type"], "ready", "{ready}");
     let port = ready["port"].as_u64().expect("ready port");
@@ -126,6 +129,151 @@ fn wait_success(child: &mut Child) {
             }
         }
     }
+}
+
+#[test]
+fn upgrade_control_requires_exact_owner_and_build() {
+    let dir = tempfile::tempdir().expect("root");
+    let sha = "a".repeat(64);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
+        .args(["--serve", "--root"])
+        .arg(dir.path())
+        .args([
+            "--host-control",
+            "--exit-on-stdin-eof",
+            "--staging",
+            "--build-version",
+            "1.2.3",
+            "--build-entrypoint-sha256",
+            &sha,
+            "--build-root",
+        ])
+        .arg(dir.path())
+        .args(["--build-layout-kind", "prefix"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn staging host");
+    let stdin = child.stdin.take().expect("stdin");
+    let lines = line_reader(child.stdout.take().expect("stdout"));
+    let staging: Value = serde_json::from_str(
+        &lines
+            .recv_timeout(Duration::from_secs(45))
+            .expect("staging"),
+    )
+    .expect("staging JSON");
+    assert_eq!(staging["type"], "staging");
+    let generation = staging["ownerGeneration"].as_str().expect("generation");
+    let invoke = |mode: &str, owner: &str, hash: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"));
+        cmd.args([mode, "--root"])
+            .arg(dir.path())
+            .args(["--owner-generation", owner]);
+        if mode == "--upgrade-admit" {
+            cmd.args(["--expected-version", "1.2.3", "--expected-sha256", hash]);
+        }
+        cmd.output().expect("control client")
+    };
+    let status = invoke("--upgrade-status", generation, &sha);
+    assert!(status.status.success());
+    let status: Value = serde_json::from_slice(&status.stdout).expect("status");
+    assert_eq!(status["admission"], "held");
+    assert_eq!(status["usesDefaultDatabase"], true);
+    assert!(
+        !invoke("--upgrade-admit", generation, &"b".repeat(64))
+            .status
+            .success()
+    );
+    assert!(
+        !invoke(
+            "--upgrade-status",
+            "00000000-0000-0000-0000-000000000000",
+            &sha
+        )
+        .status
+        .success()
+    );
+    assert!(
+        !invoke("--upgrade-admit", generation, "invalid")
+            .status
+            .success()
+    );
+    let admitted = invoke("--upgrade-admit", generation, &sha);
+    assert!(admitted.status.success());
+    let admitted: Value = serde_json::from_slice(&admitted.stdout).expect("admitted");
+    assert_eq!(admitted["admission"], "open");
+    let bound = invoke("--upgrade-status", generation, &sha);
+    assert!(bound.status.success());
+    let bound: Value = serde_json::from_slice(&bound.stdout).expect("bound");
+    assert_eq!(bound["state"], "ready");
+    assert!(bound["endpoint"].is_string());
+    let ready: Value =
+        serde_json::from_str(&lines.recv_timeout(Duration::from_secs(45)).expect("ready"))
+            .expect("ready JSON");
+    assert_eq!(ready["type"], "ready");
+    drop(stdin);
+    wait_success(&mut child);
+}
+
+#[test]
+fn held_staging_exits_on_stdin_eof_without_becoming_ready() {
+    let dir = tempfile::tempdir().expect("root");
+    let sha = "a".repeat(64);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
+        .args(["--serve", "--root"])
+        .arg(dir.path())
+        .arg("--database")
+        .arg(dir.path().join("custom.sqlite"))
+        .args([
+            "--host-control",
+            "--exit-on-stdin-eof",
+            "--staging",
+            "--build-version",
+            "1.2.3",
+            "--build-entrypoint-sha256",
+            &sha,
+            "--build-root",
+        ])
+        .arg(dir.path())
+        .arg("--database")
+        .arg(dir.path().join("custom.sqlite"))
+        .args(["--build-layout-kind", "prefix"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn staging host");
+    let stdin = child.stdin.take().expect("stdin");
+    let lines = line_reader(child.stdout.take().expect("stdout"));
+    let staging: Value = serde_json::from_str(
+        &lines
+            .recv_timeout(Duration::from_secs(45))
+            .expect("staging"),
+    )
+    .expect("staging JSON");
+    assert_eq!(staging["type"], "staging");
+    // Confirm the owner is held before closing its parent channel.
+    let status = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
+        .args(["--upgrade-status", "--root"])
+        .arg(dir.path())
+        .args([
+            "--owner-generation",
+            staging["ownerGeneration"].as_str().expect("generation"),
+        ])
+        .output()
+        .expect("status");
+    assert!(status.status.success());
+    let status: Value = serde_json::from_slice(&status.stdout).expect("status JSON");
+    assert_eq!(status["admission"], "held");
+    assert_eq!(status["usesDefaultDatabase"], false);
+    drop(stdin);
+    wait_success(&mut child);
+    // The reader closes its channel at stdout EOF. No ready line may follow.
+    assert_eq!(
+        lines.recv_timeout(Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
 }
 
 fn stop_on_stdin_eof(mut running: RunningHostd) {
@@ -228,7 +376,8 @@ fn hello_reports_exact_contract() {
                 "wsl-staging-v1",
                 "remote-http-bridge-v1",
                 "local-image-thumb-v1",
-                "ssh-environment-v1"
+                "ssh-environment-v1",
+                "upgrade-admission-v1"
             ],
         })
     );
@@ -1206,6 +1355,22 @@ fn unwritable_host_log_path_does_not_block_serving() {
 }
 
 #[test]
+fn unacknowledged_plaintext_wildcard_bind_fails_before_ready() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
+        .args(["--serve", "--root"])
+        .arg(dir.path().join("host-root"))
+        .args(["--exit-on-stdin-eof", "--host", "0.0.0.0"])
+        .env_remove("PORACODE_ALLOW_PLAINTEXT_LAN")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run hostd");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("PORACODE_ALLOW_PLAINTEXT_LAN"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("\"ready\""));
+}
+
+#[test]
 fn metrics_rejects_non_loopback_peers() {
     // A UDP "connect" only fixes the peer address; it sends no traffic.
     let probe = match UdpSocket::bind("0.0.0.0:0") {
@@ -1222,7 +1387,11 @@ fn metrics_rejects_non_loopback_peers() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("host-root");
-    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--host", "0.0.0.0"]);
+    let running = spawn_hostd_with_env(
+        &root,
+        &["--exit-on-stdin-eof", "--host", "0.0.0.0"],
+        &[("PORACODE_ALLOW_PLAINTEXT_LAN", "1")],
+    );
     // Some environments cannot route to their own primary address; the
     // loopback guard itself is covered deterministically by the unit test
     // in http.rs, so a connect failure here only skips the live probe.
@@ -1317,21 +1486,22 @@ fn configured_helper_hello_identities_are_verified_and_recorded() {
     assert_eq!(status, 200);
     assert_eq!(body["helpers"]["execd"]["helperVersion"], "0.5.0");
     stop_on_stdin_eof(running);
+}
 
-    // A helper reporting the wrong identity fails verification closed.
-    let wrong = write_fake_helper(
-        dir.path(),
-        "wrong-helper",
-        r#"{"helper":"poracode-hostd","helperVersion":"0.1.0","protocolVersion":1}"#,
-    );
+#[test]
+fn wrong_helper_identity_refuses_before_migration_or_execd_startup() {
+    let dir = tempfile::tempdir().expect("tempdir");
     let output = run_to_exit(&[
         "--serve",
         "--root",
-        dir.path().join("other-root").to_string_lossy().as_ref(),
+        dir.path().to_string_lossy().as_ref(),
         "--execd",
-        wrong.to_string_lossy().as_ref(),
+        env!("CARGO_BIN_EXE_poracode-hostd"),
     ]);
     assert!(!output.status.success());
+    assert!(!dir.path().join("state.sqlite").exists());
+    assert!(!dir.path().join("execd-state").exists());
+
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("verification failed"), "stderr: {stderr}");
 }
@@ -1605,7 +1775,7 @@ fn pairing_refresh_and_authenticated_reads_return_seeded_data() {
     for path in [
         "/api/threads/missing/history",
         "/api/threads/missing/items",
-        "/api/threads/missing/turns",
+        "/api/threads/missing/turns?reads=bounded-v1",
     ] {
         let (status, body) = http_json(&addr, "GET", path, Some(&access), None);
         assert_eq!(status, 404, "{path}: {body}");
@@ -2105,6 +2275,181 @@ fn unauthenticated_projects_returns_401() {
     assert_eq!(status, 401);
     assert_eq!(body["error"]["code"], json!("invalid_access_token"));
 
+    stop_on_stdin_eof(running);
+}
+
+fn read_buffered_http_response(stream: &mut BufReader<TcpStream>) -> (u16, String, Vec<u8>) {
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        assert!(stream.read_line(&mut line).expect("response head") > 0);
+        head.push_str(&line);
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|value| value.parse::<u16>().ok())
+        .expect("status");
+    if matches!(status, 204 | 304) {
+        assert!(!head.to_ascii_lowercase().contains("content-length:"));
+        return (status, head, Vec::new());
+    }
+    let length = head
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .expect("content length");
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).expect("response body");
+    (status, head, body)
+}
+
+#[test]
+fn http_keep_alive_auth_close_and_shutdown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let running = spawn_hostd(
+        &dir.path().join("host-root"),
+        &["--exit-on-stdin-eof", "--mint-pairing-token"],
+    );
+    let addr: SocketAddr = format!("127.0.0.1:{}", running.port).parse().expect("addr");
+    let access = mint_access(&addr.to_string(), &running);
+    let connect = || {
+        let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("timeout");
+        BufReader::new(stream)
+    };
+
+    let mut client = connect();
+    write!(
+        client.get_mut(),
+        "GET /api/projects HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {access}\r\n\r\n"
+    )
+    .expect("authenticated request");
+    let (status, head, _) = read_buffered_http_response(&mut client);
+    assert_eq!(status, 200);
+    assert!(!head.to_ascii_lowercase().contains("connection: close"));
+    write!(
+        client.get_mut(),
+        "GET /api/projects HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )
+    .expect("unauthenticated request");
+    let (status, _, body) = read_buffered_http_response(&mut client);
+    assert_eq!(status, 401);
+    let error: Value = serde_json::from_slice(&body).expect("error JSON");
+    assert_eq!(error["error"]["code"], "invalid_access_token");
+    assert_eq!(client.read(&mut [0]).expect("close after request"), 0);
+
+    let mut conditional = connect();
+    write!(
+        conditional.get_mut(),
+        "GET /healthz HTTP/1.1\r\nHost: {addr}\r\nIf-None-Match: *\r\n\r\n"
+    )
+    .expect("conditional GET");
+    assert_eq!(read_buffered_http_response(&mut conditional).0, 304);
+    write!(
+        conditional.get_mut(),
+        "OPTIONS /healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )
+    .expect("preflight");
+    assert_eq!(read_buffered_http_response(&mut conditional).0, 204);
+    assert_eq!(conditional.read(&mut [0]).expect("no preflight body"), 0);
+
+    let mut idle = connect();
+    write!(
+        idle.get_mut(),
+        "GET /healthz HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+    )
+    .expect("health request");
+    let (status, _, _) = read_buffered_http_response(&mut idle);
+    assert_eq!(status, 200);
+    stop_on_stdin_eof(running);
+    assert_eq!(
+        idle.read(&mut [0])
+            .expect("shutdown closes idle connection"),
+        0
+    );
+}
+
+#[test]
+fn http_keep_alive_bounds_idle_connections() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let running = spawn_hostd(&dir.path().join("host-root"), &["--exit-on-stdin-eof"]);
+    let addr: SocketAddr = format!("127.0.0.1:{}", running.port).parse().expect("addr");
+    let mut connections = Vec::new();
+    for index in 0..17 {
+        let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("timeout");
+        let mut client = BufReader::new(stream);
+        write!(
+            client.get_mut(),
+            "GET /healthz HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+        )
+        .expect("health request");
+        let (status, head, _) = read_buffered_http_response(&mut client);
+        assert_eq!(status, 200);
+        let close = head.to_ascii_lowercase().contains("connection: close");
+        assert_eq!(close, index == 16);
+        if close {
+            assert_eq!(client.read(&mut [0]).expect("closed connection"), 0);
+        }
+        connections.push(client);
+    }
+    drop(connections);
+    stop_on_stdin_eof(running);
+}
+
+#[test]
+fn http_keep_alive_expires_idle_and_limits_requests() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let running = spawn_hostd(&dir.path().join("host-root"), &["--exit-on-stdin-eof"]);
+    let addr: SocketAddr = format!("127.0.0.1:{}", running.port).parse().expect("addr");
+    let connect = || {
+        let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(12)))
+            .expect("timeout");
+        BufReader::new(stream)
+    };
+    let request = format!("GET /healthz HTTP/1.1\r\nHost: {addr}\r\n\r\n");
+    let mut client = connect();
+    for number in 1..=100 {
+        client
+            .get_mut()
+            .write_all(request.as_bytes())
+            .expect("request");
+        let (status, head, _) = read_buffered_http_response(&mut client);
+        assert_eq!(status, 200);
+        assert_eq!(
+            head.to_ascii_lowercase().contains("connection: close"),
+            number == 100
+        );
+    }
+    assert_eq!(
+        client
+            .read(&mut [0])
+            .expect("request cap closes connection"),
+        0
+    );
+
+    let mut idle = connect();
+    let started = Instant::now();
+    idle.get_mut()
+        .write_all(request.as_bytes())
+        .expect("request");
+    let (status, head, _) = read_buffered_http_response(&mut idle);
+    assert_eq!(status, 200);
+    assert!(!head.to_ascii_lowercase().contains("connection: close"));
+    assert_eq!(idle.read(&mut [0]).expect("idle connection expires"), 0);
+    assert!(started.elapsed() >= Duration::from_millis(4500));
     stop_on_stdin_eof(running);
 }
 
@@ -2677,6 +3022,53 @@ fn environment_desktop_id_persists_across_restarts() {
         "desktopId must stay the persisted identity: {body}"
     );
     stop_on_stdin_eof(second);
+}
+
+#[test]
+fn headerless_history_reads_respect_runtime_gap_and_turns_negotiation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    seed_history_database(&root);
+    let db = rusqlite::Connection::open(root.join("state.sqlite")).expect("open fixture");
+    db.execute(
+        "INSERT INTO thread_runtime_gaps(thread_id, episode_id, reason, refused_events, refused_bytes, epoch, created_at) VALUES (?1, ?2, 'degraded', 2, 42, 0, 7)",
+        rusqlite::params!["t-seed", "766da4ab-0b20-4456-9cf0-7ee037449218"],
+    )
+    .expect("insert gap");
+    drop(db);
+    let running = spawn_hostd(&root, &["--exit-on-stdin-eof", "--mint-pairing-token"]);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let access = mint_access(&addr, &running);
+
+    for path in [
+        "/api/threads/t-seed/history",
+        "/api/threads/t-seed/history/items?limit=2",
+        "/api/threads/t-seed/history/items?limit=2&beforeSeq=3",
+        "/api/threads/t-seed/history/items?reads=bounded-v1&beforePosition=3",
+        "/api/threads/t-seed/history/items/item-2",
+        "/api/threads/t-seed/history/prompts",
+        "/api/threads/t-seed/turns?reads=bounded-v1",
+        "/api/threads/t-seed/items",
+        "/api/threads/t-seed/history/item/item-2",
+        "/api/threads/t-seed/history/turns?limit=2",
+    ] {
+        let (status, body) = http_json(&addr, "GET", path, Some(&access), None);
+        assert_eq!(status, 503, "{path}: {body}");
+        assert_eq!(
+            body["error"]["code"], "persistence_contaminated",
+            "{path}: {body}"
+        );
+    }
+    let (status, body) = http_json(
+        &addr,
+        "GET",
+        "/api/threads/t-seed/turns",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_reads_capability", "{body}");
+    stop_on_stdin_eof(running);
 }
 
 #[test]
@@ -4476,7 +4868,6 @@ fn supervisor_bridge_proxies_authenticated_rpc_and_broadcasts_push_events() {
 const MOCK_RELAY_WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MOCK_RELAY_PUBLIC_URL: &str = "https://relay.example/s/srv-1/";
 const MOCK_RELAY_FORWARD_ORIGIN: &str = "https://fwd.example";
-const MOCK_RELAY_FORWARD_OWNER: &str = "0123456789abcdef01234567";
 
 /// A one-connection RFC 6455 v3 relay: registers the host, tunnels one HTTP
 /// `req`, and hands the host's `res` back to the test.
@@ -4487,7 +4878,13 @@ struct MockRelayHostLink {
 }
 
 impl MockRelayHostLink {
-    fn spawn(server_id: String, secret: String, origin_secret: Option<String>, path: &str) -> Self {
+    fn spawn(
+        server_id: String,
+        secret: String,
+        origin_secret: Option<String>,
+        path: &str,
+        streaming: bool,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock relay");
         let addr = listener.local_addr().expect("mock relay addr");
         let (served_tx, served_rx) = mpsc::channel();
@@ -4512,19 +4909,19 @@ impl MockRelayHostLink {
                 assert_eq!(register["originSecret"], json!(origin_secret), "{register}");
             }
 
-            mock_relay_send_json(
-                &mut stream,
-                &json!({
-                    "t": "registered",
-                    "serverId": server_id,
-                    "publicUrl": MOCK_RELAY_PUBLIC_URL,
-                    "httpStreaming": true,
-                    "forwardOrigin": {
-                        "baseUrl": MOCK_RELAY_FORWARD_ORIGIN,
-                        "ownerId": MOCK_RELAY_FORWARD_OWNER,
-                    },
-                }),
-            );
+            let mut registered = json!({
+                "t": "registered",
+                "serverId": server_id,
+                "publicUrl": MOCK_RELAY_PUBLIC_URL,
+                "httpStreaming": streaming,
+            });
+            if let Some(secret) = &origin_secret {
+                registered["forwardOrigin"] = json!({
+                    "baseUrl": MOCK_RELAY_FORWARD_ORIGIN,
+                    "ownerId": poracode_hostd::forward_auth::derive_forward_owner(secret, &server_id).expect("forward owner"),
+                });
+            }
+            mock_relay_send_json(&mut stream, &registered);
             mock_relay_send_json(
                 &mut stream,
                 &json!({
@@ -4537,6 +4934,44 @@ impl MockRelayHostLink {
                 }),
             );
             let response = mock_relay_read_json(&mut stream).expect("relay response frame");
+            let response = if streaming {
+                use base64::Engine as _;
+                assert_eq!(response["t"], "res-open", "{response}");
+                assert_eq!(response["id"], "relay-req-1", "{response}");
+                let mut body = Vec::new();
+                let mut chunks = 0;
+                loop {
+                    let frame = mock_relay_read_json(&mut stream).expect("stream frame");
+                    assert_eq!(frame["id"], "relay-req-1", "{frame}");
+                    match frame["t"].as_str() {
+                        Some("res-chunk") => {
+                            let data = frame["body"].as_str().expect("chunk body");
+                            body.extend(
+                                base64::engine::general_purpose::STANDARD
+                                    .decode(data)
+                                    .expect("chunk base64"),
+                            );
+                            chunks += 1;
+                        }
+                        Some("res-end") => {
+                            assert!(frame.get("error").is_none(), "{frame}");
+                            break;
+                        }
+                        _ => {
+                            assert_eq!(frame["t"], "res-end", "unexpected stream frame: {frame}");
+                            break;
+                        }
+                    }
+                }
+                assert!(chunks > 0);
+                json!({
+                    "t": "res", "id": response["id"], "status": response["status"],
+                    "headers": response["headers"], "body": mock_relay_base64_encode(&body),
+                })
+            } else {
+                assert_eq!(response["t"], "res", "{response}");
+                response
+            };
             served_tx.send(response).expect("relay served signal");
             // hostd closes the control link on shutdown (or drops it).
             let _ = mock_relay_read_frame(&mut stream);
@@ -4558,78 +4993,246 @@ impl MockRelayHostLink {
 }
 
 #[test]
-fn relay_host_link_registers_and_proxies_healthz() {
+fn invalid_relay_owner_exits_and_retires_execd() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("host-root");
-    let origin_secret = "A".repeat(43);
-    let relay = MockRelayHostLink::spawn(
-        "srv-1".to_owned(),
-        "top-secret".to_owned(),
-        Some(origin_secret.clone()),
-        "/healthz",
-    );
-    let relay_addr = relay.addr.to_string();
-    let running = spawn_hostd_with_env(
-        &root,
-        &[
+    let listener = TcpListener::bind("127.0.0.1:0").expect("relay listener");
+    let address = listener.local_addr().expect("relay address");
+    let (release, wait) = mpsc::channel::<()>();
+    let (registered, registration) = mpsc::channel::<()>();
+    let relay = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("relay connection");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .expect("timeout");
+        let key = mock_relay_handshake(&mut stream);
+        mock_relay_accept(&mut stream, &key);
+        let frame = mock_relay_read_json(&mut stream).expect("register");
+        assert_eq!(frame["t"], "register");
+        mock_relay_send_json(
+            &mut stream,
+            &json!({
+                "t": "registered", "serverId": "srv-1", "publicUrl": MOCK_RELAY_PUBLIC_URL,
+                "forwardOrigin": { "baseUrl": MOCK_RELAY_FORWARD_ORIGIN, "ownerId": "000000000000000000000000" },
+            }),
+        );
+        let _ = registered.send(());
+        let _ = wait.recv_timeout(Duration::from_secs(25));
+    });
+    let target = format!("{}-{}", platform_name(), arch_name());
+    let name = if cfg!(windows) {
+        "execd-v1.exe"
+    } else {
+        "execd-v1"
+    };
+    let packaged = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../resources/execd")
+        .join(target)
+        .join(name);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"));
+    command
+        .args(["--serve", "--root"])
+        .arg(&root)
+        .args([
             "--exit-on-stdin-eof",
             "--relay-addr",
-            &relay_addr,
+            &address.to_string(),
             "--relay-server-id",
             "srv-1",
             "--relay-origin-secret",
-            &origin_secret,
-        ],
-        &[("PORACODE_HOSTD_RELAY_SECRET", "top-secret")],
+            &"A".repeat(43),
+        ])
+        .env("PORACODE_HOSTD_RELAY_SECRET", "top-secret")
+        .env_remove("PORACODE_EXECD_PATH")
+        .env_remove("PORACODE_EXECD_BIN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if packaged.is_file() {
+        command.arg("--execd").arg(&packaged);
+    }
+    let mut child = command.spawn().expect("hostd");
+    let _stdin = child.stdin.take().expect("keep stdin open");
+    let registered = registration.recv_timeout(Duration::from_secs(20));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("hostd status") {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = release.send(());
+    if registered.is_err() {
+        let _ = TcpStream::connect(address);
+    }
+    let relay_result = relay.join();
+    assert!(registered.is_ok(), "hostd did not register");
+    relay_result.expect("relay thread");
+    assert!(
+        status.is_some_and(|s| !s.success()),
+        "hostd must promptly reject the owner"
     );
-
-    let ready = &running.ready;
-    assert_eq!(
-        ready["relay"]["publicUrl"],
-        json!(MOCK_RELAY_PUBLIC_URL),
-        "{ready}"
-    );
-    assert_eq!(
-        ready["relay"]["forwardOrigin"],
-        json!({
-            "baseUrl": MOCK_RELAY_FORWARD_ORIGIN,
-            "ownerId": MOCK_RELAY_FORWARD_OWNER,
-        }),
-        "{ready}"
-    );
-
-    let response = relay
-        .served
-        .recv_timeout(Duration::from_secs(10))
-        .expect("relay response");
-    assert_eq!(response["t"], json!("res"), "{response}");
-    assert_eq!(response["id"], json!("relay-req-1"), "{response}");
-    assert_eq!(response["status"], json!(200), "{response}");
-    assert_eq!(
-        response["headers"]["content-type"],
-        json!("application/json"),
-        "{response}"
-    );
-    // `{"ok":true}` from hostd's own `GET /healthz`.
-    assert_eq!(response["body"], json!("eyJvayI6dHJ1ZX0="), "{response}");
-
-    stop_on_stdin_eof(running);
-    relay.join();
+    let custody = root.join("execd-state/custody.sqlite3");
+    if packaged.is_file() {
+        assert!(
+            custody.is_file(),
+            "packaged execd did not initialize custody"
+        );
+    }
+    if custody.is_file() {
+        let url = url::Url::from_file_path(&custody).expect("custody URL");
+        let db = rusqlite::Connection::open_with_flags(
+            format!("{url}?immutable=1"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .expect("read isolated custody");
+        let instances: Vec<(u32, bool)> = db
+            .prepare("SELECT pid, closed FROM instances")
+            .expect("instances")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query instances")
+            .collect::<Result<_, _>>()
+            .expect("read instances");
+        assert!(!instances.is_empty(), "execd did not register an instance");
+        for (pid, closed) in instances {
+            assert!(closed, "execd instance {pid} was not closed");
+            #[cfg(unix)]
+            {
+                let pid = i32::try_from(pid).expect("pid");
+                // SAFETY: signal zero only checks the isolated child PID's existence.
+                let result = unsafe { libc::kill(pid, 0) };
+                assert!(
+                    result != 0
+                        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH),
+                    "execd process {pid} is still running"
+                );
+            }
+            #[cfg(windows)]
+            {
+                use windows::Win32::Foundation::CloseHandle;
+                use windows::Win32::System::Threading::{
+                    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                };
+                // SAFETY: query only the PID recorded in this test's isolated custody store.
+                unsafe {
+                    if let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                        let mut code = 0;
+                        let result = GetExitCodeProcess(handle, &mut code);
+                        let _ = CloseHandle(handle);
+                        assert!(
+                            result.is_ok() && code != 259,
+                            "execd process {pid} is still running"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
-fn relay_host_link_rejects_loopback_only_metrics() {
+fn relay_host_link_reconnects_and_releases_old_websocket() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path().join("host-root");
-    let relay = MockRelayHostLink::spawn(
-        "srv-1".to_owned(),
-        "top-secret".to_owned(),
-        None,
-        "/metrics",
-    );
-    let relay_addr = relay.addr.to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("relay listener");
+    let relay_addr = listener.local_addr().expect("relay address").to_string();
+    let (ticket_tx, ticket_rx) = mpsc::channel::<String>();
+    let (event_tx, event_rx) = mpsc::channel::<Value>();
+    let (disconnect_tx, disconnect_rx) = mpsc::channel::<()>();
+    let (finish_tx, finish_rx) = mpsc::channel::<()>();
+    let relay = std::thread::spawn(move || {
+        let register = |stream: &mut TcpStream| {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(15)))
+                .expect("read timeout");
+            stream
+                .set_write_timeout(Some(Duration::from_secs(15)))
+                .expect("write timeout");
+            let key = mock_relay_handshake(stream);
+            mock_relay_accept(stream, &key);
+            let frame = mock_relay_read_json(stream).expect("register");
+            assert_eq!(frame["t"], "register");
+            assert_eq!(frame["serverId"], "srv-1");
+            assert_eq!(frame["secret"], "top-secret");
+            mock_relay_send_json(
+                stream,
+                &json!({
+                    "t": "registered", "serverId": "srv-1", "publicUrl": MOCK_RELAY_PUBLIC_URL
+                }),
+            );
+        };
+        let open = |stream: &mut TcpStream, ticket: &str| {
+            mock_relay_send_json(
+                stream,
+                &json!({
+                    "t": "ws-open", "id": "same-stream", "path": format!("/ws?ticket={ticket}")
+                }),
+            );
+            let ready = mock_relay_read_json(stream).expect("websocket ready");
+            assert_eq!(ready["t"], "ws-data", "{ready}");
+            let data: Value =
+                serde_json::from_str(ready["data"].as_str().expect("text")).expect("ready JSON");
+            assert_eq!(data["type"], "ready");
+        };
+        let (mut first, _) = listener.accept().expect("first connection");
+        register(&mut first);
+        let ticket = ticket_rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("first ticket");
+        open(&mut first, &ticket);
+        event_tx.send(json!("first-ready")).expect("first ready");
+        disconnect_rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("disconnect");
+        let _ = first.shutdown(std::net::Shutdown::Both);
+        drop(first);
+
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut second = loop {
+            match listener.accept() {
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                result => break result.expect("relay did not reconnect").0,
+            }
+        };
+        second.set_nonblocking(false).expect("blocking stream");
+        register(&mut second);
+        mock_relay_send_json(
+            &mut second,
+            &json!({
+                "t": "req", "id": "after-reconnect", "method": "GET", "path": "/healthz",
+                "headers": {"accept": "application/json"}, "clientId": "relay-client"
+            }),
+        );
+        let response = mock_relay_read_json(&mut second).expect("reconnected response");
+        event_tx.send(response).expect("response signal");
+        let ticket = ticket_rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("second ticket");
+        open(&mut second, &ticket);
+        mock_relay_send_json(
+            &mut second,
+            &json!({
+                "t": "ws-data", "id": "same-stream", "data": "{\"type\":\"ping\",\"id\":\"reconnected\"}"
+            }),
+        );
+        let pong = mock_relay_read_json(&mut second).expect("reconnected pong");
+        event_tx.send(pong).expect("pong signal");
+        let _ = finish_rx.recv_timeout(Duration::from_secs(20));
+    });
     let running = spawn_hostd_with_env(
-        &root,
+        &dir.path().join("host-root"),
         &[
             "--exit-on-stdin-eof",
             "--framed-ipc",
@@ -4641,33 +5244,183 @@ fn relay_host_link_rejects_loopback_only_metrics() {
         ],
         &[("PORACODE_HOSTD_RELAY_SECRET", "top-secret")],
     );
-
-    let response = relay
-        .served
-        .recv_timeout(Duration::from_secs(10))
-        .expect("relay response");
-    assert_eq!(response["t"], json!("res"), "{response}");
-    assert_eq!(response["status"], json!(403), "{response}");
-    assert_eq!(
-        response["headers"]["content-type"],
-        json!("application/json"),
-        "{response}"
-    );
-    let expected = json!({
-        "error": {
-            "code": "loopback_only",
-            "message": "This endpoint is only available on loopback.",
+    let addr = format!("127.0.0.1:{}", running.port);
+    let access = mint_access(&addr, &running);
+    let ticket = || {
+        let (status, body) = http_json(
+            &addr,
+            "POST",
+            "/api/auth/websocket-ticket",
+            Some(&access),
+            None,
+        );
+        assert_eq!(status, 200, "{body}");
+        body["ticket"].as_str().expect("ticket").to_owned()
+    };
+    let wait_ws_count = |expected: u64| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let (status, body) = http_get(&addr, "/metrics");
+            assert_eq!(status, 200, "{body}");
+            if body["activeWebSocketConnections"] == expected {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "websocket count did not reach {expected}: {body}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
         }
-    })
-    .to_string();
+    };
+    ticket_tx.send(ticket()).expect("first ticket");
     assert_eq!(
-        response["body"],
-        json!(mock_relay_base64_encode(expected.as_bytes())),
-        "{response}"
+        event_rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("first ready"),
+        "first-ready"
     );
-
+    wait_ws_count(1);
+    disconnect_tx.send(()).expect("disconnect relay");
+    let response = event_rx
+        .recv_timeout(Duration::from_secs(25))
+        .expect("reconnected response");
+    assert_eq!(response["t"], "res", "{response}");
+    assert_eq!(response["id"], "after-reconnect", "{response}");
+    assert_eq!(response["status"], 200, "{response}");
+    assert_eq!(response["body"], "eyJvayI6dHJ1ZX0=", "{response}");
+    wait_ws_count(0);
+    ticket_tx.send(ticket()).expect("second ticket");
+    let pong = event_rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("reconnected pong");
+    assert_eq!(pong["t"], "ws-data", "{pong}");
+    let data: Value =
+        serde_json::from_str(pong["data"].as_str().expect("text")).expect("pong JSON");
+    assert_eq!(data["type"], "pong");
+    assert_eq!(data["id"], "reconnected");
+    wait_ws_count(1);
     stop_on_stdin_eof(running);
-    relay.join();
+    let _ = finish_tx.send(());
+    relay.join().expect("relay thread");
+}
+
+#[test]
+fn relay_host_link_registers_and_proxies_healthz() {
+    for streaming in [true, false] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("host-root");
+        let origin_secret = "A".repeat(43);
+        let relay = MockRelayHostLink::spawn(
+            "srv-1".to_owned(),
+            "top-secret".to_owned(),
+            Some(origin_secret.clone()),
+            "/healthz",
+            streaming,
+        );
+        let relay_addr = relay.addr.to_string();
+        let running = spawn_hostd_with_env(
+            &root,
+            &[
+                "--exit-on-stdin-eof",
+                "--relay-addr",
+                &relay_addr,
+                "--relay-server-id",
+                "srv-1",
+                "--relay-origin-secret",
+                &origin_secret,
+            ],
+            &[("PORACODE_HOSTD_RELAY_SECRET", "top-secret")],
+        );
+
+        let ready = &running.ready;
+        assert_eq!(
+            ready["relay"]["publicUrl"],
+            json!(MOCK_RELAY_PUBLIC_URL),
+            "{ready}"
+        );
+        assert_eq!(
+            ready["relay"]["forwardOrigin"],
+            json!({
+                "baseUrl": MOCK_RELAY_FORWARD_ORIGIN,
+                "ownerId": poracode_hostd::forward_auth::derive_forward_owner(&origin_secret, "srv-1").expect("owner"),
+            }),
+            "{ready}"
+        );
+
+        let response = relay
+            .served
+            .recv_timeout(Duration::from_secs(10))
+            .expect("relay response");
+        assert_eq!(response["t"], json!("res"), "{response}");
+        assert_eq!(response["id"], json!("relay-req-1"), "{response}");
+        assert_eq!(response["status"], json!(200), "{response}");
+        assert_eq!(
+            response["headers"]["content-type"],
+            json!("application/json"),
+            "{response}"
+        );
+        // `{"ok":true}` from hostd's own `GET /healthz`.
+        assert_eq!(response["body"], json!("eyJvayI6dHJ1ZX0="), "{response}");
+
+        stop_on_stdin_eof(running);
+        relay.join();
+    }
+}
+
+#[test]
+fn relay_host_link_rejects_loopback_only_metrics() {
+    for streaming in [true, false] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("host-root");
+        let relay = MockRelayHostLink::spawn(
+            "srv-1".to_owned(),
+            "top-secret".to_owned(),
+            None,
+            "/metrics",
+            streaming,
+        );
+        let relay_addr = relay.addr.to_string();
+        let running = spawn_hostd_with_env(
+            &root,
+            &[
+                "--exit-on-stdin-eof",
+                "--framed-ipc",
+                "--mint-pairing-token",
+                "--relay-addr",
+                &relay_addr,
+                "--relay-server-id",
+                "srv-1",
+            ],
+            &[("PORACODE_HOSTD_RELAY_SECRET", "top-secret")],
+        );
+
+        let response = relay
+            .served
+            .recv_timeout(Duration::from_secs(10))
+            .expect("relay response");
+        assert_eq!(response["t"], json!("res"), "{response}");
+        assert_eq!(response["status"], json!(403), "{response}");
+        assert_eq!(
+            response["headers"]["content-type"],
+            json!("application/json"),
+            "{response}"
+        );
+        let expected = json!({
+            "error": {
+                "code": "loopback_only",
+                "message": "This endpoint is only available on loopback.",
+            }
+        })
+        .to_string();
+        assert_eq!(
+            response["body"],
+            json!(mock_relay_base64_encode(expected.as_bytes())),
+            "{response}"
+        );
+
+        stop_on_stdin_eof(running);
+        relay.join();
+    }
 }
 
 fn mock_relay_handshake(stream: &mut TcpStream) -> String {
@@ -5128,6 +5881,31 @@ fn managed_stdio_requires_a_live_lease_and_preserves_profile_on_upgrade() {
     refuse("stale");
     assert!(!db_path.exists());
 
+    let manifest = root.join("host-root.json");
+    let staged = json!({
+        "layoutVersion": 1,
+        "profileNamespace": namespace,
+        "dataRoot": root,
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "source": {
+            "kind": "offline-backup",
+            "activation": "required",
+            "receiptSha256": "a".repeat(64)
+        }
+    })
+    .to_string();
+    std::fs::write(&manifest, &staged).expect("staged manifest");
+    refuse(&generation);
+    assert!(!db_path.exists());
+    assert_eq!(
+        std::fs::read_to_string(&manifest).expect("manifest"),
+        staged
+    );
+    std::fs::remove_file(manifest).expect("remove staged fixture");
+    refuse(&generation);
+    assert!(!db_path.exists());
+    poracode_hostd::ownership::ensure_host_root_manifest(&root, None).expect("prepared root");
+
     {
         let db = open_and_migrate(&db_path).expect("create fixture");
         db.execute_batch(
@@ -5216,4 +5994,412 @@ fn managed_stdio_requires_a_live_lease_and_preserves_profile_on_upgrade() {
         .query_row("PRAGMA quick_check", [], |row| row.get(0))
         .expect("integrity");
     assert_eq!(integrity, "ok");
+}
+
+const TEST_TLS_CERT: &str = "-----BEGIN CERTIFICATE-----\nMIICwjCCAaqgAwIBAgIIXUExsXYEh1IwDQYJKoZIhvcNAQELBQAwFDESMBAGA1UEAxMJbG9jYWxob3N0MB4XDTI2MTIxNzA4MzYxMloXDTM2MTIxODA4MzYxMlowFDESMBAGA1UEAxMJbG9jYWxob3N0MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9hE0H31mNedVoQzGFIUdxOmC42WerKd1k2wHKiTlkJHC8WlHmRhc3Ojbi/r0rYBoavVWgOTTb9NbgUOvJNOcJolKN3/Wd5mexMu8XCJsJ9/0RAm+fQunGJc5C9exujkv9yA826EkxJOOlPUEBgXTnqV0Sc+BeTp1U1wqp4BpNLXcLcLxFTGprtdzvbY8JjpxguscLWMitfaX1+wx1jnXjbqlg0iYUXXePs/vbeNoKoeB1k+mwwPAJ60d5xyeX8sNcbpKB99DwjhLFIX8fJHbmy+DGJJ2YGlgCvwMC/gxnfewtJeQIyLq+gYRsYHwNSSkSmvvosLakS+O2tZELZJ9QQIDAQABoxgwFjAUBgNVHREEDTALgglsb2NhbGhvc3QwDQYJKoZIhvcNAQELBQADggEBAL5qrXmLJyhHxQrjVeHaPfJr5wwlO4/05Fn+VRUTFVJER/gQLCoLR2mfjTAy9AKhgC6/u4nIVPIkbVnKolaxpZdetItiz9Ele0EM1ICxe1kxsAJeIc5JPojtawBwWWSd566hB0PdUmaLvud4u7wtkW7CslKjDPYX8igk42ep6gRCmt5yirciwWaqqo3rqvyDiQrFqJ0O4Ol7ZBnQnzhPxt4ALA/JQOpW31SwBKcolXvRn3BGDQ4q9rzOlYETxyj2pyz/+zGKv/bc9In4/MZ12nvcW+lSSwJRO921MTy/35zchpLNjBMM9dOLKjWsuImQpjs3VkhdPGjm6A/CxAg0pYc=\n-----END CERTIFICATE-----\n";
+const TEST_TLS_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQD2ETQffWY151WhDMYUhR3E6YLjZZ6sp3WTbAcqJOWQkcLxaUeZGFzc6NuL+vStgGhq9VaA5NNv01uBQ68k05wmiUo3f9Z3mZ7Ey7xcImwn3/RECb59C6cYlzkL17G6OS/3IDzboSTEk46U9QQGBdOepXRJz4F5OnVTXCqngGk0tdwtwvEVMamu13O9tjwmOnGC6xwtYyK19pfX7DHWOdeNuqWDSJhRdd4+z+9t42gqh4HWT6bDA8AnrR3nHJ5fyw1xukoH30PCOEsUhfx8kdubL4MYknZgaWAK/AwL+DGd97C0l5AjIur6BhGxgfA1JKRKa++iwtqRL47a1kQtkn1BAgMBAAECggEALHKDFcUS912oDAVAqmg5Ll53tBehB9Lf3BdBXA16IhkSO4Um17Kc45J0Rd6437Y4JknWrEWpI6Pr/Xd6ZY6LwDJAY7IFzWjEUwvyJDpbiwBbIQcZj4DRWBHIzijSA69cyKjcFVgQSinVMXbomSXoSdndHZAL9RfoJXyaf9MkLc7pHpRceykaJpWA+uD687/8/Ofd7JyZTuyTAOmgfXw+D3wuvGh4w53qPA1DN2G8BeGnJCTHXdBPJh0z7JLumqYP12OTv2Eun4Oztq0Y/lhBrDF7jeXjPes1iaYwNX5cnKuB9+9gPJ3cByNn60vQlsb5l32IRyqS/mkN1/8aSOEjeQKBgQD+OsOiBDv7E0jBBJofjJ2ydCXNgbpKyCmlZLLRFRQ/8/cX+NxY0YUTuhjR+pTAA+CD37wLn4wNFQH/8c/Aw5vsfTfwUNX2ROVNZJIFoNx4fayi29OxeSq2tV+KUNcycf43Iq/LQow4gWZmxmq0nV30YIT/w69q7hvi5rwin+WgxwKBgQD3x+NCcoq9BFFVxPYZH8xkeMJkPgISMp1ffu5wCob1gOO5/VA9VdfWtz4ouZGfHrODOPfI7ZWbqkwYQQNxqnE/i418CQTvMDOQg8bRXz/rFdS2H+i9pDJYyIizedn6IeUA6bfX/oQV4fN232s6U2gMBvxDuBa4O8AQGV0Tq535twKBgA6vwmF3sSdeA9PyuhycePe4Mf7fQa3URmOhn5rohtTy+RFPdRtEb1WmaIyo1zMIhk3X/PsG6oZO8mCgzYmrQzS0PykI4nNpo32HE9BzbIkhaXm3DVGxWEBZ1f0dknD9mNwCivlJDOSuxQWm7L8mYCkf8k78NQQOYVoITlIJvrA9AoGBAKepkDPUQeDo3QiGgGg7xhhuRkuCUfByY17NCxaxaOUS1AV0TSlTvvtBf0QbXVgodBvlHnXNniB5OYhn5aaySHNRQOmfSMF5AktVf+EI7L1sRkT+joRUaOT+vNGFMGQ7LzRQ8d+sD0CnZhEX2Pzcl1kcGPLRzD3Z4HqETyESTZE9AoGAT9ovpWXhP2XufpuGbky5g6HSDDHIyVG4KHOUmzIktbC5sWmKWaRKKo+CqCvnJ5Ar3diJsIxzNjM4KPz9Z3vJZkmdOnkjWuB+SLMsW4EnfKqTR5BODXuoElFjhMsYZkq8F22AdMr6dEXNxt71mwBQaJdmC3vjMAL5xL1iyB56xbw=\n-----END PRIVATE KEY-----\n";
+const OTHER_TLS_KEY: &str = r#"-----BEGIN PRIVATE KEY-----
+MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCQp76QdMcQTvCt
+JxQVUWcZOF0OrZX+s3XchZ8SaGMrDAyI34m4TgoC2tN/fHiWFwtEM5TgzMEvh+hI
+aOmJV07nV+VCWDyrec+spJAwyrNS9eCb/C3USx5AoYCqovsU1MZUga5voJFqanYo
+Yd5KmSik/xci1XvzBKPeDdYBqMJGln3w80YbQaAuiGlJDjg5e6V1oeojza6tHSSL
+BffHajtOCtA+I68S/0MvE8bB1JbWffvKxKZUuF4iNaQ1iV5tVqUF7anH5d7AkEaK
+cMKfs5bQSYigwb1km9rjOcoGit10ORuVZUABnQRD7LfaDgHODBamcPprhQlFNCQc
+VwpZX3nNAgMBAAECggEAOLfU8+4d2UqieroOWVd8HbroXed5Hw99oJQx7XVJoOjO
+B2LirIXIzhq//8Ytv+fULo8tCkGuY7UdwjqEiynVEcd4aF2RmEigQZiaws7PpjEr
+Ou4TiCBWAdBxUzapTR8qjpr0audh7QBGSQoqr0RDWAJ/L1TWj1Bb8iapqSfi2Or1
+GGqOjk0UTuJq2ckuHmifeR6s4Wh0HFE2A3Ws8RcsAZOjrQjMWP0VIYDu1ay2W6wy
+K3nDSsbbVCvdSZaY/P5T7ztfJZ4pq1gbWDMCYHgKGAyclwV7T2ofAsNCtFOH2iVu
+X6vTXfIARBf/yy3dQcXJmlyWAwMoPA8HnoYlSE8g3wKBgQDBvFrHEpB2/oc7LOrB
+KiAsjSQGPbVwxbBceWwt01IQWgo4FejqvuRxp5QcTyEh25uL1BFQbjfCy2d0wEHw
+weLLUokxoXOE8iyZbrxQ1UrYY8PFyqgyQ2jFc0x3TIrlbbxBnlcFXS05mUsDWPxN
+pel+ev4TKsPqCBtuNSLKTg92awKBgQC/JUgqEM9hgW4v1hy4sRNGj37pUARfHHJk
+XizZuzpF9DCuOirNorWLRfSDEL/wh8r2YVlkVKK/PlNkxxEeC0IbzlPu0WYwU9ar
+vD8EMapvgq/YlodYpBtVgcHSjIJORgFkQLS54ADjOl4AXc41c/lL3GKOZFVlSE/F
+bx5+foYupwKBgDNM9xTD27FG0PRgfoFL8F0burBUYtlL39l85aJ01MQzs4UKeDTA
++6kE4PlmErXuew/ZxgPwS5+vUOPfjRZ9oNqKLn4P7JEFt72hTwhwknMeZ9bWRRea
+NgIi99qXUChUmIcfsJdhBvq7ltt6EsVU67FsTB8zMdGk9+6E74N2jC2lAoGABkeK
+RF+DAJgI76dgEC05DeNe7vlC+4DqvSNe49RDyNKJ2t9sUo8a2bV1n+yn8ZX0c/2k
+uygQpKm+gZwMkukZxeIUXc8hRUsrzT6E73VWPQ2VC09+qMnTYA7AOFOHYFzqZMm/
+Zi/Wt6BOQELUqGrj8LsPvc/MAmTKwhixbsRnUhcCgYAOFuF6qzWdzfSFLcAJ9zvd
+qSpYXHDDpPoHC0cpKxrbt/R8rq4+OUic+CqHUkVYLQ7nRBl7x9FVlYwemASA/vxy
+uEOrBp6JWhFQWd9Xi8h6KiwmAeHP33/79AtlUEGU0kOyH4ZIx0nA+Krmfdpj5V8n
+uv9q8qwiFqZMe4jKfAmsLQ==
+-----END PRIVATE KEY-----"#;
+
+fn tls_test_stream(addr: &str) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    use base64::Engine as _;
+    use rustls::pki_types::{CertificateDer, ServerName};
+    let cert = TEST_TLS_CERT
+        .lines()
+        .filter(|line| !line.starts_with('-'))
+        .collect::<String>();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(cert)
+        .expect("certificate DER");
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(der))
+        .expect("trusted test certificate");
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("TLS versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let socket = TcpStream::connect(addr).expect("connect TLS");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    let session = rustls::ClientConnection::new(
+        Arc::new(config),
+        ServerName::try_from("localhost").expect("server name"),
+    )
+    .expect("TLS client");
+    rustls::StreamOwned::new(session, socket)
+}
+
+fn tls_request(addr: &str, request: &str) -> (String, Vec<u8>) {
+    let mut stream = tls_test_stream(addr);
+    stream.write_all(request.as_bytes()).expect("TLS request");
+    stream.flush().expect("TLS flush");
+    let mut reader = BufReader::new(stream);
+    let mut head = String::new();
+    let mut length = 0usize;
+    loop {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).expect("TLS response head") > 0);
+        head.push_str(&line);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().expect("length");
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).expect("TLS response body");
+    (head, body)
+}
+
+#[test]
+fn standalone_tls_requires_valid_matching_credentials() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cert = dir.path().join("cert.pem");
+    let key = dir.path().join("key.pem");
+    let bad_key = dir.path().join("other.pem");
+    std::fs::write(&cert, TEST_TLS_CERT).expect("cert");
+    std::fs::write(&key, TEST_TLS_KEY).expect("key");
+    std::fs::write(&bad_key, OTHER_TLS_KEY).expect("other key");
+    for (index, (cert_path, key_path)) in [
+        (Some(&cert), None),
+        (None, Some(&key)),
+        (Some(&cert), Some(&bad_key)),
+        (Some(&key), Some(&cert)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"));
+        command
+            .args(["--serve", "--exit-on-stdin-eof", "--root"])
+            .arg(dir.path().join(format!("root-{index}")))
+            .env_remove("PORACODE_REMOTE_TLS_CERT")
+            .env_remove("PORACODE_REMOTE_TLS_KEY")
+            .stdin(Stdio::null());
+        if let Some(path) = cert_path {
+            command.env("PORACODE_REMOTE_TLS_CERT", path);
+        }
+        if let Some(path) = key_path {
+            command.env("PORACODE_REMOTE_TLS_KEY", path);
+        }
+        let output = command.output().expect("run invalid TLS");
+        assert!(!output.status.success(), "case {index}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("\"ready\""));
+    }
+}
+
+#[test]
+fn standalone_tls_reuses_connection_until_close() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cert = dir.path().join("cert.pem");
+    let key = dir.path().join("key.pem");
+    std::fs::write(&cert, TEST_TLS_CERT).expect("cert");
+    std::fs::write(&key, TEST_TLS_KEY).expect("key");
+    let running = spawn_hostd_with_env(
+        &dir.path().join("root"),
+        &["--exit-on-stdin-eof"],
+        &[
+            (
+                "PORACODE_REMOTE_TLS_CERT",
+                cert.to_str().expect("cert path"),
+            ),
+            ("PORACODE_REMOTE_TLS_KEY", key.to_str().expect("key path")),
+        ],
+    );
+    assert_eq!(running.ready["tls"], true);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let mut reader = BufReader::new(tls_test_stream(&addr));
+    for (request, connection) in [
+        (
+            "GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "keep-alive",
+        ),
+        (
+            "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            "close",
+        ),
+    ] {
+        reader
+            .get_mut()
+            .write_all(request.as_bytes())
+            .expect("TLS request");
+        reader.get_mut().flush().expect("TLS flush");
+        let mut head = String::new();
+        let mut length = None;
+        let mut response_connection = None;
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).expect("TLS response head") > 0);
+            head.push_str(&line);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = Some(value.trim().parse::<usize>().expect("length"));
+                } else if name.eq_ignore_ascii_case("connection") {
+                    response_connection = Some(value.trim().to_ascii_lowercase());
+                }
+            }
+        }
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert_eq!(response_connection.as_deref(), Some(connection));
+        let mut body = vec![0; length.expect("content length")];
+        reader.read_exact(&mut body).expect("TLS response body");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).expect("health"),
+            json!({"ok":true})
+        );
+    }
+    drop(reader);
+    stop_on_stdin_eof(running);
+}
+#[test]
+fn standalone_tls_serves_health_and_authenticated_websocket() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cert = dir.path().join("cert.pem");
+    let key = dir.path().join("key.pem");
+    std::fs::write(&cert, TEST_TLS_CERT).expect("cert");
+    std::fs::write(&key, TEST_TLS_KEY).expect("key");
+    let running = spawn_hostd_with_env(
+        &dir.path().join("root"),
+        &["--exit-on-stdin-eof", "--mint-pairing-token"],
+        &[
+            (
+                "PORACODE_REMOTE_TLS_CERT",
+                cert.to_str().expect("cert path"),
+            ),
+            ("PORACODE_REMOTE_TLS_KEY", key.to_str().expect("key path")),
+        ],
+    );
+    assert_eq!(running.ready["tls"], true);
+    let addr = format!("127.0.0.1:{}", running.port);
+    let (head, body) = tls_request(
+        &addr,
+        "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).expect("health"),
+        json!({"ok":true})
+    );
+    let mut plain = TcpStream::connect(&addr).expect("plaintext probe");
+    plain
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("timeout");
+    plain
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .expect("plaintext write");
+    let mut response = Vec::new();
+    let _ = plain.read_to_end(&mut response);
+    assert!(!response.starts_with(b"HTTP/1.1 200"));
+    drop(plain);
+    let pairing = running.ready["pairingToken"].as_str().expect("pairing");
+    let payload = json!({"grantType": "pairing-token", "credential": pairing}).to_string();
+    let request = format!(
+        "POST /oauth/token HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    let (head, body) = tls_request(&addr, &request);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let grant: Value = serde_json::from_slice(&body).expect("grant");
+    let access = grant["accessToken"].as_str().expect("access");
+    let request = format!(
+        "POST /api/auth/websocket-ticket HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let (head, body) = tls_request(&addr, &request);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let ticket: Value = serde_json::from_slice(&body).expect("ticket JSON");
+    let ticket = ticket["ticket"].as_str().expect("ticket");
+    let mut stream = tls_test_stream(&addr);
+    write!(stream, "GET /ws?ticket={ticket} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").expect("upgrade");
+    stream.flush().expect("upgrade flush");
+    let mut reader = BufReader::new(stream);
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).expect("upgrade head") > 0);
+        head.push_str(&line);
+        if line == "\r\n" {
+            break;
+        }
+    }
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    let mut frame = [0u8; 2];
+    reader.read_exact(&mut frame).expect("ready frame header");
+    assert_eq!(frame[0] & 15, 1);
+    assert_ne!(frame[1] & 127, 127, "unexpected large ready frame");
+    let len = match frame[1] & 127 {
+        126 => {
+            let mut b = [0; 2];
+            reader.read_exact(&mut b).expect("length");
+            u16::from_be_bytes(b) as usize
+        }
+        n => n as usize,
+    };
+    let mut payload = vec![0; len];
+    reader.read_exact(&mut payload).expect("ready frame");
+    let ready: Value = serde_json::from_slice(&payload).expect("ready JSON");
+    assert_eq!(ready["type"], "ready");
+    drop(reader);
+    stop_on_stdin_eof(running);
+}
+
+#[test]
+fn relay_websocket_channels_enforce_local_ticket_privileges() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("relay listener");
+    let relay_addr = listener.local_addr().expect("relay address").to_string();
+    let (ticket_tx, ticket_rx) = mpsc::channel::<(String, String)>();
+    let (result_tx, result_rx) = mpsc::channel();
+    let relay = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("relay connection");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .expect("timeout");
+        let key = mock_relay_handshake(&mut stream);
+        mock_relay_accept(&mut stream, &key);
+        let register = mock_relay_read_json(&mut stream).expect("register");
+        assert_eq!(register["t"], "register");
+        mock_relay_send_json(
+            &mut stream,
+            &json!({
+                "t": "registered", "serverId": "srv-1", "publicUrl": MOCK_RELAY_PUBLIC_URL,
+                "httpStreaming": true
+            }),
+        );
+        let (ticket, forwarded_ticket) = ticket_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("ticket");
+        mock_relay_send_json(
+            &mut stream,
+            &json!({
+                "t": "ws-open", "id": "valid", "path": format!("/ws?ticket={ticket}&desktopInternal=1"),
+                "clientId": "relay-visitor"
+            }),
+        );
+        let ready = mock_relay_read_json(&mut stream).expect("websocket ready");
+        assert_eq!(ready["t"], "ws-data", "{ready}");
+        assert_eq!(ready["id"], "valid");
+        let data: Value =
+            serde_json::from_str(ready["data"].as_str().expect("text")).expect("ready JSON");
+        assert_eq!(data["type"], "ready");
+        assert!(data.get("desktopSeq").is_none(), "{data}");
+        mock_relay_send_json(
+            &mut stream,
+            &json!({"t":"ws-data", "id":"valid", "data":"{\"type\":\"ping\",\"id\":\"relay-test\"}"}),
+        );
+        let pong = mock_relay_read_json(&mut stream).expect("websocket pong");
+        assert_eq!(pong["t"], "ws-data", "{pong}");
+        let pong_data: Value =
+            serde_json::from_str(pong["data"].as_str().expect("text")).expect("pong JSON");
+        assert_eq!(pong_data["type"], "pong");
+        assert_eq!(pong_data["id"], "relay-test");
+        mock_relay_send_json(&mut stream, &json!({"t":"ws-close", "id":"valid"}));
+        for (id, path, forward) in [
+            ("forged", "/ws?ticket=forged", false),
+            ("reused", "", false),
+            ("forwarded", "", true),
+        ] {
+            let path = if forward {
+                format!("/ws?ticket={forwarded_ticket}")
+            } else if path.is_empty() {
+                format!("/ws?ticket={ticket}")
+            } else {
+                path.to_owned()
+            };
+            let mut open = json!({"t":"ws-open", "id":id, "path":path});
+            if forward {
+                open["forward"] = json!({"forwardId":"01234567-89ab-4cde-8f01-23456789abcd", "origin":"https://fwd.example"});
+            }
+            mock_relay_send_json(&mut stream, &open);
+            loop {
+                let frame = mock_relay_read_json(&mut stream).expect("channel refusal");
+                if frame["id"] == id {
+                    assert_eq!(frame["t"], "ws-close", "{frame}");
+                    break;
+                }
+            }
+        }
+        result_tx.send(()).expect("signal completion");
+        let _ = mock_relay_read_frame(&mut stream);
+    });
+    let running = spawn_hostd_with_env(
+        &dir.path().join("root"),
+        &[
+            "--exit-on-stdin-eof",
+            "--mint-pairing-token",
+            "--relay-addr",
+            &relay_addr,
+            "--relay-server-id",
+            "srv-1",
+        ],
+        &[("PORACODE_HOSTD_RELAY_SECRET", "top-secret")],
+    );
+    let addr = format!("127.0.0.1:{}", running.port);
+    let access = mint_access(&addr, &running);
+    let (status, body) = http_json(
+        &addr,
+        "POST",
+        "/api/auth/websocket-ticket",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, forwarded) = http_json(
+        &addr,
+        "POST",
+        "/api/auth/websocket-ticket",
+        Some(&access),
+        None,
+    );
+    assert_eq!(status, 200, "{forwarded}");
+    ticket_tx
+        .send((
+            body["ticket"].as_str().expect("ticket").to_owned(),
+            forwarded["ticket"]
+                .as_str()
+                .expect("forwarded ticket")
+                .to_owned(),
+        ))
+        .expect("send tickets");
+    result_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("relay tests complete");
+    stop_on_stdin_eof(running);
+    relay.join().expect("relay thread");
 }

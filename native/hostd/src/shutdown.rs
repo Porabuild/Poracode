@@ -1,9 +1,177 @@
 //! Shared shutdown latch and loopback socket wakeups for `poracode-hostd`.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+
+/// Back off consecutive listener failures, logging once per failure streak.
+#[derive(Default)]
+pub(crate) struct AcceptBackoff {
+    delay: Duration,
+}
+
+impl AcceptBackoff {
+    pub(crate) fn reset(&mut self) {
+        self.delay = Duration::ZERO;
+    }
+
+    pub(crate) fn retry(&mut self, error: &std::io::Error, context: &str) -> Duration {
+        if self.delay.is_zero() {
+            eprintln!("poracode-hostd: {context}: {error}");
+            self.delay = Duration::from_millis(10);
+        } else {
+            self.delay = (self.delay * 2).min(Duration::from_secs(1));
+        }
+        self.delay
+    }
+}
+
+/// Wake a blocked accept even if the process has no spare socket descriptors.
+pub(crate) struct ListenerStop {
+    signal: ShutdownSignal,
+    pub(crate) wake: crate::ws::WsWake,
+}
+
+impl ListenerStop {
+    pub(crate) fn new(listener: &std::net::TcpListener) -> std::io::Result<Arc<Self>> {
+        let wake = crate::ws::WsWake::new()
+            .ok_or_else(|| std::io::Error::other("listener shutdown wake unavailable"))?;
+        listener.set_nonblocking(true)?;
+        Ok(Arc::new(Self {
+            signal: ShutdownSignal::new(),
+            wake,
+        }))
+    }
+
+    pub(crate) fn accept(
+        &self,
+        listener: &std::net::TcpListener,
+    ) -> std::io::Result<Option<(TcpStream, SocketAddr)>> {
+        while !self.signal.is_triggered() {
+            if !self.wake.wait_listener(listener) {
+                if self.signal.is_triggered() {
+                    break;
+                }
+                return Err(std::io::Error::other("listener readiness wait failed"));
+            }
+            match listener.accept() {
+                Ok((stream, peer)) => {
+                    if self.is_triggered() {
+                        return Ok(None);
+                    }
+                    stream.set_nonblocking(false)?;
+                    return Ok(Some((stream, peer)));
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn wait_readable(
+        &self,
+        stream: &TcpStream,
+        deadline: Option<std::time::Instant>,
+    ) -> bool {
+        let timeout = deadline.map_or(-1, |at| {
+            at.saturating_duration_since(std::time::Instant::now())
+                .as_nanos()
+                .div_ceil(1_000_000)
+                .min(i32::MAX as u128) as i32
+        });
+        !self.is_triggered() && self.wake.wait_ready(stream, false, timeout) && !self.is_triggered()
+    }
+
+    pub(crate) fn trigger(&self) {
+        self.signal.trigger();
+        self.wake.sender().notify();
+    }
+
+    pub(crate) fn is_triggered(&self) -> bool {
+        self.signal.is_triggered()
+    }
+
+    pub(crate) fn wait_timeout(&self, delay: Duration) -> bool {
+        self.signal.wait_timeout(delay)
+    }
+}
+
+pub(crate) const MAX_INCOMING_SOCKETS: usize = 64;
+
+#[derive(Default)]
+struct IncomingState {
+    closed: bool,
+    sockets: Vec<Arc<TcpStream>>,
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct IncomingSockets(Arc<Mutex<IncomingState>>);
+
+pub(crate) struct IncomingSocket {
+    registry: IncomingSockets,
+    socket: Arc<TcpStream>,
+}
+
+impl IncomingSockets {
+    pub(crate) fn track(&self, stream: &TcpStream) -> std::io::Result<Option<IncomingSocket>> {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed || state.sockets.len() >= MAX_INCOMING_SOCKETS {
+            return Ok(None);
+        }
+        let socket = Arc::new(stream.try_clone()?);
+        state.sockets.push(Arc::clone(&socket));
+        Ok(Some(IncomingSocket {
+            registry: self.clone(),
+            socket,
+        }))
+    }
+
+    pub(crate) fn close_all(&self) {
+        let sockets = {
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            state.closed = true;
+            std::mem::take(&mut state.sockets)
+        };
+        for socket in sockets {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sockets
+            .len()
+    }
+}
+
+impl IncomingSocket {
+    pub(crate) fn is_closed(&self) -> bool {
+        self.registry
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed
+    }
+}
+
+impl Drop for IncomingSocket {
+    fn drop(&mut self) {
+        let mut state = self.registry.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.sockets.retain(|s| !Arc::ptr_eq(s, &self.socket));
+    }
+}
 
 /// Coordinated shutdown latch that lets waiting threads block with zero CPU
 /// wakeups and exit immediately when triggered.
@@ -140,9 +308,74 @@ pub fn cloexec_pipe(
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::thread;
     use std::time::Instant;
+
+    #[test]
+    fn idle_listener_shutdown_wakes_without_new_connection() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let stop = ListenerStop::new(&listener).expect("shutdown wake");
+        let waiting = Arc::clone(&stop);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            let stream = waiting.accept(&listener).expect("wait for shutdown");
+            tx.send(stream.is_none()).expect("receiver");
+        });
+        stop.trigger();
+        assert!(rx.recv_timeout(Duration::from_secs(2)).expect("shutdown"));
+        worker.join().expect("join listener");
+    }
+
+    #[test]
+    fn accept_failures_back_off_until_success() {
+        let mut backoff = AcceptBackoff::default();
+        let error = std::io::Error::other("test listener unavailable");
+        let retry = |backoff: &mut AcceptBackoff| backoff.retry(&error, "test listener");
+        assert_eq!(retry(&mut backoff), Duration::from_millis(10));
+        assert_eq!(retry(&mut backoff), Duration::from_millis(20));
+        for _ in 0..20 {
+            assert!(retry(&mut backoff) <= Duration::from_secs(1));
+        }
+        assert_eq!(retry(&mut backoff), Duration::from_secs(1));
+        backoff.reset();
+        assert_eq!(retry(&mut backoff), Duration::from_millis(10));
+    }
+
+    #[test]
+    fn incoming_socket_slots_release_on_drop_and_stay_closed_after_shutdown() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let mut peer =
+            TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        peer.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        let (stream, _) = listener.accept().expect("accept");
+        let registry = IncomingSockets::default();
+        let mut slots: Vec<_> = (0..MAX_INCOMING_SOCKETS)
+            .map(|_| {
+                registry
+                    .track(&stream)
+                    .expect("clone socket")
+                    .expect("capacity")
+            })
+            .collect();
+        assert!(registry.track(&stream).expect("clone socket").is_none());
+        drop(slots.pop());
+        let replacement = registry
+            .track(&stream)
+            .expect("clone socket")
+            .expect("released capacity");
+        assert!(!replacement.is_closed());
+        registry.close_all();
+        assert!(replacement.is_closed());
+        assert_eq!(registry.len(), 0);
+        assert!(registry.track(&stream).expect("clone socket").is_none());
+        match peer.read(&mut [0]) {
+            Ok(0) => {}
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset),
+            Ok(n) => assert_eq!(n, 0),
+        }
+    }
 
     #[test]
     fn shutdown_signal_wakes_waiters_immediately() {

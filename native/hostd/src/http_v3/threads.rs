@@ -52,7 +52,7 @@ pub fn handle(
         "thread-agent-vision" => handle_agent_vision(req, ctx, params),
         "thread-history-changes" => handle_history_changes(req, ctx, params),
         "thread-history-item" => handle_history_item(req, ctx, params),
-        "thread-history-prompts" => handle_history_prompts(ctx, params),
+        "thread-history-prompts" => handle_history_prompts(req, ctx, params),
         "thread-history-conversation" => handle_history_conversation(req, ctx, params),
         "thread-history-items" => handle_history_items(req, ctx, params),
         "thread-history" => handle_thread_history(req, ctx, params),
@@ -301,14 +301,20 @@ fn parse_notices_declaration(req: &V3Request<'_>) -> Result<bool, V3Response> {
     }
 }
 
-fn check_runtime_notice_gate(
+pub(crate) fn check_runtime_notice_gate(
     db: &crate::db::EmbeddedDb,
     thread_id: &str,
     notices_declared: bool,
 ) -> Result<Option<Value>, V3Response> {
     let (gap, notice) = match db.read_runtime_gap_and_notice(thread_id) {
         Ok(pair) => pair,
-        Err(_) => return Ok(None),
+        Err(_) => {
+            return Err(V3Response::error(
+                503,
+                "persistence_unavailable",
+                "Runtime history status is unavailable.",
+            ));
+        }
     };
     if gap.is_some() {
         return Err(V3Response::error(
@@ -317,25 +323,6 @@ fn check_runtime_notice_gate(
             "Thread has an unacknowledged runtime history gap; acknowledge the gap before reading.",
         ));
     }
-    if notice.is_some() && !notices_declared {
-        return Err(V3Response::error(
-            409,
-            "runtime_history_notice_unsupported",
-            "This thread has an acknowledged history gap; only a client that declares notices=v1 can read it.",
-        ));
-    }
-    Ok(notice)
-}
-
-fn check_runtime_notice_only(
-    db: &crate::db::EmbeddedDb,
-    thread_id: &str,
-    notices_declared: bool,
-) -> Result<Option<Value>, V3Response> {
-    let (_, notice) = match db.read_runtime_gap_and_notice(thread_id) {
-        Ok(pair) => pair,
-        Err(_) => return Ok(None),
-    };
     if notice.is_some() && !notices_declared {
         return Err(V3Response::error(
             409,
@@ -359,6 +346,9 @@ fn handle_history_changes(
         Ok(id) => id,
         Err(resp) => return resp,
     };
+    if let Some(supervisor) = ctx.native_supervisor {
+        supervisor.flush_runtime_events(thread_id);
+    }
     let notices_declared = match parse_notices_declaration(req) {
         Ok(flag) => flag,
         Err(resp) => return resp,
@@ -420,13 +410,8 @@ fn handle_history_changes(
         .unwrap_or(64 * 1024 * 1024) as usize;
     let turns_limit = req.query_i64("completedTurnsLimit").unwrap_or(200);
     let snapshot_seq = ctx.events.current_seq();
-    let stamp = db
-        .thread_history_replay_stamp(thread_id)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-
     if runtime_notice.is_none()
+        && let Ok(Some(stamp)) = db.thread_history_replay_stamp(thread_id)
         && let Some(replay) = ctx.events.read_thread_history_replay(
             thread_id,
             cursor,
@@ -436,13 +421,9 @@ fn handle_history_changes(
         )
         && let Ok(Some(mut data)) = db.thread_history_resume_data(thread_id, turns_limit)
     {
-        let current_stamp = db
-            .thread_history_replay_stamp(thread_id)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
         let current_notice = check_runtime_notice_gate(db, thread_id, notices_declared);
-        if current_stamp == stamp
+        if let Ok(Some(current_stamp)) = db.thread_history_replay_stamp(thread_id)
+            && current_stamp == stamp
             && ctx
                 .events
                 .is_thread_history_replay_current(thread_id, &replay.generation)
@@ -457,24 +438,28 @@ fn handle_history_changes(
                 (true, Some(idx)) => Value::String(encode_completed_turn_cursor(idx)),
                 _ => Value::Null,
             };
-            let batches: Vec<Value> = replay
-                .batches
-                .into_iter()
-                .map(|b| json!({ "seq": b.seq, "events": b.events }))
-                .collect();
-            let payload = json!({
+            #[derive(serde::Serialize)]
+            struct ReplayPayload {
+                #[serde(flatten)]
+                metadata: Value,
+                batches: Vec<crate::events::ThreadReplayBatch>,
+            }
+            let metadata = json!({
                 "kind": "events",
                 "snapshotSeq": snapshot_seq,
                 "runtimeResumeCursor": replay.cursor,
-                "batches": batches,
                 "thread": data.get("thread").cloned().unwrap_or(Value::Null),
                 "runtimeStateCurrent": true,
                 "completedTurns": data.get("turns").cloned().unwrap_or_else(|| json!([])),
                 "completedTurnsNextCursor": next_turn_cursor,
                 "contextUsage": data.get("contextUsage").cloned().unwrap_or(Value::Null),
-                "backgroundTasks": [],
-                "followUpQueue": Value::Null,
+                "backgroundTasks": ctx.native_supervisor.map(|n| n.thread_sessions().read_thread_background_tasks(thread_id)).unwrap_or_default(),
+                "followUpQueue": read_live_follow_up_queue(ctx, thread_id),
             });
+            let payload = ReplayPayload {
+                metadata,
+                batches: replay.batches,
+            };
             if let Ok(serialized) = serde_json::to_string(&payload) {
                 let wire_bytes = serialized.len();
                 let decode_bytes = serialized.encode_utf16().count().saturating_mul(2);
@@ -519,6 +504,9 @@ fn handle_history_item(
         Ok(id) => id,
         Err(resp) => return resp,
     };
+    if let Some(supervisor) = ctx.native_supervisor {
+        supervisor.flush_runtime_events(thread_id);
+    }
     let notices_declared = match parse_notices_declaration(req) {
         Ok(flag) => flag,
         Err(resp) => return resp,
@@ -551,6 +539,7 @@ fn handle_history_item(
 }
 
 fn handle_history_prompts(
+    req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     params: &BTreeMap<String, String>,
 ) -> V3Response {
@@ -562,6 +551,16 @@ fn handle_history_prompts(
         Ok(id) => id,
         Err(resp) => return resp,
     };
+    if let Some(supervisor) = ctx.native_supervisor {
+        supervisor.flush_runtime_events(thread_id);
+    }
+    let notices_declared = match parse_notices_declaration(req) {
+        Ok(flag) => flag,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = check_runtime_notice_gate(db, thread_id, notices_declared) {
+        return resp;
+    }
     match db.thread_prompt_index(thread_id) {
         Ok(Some(val)) => V3Response::json(200, val),
         Ok(None) => V3Response::error(404, "thread_not_found", "Thread not found."),
@@ -582,6 +581,16 @@ fn handle_history_conversation(
         Ok(id) => id,
         Err(resp) => return resp,
     };
+    if let Some(supervisor) = ctx.native_supervisor {
+        supervisor.flush_runtime_events(thread_id);
+    }
+    let notices_declared = match parse_notices_declaration(req) {
+        Ok(flag) => flag,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = check_runtime_notice_gate(db, thread_id, notices_declared) {
+        return resp;
+    }
     if !db.thread_exists(thread_id) {
         return V3Response::error(404, "thread_not_found", "Thread not found.");
     }
@@ -613,6 +622,9 @@ fn handle_history_items(
         Ok(id) => id,
         Err(resp) => return resp,
     };
+    if let Some(supervisor) = ctx.native_supervisor {
+        supervisor.flush_runtime_events(thread_id);
+    }
     let notices_declared = match parse_notices_declaration(req) {
         Ok(flag) => flag,
         Err(resp) => return resp,
@@ -624,17 +636,11 @@ fn handle_history_items(
     let before = req
         .query_i64("beforePosition")
         .or_else(|| req.query_i64("beforeSeq"));
-    let runtime_notice = if before.is_none() {
-        match check_runtime_notice_gate(db, thread_id, notices_declared) {
-            Ok(notice) => notice,
-            Err(resp) => return resp,
-        }
-    } else {
-        match check_runtime_notice_only(db, thread_id, notices_declared) {
-            Ok(notice) => notice,
-            Err(resp) => return resp,
-        }
+    let runtime_notice = match check_runtime_notice_gate(db, thread_id, notices_declared) {
+        Ok(notice) => notice,
+        Err(resp) => return resp,
     };
+
     if let Some(reads) = req.query_param("reads") {
         if reads != REMOTE_BOUNDED_READS_DECLARATION {
             return V3Response::error(
@@ -722,6 +728,9 @@ fn handle_thread_history(
         Ok(id) => id,
         Err(resp) => return resp,
     };
+    if let Some(supervisor) = ctx.native_supervisor {
+        supervisor.flush_runtime_events(thread_id);
+    }
     let notices_declared = match parse_notices_declaration(req) {
         Ok(flag) => flag,
         Err(resp) => return resp,
@@ -801,28 +810,35 @@ fn handle_thread_history(
         let unchanged = cache_revision.is_some()
             && history_revision.is_some()
             && cache_revision.as_deref() == history_revision;
-        let stamp = db
-            .thread_history_replay_stamp(thread_id)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
         let mut out = Map::new();
         out.insert("snapshotSeq".to_owned(), json!(snapshot_seq));
-        out.insert(
-            "runtimeResumeCursor".to_owned(),
-            json!(
-                ctx.events
-                    .thread_history_cursor(thread_id, snapshot_seq, &stamp)
-            ),
-        );
+        if let Ok(Some(stamp)) = db.thread_history_replay_stamp(thread_id) {
+            out.insert(
+                "runtimeResumeCursor".to_owned(),
+                json!(
+                    ctx.events
+                        .thread_history_cursor(thread_id, snapshot_seq, &stamp)
+                ),
+            );
+        }
         if compact_details {
             out.insert("historyProjection".to_owned(), json!("details-v1"));
         }
         out.insert("thread".to_owned(), thread);
         out.insert("reads".to_owned(), json!(REMOTE_BOUNDED_READS_DECLARATION));
-        out.insert("backgroundTasks".to_owned(), json!([]));
+        out.insert(
+            "backgroundTasks".to_owned(),
+            json!(
+                ctx.native_supervisor
+                    .map(|n| n.thread_sessions().read_thread_background_tasks(thread_id))
+                    .unwrap_or_default()
+            ),
+        );
         if !is_terminal {
-            out.insert("followUpQueue".to_owned(), Value::Null);
+            out.insert(
+                "followUpQueue".to_owned(),
+                read_live_follow_up_queue(ctx, thread_id),
+            );
         }
         if let Some(notice) = runtime_notice {
             out.insert("runtimeNotice".to_owned(), notice);
@@ -1010,9 +1026,19 @@ fn handle_thread_history(
     }
     out.insert("completedTurns".to_owned(), Value::Array(completed_turns));
     out.insert("contextUsage".to_owned(), context_usage);
-    out.insert("backgroundTasks".to_owned(), json!([]));
+    out.insert(
+        "backgroundTasks".to_owned(),
+        json!(
+            ctx.native_supervisor
+                .map(|n| n.thread_sessions().read_thread_background_tasks(thread_id))
+                .unwrap_or_default()
+        ),
+    );
     if !is_terminal {
-        out.insert("followUpQueue".to_owned(), Value::Null);
+        out.insert(
+            "followUpQueue".to_owned(),
+            read_live_follow_up_queue(ctx, thread_id),
+        );
     }
     if let Some(scrollback) = val
         .get("terminalScrollback")
@@ -1041,6 +1067,9 @@ fn handle_thread_turns(
         Ok(id) => id,
         Err(resp) => return resp,
     };
+    if let Some(supervisor) = ctx.native_supervisor {
+        supervisor.flush_runtime_events(thread_id);
+    }
     let notices_declared = match parse_notices_declaration(req) {
         Ok(flag) => flag,
         Err(resp) => return resp,
@@ -1048,7 +1077,7 @@ fn handle_thread_turns(
     if req.query_param("reads") != Some(REMOTE_BOUNDED_READS_DECLARATION) {
         return V3Response::error(
             400,
-            "invalid_bounded_read",
+            "invalid_reads_capability",
             "GET /api/threads/{threadId}/turns requires reads=bounded-v1.",
         );
     }
@@ -1105,6 +1134,13 @@ fn handle_thread_start_existing(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if super::has_untrusted_launch_overrides("startThread", &body) {
+        return V3Response::error(
+            400,
+            "invalid_request",
+            "Process launch overrides are not allowed.",
+        );
+    }
     let Some(thread_id) = body
         .get("threadId")
         .and_then(Value::as_str)
@@ -1684,6 +1720,13 @@ fn handle_thread_command(
 
     match kind.as_str() {
         "start" => {
+            if super::has_untrusted_launch_overrides("startThread", &body) {
+                return V3Response::error(
+                    400,
+                    "invalid_request",
+                    "Process launch overrides are not allowed.",
+                );
+            }
             if body.get("providerSwitch").is_some_and(|v| !v.is_null()) {
                 return V3Response::error(
                     400,
@@ -2678,7 +2721,11 @@ fn handle_runtime_gap_ack(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let Some(token) = body.get("episodeToken").and_then(Value::as_str) else {
+    let Some(token) = body
+        .get("episodeToken")
+        .and_then(Value::as_str)
+        .filter(|token| !token.is_empty())
+    else {
         return V3Response::error(400, "invalid_request", "episodeToken is required.");
     };
     let digest: String = Sha256::digest(body.to_string().as_bytes())
@@ -2686,7 +2733,7 @@ fn handle_runtime_gap_ack(
         .map(|b| format!("{b:02x}"))
         .collect();
     let principal_id = session.map(|s| json!(s.session_id)).unwrap_or(Value::Null);
-    if let Ok(claim) = db.execute_op(
+    let claim = match db.execute_op(
         "claim_remote_command",
         &json!({
             "commandId": cmd_id,
@@ -2695,73 +2742,118 @@ fn handle_runtime_gap_ack(
             "requestDigest": digest,
         }),
     ) {
-        match claim.get("state").and_then(Value::as_str) {
-            Some("completed") => {
-                return V3Response::json(
-                    200,
-                    claim
-                        .get("response")
-                        .cloned()
-                        .unwrap_or_else(|| json!({ "ok": true })),
-                );
-            }
-            Some("conflict") => {
-                return V3Response::error(
-                    409,
-                    "command_id_conflict",
-                    "Command ID already used for a different request.",
-                );
-            }
-            Some("uncertain") => {
-                return V3Response::error(
-                    409,
-                    "command_outcome_uncertain",
-                    "Previous attempt outcome is uncertain.",
-                );
-            }
-            _ => {}
+        Ok(claim) => claim,
+        Err(_) => {
+            return V3Response::error(
+                503,
+                "persistence_unavailable",
+                "Command receipt is unavailable.",
+            );
+        }
+    };
+    match claim.get("state").and_then(Value::as_str) {
+        Some("claimed") => {}
+        Some("completed") => {
+            return V3Response::json(
+                200,
+                claim
+                    .get("response")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "ok": true })),
+            );
+        }
+        Some("conflict") => {
+            return V3Response::error(
+                409,
+                "command_id_conflict",
+                "Command ID already used for a different request.",
+            );
+        }
+        _ => {
+            return V3Response::error(
+                409,
+                "command_outcome_uncertain",
+                "Previous attempt outcome is uncertain.",
+            );
         }
     }
-    let Some(episode_id) = token.strip_prefix("gap2:e") else {
-        let (gap, notice) = db
-            .read_runtime_gap_and_notice(thread_id)
-            .unwrap_or((None, None));
-        let res = if let Some(notice) = notice {
+    let complete = |response: Value| match db.execute_op(
+        "complete_remote_command",
+        &json!({ "commandId": cmd_id, "response": response }),
+    ) {
+        Ok(_) => V3Response::json(200, response),
+        Err(_) => V3Response::error(
+            503,
+            "persistence_unavailable",
+            "Command receipt could not be saved.",
+        ),
+    };
+    let history_unavailable = || {
+        let _ = db.execute_op("reset_remote_command", &json!({ "commandId": cmd_id }));
+        V3Response::error(
+            503,
+            "persistence_unavailable",
+            "Runtime history is unavailable.",
+        )
+    };
+    let crate::db::RuntimeGapState {
+        gap: pre_gap,
+        notice,
+        acknowledged_token,
+    } = match db.read_runtime_gap_state(thread_id) {
+        Ok(state) => state,
+        Err(_) => {
+            return history_unavailable();
+        }
+    };
+    let tokens_equal = |stored: &str| {
+        crate::db::valid_runtime_notice_token(token)
+            && crate::db::valid_runtime_notice_token(stored)
+            && stored.eq_ignore_ascii_case(token)
+    };
+    let already = acknowledged_token.as_deref().is_some_and(tokens_equal);
+    let matches_current = pre_gap
+        .as_ref()
+        .and_then(|g| g.get("token"))
+        .and_then(Value::as_str)
+        .is_some_and(tokens_equal);
+    if already || !matches_current {
+        let res = if already {
+            json!({ "outcome": "already", "notice": notice })
+        } else {
+            json!({ "outcome": "stale", "current": pre_gap })
+        };
+        return complete(res);
+    }
+    let complete_changed = || {
+        let crate::db::RuntimeGapState {
+            gap,
+            notice,
+            acknowledged_token,
+        } = match db.read_runtime_gap_state(thread_id) {
+            Ok(state) => state,
+            Err(_) => {
+                return history_unavailable();
+            }
+        };
+        let res = if acknowledged_token.as_deref().is_some_and(tokens_equal) {
             json!({ "outcome": "already", "notice": notice })
         } else {
             json!({ "outcome": "stale", "current": gap })
         };
-        let _ = db.execute_op(
-            "complete_remote_command",
-            &json!({ "commandId": cmd_id, "response": res }),
-        );
-        return V3Response::json(200, res);
+        complete(res)
     };
-    let (pre_gap, _) = db
-        .read_runtime_gap_and_notice(thread_id)
-        .unwrap_or((None, None));
-    let Ok(Some(ack_inputs)) = db.read_runtime_gap_ack_inputs(thread_id) else {
-        let (gap, notice) = db
-            .read_runtime_gap_and_notice(thread_id)
-            .unwrap_or((None, None));
-        let res = if let Some(notice) = notice {
-            json!({ "outcome": "already", "notice": notice })
-        } else {
-            json!({ "outcome": "stale", "current": gap })
-        };
-        let _ = db.execute_op(
-            "complete_remote_command",
-            &json!({ "commandId": cmd_id, "response": res }),
-        );
-        return V3Response::json(200, res);
+    let ack_inputs = match db.read_runtime_gap_ack_inputs(thread_id) {
+        Ok(Some(inputs)) => inputs,
+        Ok(None) => return complete_changed(),
+        Err(_) => {
+            return history_unavailable();
+        }
     };
-    if !ack_inputs.episode_id.eq_ignore_ascii_case(episode_id) {
+    let input_token = format!("gap2:e{}", ack_inputs.episode_id);
+    if !input_token.eq_ignore_ascii_case(token) {
         let res = json!({ "outcome": "stale", "current": pre_gap });
-        let _ = db.execute_op(
-            "complete_remote_command",
-            &json!({ "commandId": cmd_id, "response": res }),
-        );
-        return V3Response::json(200, res);
+        return complete(res);
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2779,36 +2871,25 @@ fn handle_runtime_gap_ack(
         "now": now,
     });
     match db.execute_op("acknowledge_runtime_gap", &ack_params) {
-        Ok(val) if val.is_null() => {
-            let (gap, notice) = db
-                .read_runtime_gap_and_notice(thread_id)
-                .unwrap_or((None, None));
-            let res = if let Some(notice) = notice {
-                json!({ "outcome": "already", "notice": notice })
-            } else {
-                json!({ "outcome": "stale", "current": gap })
-            };
-            let _ = db.execute_op(
-                "complete_remote_command",
-                &json!({ "commandId": cmd_id, "response": res }),
-            );
-            V3Response::json(200, res)
-        }
+        Ok(val) if val.is_null() => complete_changed(),
         Ok(_) => {
-            let (_, notice) = db
-                .read_runtime_gap_and_notice(thread_id)
-                .unwrap_or((None, None));
+            let (_, notice) = match db.read_runtime_gap_and_notice(thread_id) {
+                Ok(pair) => pair,
+                Err(_) => {
+                    return V3Response::error(
+                        503,
+                        "persistence_unavailable",
+                        "Runtime history is unavailable.",
+                    );
+                }
+            };
             let res = json!({
                 "outcome": "applied",
                 "notice": notice.unwrap_or(Value::Null),
                 "descriptor": pre_gap.unwrap_or(Value::Null),
                 "supersededAcceptedEvents": 0,
             });
-            let _ = db.execute_op(
-                "complete_remote_command",
-                &json!({ "commandId": cmd_id, "response": res }),
-            );
-            V3Response::json(200, res)
+            complete(res)
         }
         Err(err) => {
             let _ = db.execute_op(
@@ -2921,6 +3002,16 @@ fn run_receipted_supervisor_call(
     }
 }
 
+fn read_live_follow_up_queue(ctx: &V3DispatchContext<'_>, thread_id: &str) -> Value {
+    ctx.native_supervisor
+        .map(|n| {
+            n.dispatch("getThreadFollowUpQueue", &json!({"threadId": thread_id}))
+                .and_then(Result::ok)
+                .unwrap_or(Value::Null)
+        })
+        .unwrap_or(Value::Null)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -3029,6 +3120,8 @@ mod tests {
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",
             direct_loopback_peer: true,
+            forwards: None,
+            environments: None,
             db: Some(&db),
             auth: Some(&auth),
             events: &events,
@@ -3061,6 +3154,92 @@ mod tests {
             ),
         ];
 
+        let receipt_db = rusqlite::Connection::open(tmp.path().join("state.sqlite")).unwrap();
+        receipt_db.execute_batch(
+            "INSERT INTO thread_runtime_gap_notices VALUES('t2','gap2:s5','suspect','unclean-epoch',1,8,1,50,50);"
+        ).unwrap();
+        for (command_id, body, outcome) in [
+            (
+                "ack-legacy",
+                br#"{"episodeToken":"gap2:s5"}"#.as_slice(),
+                "already",
+            ),
+            (
+                "ack-prefix",
+                br#"{"episodeToken":"GAP2:s5"}"#.as_slice(),
+                "stale",
+            ),
+            (
+                "ack-epoch",
+                br#"{"episodeToken":"gap2:s05"}"#.as_slice(),
+                "stale",
+            ),
+        ] {
+            let mut request_headers = headers.clone();
+            request_headers.push((REMOTE_COMMAND_ID_HEADER.to_owned(), command_id.to_owned()));
+            let response = dispatch_v3_api(
+                &V3Request {
+                    method: "POST",
+                    path: "/api/threads/t2/runtime/gap/acknowledge",
+                    query: &[("notices".to_owned(), "v1".to_owned())],
+                    headers: &request_headers,
+                    body,
+                },
+                &ctx,
+            )
+            .unwrap();
+            assert_eq!(response.status, 200);
+            let result: Value = serde_json::from_slice(&response.body).unwrap();
+            assert_eq!(result["outcome"], outcome);
+        }
+        let mut ack_headers = headers.clone();
+        ack_headers.push((
+            REMOTE_COMMAND_ID_HEADER.to_owned(),
+            "ack-failure".to_owned(),
+        ));
+        let ack_query = vec![("notices".to_owned(), "v1".to_owned())];
+        let ack_body = br#"{"episodeToken":"gap2:s1"}"#;
+        let acknowledge = |headers: &[(String, String)]| {
+            dispatch_v3_api(
+                &V3Request {
+                    method: "POST",
+                    path: "/api/threads/t1/runtime/gap/acknowledge",
+                    query: &ack_query,
+                    headers,
+                    body: ack_body,
+                },
+                &ctx,
+            )
+            .unwrap()
+        };
+        receipt_db.execute_batch("CREATE TRIGGER deny_claim BEFORE INSERT ON remote_command_receipts BEGIN SELECT RAISE(ABORT, 'claim failed'); END;").unwrap();
+        assert_eq!(acknowledge(&ack_headers).status, 503);
+        receipt_db.execute_batch("DROP TRIGGER deny_claim; CREATE TRIGGER deny_complete BEFORE UPDATE ON remote_command_receipts BEGIN SELECT RAISE(ABORT, 'complete failed'); END;").unwrap();
+        assert_eq!(acknowledge(&ack_headers).status, 503);
+        receipt_db
+            .execute_batch("DROP TRIGGER deny_complete")
+            .unwrap();
+        assert_eq!(acknowledge(&ack_headers).status, 409);
+
+        receipt_db.execute_batch(
+            "INSERT INTO thread_runtime_gap_notices VALUES('t1','invalid-token','suspect','unclean-epoch',1,8,1,50,50);"
+        ).unwrap();
+        let mut retry_headers = headers.clone();
+        retry_headers.push((
+            REMOTE_COMMAND_ID_HEADER.to_owned(),
+            "ack-read-failure".to_owned(),
+        ));
+        assert_eq!(acknowledge(&retry_headers).status, 503);
+        receipt_db
+            .execute_batch("DELETE FROM thread_runtime_gap_notices WHERE thread_id='t1'")
+            .unwrap();
+        let retried = acknowledge(&retry_headers);
+        assert_eq!(retried.status, 200);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&retried.body).unwrap()["outcome"],
+            "stale"
+        );
+
         // History snapshot carries ct1/hr1 cursor and reads=bounded-v1.
         let history_query = vec![
             ("reads".to_owned(), "bounded-v1".to_owned()),
@@ -3085,6 +3264,34 @@ mod tests {
                 .as_str()
                 .is_some_and(|c| c.starts_with("hr1."))
         );
+
+        // A missing revision must not match an empty stamp from a failed read.
+        receipt_db
+            .execute_batch("ALTER TABLE thread_history_revisions RENAME TO unavailable_revisions")
+            .unwrap();
+        let mut changes_query = history_query.clone();
+        changes_query.push((
+            "cursor".to_owned(),
+            events.thread_history_cursor("t1", events.current_seq(), ""),
+        ));
+        let changes = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/threads/t1/history/changes",
+                query: &changes_query,
+                headers: &headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("changes");
+        receipt_db
+            .execute_batch("ALTER TABLE unavailable_revisions RENAME TO thread_history_revisions")
+            .unwrap();
+        assert_eq!(changes.status, 200);
+        let body: Value = serde_json::from_slice(&changes.body).unwrap();
+        assert_eq!(body["kind"], "snapshot");
+        assert!(body["snapshot"].get("runtimeResumeCursor").is_none());
 
         // Item detail preserves item.streams object.
         let detail_query = vec![("notices".to_owned(), "v1".to_owned())];
@@ -3149,6 +3356,54 @@ mod tests {
         );
     }
 
+    #[test]
+    fn exact_gap_identity_survives_reopen_in_a_later_epoch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.sqlite");
+        {
+            let _db = EmbeddedDb::open(&path).unwrap();
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch("
+                INSERT INTO projects(id,name,location_kind,location_path,created_at)
+                  VALUES ('p','test','posix','/tmp','2026-01-01');
+                INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+                  VALUES ('t1','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+                INSERT INTO thread_runtime_gaps(thread_id, episode_id, reason, refused_events, refused_bytes, epoch, created_at)
+                VALUES ('t1', '766da4ab-0b20-4456-9cf0-7ee037449218', 'degraded', 2, 42, 0, 7);
+                UPDATE runtime_persistence_epoch SET epoch = 5 WHERE id = 1;
+            ").unwrap();
+        }
+        let db = EmbeddedDb::open(&path).unwrap();
+        let (gap, _) = db.read_runtime_gap_and_notice("t1").unwrap();
+        let gap = gap.unwrap();
+        assert_eq!(gap["token"], "gap2:e766da4ab-0b20-4456-9cf0-7ee037449218");
+        assert_eq!(gap["source"], "exact");
+        assert_eq!(gap["reason"], "degraded");
+        assert_eq!(gap["refusedEvents"], 2);
+        assert_eq!(gap["refusedBytes"], 42);
+        assert_eq!(
+            super::check_runtime_notice_gate(&db, "t1", true)
+                .unwrap_err()
+                .status,
+            503
+        );
+    }
+    #[test]
+    fn history_gates_fail_closed_when_gap_lookup_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.sqlite");
+        let db = EmbeddedDb::open(&path).unwrap();
+        assert!(super::check_runtime_notice_gate(&db, "t1", true).is_ok());
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch("DROP TABLE thread_runtime_gaps")
+            .unwrap();
+        assert_eq!(
+            super::check_runtime_notice_gate(&db, "t1", true)
+                .unwrap_err()
+                .status,
+            503
+        );
+    }
     #[test]
     fn completed_turn_cursor_round_trips_base64url_json() {
         let encoded = encode_completed_turn_cursor(250);
@@ -3281,6 +3536,8 @@ mod tests {
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",
             direct_loopback_peer: true,
+            forwards: None,
+            environments: None,
             db: Some(&db),
             auth: Some(&auth),
             events: &events,
@@ -3564,6 +3821,8 @@ mod tests {
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",
             direct_loopback_peer: true,
+            forwards: None,
+            environments: None,
             db: Some(db.as_ref()),
             auth: Some(&auth),
             events: events.as_ref(),
@@ -3810,6 +4069,8 @@ mod tests {
             http_base_url: "http://127.0.0.1:8080",
             ws_base_url: "ws://127.0.0.1:8080/ws",
             direct_loopback_peer: true,
+            forwards: None,
+            environments: None,
             db: Some(&db),
             auth: Some(&auth),
             events: &events,

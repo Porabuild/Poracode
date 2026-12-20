@@ -45,7 +45,10 @@ export class ChromeMcpIngress {
       tools: ADVERTISED_CHROME_TOOLS,
       normalizeToolName: normalizeChromeToolName,
       isKnownToolName: (name) => CHROME_TOOLS.some((tool) => tool.name === name),
-      buildContext: (identity) => this.buildContext(identity),
+      buildContext: (identity, signal) => this.buildContext(identity, signal),
+      onSessionReleased: (threadId) => {
+        this.activeSessions.delete(threadId);
+      },
       dispatchTool: (name, args, ctx) => this.dispatchWithVision(name, args, ctx),
       formatToolResult: (_name, result) => formatChromeToolResult(result),
     });
@@ -87,6 +90,7 @@ export class ChromeMcpIngress {
     let tabId = initialTarget?.attachedTabId ?? null;
     const capture = async () => {
       if (
+        ctx.signal?.aborted ||
         !connection ||
         tabId == null ||
         !isConnectionForThread() ||
@@ -98,6 +102,7 @@ export class ChromeMcpIngress {
         format: "jpeg",
         quality: 60,
       });
+      if (ctx.signal?.aborted) return null;
       return { image: `data:image/jpeg;base64,${bytes.toString("base64")}` };
     };
     const activity = this.vision.begin(ctx.threadId, "chrome", name, {
@@ -142,11 +147,17 @@ export class ChromeMcpIngress {
     }
   }
 
+  setToolRestrictions(disabled: boolean, tools: readonly string[]): void {
+    this.ingress.setToolRestrictions(disabled, tools);
+  }
+
   setAllowEval(allow: boolean): void {
+    if (this.allowEval && !allow) this.ingress.cancelRequests();
     this.allowEval = allow;
   }
 
   setAllowDataAccess(allow: boolean): void {
+    if (this.allowDataAccess && !allow) this.ingress.cancelRequests();
     this.allowDataAccess = allow;
   }
 
@@ -167,14 +178,16 @@ export class ChromeMcpIngress {
     return this.closing;
   }
 
-  private buildContext(identity: McpThreadIdentity): ChromeToolContext {
+  private buildContext(identity: McpThreadIdentity, signal: AbortSignal): ChromeToolContext {
     const sessionId = identity.threadId ?? "unscoped";
     return {
+      signal,
       connection: this.getConnection?.() ?? null,
       disabledTools: (identity.disabledTools ?? []).map(normalizeChromeToolName),
       allowEval: this.allowEval,
       allowDataAccess: this.allowDataAccess,
       setSessionActive: (active) => {
+        if (signal.aborted) return false;
         if (active) this.activeSessions.add(sessionId);
         else this.activeSessions.delete(sessionId);
         return this.activeSessions.size === 0;

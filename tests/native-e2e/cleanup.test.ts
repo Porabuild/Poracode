@@ -77,7 +77,7 @@ describe("cleanup and port reuse", () => {
       ]);
       if (outcome === "timeout") child.kill("SIGKILL");
       expect(outcome).toBe("exited");
-      expect(child.signalCode).toBe("SIGKILL");
+      expect(child.signalCode).toBe(process.platform === "win32" ? "SIGTERM" : "SIGKILL");
     } finally {
       if (timer) clearTimeout(timer);
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");

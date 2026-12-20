@@ -4,7 +4,7 @@ use crate::protocol::v3::{Connect, Provisioning};
 use std::collections::HashSet;
 use std::mem::size_of;
 use windows::Win32::Foundation::{
-    ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -19,10 +19,12 @@ use windows::Win32::Security::{
     EqualSid, GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
     TOKEN_USER, TokenUser,
 };
-use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+use windows::Win32::Storage::FileSystem::{
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
+};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_NOWAIT,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
@@ -121,15 +123,15 @@ impl PipeSecurity {
             bInheritHandle: false.into(),
         };
         let flags = if first {
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED
         } else {
-            PIPE_ACCESS_DUPLEX
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED
         };
         let handle = unsafe {
             CreateNamedPipeW(
                 PCWSTR(wide.as_ptr()),
                 flags,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_REJECT_REMOTE_CLIENTS | PIPE_NOWAIT,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 65536,
                 65536,
@@ -146,20 +148,15 @@ impl PipeSecurity {
     pub(super) fn accept(
         &self,
         pipe: &Owned,
-        stopping: &std::sync::atomic::AtomicBool,
+        stopping: &super::transport::CancelEvent,
     ) -> Result<bool, ()> {
-        loop {
-            if stopping.load(std::sync::atomic::Ordering::Acquire) {
-                return Err(());
-            }
-            match unsafe { ConnectNamedPipe(pipe.0, None) } {
-                Ok(()) => break,
-                Err(error) if error.code() == ERROR_PIPE_CONNECTED.to_hresult() => break,
-                Err(error) if error.code() == ERROR_PIPE_LISTENING.to_hresult() => {
-                    std::thread::sleep(super::POLL)
-                }
-                Err(_) => return Err(()),
-            }
+        let result = super::transport::overlapped(pipe.0, stopping, None, None, |op, _| unsafe {
+            ConnectNamedPipe(pipe.0, Some(op))
+        });
+        match result {
+            Ok(_) => (),
+            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_CONNECTED.0 as i32) => (),
+            Err(_) => return Err(()),
         }
         Ok(self.verify_client(pipe).is_ok())
     }
@@ -319,6 +316,8 @@ mod tests {
             executor_instance_id,
             control_key: [0x42; 32],
             create: true,
+            protocol_version: crate::protocol::PROTOCOL_VERSION,
+            migration_id: None,
         }
     }
 
@@ -338,6 +337,7 @@ mod tests {
             incarnation,
             client_nonce: nonce.repeat(24),
             client_proof: [0; 32],
+            migration_id: provisioning.migration_id.clone(),
         };
         request.client_proof = hmac(
             &provisioning.control_key,

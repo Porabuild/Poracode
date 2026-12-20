@@ -10,6 +10,9 @@ import type { HarnessBlocker, PairingControlResponse } from "./types.ts";
 import { readHostControlDiscovery } from "@/shared/hostOwnership/hostControlDiscovery";
 import { resolveHostRootPaths, type HostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { REAL_HOST_FIXTURE_KEY } from "./realHostRoot";
+import { launchWindowsHost } from "./windowsHostJob";
+
+const windowsHosts = new WeakMap<ChildProcess, { retire(): Promise<void> }>();
 
 export interface HeadlessLaunch {
   child: ChildProcess;
@@ -50,6 +53,15 @@ function detectUtf8Locale(): string | null {
   return cachedUtf8Locale;
 }
 
+export function isolatePassiveProviderDiscovery(inherited: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...inherited };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === "PORACODE_MOCK_AGENTS") delete env[key];
+  }
+  env.PORACODE_MOCK_AGENTS = "1";
+  return env;
+}
+
 export async function launchHeadlessServer(input: {
   readonly host: string;
   readonly port: number;
@@ -58,10 +70,11 @@ export async function launchHeadlessServer(input: {
   readonly profileNamespace: string;
   readonly startupTimeoutMs?: number;
   readonly cleanup?: ProcessCleanup;
+  readonly isolatePassiveDiscovery?: boolean;
 }): Promise<HeadlessLaunch> {
   const nativeBinding = detectServerNativeBinding(input.repoRoot);
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...(input.isolatePassiveDiscovery ? isolatePassiveProviderDiscovery(process.env) : process.env),
     PORACODE_BASE_DIR: input.profileNamespace,
     PORACODE_SECRET_STORAGE_KEY: REAL_HOST_FIXTURE_KEY,
     PORACODE_REMOTE_ACCESS_HOST: input.host,
@@ -91,19 +104,41 @@ export async function launchHeadlessServer(input: {
   }
   if (nativeBinding) env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBinding;
 
-  const child = spawn(process.execPath, [input.entrypoint], {
-    cwd: input.repoRoot,
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
-    detached: supportsProcessGroups(),
-  });
-  input.cleanup?.trackChild(child);
+  const paths = resolveHostRootPaths(input.profileNamespace);
+  const windowsHost =
+    process.platform === "win32"
+      ? await launchWindowsHost(input.entrypoint, input.repoRoot, env)
+      : undefined;
+  const child =
+    windowsHost?.child ??
+    spawn(process.execPath, [input.entrypoint], {
+      cwd: input.repoRoot,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: supportsProcessGroups(),
+    });
+  if (windowsHost) {
+    windowsHosts.set(child, windowsHost);
+    child.once("exit", () => {
+      void windowsHost.retire().catch(() => undefined);
+    });
+  }
+  input.cleanup?.trackChild(child, windowsHost ? () => stopHeadlessChild(child) : undefined);
   attachRedactedOutput(child);
 
   const httpBaseUrl = `http://${input.host}:${input.port}/`;
   const wsBaseUrl = `ws://${input.host}:${input.port}/`;
-  const paths = resolveHostRootPaths(input.profileNamespace);
-  await waitForEnvironment(httpBaseUrl, input.startupTimeoutMs ?? STARTUP_TIMEOUT_MS, child, paths);
+  try {
+    await waitForEnvironment(
+      httpBaseUrl,
+      input.startupTimeoutMs ?? STARTUP_TIMEOUT_MS,
+      child,
+      paths,
+    );
+  } catch (error) {
+    await windowsHost?.retire();
+    throw error;
+  }
   return {
     child,
     profileNamespace: input.profileNamespace,
@@ -259,7 +294,28 @@ export function attachRedactedOutput(child: ChildProcess): void {
 }
 
 export async function stopHeadlessChild(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.killed) return;
+  const windowsHost = windowsHosts.get(child);
+  if (windowsHost) {
+    try {
+      if (child.exitCode === null && child.signalCode === null) {
+        // Only the assigned bootstrap can receive this private shutdown signal.
+        if (child.connected) child.disconnect();
+        await new Promise<void>((resolve, reject) => {
+          if (child.exitCode !== null || child.signalCode !== null) return resolve();
+          const timer = setTimeout(() => reject(new Error("Host shutdown timed out")), 10000);
+          child.once("exit", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+    } finally {
+      await windowsHost.retire();
+      windowsHosts.delete(child);
+    }
+    return;
+  }
+  if (child.exitCode !== null || child.signalCode !== null) return;
   await new Promise<void>((resolve) => {
     const timer = setTimeout(() => {
       try {

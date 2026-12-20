@@ -562,6 +562,16 @@ fn connect_serve_client(
     incarnation: u64,
     client_nonce: &str,
 ) -> (UnixStream, mpsc::Receiver<String>, Value) {
+    connect_serve_client_for_instance(endpoint, root_epoch, incarnation, client_nonce, INSTANCE)
+}
+
+fn connect_serve_client_for_instance(
+    endpoint: &str,
+    root_epoch: u64,
+    incarnation: u64,
+    client_nonce: &str,
+    instance: &str,
+) -> (UnixStream, mpsc::Receiver<String>, Value) {
     let socket = UnixStream::connect(endpoint).expect("connect uds");
     socket
         .set_read_timeout(Some(Duration::from_secs(15)))
@@ -593,7 +603,7 @@ fn connect_serve_client(
     let mut socket = socket;
     send_frame(
         &mut socket,
-        json!({"type":"connect","rootId":ROOT,"executorInstanceId":INSTANCE,
+        json!({"type":"connect","rootId":ROOT,"executorInstanceId":instance,
             "protocolVersion":5,"clientNonce":client_nonce,"rootEpoch":root_epoch,
             "authorityInstanceId":AUTHORITY,"incarnation":incarnation,"clientProof":client_proof}),
     );
@@ -656,6 +666,200 @@ fn with_identity(identity: &Value, fields: Value) -> Value {
         .expect("identity object")
         .extend(fields.as_object().expect("fields object").clone());
     frame
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn durable_store_failures_never_launch_or_confirm_retirement() {
+    struct OwnedChild(Child);
+    impl Drop for OwnedChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn serve(dir: &std::path::Path, endpoint: &str, mode: &str, instance: &str) -> OwnedChild {
+        let mut child = OwnedChild(
+            Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+                .args(["--serve", dir.to_str().expect("state path")])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn serve"),
+        );
+        let mut stdin = child.0.stdin.take().expect("stdin");
+        writeln!(
+            stdin,
+            "{}",
+            json!({"rootId":ROOT,"executorInstanceId":instance,"pipeEndpoint":endpoint,
+                "controlKey":"ab".repeat(32),"protocolVersion":5,"storeMode":mode})
+        )
+        .expect("provision");
+        drop(stdin);
+        let ready = next_frame(&line_reader(child.0.stdout.take().expect("stdout")));
+        assert_eq!(ready["type"], "service-ready", "{ready}");
+        child
+    }
+
+    fn wait_exit(child: &mut OwnedChild) -> std::process::ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(status) = child.0.try_wait().expect("child status") {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "executor did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    for (index, failure) in [
+        "admit",
+        "started",
+        "retiring",
+        "exited",
+        "retired",
+        "close-instance",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = unique_dir();
+        std::fs::create_dir_all(&dir).expect("state dir");
+        let endpoint = dir.join("s.sock").to_string_lossy().into_owned();
+        let mut initial = serve(&dir, &endpoint, "create", INSTANCE);
+        let (mut socket, frames, _) = connect_serve_client(&endpoint, 1, 1, &"cd".repeat(24));
+        send_frame(
+            &mut socket,
+            json!({"v":5,"rootId":ROOT,"type":"open","rootEpoch":1,"authorityInstanceId":AUTHORITY}),
+        );
+        assert_eq!(next_frame(&frames)["type"], "opened");
+        send_frame(
+            &mut socket,
+            json!({"v":5,"rootId":ROOT,"type":"shutdown","rootEpoch":1,"authorityInstanceId":AUTHORITY}),
+        );
+        assert_eq!(next_frame(&frames)["type"], "shutdown-complete");
+        assert!(wait_exit(&mut initial).success());
+        drop(initial);
+        drop(socket);
+
+        let db = rusqlite::Connection::open(dir.join("custody.sqlite3")).expect("open store");
+        let trigger = match *failure {
+            "admit" => "BEFORE INSERT ON executions",
+            "started" => "BEFORE UPDATE OF state ON executions WHEN NEW.state='running'",
+            "retiring" => "BEFORE UPDATE OF state ON executions WHEN NEW.state='retiring'",
+            "exited" => "BEFORE UPDATE OF state ON executions WHEN NEW.state='exited'",
+            "retired" => "BEFORE UPDATE OF state ON executions WHEN NEW.state='retired'",
+            _ => "BEFORE UPDATE OF closed ON instances WHEN NEW.closed=1",
+        };
+        db.execute_batch(&format!(
+            "CREATE TRIGGER fail_write {trigger} BEGIN \
+             SELECT sum(x) FROM (WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<2000000) SELECT x FROM n); \
+             SELECT RAISE(ABORT, 'fixture failure'); END;"
+        ))
+        .expect("install failure trigger");
+        drop(db);
+
+        let second_instance = uuid_like(0x72);
+        let mut child = serve(&dir, &endpoint, "open", &second_instance);
+        let (mut socket, frames, _) =
+            connect_serve_client_for_instance(&endpoint, 2, 2, &"ef".repeat(24), &second_instance);
+        send_frame(
+            &mut socket,
+            json!({"v":5,"rootId":ROOT,"type":"open","rootEpoch":2,"authorityInstanceId":AUTHORITY}),
+        );
+        assert_eq!(next_frame(&frames)["type"], "opened");
+        let marker = dir.join("ran");
+        let identity = exec_fields(&uuid_like(0x71), 1);
+        let mut observed = Vec::new();
+        if *failure != "close-instance" {
+            let start = with_identity(
+                &identity,
+                json!({"v":5,"rootId":ROOT,"rootEpoch":2,"authorityInstanceId":AUTHORITY,
+                "type":"start","scopeKey":"store-failure","command":"/bin/sh",
+                "args":["-c","printf ran > \"$1\"; cat", "sh",marker.to_str().expect("marker path")],
+                "cwd":"/","env":{},"cols":80,"rows":24,"mode":"pipe"}),
+            );
+            send_frame(&mut socket, start);
+            loop {
+                let frame = next_frame(&frames);
+                let kind = frame["type"].as_str().expect("frame type").to_owned();
+                observed.push(kind.clone());
+                if kind == "started" {
+                    send_frame(
+                        &mut socket,
+                        with_identity(&identity, json!({"v":5,"rootId":ROOT,"type":"close"})),
+                    );
+                }
+                if kind == "error" || kind == "retired" {
+                    break;
+                }
+            }
+        } else {
+            send_frame(
+                &mut socket,
+                json!({"v":5,"rootId":ROOT,"type":"shutdown","rootEpoch":2,"authorityInstanceId":AUTHORITY}),
+            );
+            match frames.recv_timeout(Duration::from_secs(15)) {
+                Ok(line) => {
+                    let frame: Value = serde_json::from_str(&line).expect("frame JSON");
+                    observed.push(frame["type"].as_str().expect("frame type").to_owned());
+                }
+                Err(error) => assert_eq!(
+                    error,
+                    mpsc::RecvTimeoutError::Disconnected,
+                    "shutdown did not finish"
+                ),
+            }
+        }
+        let _ = writeln!(
+            socket,
+            "{}",
+            json!({"v":5,"rootId":ROOT,"type":"shutdown","rootEpoch":2,"authorityInstanceId":AUTHORITY})
+        );
+        drop(socket);
+        let status = wait_exit(&mut child);
+        let marker_exists = marker.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        match *failure {
+            "admit" | "started" => {
+                assert!(
+                    !observed.iter().any(|kind| kind == "started"),
+                    "{failure}: {observed:?}"
+                );
+                assert!(
+                    !marker_exists,
+                    "{failure}: child executed before durable admission"
+                );
+            }
+            "retiring" | "exited" | "retired" => {
+                assert!(
+                    observed.iter().any(|kind| kind == "started"),
+                    "{failure}: {observed:?}"
+                );
+                assert!(
+                    observed.iter().any(|kind| kind == "error"),
+                    "{failure}: {observed:?}"
+                );
+                assert!(
+                    !observed.iter().any(|kind| kind == "retired"),
+                    "{failure}: {observed:?}"
+                );
+                if *failure == "exited" {
+                    assert!(!observed.iter().any(|kind| kind == "exited"));
+                }
+            }
+            _ => assert!(
+                !observed.iter().any(|kind| kind == "shutdown-complete"),
+                "{failure}: {observed:?}"
+            ),
+        }
+        assert!(
+            !status.success(),
+            "case {index} unexpectedly exited successfully: {observed:?}"
+        );
+    }
 }
 
 // POSIX host-restart recovery: the custody daemon outlives its client

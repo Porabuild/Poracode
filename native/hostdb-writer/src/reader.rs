@@ -1679,6 +1679,7 @@ struct RuntimeItemRow {
     payload: Option<String>,
     streams: Option<String>,
     parent_item_id: Option<String>,
+    has_children: bool,
 }
 
 fn read_runtime_item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RuntimeItemRow> {
@@ -1690,6 +1691,7 @@ fn read_runtime_item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RuntimeIte
         payload: row.get(4)?,
         streams: row.get(5)?,
         parent_item_id: row.get(6)?,
+        has_children: false,
     })
 }
 
@@ -2893,7 +2895,7 @@ fn classify_runtime_row(
     conn: &Connection,
     thread_id: &str,
     row: &RuntimeItemRow,
-    child_ids: &HashMap<String, ()>,
+    has_children: bool,
     has_image_refs: bool,
 ) -> OpResult<TimelineKind> {
     if row.parent_item_id.is_some() || HIDDEN_TIMELINE_TYPES.contains(&row.item_type.as_str()) {
@@ -2930,7 +2932,7 @@ fn classify_runtime_row(
     if !GROUP_TIMELINE_TYPES.contains(&row.item_type.as_str()) {
         return Ok(TimelineKind::Item);
     }
-    if child_ids.contains_key(&row.item_id) {
+    if has_children {
         return Ok(TimelineKind::Item);
     }
     if let Some(payload) = payload.as_ref()
@@ -2997,7 +2999,13 @@ fn select_runtime_page_rows(
     target_timeline_entry_count: Option<i64>,
 ) -> OpResult<RuntimePageSelection> {
     let classify = |row: &RuntimeItemRow| {
-        classify_runtime_row(conn, thread_id, row, child_ids, has_image_refs)
+        classify_runtime_row(
+            conn,
+            thread_id,
+            row,
+            child_ids.contains_key(&row.item_id),
+            has_image_refs,
+        )
     };
     select_page(
         before_position,
@@ -10200,6 +10208,60 @@ mod tests {
         assert_eq!(with_items["keptMeta"][0]["position"], 1);
         assert_eq!(with_items["newestCandidatePosition"], 1);
         assert_eq!(with_items["itemsOmitted"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_history_classifies_parents_outside_the_selected_window() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        insert_item(
+            &conn,
+            "group",
+            0,
+            "tool_call",
+            Some(r#"{"name":"tool"}"#),
+            "{}",
+        )?;
+        insert_item(
+            &conn,
+            "parent",
+            1,
+            "tool_call",
+            Some(r#"{"name":"tool"}"#),
+            "{}",
+        )?;
+        insert_item(&conn, "child", 2, "assistant_message", None, "{}")?;
+        conn.execute_batch(
+            "UPDATE thread_runtime_items SET parent_item_id='parent' WHERE item_id='child';
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+             INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,parent_item_id)
+             SELECT 't1','other-'||i,10+i,'assistant_message','completed','unrelated-'||i FROM n;",
+        )
+        .map_err(|e| e.to_string())?;
+        let read = || {
+            execute(
+                &conn,
+                "read_bounded_history_items",
+                json!({
+                    "input": {"threadId": "t1", "limit": 1, "beforePosition": 2},
+                    "caps": caps_value(),
+                }),
+            )
+            .and_then(|body| parse_body(&body))
+        };
+        let page = read()?;
+        assert_eq!(page["items"].as_array().map(Vec::len), Some(1));
+        assert_eq!(page["items"][0]["id"], "parent");
+        assert_eq!(page["nextCursor"], 1);
+        conn.execute(
+            "UPDATE thread_runtime_items SET parent_item_id=NULL WHERE item_id='child'",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        let page = read()?;
+        assert_eq!(page["items"].as_array().map(Vec::len), Some(2));
+        assert!(page["nextCursor"].is_null());
         Ok(())
     }
 
