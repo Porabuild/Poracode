@@ -976,6 +976,10 @@ export class BrowserPanelManager {
     return this.loginCoordinator.captureLoginCookies(opts);
   }
 
+  captureLoginValues(opts: Parameters<BrowserLoginCaptureCoordinator["captureLoginValues"]>[0]) {
+    return this.loginCoordinator.captureLoginValues(opts);
+  }
+
   captureLoginLocalStorage(opts: {
     loginUrl: string;
     keys: string[];

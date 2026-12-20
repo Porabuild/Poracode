@@ -273,3 +273,25 @@ describe("UsageLoginManager API-key flow", () => {
     expect(hasUsageSecret(cacheDir, "zai")).toBe(false);
   });
 });
+
+describe("billing snapshot storage", () => {
+  it("seals only the confirmed amounts and capture time and removes them on unlink", async () => {
+    const panel = {
+      ...makePanel(),
+      captureLoginValues: async () => ({
+        ok: true,
+        values: { account: "omit", amounts: JSON.stringify({ cents: 123, gcpCents: 456 }) },
+      }),
+    };
+    const manager = newManager(panel);
+    await expect(manager.startLogin("gemini")).resolves.toEqual({ ok: true });
+    expect(panel.captureLoginCookies).not.toHaveBeenCalled();
+    expect(JSON.parse(getUsageSecret(cacheDir, "gemini", "aiStudioPrepay")!)).toEqual({
+      cents: 123,
+      gcpCents: 456,
+      capturedAt: expect.any(Number),
+    });
+    await manager.clearLogin("gemini");
+    expect(manager.getLoginState().stored.gemini).toBe(false);
+  });
+});

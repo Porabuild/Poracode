@@ -147,6 +147,35 @@ export class UsageLoginManager {
     config: ProviderLoginConfig,
     panel: BrowserPanelManager,
   ): Promise<UsageLoginResult> {
+    if (config.kind === "balance") {
+      const result = await panel.captureLoginValues({
+        loginUrl: config.loginUrl,
+        providerLabel: usageProviderLabel(providerId),
+        timeoutMs: LOGIN_TIMEOUT_MS,
+        requiredKey: "amounts",
+        revalidate: true,
+        read: async (tab): Promise<Record<string, string>> => {
+          const reading = await config.read(tab.webContents);
+          if (!reading) return {};
+          const { account, ...amounts } = reading;
+          return { account, amounts: JSON.stringify(amounts) };
+        },
+      });
+      if (!result.ok || !result.values?.amounts)
+        return {
+          ok: false,
+          ...(result.cancelled ? { cancelled: true } : {}),
+          ...(result.error ? { error: result.error } : {}),
+        };
+      const amounts = JSON.parse(result.values.amounts) as Record<string, number>;
+      setUsageSecret(
+        this.paths.cacheDir,
+        providerId,
+        config.secretKey,
+        JSON.stringify({ ...amounts, capturedAt: Date.now() }),
+      );
+      return { ok: true };
+    }
     if (config.kind === "github-device") {
       return this.runGitHubDeviceLogin(providerId, config, panel);
     }

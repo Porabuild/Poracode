@@ -6,6 +6,7 @@ import { formatResetCountdown } from "@poracode/agents-usage/formatters";
 import type { UsageSnapshot } from "@poracode/agents-usage/types";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { LocalActivityLine, UsageCostLine } from "./UsageCostLine";
+import { UsageCreditsRow } from "./UsageProviderCardView";
 import { PaceLine } from "./UsageWindowBars";
 import {
   usageWindowDisplayLabel,
@@ -84,6 +85,8 @@ export function UsageTooltipBody(props: {
             );
           })}
         </div>
+      ) : snapshot?.status === "ok" && snapshot.credits?.additional?.length ? (
+        <UsageCreditsRow credits={snapshot.credits} showSeparator={false} />
       ) : snapshot?.status === "ok" && snapshot.cost ? (
         // Providers that meter spend instead of quota windows (no `windowIds`)
         // would otherwise render an empty tooltip body.

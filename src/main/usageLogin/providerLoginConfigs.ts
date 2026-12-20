@@ -3,6 +3,7 @@ import {
   allUsageProviderDescriptors,
   MUSE_DASHBOARD_URL,
 } from "@poracode/agents-usage";
+import { readAiStudioBalance } from "./aiStudioBalance";
 import { isOpenCodeLoginCookieLive } from "./openCodeLoginProbe";
 import { isQoderLoginCookieLive } from "./qoderLoginProbe";
 
@@ -63,7 +64,18 @@ export interface ApiKeyLoginConfig {
   kind: "api-key";
 }
 
+/** A confirmed balance reading, with no browser credentials copied to the host. */
+interface BalanceLoginConfig {
+  kind: "balance";
+  loginUrl: string;
+  secretKey: string;
+  read: (
+    contents: Electron.WebContents,
+  ) => Promise<({ account: string } & Record<string, string | number>) | undefined>;
+}
+
 export type ProviderLoginConfig =
+  | BalanceLoginConfig
   | CookieLoginConfig
   | GitHubDeviceLoginConfig
   | LocalStorageLoginConfig
@@ -103,6 +115,12 @@ function isMuseTeamDashboardUrl(url: string): boolean {
 }
 
 export const PROVIDER_CONFIGS: Record<string, ProviderLoginConfig> = {
+  gemini: {
+    kind: "balance",
+    loginUrl: "https://aistudio.google.com/billing",
+    secretKey: "aiStudioPrepay",
+    read: readAiStudioBalance,
+  },
   copilot: {
     kind: "github-device",
     host: "github.com",

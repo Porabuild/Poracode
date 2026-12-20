@@ -30,6 +30,7 @@ export function UsageProviderCard(props: {
     apiKey,
     setApiKey,
     handleSignIn,
+    refreshBrowserBalance,
     handleSubmitApiKey,
     handleSignOut,
   } = useUsageProviderLogin(id);
@@ -44,7 +45,7 @@ export function UsageProviderCard(props: {
       {...props}
       snapshot={snapshot}
       refreshing={refreshing}
-      onRefresh={() => void refresh()}
+      onRefresh={() => void (refreshBrowserBalance ? handleSignIn() : refresh())}
       credentialActions={
         <>
           {optionalBrowserSignIn ? (

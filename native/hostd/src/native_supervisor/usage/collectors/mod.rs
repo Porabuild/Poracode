@@ -272,7 +272,7 @@ pub(super) fn gemini_credential_generation(home: &Path) -> String {
         home.join(".gemini")
     };
     let path = dir.join("oauth_creds.json");
-    format!("{path:?}:{}", credential_file_generation(&path))
+    format!("billing-v1:{path:?}:{}", credential_file_generation(&path))
 }
 
 pub(super) fn default_gemini_credential_generation() -> Option<String> {

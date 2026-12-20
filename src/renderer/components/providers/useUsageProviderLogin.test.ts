@@ -241,3 +241,36 @@ describe("useUsageProviderLogin", () => {
     expect(useProviderUsageStore.getState().snapshots.zai?.status).toBe("ok");
   });
 });
+
+describe("optional billing snapshot", () => {
+  it("offers local billing sign-in and preserves remote scope", () => {
+    const snapshot: UsageSnapshot = {
+      providerId: "gemini",
+      status: "auth-missing",
+      windows: [],
+      fetchedAt: 1,
+    };
+    bridgeMock.isRemoteSession.mockReturnValue(false);
+    useProviderUsageStore.setState({ snapshots: { gemini: snapshot } });
+    useUsageLoginStateStore.setState({ stored: {} });
+    const { result, rerender } = renderHook(() => useUsageProviderLogin("gemini"));
+    expect(result.current.canBrowserSignIn).toBe(true);
+    act(() => useProviderUsageStore.getState().mergeSnapshot(okSnapshot("gemini")));
+    expect(result.current.canBrowserSignIn).toBe(false);
+    act(() => {
+      useUsageLoginStateStore.getState().setStored("gemini", true);
+      useProviderUsageStore.getState().mergeSnapshot({
+        ...snapshot,
+        status: "ok",
+        credits: { balance: 0, capturedAt: 2 },
+        fetchedAt: 3,
+      });
+    });
+    expect(result.current.refreshBrowserBalance).toBe(true);
+    bridgeMock.isRemoteSession.mockReturnValue(true);
+    rerender();
+    expect(result.current.refreshBrowserBalance).toBe(false);
+    expect(result.current.canBrowserSignIn).toBe(false);
+    bridgeMock.isRemoteSession.mockReturnValue(false);
+  });
+});

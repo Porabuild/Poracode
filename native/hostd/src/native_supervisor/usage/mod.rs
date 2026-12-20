@@ -60,8 +60,17 @@ impl CachedUsage {
         if (id.contains(':') && self.scope.is_none()) || &self.scope != scope {
             return None;
         }
+        if let Some(captured) = self.value.pointer("/credits/capturedAt")
+            && !fresh_balance(captured.as_u64()?, epoch_ms_now())
+        {
+            return None;
+        }
         Some(&self.value)
     }
+}
+
+fn fresh_balance(captured: u64, now: u64) -> bool {
+    captured > 0 && captured <= now && now - captured < 86_400_000
 }
 
 fn profile_scope(id: &str, settings: &Value) -> Option<String> {
@@ -1779,6 +1788,17 @@ mod tests {
             scope: scope(),
         };
         assert!(cached.for_provider("gemini", &scope()).is_some());
+        let stale = CachedUsage {
+            value: json!({"providerId":"gemini","credits":{"capturedAt":1}}),
+            scope: scope(),
+        };
+        assert!(stale.for_provider("gemini", &scope()).is_none());
+        let generation = collectors::gemini_credential_generation(home.path());
+        let legacy = CachedUsage {
+            value: json!({"providerId": "gemini", "windows": [{"id": "gemini:pro"}]}),
+            scope: Some(sha256_hex(generation.strip_prefix("billing-v1:").unwrap())),
+        };
+        assert!(legacy.for_provider("gemini", &scope()).is_none());
         let replacement = dir.join("replacement");
         fs::write(&replacement, b"new").unwrap();
         fs::remove_file(&credential).unwrap();

@@ -110,11 +110,15 @@ export const usageTokensSchema = z.object({
 });
 export type UsageTokens = z.infer<typeof usageTokensSchema>;
 
-export const usageCreditsSchema = z.object({
+const usageCreditBalanceSchema = z.object({
   balance: z.number(),
   currency: z.string().optional(),
   label: z.string().optional(),
   unlimited: z.boolean().optional(),
+});
+export const usageCreditsSchema = usageCreditBalanceSchema.extend({
+  additional: z.array(usageCreditBalanceSchema).optional(),
+  capturedAt: z.number().int().nonnegative().optional(),
 });
 export type UsageCredits = z.infer<typeof usageCreditsSchema>;
 

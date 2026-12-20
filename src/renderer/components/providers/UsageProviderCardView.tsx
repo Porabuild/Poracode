@@ -102,15 +102,17 @@ export function WindowChips(props: {
           <span className="tabular-nums text-foreground">{formatWindowValue(w, displayMode)}</span>
         </span>
       ))}
-      {props.credits ? (
-        <span className="flex items-center gap-1 whitespace-nowrap text-xs">
-          <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-muted/60" />
-          <span className="text-muted">{props.credits.label ?? t`Credits`}</span>
-          <span className="tabular-nums text-foreground">
-            {props.credits.unlimited ? t`Unlimited` : formatCreditBalance(props.credits)}
-          </span>
-        </span>
-      ) : null}
+      {props.credits
+        ? [props.credits, ...(props.credits.additional ?? [])].map((credits, index) => (
+            <span key={index} className="flex items-center gap-1 whitespace-nowrap text-xs">
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-muted/60" />
+              <span className="text-muted">{credits.label ?? t`Credits`}</span>
+              <span className="tabular-nums text-foreground">
+                {credits.unlimited ? t`Unlimited` : formatCreditBalance(credits)}
+              </span>
+            </span>
+          ))
+        : null}
     </div>
   );
 }
@@ -303,13 +305,19 @@ export function UsageCreditsRow(props: {
 }) {
   const { t } = useLingui();
   const { credits } = props;
-
   return (
-    <div className={`flex items-center justify-between gap-3 ${props.showSeparator ? "pt-1" : ""}`}>
-      <span className="text-xs text-muted">{credits.label ?? t`Credits`}</span>
-      <span className="tabular-nums text-xs text-foreground">
-        {credits.unlimited ? t`Unlimited` : formatCreditBalance(credits)}
-      </span>
+    <div className={props.showSeparator ? "pt-1" : ""}>
+      {[credits, ...(credits.additional ?? [])].map((balance, index) => (
+        <div key={index} className="flex items-center justify-between gap-3">
+          <span className="text-xs text-muted">{balance.label ?? t`Credits`}</span>
+          <span className="tabular-nums text-xs text-foreground">
+            {balance.unlimited ? t`Unlimited` : formatCreditBalance(balance)}
+          </span>
+        </div>
+      ))}
+      {credits.capturedAt !== undefined ? (
+        <div className="text-xs text-muted">{new Date(credits.capturedAt).toLocaleString()}</div>
+      ) : null}
     </div>
   );
 }

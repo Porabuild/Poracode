@@ -204,3 +204,28 @@ describe("BrowserLoginCaptureCoordinator.captureLoginCookies validateTabUrl gate
     await expect(promise).resolves.toEqual({ ok: false, cancelled: true });
   });
 });
+
+describe("confirmed billing page readings", () => {
+  it("requires the same account and amounts after confirmation", async () => {
+    const { coordinator, pendingRequestId } = setup({});
+    let account = "initial";
+    const read = vi.fn<() => Promise<Record<string, string>>>(async () => ({
+      account,
+      amounts: "{}",
+    }));
+    const result = coordinator.captureLoginValues({
+      loginUrl: "https://example.org/billing",
+      requiredKey: "amounts",
+      read,
+      revalidate: true,
+      timeoutMs: 60_000,
+    });
+    await flush();
+    account = "different";
+    coordinator.resolveUsageLoginConfirmation({ requestId: pendingRequestId()!, action: "use" });
+    await flush();
+    expect(read).toHaveBeenCalledTimes(2);
+    coordinator.cancelLoginCapture();
+    await expect(result).resolves.toEqual({ ok: false, cancelled: true });
+  });
+});

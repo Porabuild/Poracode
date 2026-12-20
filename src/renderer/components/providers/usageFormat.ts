@@ -60,6 +60,8 @@ export function hasDisplayableCredits(
     credits &&
     (credits.unlimited ||
       credits.balance !== 0 ||
+      credits.additional !== undefined ||
+      credits.capturedAt !== undefined ||
       windows.length === 0 ||
       windows.some((window) => window.usedPercent >= 100)),
   );
