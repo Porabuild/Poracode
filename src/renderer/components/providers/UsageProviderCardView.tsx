@@ -315,9 +315,6 @@ export function UsageCreditsRow(props: {
           </span>
         </div>
       ))}
-      {credits.capturedAt !== undefined ? (
-        <div className="text-xs text-muted">{new Date(credits.capturedAt).toLocaleString()}</div>
-      ) : null}
     </div>
   );
 }

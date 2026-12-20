@@ -1,3 +1,4 @@
+import { accountTag } from "./visibleBalance";
 import { clipboard } from "electron";
 import type { BrowserPanelManager } from "../browser";
 import type { PoracodePaths } from "@/shared/poracodePaths";
@@ -161,7 +162,7 @@ export class UsageLoginManager {
           return { account, amounts: JSON.stringify(amounts) };
         },
       });
-      if (!result.ok || !result.values?.amounts)
+      if (!result.ok || !result.values?.amounts || !result.values.account)
         return {
           ok: false,
           ...(result.cancelled ? { cancelled: true } : {}),
@@ -172,7 +173,11 @@ export class UsageLoginManager {
         this.paths.cacheDir,
         providerId,
         config.secretKey,
-        JSON.stringify({ ...amounts, capturedAt: Date.now() }),
+        JSON.stringify({
+          ...amounts,
+          accountTag: accountTag(result.values.account),
+          capturedAt: Date.now(),
+        }),
       );
       return { ok: true };
     }

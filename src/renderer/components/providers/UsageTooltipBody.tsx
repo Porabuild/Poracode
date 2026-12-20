@@ -14,7 +14,7 @@ import {
   formatWindowSecondaryValue,
   formatWindowValue,
 } from "./usageFormat";
-import { isClaudeUsageProvider } from "./usageProviders";
+import { isClaudeUsageProvider, supportsBrowserBalance } from "./usageProviders";
 
 function statusText(
   providerId: string,
@@ -34,6 +34,7 @@ function statusText(
     case "quota-hit":
       return msg`Quota reached`;
     case "unsupported":
+      if (providerId && supportsBrowserBalance(providerId)) return msg`Not signed in`;
       return msg`Not supported`;
     default:
       return msg`Error`;

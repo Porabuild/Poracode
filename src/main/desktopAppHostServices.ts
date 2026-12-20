@@ -29,6 +29,7 @@ import type { DesktopBrowserNativeControl } from "./desktopAppBackendHost";
 import { setComputerUseThreads, type DesktopResourceDirs } from "./desktopAppShell";
 import { safeStorageHealth } from "./safeStorageHealth";
 import { desktopApp, requirePoracodePaths } from "./desktopAppState";
+import { observeVisibleBalances } from "./usageLogin/visibleBalance";
 import { readSharedSettingsFile } from "@/shared/host/sharedSettingsFile";
 import { chromeNativeHostEnabled } from "@/shared/host/browser/external/chromeNativeHost";
 import { ensureMainWindow, focusBrowserExtractWindow } from "./desktopAppWindows";
@@ -83,6 +84,10 @@ export async function createDesktopHostServices(
     },
   );
   desktopApp.browserPanelManager = panelManager;
+  const stopBalances = observeVisibleBalances(panelManager, deps.paths.cacheDir, (id) => {
+    const usage = readSharedSettingsFile(deps.paths.settingsPath).usage;
+    return usage.autoRefresh && !usage.disabledProviders.includes(id);
+  });
   const listeners = new NativeShellListeners();
   const browserMcpIngress = new BrowserMcpIngress(listeners);
   const remoteBrowserGateway = new RemoteBrowserGateway(() => desktopApp.browserPanelManager);
@@ -181,6 +186,7 @@ export async function createDesktopHostServices(
     browser,
     disposeBrowserGateway: () => {
       gatewayDisposed ??= (async () => {
+        stopBalances();
         browser.stopWatch();
         remoteBrowserGateway.dispose();
       })();

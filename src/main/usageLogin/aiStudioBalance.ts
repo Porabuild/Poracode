@@ -1,6 +1,6 @@
 import type { WebContents, WebFrameMain } from "electron";
 
-function billingUrl(raw: string): string | undefined {
+export function billingUrl(raw: string): string | undefined {
   try {
     const url = new URL(raw);
     if (

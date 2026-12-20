@@ -13,7 +13,11 @@ vi.mock("electron", () => ({
 }));
 
 vi.mock("./browser", () => ({
-  BrowserPanelManager: class {},
+  BrowserPanelManager: class {
+    addEventListener() {
+      return () => {};
+    }
+  },
   BrowserMcpIngress: class {},
 }));
 
