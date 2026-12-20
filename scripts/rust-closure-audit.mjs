@@ -359,13 +359,14 @@ function collectBinaryFindings(repoRoot, productionSources, nativeProductionSour
 function collectFlagFindings(productionSources) {
   const findings = [];
   for (const flag of ROLLOUT_FLAGS) {
-    const source = productionSources.find((entry) => entry.content.includes(flag));
+    const pattern = new RegExp(`\\b${escapeRegExp(flag)}\\b`, "u");
+    const source = productionSources.find((entry) => pattern.test(entry.content));
     if (!source) continue;
     findings.push({
       id: `flag:${flag}`,
       kind: "flag",
       message: `Rollout flag ${flag} is still referenced in production code.`,
-      reference: `${source.relativePath}:${firstUsageLine(source.content, flag)}`,
+      reference: `${source.relativePath}:${source.content.slice(0, source.content.search(pattern)).split("\n").length}`,
     });
   }
   return findings;

@@ -101,6 +101,23 @@ void test("phase gating passes every phase, including phase 5", () => {
   }
 });
 
+void test("the IPC token is distinct from the retired IPC rollout flag", () => {
+  const root = cleanFixture();
+  const token = "delete process.env.PORACODE_HOSTD_FRAMED_IPC_TOKEN;\n";
+  writeFixtureFile(root, "src/index.ts", token);
+  assert.deepEqual(runClosureAudit({ repoRoot: root }).blocking, []);
+
+  writeFixtureFile(
+    root,
+    "src/index.ts",
+    token + "export const flag = process.env.PORACODE_HOSTD_FRAMED_IPC;\n",
+  );
+  const { blocking } = runClosureAudit({ repoRoot: root });
+  assert.equal(blocking.length, 1);
+  assert.equal(blocking[0].id, "flag:PORACODE_HOSTD_FRAMED_IPC");
+  assert.equal(blocking[0].reference, "src/index.ts:2");
+});
+
 void test("a retired rollout flag cannot be reintroduced", () => {
   const root = cleanFixture();
   writeFixtureFile(

@@ -4324,7 +4324,7 @@ mod tests {
             args: vec![
                 "-c".into(),
                 // Write slightly more than MAX_RETAINED (4 MiB) + newline marker, then block.
-                "dd if=/dev/zero bs=65536 count=66 2>/dev/null | tr '\\0' 'a'; sleep 30".into(),
+                "dd if=/dev/zero bs=65536 count=66 2>/dev/null | tr '\\0' 'a'; read line".into(),
             ],
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
             env: std::collections::BTreeMap::new(),
