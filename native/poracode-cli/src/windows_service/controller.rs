@@ -113,6 +113,14 @@ async fn exchange(script: &str, input: Vec<u8>) -> Result<Response, String> {
 }
 
 fn run_script(script: impl Into<String>, input: Vec<u8>) -> Result<Response, String> {
+    // Avoid competing cold PowerShell launches in the transport and COM fixtures.
+    #[cfg(test)]
+    static FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(test)]
+    let _fixture = FIXTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
     let script = script.into();
     // The scheduler trait is synchronous. Keep its runtime independent of any
     // runtime already entered by the caller.

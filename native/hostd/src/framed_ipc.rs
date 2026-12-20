@@ -16,9 +16,7 @@
 
 use std::hint::black_box;
 use std::io::{self, Read, Write};
-#[cfg(test)]
-use std::net::Shutdown;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 
 use std::thread::{self, JoinHandle};
@@ -219,6 +217,7 @@ fn serve_connection(
             return Ok(());
         }
         if !handshake_complete && Instant::now() >= handshake_deadline {
+            let _ = stream.shutdown(Shutdown::Both);
             return Err(FramedIpcError::Handshake("hello timed out".to_owned()));
         }
         while let Some(frame) = decoder.next()? {
@@ -254,6 +253,9 @@ fn serve_connection(
             ));
         }
         if !shutdown.wait_readable(&stream, deadline) {
+            // The admission registry holds a duplicate socket until the worker
+            // releases its slot. Signal EOF without waiting for that handle.
+            let _ = stream.shutdown(Shutdown::Both);
             return Ok(());
         }
         let read_limit = if handshake_complete {
@@ -1050,6 +1052,30 @@ mod tests {
         assert!(
             dispatch_supervisor_operation("db.op", &json!({}), &sessions, &dispatcher).is_none()
         );
+    }
+
+    #[test]
+    fn handshake_timeout_closes_peer_before_tracking_socket_is_dropped() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let mut client = TestClient {
+            stream: TcpStream::connect(listener.local_addr().unwrap()).expect("connect"),
+            decoder: FrameDecoder::new(FRAME_LIMIT),
+        };
+        let (stream, _) = listener.accept().expect("accept");
+        let incoming = crate::shutdown::IncomingSockets::default();
+        let slot = incoming.track(&stream).unwrap().unwrap();
+        let stop = crate::shutdown::ListenerStop::new(&listener).unwrap();
+        client
+            .stream
+            .set_read_timeout(Some(HANDSHAKE_TIMEOUT + Duration::from_secs(3)))
+            .unwrap();
+        let server = thread::spawn(move || {
+            let _ = serve_connection(stream, test_handler(), Arc::from(TEST_TOKEN), stop);
+        });
+        client.expect_server_hello();
+        client.expect_closed();
+        drop(slot);
+        server.join().unwrap();
     }
 
     #[test]

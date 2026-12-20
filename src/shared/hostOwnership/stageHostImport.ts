@@ -134,7 +134,7 @@ export async function stageHostImport(
       "Import source already has owned-root format markers; an explicit versioned migration is required.",
     );
   }
-  const sourceIdentity = lstatSync(source);
+  const sourceIdentity = lstatSync(source, { bigint: true });
   if (!sourceIdentity.isDirectory()) throw new Error("Offline backup must be a directory.");
   assertDistinctHostImportSource(lease.paths, source, {
     ...(promotingOwnNamespace ? { promoteProfileNamespaceSource: true } : {}),
@@ -189,7 +189,7 @@ export async function stageHostImport(
     );
     await copyImportFiles(source, staging, before, inventoryOptions);
     const after = await inventoryImportFiles(source, inventoryOptions);
-    const identityAfter = lstatSync(source);
+    const identityAfter = lstatSync(source, { bigint: true });
     await database.assertExecutionCustodyUnchanged(source, assertOperationActive);
     if (
       before.sha256 !== after.sha256 ||

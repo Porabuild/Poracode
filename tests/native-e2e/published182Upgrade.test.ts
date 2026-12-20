@@ -21,6 +21,7 @@ import {
 import { messageItemPayloadSchema, projectSchema, threadSchema } from "@/shared/contracts";
 import type { PersistedRuntimeItem } from "@/shared/ipc/schemas";
 import { scheduledTaskSchema } from "@/shared/contracts/schedule";
+import { assertDistinctHostImportSource } from "@/shared/hostOwnership/hostImportIdentity";
 import { HostOwnerLease } from "@/shared/hostOwnership/hostOwnerLease";
 import { resolveDesktopHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import { ensureDesktopOwnedRoot } from "@/shared/hostOwnership/promoteDesktopRoot";
@@ -40,6 +41,20 @@ afterEach(async () => {
   if (root) rmSync(root, { recursive: true, force: true });
   root = undefined;
   work = undefined;
+});
+
+it("distinguishes sibling directories while rejecting a protected database alias", () => {
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), "poracode-import-id-")));
+  const source = join(root, "backup");
+  const paths = resolveDesktopHostRootPaths(join(root, "profile"));
+  mkdirSync(source);
+  mkdirSync(paths.dataRoot);
+  const database = join(source, "state.sqlite");
+  writeFileSync(database, "");
+  expect(() => assertDistinctHostImportSource(paths, source)).not.toThrow();
+  expect(() => assertDistinctHostImportSource({ ...paths, leasePath: database }, source)).toThrow(
+    "physically aliases protected Poracode state",
+  );
 });
 
 async function exerciseUpgrade() {

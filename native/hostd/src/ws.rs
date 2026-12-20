@@ -322,6 +322,11 @@ impl WsWake {
             // SAFETY: fds contains two initialized socket descriptors whose owners remain alive.
             #[allow(unsafe_code)]
             let result = unsafe { WSAPoll(fds.as_mut_ptr(), 2, timeout) };
+            // A timer tick can expire before the monotonic deadline. A false
+            // return before that deadline signals a wake or failure to the relay.
+            if result == 0 && deadline.is_some_and(|at| Instant::now() < at) {
+                continue;
+            }
             if result >= 0 {
                 return result > 0 && fds[0].revents != 0;
             }
@@ -2503,6 +2508,20 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5))
             .expect("Windows readiness test");
         worker.join().expect("Windows readiness test");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_wake_waits_until_the_idle_deadline() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let _client = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        let wake = WsWake::new().expect("wake");
+        for _ in 0..8 {
+            let start = Instant::now();
+            assert!(!wake.wait_ready(&server, false, 16));
+            assert!(start.elapsed() >= Duration::from_millis(16));
+        }
     }
 
     #[cfg(windows)]

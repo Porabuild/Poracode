@@ -806,7 +806,8 @@ fn run_command_bounded(
     })?;
     let stderr_bytes = stderr_res.unwrap_or_default();
 
-    let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
+    let stdout = String::from_utf8(stdout_bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
     let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
     Ok((status, stdout, stderr))
 }
@@ -8653,6 +8654,78 @@ impl<T> SearchIndexCache<T> {
     }
 }
 
+fn git_search_paths(raw: &str) -> impl Iterator<Item = &str> {
+    // Git uses slash separators. A literal backslash in a Unix filename
+    // would resolve to a different file through normalize_project_relative_path.
+    raw.split('\0')
+        .filter(|path| !path.is_empty() && !path.contains('\\'))
+}
+
+fn collect_search_directories(path: &str, directories: &mut HashSet<String>) {
+    for (index, _) in path.match_indices('/') {
+        let directory = &path[..index];
+        if !directories.contains(directory) {
+            directories.insert(directory.to_owned());
+        }
+    }
+}
+
+fn rank_file_entries<'a>(
+    entries: &'a [FileEntry],
+    query: &str,
+    limit: usize,
+) -> Vec<&'a FileEntry> {
+    let query = query.to_lowercase();
+    let mut best = std::collections::BinaryHeap::with_capacity(limit);
+    let mut folded = String::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let path = &entry.path;
+        let ascii = path.is_ascii();
+        let name = if ascii {
+            folded.clear();
+            folded.push_str(path);
+            folded.make_ascii_lowercase();
+            &folded[path.len() - entry.name.len()..]
+        } else {
+            &entry.name.to_lowercase()
+        };
+        let rank = if name.starts_with(&query) {
+            0
+        } else if name.contains(&query) {
+            1
+        } else {
+            let path_matches = if ascii {
+                folded.contains(&query)
+            } else {
+                path.to_lowercase().contains(&query)
+            };
+            if !path_matches {
+                continue;
+            }
+            2
+        };
+        // The index is already in natural path order. Keep only the best
+        // matches, with JavaScript string length as the preceding tie-break.
+        let len = if ascii {
+            path.len()
+        } else {
+            path.encode_utf16().count()
+        };
+        let key = (rank, entry.entry_type != "file", len, index);
+        if best.len() < limit {
+            best.push(key);
+        } else if let Some(mut worst) = best.peek_mut()
+            && key < *worst
+        {
+            *worst = key;
+        }
+    }
+    best.into_sorted_vec()
+        .into_iter()
+        .map(|(_, _, _, i)| &entries[i])
+        .collect()
+}
+
 fn select_ranked<T>(
     scored: &mut Vec<T>,
     limit: usize,
@@ -9460,27 +9533,29 @@ impl GitWorkspaceService {
     ) -> Option<Vec<ProjectTreeEntry>> {
         let raw = exec_git(
             location,
-            &["ls-files", "--cached", "--others", "--exclude-standard"],
+            &[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
         )
         .ok()?;
         let mut entries = Vec::new();
         let mut dir_set = HashSet::new();
-        for line in raw.lines().filter(|l| !l.is_empty()) {
-            let fp = to_forward_slash(line);
+        for fp in git_search_paths(&raw) {
             if fp.split('/').any(|seg| ignore_set.contains(seg)) {
                 continue;
             }
-            let name = fp.rsplit('/').next().unwrap_or(&fp).to_owned();
+            let name = fp.rsplit('/').next().unwrap_or(fp).to_owned();
+            collect_search_directories(fp, &mut dir_set);
             entries.push(ProjectTreeEntry {
-                path: fp.clone(),
+                path: fp.to_owned(),
                 name,
                 entry_type: "file".to_owned(),
                 has_children: None,
             });
-            let parts: Vec<&str> = fp.split('/').collect();
-            for i in 1..parts.len() {
-                dir_set.insert(parts[..i].join("/"));
-            }
             if entries.len() >= MAX_TREE_SEARCH_INDEX_SIZE {
                 break;
             }
@@ -9624,7 +9699,10 @@ impl GitWorkspaceService {
                         std::cmp::Ordering::Greater
                     }
                 })
-                .then_with(|| a.0.path.len().cmp(&b.0.path.len()))
+                .then_with(|| {
+                    crate::scrollback::utf16_len(&a.0.path)
+                        .cmp(&crate::scrollback::utf16_len(&b.0.path))
+                })
                 .then_with(|| natural_cmp_ignore_case(&a.0.path, &b.0.path))
                 .then_with(|| a.2.cmp(&b.2))
         };
@@ -9640,36 +9718,29 @@ impl GitWorkspaceService {
         use_ignore_files: bool,
         exclude_patterns: &[String],
     ) -> Vec<FileEntry> {
-        let mut args = vec!["ls-files", "--cached", "--others"];
+        let mut args = vec!["ls-files", "-z", "--cached", "--others"];
         if use_ignore_files {
             args.push("--exclude-standard");
         }
         let Ok(raw) = exec_git(location, &args) else {
             return Vec::new();
         };
-        let mut file_paths: Vec<String> = raw
-            .lines()
-            .filter(|l| !l.is_empty())
-            .map(to_forward_slash)
-            .collect();
-        if !exclude_patterns.is_empty() {
-            let expanded = expand_directory_globs(exclude_patterns);
-            let exclude = compile_ordered_glob_matcher(&expanded);
-            let mut seen = HashSet::new();
-            file_paths.retain(|p| seen.insert(p.clone()) && !exclude(p));
-        }
-        file_paths.truncate(MAX_FILE_SEARCH_INDEX_SIZE);
-
+        let expanded = expand_directory_globs(exclude_patterns);
+        let exclude = compile_ordered_glob_matcher(&expanded);
+        let mut seen = HashSet::new();
         let mut dir_set = HashSet::new();
-        let mut entries = Vec::with_capacity(file_paths.len());
-        for fp in file_paths {
-            let parts: Vec<&str> = fp.split('/').collect();
-            for i in 1..parts.len() {
-                dir_set.insert(parts[..i].join("/"));
+        let mut entries = Vec::new();
+        for fp in git_search_paths(&raw) {
+            if entries.len() >= MAX_FILE_SEARCH_INDEX_SIZE {
+                break;
             }
-            let name = fp.rsplit('/').next().unwrap_or(&fp).to_owned();
+            if !exclude_patterns.is_empty() && (exclude(fp) || !seen.insert(fp)) {
+                continue;
+            }
+            collect_search_directories(fp, &mut dir_set);
+            let name = fp.rsplit('/').next().unwrap_or(fp).to_owned();
             entries.push(FileEntry {
-                path: fp,
+                path: fp.to_owned(),
                 name,
                 entry_type: "file".to_owned(),
             });
@@ -9731,42 +9802,7 @@ impl GitWorkspaceService {
             }));
         }
 
-        let q_lower = query.to_lowercase();
-        let mut scored: Vec<(&FileEntry, u8, usize)> = Vec::new();
-        for (index, entry) in entries.iter().enumerate() {
-            let name_l = entry.name.to_lowercase();
-            let path_l = entry.path.to_lowercase();
-            let score = if name_l.starts_with(&q_lower) {
-                3
-            } else if name_l.contains(&q_lower) {
-                2
-            } else if path_l.contains(&q_lower) {
-                1
-            } else {
-                0
-            };
-            if score > 0 {
-                scored.push((entry, score, index));
-            }
-        }
-        let compare = |a: &(&FileEntry, u8, usize), b: &(&FileEntry, u8, usize)| {
-            b.1.cmp(&a.1)
-                .then_with(|| {
-                    if a.0.entry_type == b.0.entry_type {
-                        std::cmp::Ordering::Equal
-                    } else if a.0.entry_type == "file" {
-                        std::cmp::Ordering::Less
-                    } else {
-                        std::cmp::Ordering::Greater
-                    }
-                })
-                .then_with(|| a.0.path.len().cmp(&b.0.path.len()))
-                .then_with(|| natural_cmp_ignore_case(&a.0.path, &b.0.path))
-                .then_with(|| a.2.cmp(&b.2))
-        };
-        select_ranked(&mut scored, limit, compare);
-
-        let out: Vec<&FileEntry> = scored.into_iter().map(|(e, _, _)| e).collect();
+        let out = rank_file_entries(&entries, query, limit);
         Ok(json!({
             "entries": out,
             "totalIndexed": total_indexed,
@@ -10355,6 +10391,109 @@ mod tests {
         );
         assert!(!repo.join("new_file.txt").exists());
         svc.clean_shutdown();
+    }
+
+    #[test]
+    fn git_search_preserves_quoted_paths_and_filters_before_indexing() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join("dir/sub")).unwrap();
+        init_git_repo(&repo);
+        fs::write(repo.join("dir/sub/keep.rs"), "").unwrap();
+        fs::write(repo.join("dir/sub/omit.txt"), "").unwrap();
+        #[cfg(unix)]
+        {
+            fs::write(repo.join("dir/sub/with\nline.rs"), "").unwrap();
+            fs::write(repo.join(r"dir/sub\keep.rs"), "").unwrap();
+        }
+        let (svc, _) = make_service(tmp.path());
+        let loc: ProjectLocation = serde_json::from_value(posix_loc(&repo)).unwrap();
+        let files = svc.build_file_search_index(&loc, true, &["**/*.txt".to_owned()]);
+        assert_eq!(
+            files
+                .iter()
+                .filter(|entry| entry.path == "dir/sub/keep.rs")
+                .count(),
+            1
+        );
+        assert!(!files.iter().any(|entry| entry.path.ends_with(".txt")));
+        assert_eq!(
+            files.iter().filter(|entry| entry.path == "dir/sub").count(),
+            1
+        );
+        #[cfg(unix)]
+        {
+            assert!(
+                files
+                    .iter()
+                    .any(|entry| entry.path == "dir/sub/with\nline.rs")
+            );
+            let tree = svc.build_tree_search_index(&loc, true, &[]);
+            assert_eq!(
+                tree.iter()
+                    .filter(|entry| entry.path == "dir/sub/keep.rs")
+                    .count(),
+                1
+            );
+            assert!(
+                tree.iter()
+                    .any(|entry| entry.path == "dir/sub/with\nline.rs")
+            );
+        }
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn search_ranks_unicode_paths_by_utf16_length_before_truncating() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        for name in ["xabc.rs", "xéé.rs", "x🦀.rs"] {
+            fs::write(repo.join(name), "").unwrap();
+        }
+        let (svc, _) = make_service(tmp.path());
+        for command in ["searchProjectFiles", "searchProjectTree"] {
+            let result = svc
+                .dispatch(
+                    command,
+                    &json!({
+                        "projectLocation": posix_loc(&repo), "query": "X", "limit": 2
+                    }),
+                )
+                .unwrap();
+            let paths: Vec<_> = result["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["path"].as_str().unwrap())
+                .collect();
+            assert_eq!(paths, ["xéé.rs", "x🦀.rs"], "{command}");
+        }
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn bounded_file_ranking_preserves_categories_and_natural_order() {
+        let entries: Vec<_> = ["a/x", "bx", "X", "x/other", "x2", "x3", "x10", "xÉ/a"]
+            .into_iter()
+            .map(|path| FileEntry {
+                path: path.into(),
+                name: path.rsplit('/').next().unwrap().into(),
+                entry_type: if path == "X" { "directory" } else { "file" }.into(),
+            })
+            .collect();
+        let expected = ["x2", "x3", "a/x", "x10", "X", "bx", "xÉ/a", "x/other"];
+        for limit in 1..=entries.len() {
+            let ranked = rank_file_entries(&entries, "X", limit);
+            assert_eq!(
+                ranked
+                    .iter()
+                    .map(|entry| entry.path.as_str())
+                    .collect::<Vec<_>>(),
+                expected[..limit]
+            );
+        }
     }
 
     #[test]

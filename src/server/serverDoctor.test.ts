@@ -565,11 +565,12 @@ describe("probeLeaseKernelLock", () => {
          const db=new DatabaseSync(process.argv[1],{timeout:0});
          db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;");
          process.stdout.write("ready\\n");
-         setInterval(()=>{},1000);`,
+         process.stdin.resume();`,
         fixture.paths.leasePath,
       ],
-      { cwd: process.cwd(), stdio: ["ignore", "pipe", "inherit"] },
+      { cwd: process.cwd(), stdio: ["pipe", "pipe", "inherit"] },
     );
+    const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
     try {
       await new Promise<void>((resolve, reject) => {
         child.stdout!.on("data", (chunk: Buffer) => {
@@ -580,7 +581,8 @@ describe("probeLeaseKernelLock", () => {
       const probe = probeLeaseKernelLock(fixture.paths, DEAD_PID);
       expect(probe.state).toBe("locked");
     } finally {
-      child.kill("SIGKILL");
+      child.stdin.end();
+      await closed;
     }
   }, 15_000);
 });
