@@ -2,7 +2,7 @@
 //! (`model/list`, `configRequirements/read`, `skills/list`, `account/read`,
 //! `thread/realtime/listVoices`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::Stdio;
@@ -178,7 +178,7 @@ pub fn parse_codex_model_list_response(data: &[Value]) -> ProbedCapabilities {
     let mut models = Vec::with_capacity(visible.len());
     let mut model_ids = Vec::with_capacity(visible.len());
     let mut fast_models = Vec::new();
-    let mut all_efforts = BTreeSet::<String>::new();
+    let mut sorted_efforts = Vec::new();
     let mut per_model_efforts = Vec::<(String, Vec<String>)>::new();
 
     for entry in &visible {
@@ -202,12 +202,15 @@ pub fn parse_codex_model_list_response(data: &[Value]) -> ProbedCapabilities {
             .collect();
         efforts.sort_by_key(|e| effort_rank(e));
         for e in &efforts {
-            all_efforts.insert(e.clone());
+            // The stable sort must retain provider order for new, equally
+            // ranked levels, including those absent from older clients.
+            if !sorted_efforts.contains(e) {
+                sorted_efforts.push(e.clone());
+            }
         }
         per_model_efforts.push((id.to_owned(), efforts));
     }
 
-    let mut sorted_efforts: Vec<String> = all_efforts.into_iter().collect();
     sorted_efforts.sort_by_key(|e| effort_rank(e));
 
     let default_entry = visible
@@ -745,6 +748,22 @@ mod tests {
             "serviceTiers": [{ "id": "priority" }]
         })]);
         assert!(parsed.fast_models.is_none());
+    }
+
+    #[test]
+    fn preserves_server_order_for_unranked_reasoning_levels() {
+        let parsed = parse_codex_model_list_response(&[json!({
+            "id":"gpt-test",
+            "supportedReasoningEfforts":[
+                {"reasoningEffort":"max"}, {"reasoningEffort":"ultra"},
+                {"reasoningEffort":"persistent"}, {"reasoningEffort":"low"}
+            ]
+        })]);
+        assert_eq!(
+            parsed.efforts.unwrap(),
+            ["low", "max", "ultra", "persistent"]
+        );
+        assert!(parsed.model_efforts.is_none());
     }
 
     #[test]

@@ -172,7 +172,14 @@ fn parse_devin_slug_family(slug: &str) -> Option<(String, Vec<u32>)> {
     Some((format!("{matched_prefix}:{normalized_tier}"), nums))
 }
 
-pub fn parse_devin_models_json(raw: &str) -> Option<(ProbedCapabilities, HashMap<String, String>)> {
+#[derive(Default)]
+struct DevinVariants {
+    costs: HashMap<String, String>,
+    fast: HashSet<String>,
+    effortless: HashSet<String>,
+}
+
+fn parse_devin_models_json(raw: &str) -> Option<(ProbedCapabilities, DevinVariants)> {
     let val: Value = serde_json::from_str(raw).ok()?;
     let families = val["families"].as_array()?;
     if families.is_empty() {
@@ -186,7 +193,7 @@ pub fn parse_devin_models_json(raw: &str) -> Option<(ProbedCapabilities, HashMap
     let mut thinking_models = Vec::new();
     let mut model_context_sizes = Map::new();
     let mut all_efforts = BTreeSet::new();
-    let mut cost_by_uid: HashMap<String, String> = HashMap::new();
+    let mut gui = DevinVariants::default();
     let mut family_slugs: Vec<(String, Vec<String>)> = Vec::new();
 
     for fam in families {
@@ -209,6 +216,9 @@ pub fn parse_devin_models_json(raw: &str) -> Option<(ProbedCapabilities, HashMap
         let mut has_default_ctx = false;
         let mut unique_costs = Vec::new();
         let mut composites = Vec::new();
+        let mut regular = Vec::new();
+        let mut pairs = Vec::new();
+        let mut fast_pairs = HashSet::new();
 
         for v in variants {
             let Some(uid) = v["model_uid"].as_str() else {
@@ -220,7 +230,7 @@ pub fn parse_devin_models_json(raw: &str) -> Option<(ProbedCapabilities, HashMap
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                cost_by_uid.insert(uid.to_owned(), cost.to_owned());
+                gui.costs.insert(uid.to_owned(), cost.to_owned());
                 if !unique_costs.contains(&cost.to_owned()) {
                     unique_costs.push(cost.to_owned());
                 }
@@ -232,8 +242,30 @@ pub fn parse_devin_models_json(raw: &str) -> Option<(ProbedCapabilities, HashMap
                 .unwrap_or(vlabel);
             let parsed_tail = parse_devin_variant_tail(tail);
             if let Some(comp) = parsed_tail.composite {
+                // The GUI exposes speed separately for matching Fusion pairs.
+                if comp.contains(" + ") {
+                    let mut fast = false;
+                    let key = comp
+                        .trim_start_matches('(')
+                        .trim_end_matches(')')
+                        .split_whitespace()
+                        .filter(|word| {
+                            if word.eq_ignore_ascii_case("fast") {
+                                fast = true;
+                                return false;
+                            }
+                            true
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if fast {
+                        fast_pairs.insert(key.clone());
+                    }
+                    pairs.push((uid, key));
+                }
                 composites.push((uid.to_owned(), comp));
             } else {
+                regular.push(uid);
                 if parsed_tail.fast {
                     has_fast = true;
                 }
@@ -254,14 +286,27 @@ pub fn parse_devin_models_json(raw: &str) -> Option<(ProbedCapabilities, HashMap
             }
         }
 
+        for (uid, key) in pairs {
+            if fast_pairs.contains(&key) {
+                gui.fast.insert(uid.to_owned());
+            }
+        }
+        for uid in regular {
+            if has_fast {
+                gui.fast.insert(uid.to_owned());
+            }
+            if regular_efforts.is_empty() {
+                gui.effortless.insert(uid.to_owned());
+            }
+        }
         if !fam_slug.is_empty() {
             family_slugs.push((fam_slug.to_owned(), fam_uids));
         }
 
         if composites.len() == variants.len() && !composites.is_empty() {
+            model_efforts.insert(first_uid.to_owned(), json!([]));
             for (uid, comp_label) in composites {
                 models.push(make_model_option(&uid, &comp_label, None, None));
-                model_efforts.insert(uid, json!([]));
             }
         } else {
             let desc = (!unique_costs.is_empty()).then(|| unique_costs.join("\n"));
@@ -300,7 +345,6 @@ pub fn parse_devin_models_json(raw: &str) -> Option<(ProbedCapabilities, HashMap
             }
             for (uid, comp_label) in composites {
                 models.push(make_model_option(&uid, &comp_label, None, None));
-                model_efforts.insert(uid, json!([]));
             }
         }
     }
@@ -352,7 +396,7 @@ pub fn parse_devin_models_json(raw: &str) -> Option<(ProbedCapabilities, HashMap
         model_context_sizes: (!model_context_sizes.is_empty()).then_some(model_context_sizes),
         ..ProbedCapabilities::default()
     };
-    Some((caps, cost_by_uid))
+    Some((caps, gui))
 }
 
 pub fn probe_devin(
@@ -372,15 +416,15 @@ pub fn probe_devin(
     let gui_policies = vec![
         json!({ "id": "ask", "label": "Ask" }),
         json!({ "id": "normal", "label": "Normal" }),
-        json!({ "id": "accept-edits", "label": "Accept Edits" }),
-        json!({ "id": "smart", "label": "Auto" }),
-        json!({ "id": "bypass", "label": "Trusted" }),
+        json!({ "id": "accept-edits", "label": "Code" }),
+        json!({ "id": "smart", "label": "Smart" }),
+        json!({ "id": "bypass", "label": "Bypass Permissions" }),
     ];
     let term_policies = vec![
         json!({ "id": "normal", "label": "Normal" }),
-        json!({ "id": "accept-edits", "label": "Accept Edits" }),
-        json!({ "id": "smart", "label": "Auto" }),
-        json!({ "id": "bypass", "label": "Trusted" }),
+        json!({ "id": "accept-edits", "label": "Code" }),
+        json!({ "id": "smart", "label": "Smart" }),
+        json!({ "id": "bypass", "label": "Bypass Permissions" }),
     ];
 
     let mut caps = ProbedCapabilities {
@@ -394,7 +438,7 @@ pub fn probe_devin(
         ..ProbedCapabilities::default()
     };
 
-    let mut cost_by_uid = HashMap::new();
+    let mut variants = DevinVariants::default();
     if let Some(exe) = bin {
         let catalog_out = run_command_with_timeout(
             exe,
@@ -404,7 +448,7 @@ pub fn probe_devin(
             Duration::from_secs(20),
         );
         if catalog_out.ok
-            && let Some((parsed, costs)) = parse_devin_models_json(&catalog_out.stdout)
+            && let Some((parsed, catalog)) = parse_devin_models_json(&catalog_out.stdout)
         {
             caps.models = parsed.models;
             caps.default_hidden_models = parsed.default_hidden_models;
@@ -415,7 +459,7 @@ pub fn probe_devin(
             caps.thinking_models = parsed.thinking_models;
             caps.context_sizes = parsed.context_sizes;
             caps.model_context_sizes = parsed.model_context_sizes;
-            cost_by_uid = costs;
+            variants = catalog;
         }
 
         let acp_opts = AcpProbeOptions {
@@ -433,7 +477,7 @@ pub fn probe_devin(
                     .map(|mut m| {
                         if let Some(id) = m["id"].as_str()
                             && m["description"].is_null()
-                            && let Some(c) = cost_by_uid.get(id)
+                            && let Some(c) = variants.costs.get(id)
                             && let Some(obj) = m.as_object_mut()
                         {
                             obj.insert("description".into(), Value::String(c.clone()));
@@ -456,15 +500,29 @@ pub fn probe_devin(
             if acp.default_effort.is_some() {
                 gui_caps.default_effort = acp.default_effort;
             }
-            if acp.model_efforts.is_some() {
-                gui_caps.model_efforts = acp.model_efforts;
+            let mut efforts = acp.model_efforts.unwrap_or_default();
+            for model in &gui_caps.models {
+                if let Some(id) = model["id"].as_str()
+                    && variants.effortless.contains(id)
+                {
+                    efforts.entry(id).or_insert_with(|| json!([]));
+                }
             }
+            gui_caps.model_efforts = (!efforts.is_empty()).then_some(efforts);
             if acp.model_default_efforts.is_some() {
                 gui_caps.model_default_efforts = acp.model_default_efforts;
             }
-            if acp.fast_models.is_some() {
-                gui_caps.fast_models = acp.fast_models;
-            }
+            let mut fast_ids = variants.fast;
+            fast_ids.extend(acp.fast_models.unwrap_or_default());
+            gui_caps.fast_models = Some(
+                gui_caps
+                    .models
+                    .iter()
+                    .filter_map(|model| model["id"].as_str())
+                    .filter(|id| fast_ids.contains(*id))
+                    .map(str::to_owned)
+                    .collect(),
+            );
             gui_caps.approval_policies = Some(gui_policies);
             gui_caps.live_input_mode = Some("server".to_owned());
             caps.presentation_capabilities = Some(json!({ "gui": base_cap_json(&gui_caps) }));
@@ -1437,6 +1495,9 @@ fn fetch_commandcode_live_model_names() -> HashMap<String, String> {
 
 fn humanize_commandcode_label(id: &str) -> String {
     let tail = id.rsplit('/').next().unwrap_or(id);
+    if tail == "claude-haiku-4-5" {
+        return "Claude Haiku 4.5".to_owned();
+    }
     tail.split('-')
         .filter(|s| !s.is_empty())
         .map(capitalize_word)
@@ -1448,6 +1509,34 @@ fn commandcode_supports_acp(version: Option<&str>) -> bool {
     version
         .and_then(parse_semver_triplet)
         .is_some_and(|t| t >= (1, 74, 0))
+}
+
+fn commandcode_terminal_efforts(
+    models: &[Value],
+    efforts: &Map<String, Value>,
+) -> Map<String, Value> {
+    // CLI IDs are lower case, whereas ACP preserves provider casing.
+    let by_id: HashMap<_, _> = efforts
+        .iter()
+        .map(|(id, levels)| (id.to_ascii_lowercase(), levels))
+        .collect();
+    let mut shared = Map::new();
+    for model in models {
+        let Some(id) = model["id"].as_str() else {
+            continue;
+        };
+        let key = id.to_ascii_lowercase();
+        // The CLI uses the undated Haiku alias. Preserve the explicit
+        // empty ladder so it does not inherit another model's default.
+        let levels = by_id.get(&key).or_else(|| match key.as_str() {
+            "claude-haiku-4-5" => by_id.get("claude-haiku-4-5-20251001"),
+            _ => None,
+        });
+        if let Some(&levels) = levels {
+            shared.insert(id.to_owned(), levels.clone());
+        }
+    }
+    shared
 }
 
 pub fn probe_commandcode(
@@ -1475,8 +1564,8 @@ pub fn probe_commandcode(
         modes: Some(vec!["agent".to_owned(), "plan".to_owned()]),
         approval_policies: Some(vec![
             json!({ "id": "default", "label": "Default" }),
-            json!({ "id": "auto_edit", "label": "Auto Edit" }),
-            json!({ "id": "dont-ask", "label": "Don't Ask" }),
+            json!({ "id": "auto_edit", "label": "Auto-accept edits" }),
+            json!({ "id": "dont-ask", "label": "Don't ask (deny)" }),
             json!({ "id": "yolo", "label": "Trusted" }),
         ]),
         default_approval_policy: Some("yolo".to_owned()),
@@ -1555,17 +1644,31 @@ pub fn probe_commandcode(
                 args: &["acp"],
                 env,
                 timeout: Duration::from_secs(20),
+                // Resolve the catalog in the existing passive ACP session.
+                // Never issue per-model prompt commands during discovery.
+                model_probe_limit: 128,
                 preserve_empty_model_efforts: true,
                 ..AcpProbeOptions::default()
             };
             if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+                if let Some(efforts) = &acp.model_efforts {
+                    let shared = commandcode_terminal_efforts(&caps.models, efforts);
+                    if !shared.is_empty() {
+                        caps.model_efforts = Some(shared);
+                    }
+                }
                 let mut gui_caps = ProbedCapabilities {
                     models: acp.models,
                     efforts: Some(Vec::new()),
                     model_efforts: acp.model_efforts,
                     model_default_efforts: acp.model_default_efforts,
-                    approval_policies: (!acp.approval_policies.is_empty())
-                        .then_some(acp.approval_policies),
+                    modes: Some(Vec::new()),
+                    approval_policies: Some(vec![
+                        json!({ "id": "default", "label": "Standard" }),
+                        json!({ "id": "auto-accept", "label": "Accept Edits" }),
+                        json!({ "id": "dont-ask", "label": "Don't Ask" }),
+                        json!({ "id": "bypass", "label": "Bypass Permissions" }),
+                    ]),
                     default_approval_policy: Some("bypass".to_owned()),
                     bypass_permissions: Some(json!({ "approvalPolicy": "bypass" })),
                     supports_resume: Some(acp.supports_resume),
@@ -1869,6 +1972,87 @@ pub fn probe_fx(
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commandcode_maps_mixed_case_and_dated_acp_ids_without_guessing_effort() {
+        let models = [
+            json!({"id":"moonshotai/kimi-k3"}),
+            json!({"id":"claude-haiku-4-5"}),
+            json!({"id":"unknown"}),
+        ];
+        let efforts = json!({
+            "moonshotai/Kimi-K3":["low", "default"],
+            "claude-haiku-4-5-20251001":[],
+        });
+        let shared = commandcode_terminal_efforts(&models, efforts.as_object().expect("levels"));
+        assert_eq!(
+            json!(shared),
+            json!({"moonshotai/kimi-k3":["low","default"],"claude-haiku-4-5":[]})
+        );
+    }
+
+    #[test]
+    fn commandcode_preserves_decimal_model_version_label() {
+        assert_eq!(
+            humanize_commandcode_label("claude-haiku-4-5"),
+            "Claude Haiku 4.5"
+        );
+        assert_eq!(
+            humanize_commandcode_label("provider/claude-haiku-4-5"),
+            "Claude Haiku 4.5"
+        );
+    }
+
+    #[test]
+    fn devin_composite_choices_do_not_add_family_controls() {
+        let sample = json!({
+            "families": [{
+                "family_label": "Fusion",
+                "slug": "fusion",
+                "variants": [
+                    {"model_uid": "pair-one", "label": "Fusion Left + Right"},
+                    {"model_uid": "pair-two", "label": "Fusion Other + Right"}
+                ]
+            }]
+        })
+        .to_string();
+        let (caps, _) = parse_devin_models_json(&sample).expect("devin");
+        let efforts = caps.model_efforts.expect("family controls");
+        assert_eq!(efforts.get("pair-one"), Some(&json!([])));
+        assert!(!efforts.contains_key("pair-two"));
+        assert_eq!(caps.models.len(), 2);
+    }
+
+    #[test]
+    fn devin_gui_speed_is_scoped_to_matching_pairs_and_regular_variants() {
+        let raw = json!({"families":[
+            {"family_label":"Fusion", "variants":[
+                {"model_uid":"normal", "label":"Fusion (Left High + Right)"},
+                {"model_uid":"fast", "label":"Fusion (Left High Fast + Right)"},
+                {"model_uid":"other", "label":"Fusion (Left Medium + Right)"},
+                {"model_uid":"right", "label":"Fusion (Left + Special)"},
+                {"model_uid":"right-fast", "label":"Fusion (Left + Special Fast)"}
+            ]},
+            {"family_label":"Standalone", "variants":[
+                {"model_uid":"plain", "label":"Standalone"},
+                {"model_uid":"think", "label":"Standalone Thinking"}
+            ]}
+        ]});
+        let (_, gui) = parse_devin_models_json(&raw.to_string()).expect("catalog");
+        assert_eq!(
+            gui.fast,
+            HashSet::from([
+                "normal".to_owned(),
+                "fast".to_owned(),
+                "right".to_owned(),
+                "right-fast".to_owned()
+            ])
+        );
+        assert_eq!(
+            gui.effortless,
+            HashSet::from(["plain".to_owned(), "think".to_owned()])
+        );
+    }
 
     #[test]
     fn parses_devin_models_json_families_and_hidden() {

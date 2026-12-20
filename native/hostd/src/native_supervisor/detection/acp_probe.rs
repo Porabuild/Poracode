@@ -35,10 +35,14 @@ pub struct AcpProbeOptions<'a> {
     pub cwd: Option<&'a Path>,
     pub timeout: Duration,
     pub client_capabilities_meta: Option<Value>,
+    /// Bound model selection requests within the existing session deadline.
+    pub model_probe_limit: usize,
     pub preserve_empty_model_efforts: bool,
     pub sweep_via_unstable_set_model: bool,
     pub model_label_fn: Option<ModelLabelFn>,
     pub extract_model_thought_levels_fn: Option<ExtractModelThoughtLevelsFn>,
+    /// Opt in only for providers with a documented noninteractive cached-token method.
+    pub authenticate_cached_token: bool,
 }
 
 impl<'a> Default for AcpProbeOptions<'a> {
@@ -49,10 +53,12 @@ impl<'a> Default for AcpProbeOptions<'a> {
             cwd: None,
             timeout: Duration::from_secs(20),
             client_capabilities_meta: None,
+            model_probe_limit: MAX_MODEL_THOUGHT_LEVEL_PROBES,
             preserve_empty_model_efforts: false,
             sweep_via_unstable_set_model: false,
             model_label_fn: None,
             extract_model_thought_levels_fn: None,
+            authenticate_cached_token: false,
         }
     }
 }
@@ -241,6 +247,23 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
     }
 
     let init_res = &init_msg["result"];
+    if opts.authenticate_cached_token
+        && init_res["authMethods"].as_array().is_some_and(|methods| {
+            methods
+                .iter()
+                .any(|method| method["id"].as_str() == Some("cached_token"))
+        })
+        && let Some(id) = send_req("authenticate", json!({ "methodId": "cached_token" }))
+    {
+        // A failed cached-token attempt still permits session/new, as in the
+        // provider's normal discovery flow. Never try interactive methods.
+        let _ = wait_resp(
+            id,
+            deadline,
+            &mut slash_commands,
+            &mut latest_config_options,
+        );
+    }
     let auth_methods = init_res["authMethods"]
         .as_array()
         .cloned()
@@ -462,7 +485,7 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
         if can_sweep && let Some(ref sid) = session_id {
             let mut swept = 0usize;
             for m in &models {
-                if swept >= MAX_MODEL_THOUGHT_LEVEL_PROBES || Instant::now() >= sweep_deadline {
+                if swept >= opts.model_probe_limit || Instant::now() >= sweep_deadline {
                     break;
                 }
                 let Some(mid) = m["id"].as_str() else {

@@ -17,6 +17,33 @@ const DEFAULT_EFFORT_SLUGS: &[&str] = &["low", "medium", "high", "xhigh", "max"]
 const EFFORT_ORDER: &[&str] = &["Low", "Medium", "High", "XHigh", "Max"];
 const ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION: (u32, u32, u32) = (1, 5, 4);
 
+// Verified against the noninteractive `agy models` output of 1.5.32.
+// ACP has its own selection IDs and must retain its separate catalog.
+const ANTIGRAVITY_1532_CLI_MODELS: &str = "\
+gemini-4-neon-high\tGemini Neon (High)
+gemini-4-neon-xhigh\tGemini Neon (XHigh)
+gemini-4-neon-medium\tGemini Neon (Medium)
+gemini-4-neon-low\tGemini Neon (Low)
+gemini-4-carbon-medium\tGemini Carbon (Medium)
+gemini-4-carbon-high\tGemini Carbon (High)
+gemini-4-carbon-low\tGemini Carbon (Low)
+gemini-helium-high\tGemini Helium (High)
+gemini-helium-xhigh\tGemini Helium (XHigh)
+gemini-helium-medium\tGemini Helium (Medium)
+gemini-helium-low\tGemini Helium (Low)
+gemini-4-hydrogen-high\tGemini Hydrogen (High)
+gemini-4-hydrogen-xhigh\tGemini Hydrogen (XHigh)
+gemini-4-hydrogen-medium\tGemini Hydrogen (Medium)
+gemini-4-hydrogen-low\tGemini Hydrogen (Low)
+gemini-pro-orchestrator-neon\tOrchestrator (Neon)
+gemini-pro-orchestrator\tOrchestrator (Carbon)
+claude-opus-5-5-low\tClaude Opus 5.5 (Low)
+claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)
+claude-opus-5-5-high\tClaude Opus 5.5 (High)
+claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)
+claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)
+claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)";
+
 #[derive(Clone, Debug)]
 pub struct AntigravityVariant {
     pub model: String,
@@ -695,22 +722,29 @@ pub fn probe_antigravity(
         .map(|s| (*s).to_owned())
         .collect();
     if bin.is_some() {
-        let variants: Vec<_> = [
-            "gemini-3.6-flash-medium",
-            "gemini-3.6-flash-high",
-            "gemini-3.6-flash-low",
-            "gemini-3.5-flash-medium",
-            "gemini-3.5-flash-high",
-            "gemini-3.5-flash-low",
-            "gemini-3.1-pro-low",
-            "gemini-3.1-pro-high",
-            "claude-sonnet-4-6",
-            "claude-opus-4-6-thinking",
-            "gpt-oss-120b-medium",
-        ]
-        .iter()
-        .filter_map(|id| split_cli_model(id, None, &effort_slugs, None))
-        .collect();
+        let variants: Vec<_> = if version
+            .and_then(parse_semver_triplet)
+            .is_some_and(|v| v >= (1, 5, 32))
+        {
+            parse_antigravity_model_variants_output(ANTIGRAVITY_1532_CLI_MODELS, &effort_slugs)
+        } else {
+            [
+                "gemini-3.6-flash-medium",
+                "gemini-3.6-flash-high",
+                "gemini-3.6-flash-low",
+                "gemini-3.5-flash-medium",
+                "gemini-3.5-flash-high",
+                "gemini-3.5-flash-low",
+                "gemini-3.1-pro-low",
+                "gemini-3.1-pro-high",
+                "claude-sonnet-4-6",
+                "claude-opus-4-6-thinking",
+                "gpt-oss-120b-medium",
+            ]
+            .iter()
+            .filter_map(|id| split_cli_model(id, None, &effort_slugs, None))
+            .collect()
+        };
         let models = build_antigravity_model_capabilities(&variants);
         cli_caps.models = models.models;
         cli_caps.efforts = models.efforts;
@@ -726,7 +760,12 @@ pub fn probe_antigravity(
         runtime_label: Some("ACP".to_owned()),
         show_runtime_label_in_picker: Some(false),
         modes: Some(vec!["agent".to_owned(), "plan".to_owned()]),
-        approval_policies: Some(vec![json!({ "id": "never", "label": "Trusted" })]),
+        approval_policies: Some(vec![
+            json!({ "id": "default", "label": "Default" }),
+            json!({ "id": "accept-edits", "label": "Accept edits" }),
+            json!({ "id": "auto", "label": "Auto" }),
+            json!({ "id": "never", "label": "Trusted" }),
+        ]),
         default_approval_policy: Some("never".to_owned()),
         bypass_permissions: Some(json!({ "approvalPolicy": "never" })),
         supports_resume: Some(true),
@@ -739,7 +778,50 @@ pub fn probe_antigravity(
         thread_title_commands: Some(thread_title_commands()),
         ..ProbedCapabilities::default()
     };
-    if acp_installed {
+    if acp_installed
+        && version
+            .and_then(parse_semver_triplet)
+            .is_some_and(|v| v >= (1, 5, 32))
+    {
+        // The current CLI and ACP advertise the same model families. Keep
+        // the catalog passive and normalize effort names to wire values.
+        gui_caps.models = cli_caps.models.clone();
+        for model in &mut gui_caps.models {
+            if model["id"] == "gemini-4-neon" {
+                model["label"] = json!("Gemini Neon");
+            } else if model["id"] == "gemini-4-carbon" {
+                model["label"] = json!("Gemini Carbon");
+            } else if model["id"] == "gemini-4-hydrogen" {
+                model["label"] = json!("Gemini Hydrogen");
+            }
+        }
+        gui_caps.efforts = Some(vec![
+            "low".into(),
+            "medium".into(),
+            "high".into(),
+            "xhigh".into(),
+        ]);
+        gui_caps.default_effort = Some("high".into());
+        gui_caps.model_efforts = Some(
+            gui_caps
+                .models
+                .iter()
+                .filter_map(|model| {
+                    let id = model["id"].as_str()?;
+                    let efforts = match id {
+                        "gemini-4-neon" | "gemini-helium" | "gemini-4-hydrogen" => {
+                            json!(["low", "medium", "high", "xhigh"])
+                        }
+                        "gemini-4-carbon" | "claude-opus-5-5" | "claude-sonnet-5-5" => {
+                            json!(["low", "medium", "high"])
+                        }
+                        _ => json!([]),
+                    };
+                    Some((id.to_owned(), efforts))
+                })
+                .collect(),
+        );
+    } else if acp_installed {
         let models: Vec<Value> = [
             "gemini-4-argon-high",
             "gemini-4-argon-medium",
@@ -871,6 +953,42 @@ mod tests {
                 .is_none()
         );
         assert!(!dir.path().join("invoked").exists());
+    }
+
+    #[test]
+    fn cli_catalog_1532_matches_verified_selections_without_starting_cli() {
+        let status = probe_antigravity(Some(Path::new("/nonexistent/agy")), Some("1.5.32"), None);
+        let ids: Vec<_> = status
+            .capabilities
+            .models
+            .iter()
+            .filter_map(|model| model["id"].as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "gemini-4-neon",
+                "gemini-4-carbon",
+                "gemini-helium",
+                "gemini-4-hydrogen",
+                "gemini-pro-orchestrator-neon",
+                "gemini-pro-orchestrator",
+                "claude-opus-5-5",
+                "claude-sonnet-5-5",
+            ]
+        );
+        let gui = &status.runtime_variants.as_ref().expect("variants")["acp"]["capabilities"];
+        assert_eq!(gui["models"][0]["label"], "Gemini Neon");
+        assert_eq!(gui["defaultEffort"], "high");
+        assert_eq!(
+            gui["modelEfforts"]["gemini-4-neon"],
+            json!(["low", "medium", "high", "xhigh"])
+        );
+        assert_eq!(gui["modelEfforts"]["gemini-pro-orchestrator"], json!([]));
+        assert_eq!(
+            gui["approvalPolicies"].as_array().expect("policies").len(),
+            4
+        );
     }
 
     #[test]
