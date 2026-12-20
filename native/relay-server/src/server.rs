@@ -357,6 +357,7 @@ struct State {
     hosts: HashMap<String, Arc<HostLink>>,
     forward_owners: HashMap<String, String>,
     secret_bindings: HashMap<String, SecretBinding>,
+    last_binding_sweep: Instant,
     pending: HashMap<String, Arc<PendingRequest>>,
     visitors: HashMap<String, Arc<VisitorLink>>,
 }
@@ -395,6 +396,7 @@ impl Shared {
                 hosts: HashMap::new(),
                 forward_owners: HashMap::new(),
                 secret_bindings: HashMap::new(),
+                last_binding_sweep: Instant::now(),
                 pending: HashMap::new(),
                 visitors: HashMap::new(),
             }),
@@ -524,6 +526,8 @@ impl Shared {
         server_id: &str,
         secret: &str,
     ) -> bool {
+        let now = Instant::now();
+        self.sweep_secret_bindings_locked(state, now);
         let live = state
             .hosts
             .get(server_id)
@@ -541,10 +545,25 @@ impl Shared {
             server_id.to_owned(),
             SecretBinding {
                 secret: secret.to_owned(),
-                last_seen: Instant::now(),
+                last_seen: now,
             },
         );
         true
+    }
+
+    fn sweep_secret_bindings_locked(&self, state: &mut State, now: Instant) {
+        const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+        let ttl = self.config.timeouts.secret_binding_ttl;
+        if ttl.is_zero() || now.saturating_duration_since(state.last_binding_sweep) < SWEEP_INTERVAL
+        {
+            return;
+        }
+        state.last_binding_sweep = now;
+        let hosts = &state.hosts;
+        state.secret_bindings.retain(|id, binding| {
+            let live = hosts.get(id).is_some_and(|host| !host.outbound.is_closed());
+            live || now.saturating_duration_since(binding.last_seen) < ttl
+        });
     }
 
     fn touch_secret_binding(&self, server_id: &str) {
@@ -2575,6 +2594,54 @@ mod tests {
         assert!(shared.register_host(&failed, &register).is_err());
         assert!(shared.is_current_host("srv", &new));
         assert!(shared.pending_for("srv", "new").is_some());
+    }
+
+    #[test]
+    fn sweep_removes_only_expired_abandoned_bindings() {
+        let config = RelayConfig {
+            secret_binding_ttl: Duration::from_secs(30),
+            ..RelayConfig::default()
+        };
+        let shared = Shared::new(&config, "http://127.0.0.1".into(), None);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let _client = TcpStream::connect(listener.local_addr().expect("address")).expect("client");
+        let (server, _) = listener.accept().expect("accept");
+        let (outbound, _frames) = Outbound::new(server, &shared.config.limits);
+        let register = RegisterFrame {
+            server_id: "live".into(),
+            secret: "secret".into(),
+            label: None,
+            origin_secret: None,
+        };
+        assert!(shared.register_host(&outbound, &register).is_ok());
+        assert!(shared.claim_secret_binding("expired", "old"));
+        assert!(shared.claim_secret_binding("fresh", "new"));
+        let now = Instant::now() + Duration::from_secs(61);
+        let mut state = lock(&shared.state);
+        state
+            .secret_bindings
+            .get_mut("fresh")
+            .expect("binding")
+            .last_seen = now;
+        shared.sweep_secret_bindings_locked(&mut state, now);
+        assert!(state.secret_bindings.contains_key("live"));
+        assert!(state.secret_bindings.contains_key("fresh"));
+        assert!(!state.secret_bindings.contains_key("expired"));
+        assert_eq!(state.last_binding_sweep, now);
+    }
+
+    #[test]
+    fn sweep_preserves_bindings_when_ttl_disabled() {
+        let config = RelayConfig {
+            secret_binding_ttl: Duration::ZERO,
+            ..RelayConfig::default()
+        };
+        let shared = Shared::new(&config, "http://127.0.0.1".into(), None);
+        assert!(shared.claim_secret_binding("srv", "secret"));
+        let now = Instant::now() + Duration::from_secs(120);
+        let mut state = lock(&shared.state);
+        shared.sweep_secret_bindings_locked(&mut state, now);
+        assert!(state.secret_bindings.contains_key("srv"));
     }
 
     #[test]
