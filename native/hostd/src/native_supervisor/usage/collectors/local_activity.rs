@@ -15,7 +15,6 @@ const MAX_ENTRIES: usize = 30_000;
 
 #[derive(Clone, Copy)]
 enum Journal {
-    Gemini,
     Qwen,
     Qoder,
     Kimi,
@@ -26,11 +25,6 @@ pub(in crate::native_supervisor::usage) fn read(ctx: &CollectorContext) -> Optio
         return None;
     }
     let (source, root, overrides): (_, _, &[&str]) = match ctx.provider_id.as_str() {
-        "gemini" => (
-            Journal::Gemini,
-            ".gemini",
-            &["GEMINI_CLI_HOME", "GEMINI_HOME"],
-        ),
         "qwen" => (Journal::Qwen, ".qwen", &["QWEN_HOME", "QWEN_CODE_HOME"]),
         "qoder" => (Journal::Qoder, ".qoder", &["QODER_HOME"]),
         "kimi" => (
@@ -59,7 +53,6 @@ struct Totals {
 impl Journal {
     fn scan(self, root: &Path) -> Option<Value> {
         let pattern: &[&str] = match self {
-            Self::Gemini => &["tmp", "*", "chats", "*.jsonl"],
             Self::Qwen => &["usage", "token-usage-*.jsonl"],
             Self::Qoder => &["projects", "*", "*.jsonl"],
             Self::Kimi => &["sessions", "*", "session_*", "agents", "*", "wire.jsonl"],
@@ -125,7 +118,6 @@ impl Journal {
         let mut line = String::new();
         let needle = match self {
             Self::Kimi => r#""usage.record""#,
-            Self::Gemini => r#""tokens""#,
             Self::Qwen => r#""totalTokens""#,
             Self::Qoder => r#""credits""#,
         };
@@ -149,9 +141,6 @@ impl Journal {
 
     fn add(self, row: &Value, totals: &mut Totals) -> Option<()> {
         let (id, tokens) = match self {
-            Self::Gemini if row["type"] == "gemini" && row["tokens"]["total"].is_u64() => {
-                (Some(row["id"].as_str()?), row["tokens"]["total"].as_u64()?)
-            }
             Self::Qwen if row["totalTokens"].is_u64() => {
                 (Some(row["id"].as_str()?), row["totalTokens"].as_u64()?)
             }
@@ -211,11 +200,6 @@ mod tests {
     fn records_are_deduplicated_and_session_rollups_excluded()
     -> Result<(), Box<dyn std::error::Error>> {
         for (source, row, expected) in [
-            (
-                Journal::Gemini,
-                json!({"type":"gemini","id":"a","tokens":{"total":8}}),
-                8,
-            ),
             (Journal::Qwen, json!({"id":"a","totalTokens":8}), 8),
             (
                 Journal::Qoder,

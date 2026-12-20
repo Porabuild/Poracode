@@ -1882,6 +1882,7 @@ mod gemini_billing_tests {
             now_ms: 101,
             isolated_home: false,
         };
+        assert!(super::super::local_activity::read(&ctx).is_none());
         assert_eq!(super::collect_gemini(&ctx)["status"], "auth-missing");
         ctx.secrets
             .set_key_base64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");

@@ -1,5 +1,6 @@
 import { useLingui } from "@lingui/react/macro";
 import type { UsageSnapshot } from "@poracode/agents-usage/types";
+import { supportsBrowserBalance } from "./usageProviders";
 import { formatMoney, formatTokens } from "./usageFormat";
 
 /** Shared billed or estimated cost line for usage cards and rail tooltips. */
@@ -23,7 +24,8 @@ export function UsageCostLine(props: { snapshot: UsageSnapshot; className?: stri
 export function LocalActivityLine({ snapshot }: { snapshot: UsageSnapshot }) {
   const { t, i18n } = useLingui();
   const activity = snapshot.localActivity;
-  if (!activity) return null;
+  // Older hosts can still send CLI journal totals alongside browser balances.
+  if (!activity || supportsBrowserBalance(snapshot.providerId)) return null;
   const amount =
     "tokens" in activity
       ? t`${formatTokens(activity.tokens)} tokens`

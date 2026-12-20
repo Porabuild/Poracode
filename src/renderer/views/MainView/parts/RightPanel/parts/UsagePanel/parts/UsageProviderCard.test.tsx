@@ -98,6 +98,37 @@ function renderCard(compact: boolean, draggable = true) {
 }
 
 describe("UsageProviderCard", () => {
+  it("keeps both balances without the capture date or older host token count", () => {
+    loginState.snapshot = {
+      providerId: "gemini",
+      status: "ok",
+      windows: [],
+      fetchedAt: 1,
+      credits: {
+        balance: 1.23,
+        currency: "USD",
+        label: "Gemini API prepay",
+        capturedAt: 1000,
+        additional: [{ balance: 4.56, currency: "USD", label: "Eligible GCP credits" }],
+      },
+      localActivity: { tokens: 123 },
+    };
+    render(
+      <UsageProviderCard
+        id="gemini"
+        label="Gemini"
+        index={0}
+        compact={false}
+        collapsed={false}
+        draggable={false}
+        onToggleCollapse={() => {}}
+      />,
+    );
+    expect(screen.getByText("$1.23")).toBeVisible();
+    expect(screen.getByText("$4.56")).toBeVisible();
+    expect(screen.queryByText(/tokens|1970|1969|Usage not supported/i)).toBeNull();
+  });
+
   it("shows optional browser sign-in as a header icon alongside working meters", () => {
     loginState.canBrowserSignIn = true;
     loginState.snapshot = {
