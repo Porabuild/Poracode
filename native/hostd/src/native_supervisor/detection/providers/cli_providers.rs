@@ -399,6 +399,16 @@ fn parse_devin_models_json(raw: &str) -> Option<(ProbedCapabilities, DevinVarian
     Some((caps, gui))
 }
 
+// Devin's ACP session reports current selections during discovery. They
+// belong to that temporary session and are not defaults for new threads.
+fn devin_gui_catalog(base: &ProbedCapabilities) -> ProbedCapabilities {
+    ProbedCapabilities {
+        default_effort: None,
+        model_default_efforts: None,
+        ..base.clone()
+    }
+}
+
 pub fn probe_devin(
     bin: Option<&Path>,
     _version: Option<&str>,
@@ -469,7 +479,7 @@ pub fn probe_devin(
             ..AcpProbeOptions::default()
         };
         if let Some(acp) = probe_acp_capabilities(exe, &acp_opts) {
-            let mut gui_caps = caps.clone();
+            let mut gui_caps = devin_gui_catalog(&caps);
             if !acp.models.is_empty() {
                 gui_caps.models = acp
                     .models
@@ -497,9 +507,6 @@ pub fn probe_devin(
             if acp.efforts.is_some() {
                 gui_caps.efforts = acp.efforts;
             }
-            if acp.default_effort.is_some() {
-                gui_caps.default_effort = acp.default_effort;
-            }
             let mut efforts = acp.model_efforts.unwrap_or_default();
             for model in &gui_caps.models {
                 if let Some(id) = model["id"].as_str()
@@ -509,9 +516,6 @@ pub fn probe_devin(
                 }
             }
             gui_caps.model_efforts = (!efforts.is_empty()).then_some(efforts);
-            if acp.model_default_efforts.is_some() {
-                gui_caps.model_default_efforts = acp.model_default_efforts;
-            }
             let mut fast_ids = variants.fast;
             fast_ids.extend(acp.fast_models.unwrap_or_default());
             gui_caps.fast_models = Some(
@@ -526,7 +530,9 @@ pub fn probe_devin(
             gui_caps.approval_policies = Some(gui_policies);
             gui_caps.live_input_mode = Some("server".to_owned());
             caps.presentation_capabilities = Some(json!({ "gui": base_cap_json(&gui_caps) }));
-            if auth_state.is_none() {
+            // Logged-out sessions can initialize successfully. Only an
+            // explicit authentication rejection overrides local evidence.
+            if acp.auth_state.as_deref() == Some("missing") {
                 auth_state = acp.auth_state;
             }
         }
@@ -2021,6 +2027,21 @@ mod tests {
         assert_eq!(efforts.get("pair-one"), Some(&json!([])));
         assert!(!efforts.contains_key("pair-two"));
         assert_eq!(caps.models.len(), 2);
+    }
+
+    #[test]
+    fn devin_gui_does_not_inherit_terminal_effort_defaults() {
+        let base = ProbedCapabilities {
+            default_effort: Some("max".into()),
+            model_default_efforts: Some(Map::from_iter([("model".into(), json!("max"))])),
+            efforts: Some(vec!["low".into(), "max".into()]),
+            ..Default::default()
+        };
+        let gui = base_cap_json(&devin_gui_catalog(&base));
+        assert!(gui.get("defaultEffort").is_none());
+        assert!(gui.get("modelDefaultEfforts").is_none());
+        assert_eq!(gui["efforts"], json!(["low", "max"]));
+        assert_eq!(base.default_effort.as_deref(), Some("max"));
     }
 
     #[test]
