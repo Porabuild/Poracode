@@ -22,6 +22,64 @@ afterEach(() => {
 });
 
 describe("draft checkpoint recovery and conditional retirement", () => {
+  it("starts a new draft after another window acknowledges the cached draft", async () => {
+    const quick = instance();
+    const checkpoint = await quick.checkpoint("project", "p", content("submitted"));
+    const main = instance();
+    expect(main.load("project").p).toEqual(content("submitted"));
+    const oldValue = localStorage.getItem(name);
+    expect(await quick.acknowledge(checkpoint)).toBe(true);
+    expect(localStorage.getItem(name)).toBeNull();
+    // Browsers deliver this event to the other window.
+    window.dispatchEvent(new StorageEvent("storage", { key: name, oldValue, newValue: null }));
+    const next = await main.checkpoint("project", "p", content("next draft"));
+    expect(next.draftId).not.toBe(checkpoint.draftId);
+    expect(instance().load("project").p).toEqual(content("next draft"));
+  });
+
+  it("retires an exact submitted journal even when it has an earlier base", async () => {
+    const store = instance();
+    const checkpoint = await store.checkpoint("project", "p", content("submitted"));
+    const { kind: _kind, ownerId: _ownerId, ...record } = checkpoint;
+    writeClientDraftJournal(localStorage, "old-window", name, null, record);
+    writeClientDraftJournal(localStorage, "other-window", name, null, {
+      ...record,
+      draftId: "different-draft",
+      content: content("other work"),
+    });
+    expect(await store.acknowledge(checkpoint)).toBe(true);
+    const remaining = readClientDraftJournals(localStorage);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.record).toMatchObject({ draftId: "different-draft" });
+  });
+
+  it("keeps the write fence when a local edit is already pending during retirement", async () => {
+    const quick = instance();
+    const checkpoint = await quick.checkpoint("project", "p", content("submitted"));
+    const main = instance();
+    main.save("project", "p", content("unsaved edit"));
+    expect(await quick.acknowledge(checkpoint)).toBe(true);
+    await expect(main.flushRequired()).rejects.toThrow("another window");
+    expect(localStorage.getItem(name)).toBeNull();
+  });
+
+  it("accepts an already-retired removal without overwriting a new draft", async () => {
+    const quick = instance();
+    const checkpoint = await quick.checkpoint("project", "p", content("submitted"));
+    const main = instance();
+    main.load("project");
+    main.remove("project", "p");
+    expect(await quick.acknowledge(checkpoint)).toBe(true);
+    await main.flushRequired();
+    expect(localStorage.getItem(name)).toBeNull();
+
+    const another = instance();
+    await another.checkpoint("project", "p", content("new draft"));
+    main.remove("project", "p");
+    await expect(main.flushRequired()).rejects.toThrow("another window");
+    expect(instance().load("project").p).toEqual(content("new draft"));
+  });
+
   it("migrates a released v1 checkpoint without deleting later edits from an older tab", async () => {
     const legacy = JSON.stringify(content("old tab"));
     localStorage.setItem(legacyName, legacy);
