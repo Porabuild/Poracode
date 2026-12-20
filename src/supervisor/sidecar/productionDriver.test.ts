@@ -1169,6 +1169,53 @@ describe("createProductionSidecarDriver", () => {
     await harness.loop;
   });
 
+  it("does not admit a new turn while the previous interrupt is pending", async () => {
+    const interrupt = Promise.withResolvers<void>();
+    const fake = makeFakeHandle({ interruptTurn: () => interrupt.promise });
+    claudeCreateStructuredSession.mockResolvedValue(fake.handle);
+    const driver = createProductionSidecarDriver();
+    await driver.startSession({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/tmp/project",
+    });
+    const first = new AbortController();
+    const submit = (turnId: string, signal: AbortSignal) =>
+      driver.sendPrompt(
+        { type: "send_prompt", sessionId: "s", turnId, prompt: turnId },
+        { sessionId: "s", turnId, signal, emit: () => {} },
+      );
+    const running = submit("first", first.signal);
+    await vi.waitFor(() => expect(fake.startTurn).toHaveBeenCalledOnce());
+    const cancel = driver.cancel({ type: "cancel", sessionId: "s", turnId: "first" });
+    first.abort();
+    await running;
+    const skipped = new AbortController();
+    const skippedTurn = submit("skipped", skipped.signal);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    skipped.abort();
+    await skippedTurn;
+    const second = new AbortController();
+    const next = submit("second", second.signal);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fake.startTurn).toHaveBeenCalledOnce();
+    expect(fake.interruptTurn).toHaveBeenCalledOnce();
+    fake.getListener()?.onRuntimeEvent?.({
+      type: "turn.completed",
+      threadId: "t",
+      turnId: "first",
+      state: "interrupted",
+    });
+    interrupt.resolve();
+    await cancel;
+    await vi.waitFor(() => expect(fake.startTurn).toHaveBeenCalledTimes(2));
+    second.abort();
+    await next;
+    await driver.shutdown?.();
+  });
+
   it("does not settle a newer turn when a cancelled MCP update rejects late", async () => {
     const pending = Promise.withResolvers<void>();
     const updateMcpServers = vi.fn<NonNullable<StructuredSessionHandle["updateMcpServers"]>>(

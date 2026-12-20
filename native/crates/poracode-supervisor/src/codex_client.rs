@@ -528,6 +528,27 @@ pub enum CodexNotification {
     },
 }
 
+fn interrupt_retry_id(attempted: &str, message: &str) -> Option<String> {
+    let lower = message.to_ascii_lowercase();
+    let start = lower.find("expected active turn id ")? + "expected active turn id ".len();
+    let mut parts = message[start..].split_whitespace();
+    let clean = |token: &str| {
+        token
+            .trim_end_matches(['.', ',', ';', ':', '\'', '"', ')', ']'])
+            .to_owned()
+    };
+    let expected = clean(parts.next()?);
+    if !parts.next()?.eq_ignore_ascii_case("but") || !parts.next()?.eq_ignore_ascii_case("found") {
+        return None;
+    }
+    let found = clean(parts.next()?);
+    match (expected == attempted, found == attempted) {
+        (true, false) if !found.is_empty() => Some(found),
+        (false, true) if !expected.is_empty() => Some(expected),
+        _ => None,
+    }
+}
+
 /// Why a Codex `app-server` call failed.
 #[derive(Debug)]
 pub enum CodexClientError {
@@ -848,6 +869,24 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         handler: &mut dyn CodexServerRequestHandler,
         on_started: &mut dyn FnMut(&str),
     ) -> Result<CodexTurnOutcome, CodexClientError> {
+        self.turn_start_with_interrupt_retry(
+            params,
+            on_notification,
+            handler,
+            on_started,
+            &mut |_, _| false,
+        )
+    }
+
+    /// Retarget a rejected interrupt only when the caller confirms ownership.
+    pub fn turn_start_with_interrupt_retry(
+        &mut self,
+        params: &CodexTurnStartParams,
+        on_notification: &mut dyn FnMut(&CodexNotification),
+        handler: &mut dyn CodexServerRequestHandler,
+        on_started: &mut dyn FnMut(&str),
+        can_retarget: &mut dyn FnMut(&str, &str) -> bool,
+    ) -> Result<CodexTurnOutcome, CodexClientError> {
         while let Some(notification) = self.pending_notifications.pop_front() {
             on_notification(&notification);
         }
@@ -856,6 +895,8 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         self.send_request(request_id, "turn/start", request_params)?;
         let mut expected_turn_id: Option<String> = None;
         let mut completion: Option<CodexTurn> = None;
+        let mut retry_request: Option<String> = None;
+        let mut retried = false;
 
         loop {
             let message = self.read_message()?;
@@ -885,6 +926,40 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                     on_notification(&notification);
                 }
                 CodexMessage::Response { id, outcome } => {
+                    if retry_request
+                        .as_deref()
+                        .is_some_and(|retry| id.as_str() == Some(retry))
+                    {
+                        outcome?;
+                        retry_request = None;
+                        continue;
+                    }
+                    if let Some(attempted) = id
+                        .as_str()
+                        .and_then(|id| id.strip_prefix("poracode-interrupt-"))
+                        && let Err(CodexClientError::Rpc { message, .. }) = &outcome
+                        && !retried
+                        && expected_turn_id.as_deref() == Some(attempted)
+                        && let Some(next) = interrupt_retry_id(attempted, message)
+                        && can_retarget(attempted, &next)
+                    {
+                        let retry_id = format!("poracode-interrupt-retry-{next}");
+                        self.send_message(&json!({
+                            "jsonrpc": "2.0", "id": retry_id, "method": "turn/interrupt",
+                            "params": { "threadId": params.thread_id, "turnId": next }
+                        }))?;
+                        expected_turn_id = Some(next);
+                        completion = None;
+                        retry_request = Some(retry_id);
+                        retried = true;
+                        continue;
+                    }
+                    if id
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("poracode-interrupt-"))
+                    {
+                        continue;
+                    }
                     if id.as_u64() != Some(request_id) {
                         let oob_outcome = outcome.map_err(|e| e.to_string());
                         if crate::json_lines::try_deliver_oob_response(
@@ -2220,6 +2295,73 @@ mod tests {
             messages[0]["params"]["input"][0]["text_elements"],
             json!([])
         );
+    }
+
+    #[test]
+    fn turn_start_retargets_a_rejected_interrupt_before_settlement() {
+        let mut client = scripted(&[
+            json!({"jsonrpc":"2.0","id":1,"result":{"turn":turn("stale","inProgress")}}),
+            json!({"jsonrpc":"2.0","id":"poracode-interrupt-stale","error":{
+                "code":-32602,"message":"expected active turn id live but found stale"
+            }}),
+            notify(
+                "turn/completed",
+                json!({"threadId":"thread-1","turn":turn("live","interrupted")}),
+            ),
+            json!({"jsonrpc":"2.0","id":"poracode-interrupt-retry-live","result":{}}),
+            json!({"jsonrpc":"2.0","id":2,"result":{"turn":turn("next","inProgress")}}),
+            notify(
+                "turn/completed",
+                json!({"threadId":"thread-1","turn":turn("next","completed")}),
+            ),
+        ]);
+        let mut retargets = Vec::new();
+        let outcome = client
+            .turn_start_with_interrupt_retry(
+                &CodexTurnStartParams::text("thread-1", "Ping"),
+                &mut |_| {},
+                &mut NoopServerRequestHandler,
+                &mut |_| {},
+                &mut |old, next| {
+                    retargets.push((old.to_owned(), next.to_owned()));
+                    true
+                },
+            )
+            .expect("retargeted turn");
+        assert_eq!(outcome.turn.id, "live");
+        assert_eq!(retargets, [("stale".to_owned(), "live".to_owned())]);
+        let messages = written_messages(client.writer());
+        assert_eq!(messages[1]["method"], "turn/interrupt");
+        assert_eq!(messages[1]["params"]["turnId"], "live");
+        let next = client
+            .turn_start(&CodexTurnStartParams::text("thread-1", "Next"), &mut |_| {})
+            .expect("next turn after late interrupt acknowledgement");
+        assert_eq!(next.turn.id, "next");
+    }
+
+    #[test]
+    fn turn_start_does_not_retarget_an_unowned_interrupt() {
+        let mut client = scripted(&[
+            json!({"jsonrpc":"2.0","id":1,"result":{"turn":turn("stale","inProgress")}}),
+            json!({"jsonrpc":"2.0","id":"poracode-interrupt-stale","error":{
+                "code":-32602,"message":"expected active turn id sibling but found stale"
+            }}),
+            notify(
+                "turn/completed",
+                json!({"threadId":"thread-1","turn":turn("stale","interrupted")}),
+            ),
+        ]);
+        let outcome = client
+            .turn_start_with_interrupt_retry(
+                &CodexTurnStartParams::text("thread-1", "Ping"),
+                &mut |_| {},
+                &mut NoopServerRequestHandler,
+                &mut |_| {},
+                &mut |_, _| false,
+            )
+            .expect("original turn");
+        assert_eq!(outcome.turn.id, "stale");
+        assert_eq!(written_messages(client.writer()).len(), 1);
     }
 
     #[test]

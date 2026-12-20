@@ -2304,7 +2304,7 @@ fn interrupt_codex_turn(
     if sent.as_deref() == Some(turn_id) {
         return Ok(());
     }
-    let id = format!("poracode-interrupt-{}", Uuid::new_v4());
+    let id = format!("poracode-interrupt-{turn_id}");
     let line = json!({
         "jsonrpc": "2.0", "id": id, "method": "turn/interrupt",
         "params": { "threadId": thread_id, "turnId": turn_id }
@@ -5051,11 +5051,33 @@ fn open_codex_session(
                                 worker_sink.as_ref(),
                             );
                         };
-                        let outcome = client.turn_start_with_handler_on_started(
+                        let mut can_retarget = |old: &str, next: &str| {
+                            let mut turns = lock_unpoisoned(&worker_turns);
+                            let mut active = lock_unpoisoned(&worker_turn_slot);
+                            if active.as_deref() != Some(old)
+                                || turns
+                                    .values()
+                                    .any(|turn| turn.remote_id.as_deref() == Some(next))
+                            {
+                                return false;
+                            }
+                            let Some(owner) = turns.get_mut(&turn_id) else {
+                                return false;
+                            };
+                            if !owner.cancelled || owner.remote_id.as_deref() != Some(old) {
+                                return false;
+                            }
+                            owner.remote_id = Some(next.to_owned());
+                            *active = Some(next.to_owned());
+                            *lock_unpoisoned(&worker_interrupt_sent) = Some(next.to_owned());
+                            true
+                        };
+                        let outcome = client.turn_start_with_interrupt_retry(
                             &params,
                             &mut on_notif,
                             &mut handler,
                             &mut on_started,
+                            &mut can_retarget,
                         );
                         lock_unpoisoned(&worker_turns).remove(&turn_id);
                         match outcome {
@@ -10711,7 +10733,26 @@ while IFS= read -r line; do
     *'"method":"thread/start"'*)
       printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"codex-th-1"}}}'
       ;;
+    *'"method":"turn/interrupt"'*)
+      case "$line" in
+        *'"turnId":"stale"'*)
+          printf '%s\n' '{"jsonrpc":"2.0","id":"poracode-interrupt-stale","error":{"code":-32602,"message":"expected active turn id live but found stale"}}'
+          ;;
+        *'"turnId":"live"'*)
+          printf '%s\n' '{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"codex-th-1","turn":{"id":"live","status":"interrupted"}}}'
+          printf '%s\n' '{"jsonrpc":"2.0","id":"poracode-interrupt-retry-live","result":{}}'
+          ;;
+        *) exit 1 ;;
+      esac
+      ;;
     *'"method":"turn/start"'*)
+      case "$line" in
+        *'"id":4,'*)
+          printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"turn":{"id":"stale","status":"inProgress"}}}'
+          printf '%s\n' '{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"codex-th-1","turnId":"stale","itemId":"msg-2","delta":"interrupt me"}}'
+          continue
+          ;;
+      esac
       case "$line" in *'"model":"gpt-5.6-terra"'*) ;; *) exit 1 ;; esac
       case "$line" in *'"effort":"low"'*) ;; *) exit 1 ;; esac
       printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"turn":{"id":"codex-turn-1","status":"inProgress"}}}'
@@ -10753,6 +10794,20 @@ done
                 .iter()
                 .any(|e| { e["type"] == "content.delta" && e["delta"] == "codex ok" })
         );
+        session
+            .start_turn("t2", "cancel", None)
+            .expect("start second turn");
+        assert!(sink.wait_until(Duration::from_secs(5), |events| {
+            events
+                .iter()
+                .any(|e| e["type"] == "content.delta" && e["delta"] == "interrupt me")
+        }));
+        session.interrupt(Some("t2")).expect("interrupt");
+        assert!(sink.wait_until(Duration::from_secs(5), |events| {
+            events
+                .iter()
+                .any(|e| e["type"] == "turn.completed" && e["state"] == "interrupted")
+        }));
         session.close().expect("close codex");
         executor.clean_shutdown();
     }
