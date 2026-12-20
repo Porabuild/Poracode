@@ -498,6 +498,32 @@ pub fn parse_kimi_usage(body: &Value, now_ms: u64) -> Value {
         windows.push(w);
     }
 
+    // Current Kimi Code responses can contain ratio pools instead of the
+    // legacy singular usage object. Prefer the detailed 5h counter when present.
+    for (key, id, label) in [
+        ("limit_5h", "session-5h", "Session (5h)"),
+        ("limit_7d", "weekly", "Weekly"),
+        ("limit_month_total", "monthly", "Monthly"),
+        ("limit_month_code", "monthly-code", "Monthly (Code)"),
+    ] {
+        if windows.iter().any(|w| w["id"] == id) {
+            continue;
+        }
+        let pool = &body["usages"][key];
+        let Some(ratio) = json_f64(&pool["used_ratio"])
+            .or_else(|| json_f64(&pool["usedRatio"]))
+            .filter(|r| r.is_finite() && (0.0..=1.0).contains(r))
+        else {
+            continue;
+        };
+        let mut window = json!({"id": id, "label": label, "usedPercent": ratio * 100.0});
+        if let Some(reset) =
+            to_epoch_ms(&pool["reset_time"]).or_else(|| to_epoch_ms(&pool["resetTime"]))
+        {
+            window["resetsAt"] = json!(reset);
+        }
+        windows.push(window);
+    }
     let plan = format_kimi_plan(body["user"]["membership"]["level"].as_str());
     if windows.is_empty() && plan.is_none() {
         return simple_snapshot(
@@ -2387,6 +2413,35 @@ mod cli_usage_tests {
     #[test]
     fn empty_kimi_response_is_not_a_successful_quota_read() {
         assert_eq!(parse_kimi_usage(&json!({}), 100)["status"], "error");
+    }
+
+    #[test]
+    fn kimi_ratio_pools_preserve_monthly_and_detailed_session_windows() -> Result<(), &'static str>
+    {
+        let snapshot = parse_kimi_usage(
+            &json!({
+                "limits": [{
+                    "window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
+                    "detail": {"limit": "100", "used": "25"}
+                }],
+                "usages": {
+                    "limit_5h": {"used_ratio": 0.0},
+                    "limit_month_total": {"used_ratio": 0.0795, "reset_time": "2026-10-22T00:00:00Z"},
+                    "limit_month_code": {"usedRatio": 0.0,"resetTime":"2026-10-22T00:00:00Z"},
+                    "limit_7d": {"used_ratio": null}
+                }
+            }),
+            100,
+        );
+        let windows = snapshot["windows"].as_array().ok_or("quota windows")?;
+        assert_eq!(windows.len(), 3);
+        assert_eq!(windows[0]["usedPercent"], 25.0);
+        assert_eq!(windows[1]["id"], "monthly");
+        assert!((windows[1]["usedPercent"].as_f64().ok_or("monthly usage")? - 7.95).abs() < 0.001);
+        assert!(windows[1]["resetsAt"].is_number());
+        assert_eq!(windows[2]["id"], "monthly-code");
+        assert_eq!(windows[2]["resetsAt"], windows[1]["resetsAt"]);
+        Ok(())
     }
 
     #[test]
