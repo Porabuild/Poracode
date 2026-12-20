@@ -198,3 +198,40 @@ it("preserves unsaved content and its baseline when the backend rejects a confli
     isDirty: true,
   });
 });
+
+it("keeps the newest disk read when watcher refreshes overlap", async () => {
+  useFileEditorStore.getState().discardFileChanges("README.md");
+  const older = Promise.withResolvers<ReadProjectFileResult>();
+  const newer = Promise.withResolvers<ReadProjectFileResult>();
+  readProjectFile.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+  const first = useFileEditorStore.getState().refreshOpenBuffers();
+  const burst = Array.from({ length: 50 }, () =>
+    useFileEditorStore.getState().refreshOpenBuffers(),
+  );
+  expect(readProjectFile).toHaveBeenCalledTimes(1);
+  older.resolve(ready("older disk content", 11));
+  await first;
+  expect(useFileEditorStore.getState().buffers["README.md"]?.content).toBe("older disk content");
+  newer.resolve(ready("newer disk content", 12));
+  await Promise.all(burst);
+  expect(readProjectFile).toHaveBeenCalledTimes(2);
+  expect(useFileEditorStore.getState().buffers["README.md"]).toMatchObject({
+    content: "newer disk content",
+    modifiedAtMs: 12,
+  });
+});
+
+it("observes an external write immediately after a local save", async () => {
+  const rootContext = { ...useFileEditorStore.getState().rootContext! };
+  delete rootContext.remoteServerId;
+  useFileEditorStore.setState({ rootContext });
+  writeProjectFile.mockResolvedValueOnce({ modifiedAtMs: 10 });
+  await useFileEditorStore.getState().saveFile("README.md");
+  const saved = useFileEditorStore.getState().buffers["README.md"];
+  readProjectFile.mockResolvedValueOnce(ready("submitted text", 10));
+  await useFileEditorStore.getState().refreshOpenBuffers();
+  expect(useFileEditorStore.getState().buffers["README.md"]).toBe(saved);
+  readProjectFile.mockResolvedValueOnce(ready("external update", 11));
+  await useFileEditorStore.getState().refreshOpenBuffers();
+  expect(useFileEditorStore.getState().buffers["README.md"]?.content).toBe("external update");
+});
