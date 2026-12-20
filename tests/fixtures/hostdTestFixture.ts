@@ -100,7 +100,7 @@ export async function startTestHostd(options: {
     let buffer = "";
     const timeout = setTimeout(() => {
       cleanup();
-      child.kill("SIGKILL");
+      if (process.platform !== "win32") child.kill("SIGKILL");
       reject(new Error(`poracode-hostd --serve startup timed out: ${stderrChunks.join("")}`));
     }, options.startupTimeoutMs ?? 15_000);
     timeout.unref();
@@ -157,7 +157,8 @@ export async function startTestHostd(options: {
     child.once("error", onError);
     child.once("exit", onExit);
   }).catch(async (error: unknown) => {
-    await owned?.retire();
+    if (owned) await owned.retire();
+    else if (process.platform === "win32") await awaitProcessTermination(child);
     throw error;
   });
 
