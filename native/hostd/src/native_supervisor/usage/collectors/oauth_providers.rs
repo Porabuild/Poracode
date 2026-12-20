@@ -888,8 +888,37 @@ pub fn parse_copilot_usage(body: &Value, now_ms: u64) -> Value {
     Value::Object(snap)
 }
 
+// Ask gh to perform the authenticated read itself. Never export its token,
+// inherit a project directory, or use the default account for a custom home.
+#[cfg(target_os = "macos")]
+fn github_cli_quota(ctx: &CollectorContext) -> Option<Value> {
+    use crate::native_supervisor::binary_exec::{
+        command_for_binary, run_command_with_output_limit,
+    };
+    if ctx.isolated_home || ctx.provider_id != "copilot" || ctx.env_var("COPILOT_HOME").is_some() {
+        return None;
+    }
+    let gh = resolve_binary("gh")?;
+    let args = ["api", "--hostname", "github.com", "/copilot_internal/user"].map(String::from);
+    let mut cmd = command_for_binary(&gh, &args);
+    cmd.current_dir(ctx.home_dir()?)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1");
+    let output =
+        run_command_with_output_limit(cmd, std::time::Duration::from_secs(10), 256 * 1024).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let body: Value = serde_json::from_slice(&output.stdout).ok()?;
+    Some(copilot_snapshot(ctx, &body))
+}
+
 pub fn collect_copilot(ctx: &CollectorContext) -> Value {
     let Some(token) = resolve_copilot_token(ctx) else {
+        #[cfg(target_os = "macos")]
+        if let Some(snap) = github_cli_quota(ctx) {
+            return snap;
+        }
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
     let auth_header = format!("token {token}");
@@ -948,7 +977,11 @@ pub fn collect_copilot(ctx: &CollectorContext) -> Value {
             None,
         );
     };
-    let snap = parse_copilot_usage(&parsed, ctx.now_ms);
+    copilot_snapshot(ctx, &parsed)
+}
+
+fn copilot_snapshot(ctx: &CollectorContext, parsed: &Value) -> Value {
+    let snap = parse_copilot_usage(parsed, ctx.now_ms);
     if snap["windows"].as_array().is_some_and(Vec::is_empty) && snap.get("plan").is_none() {
         return simple_snapshot(
             &ctx.provider_id,

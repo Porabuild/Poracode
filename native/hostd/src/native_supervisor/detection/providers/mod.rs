@@ -16,6 +16,15 @@ use serde_json::Value;
 
 use crate::native_supervisor::detection::capabilities::ProviderStatusOverlay;
 
+/// Provider installation checks used only for implicit PATH lookups.
+#[cfg(target_os = "macos")]
+pub(super) fn incomplete_installation(name: &str, path: &Path) -> bool {
+    match name {
+        "copilot" => acp_providers::missing_copilot_platform_package(path),
+        _ => false,
+    }
+}
+
 pub fn probe_provider_runtime(
     base_kind: &str,
     bin: Option<&Path>,

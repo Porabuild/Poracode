@@ -255,6 +255,40 @@ pub fn probe_gemini(
 
 // ── 2. Copilot ──────────────────────────────────────────────────────────────
 
+/// The macOS npm package is only a loader. An incomplete optional install
+/// must not shadow a working standalone CLI further along the search path.
+#[cfg(target_os = "macos")]
+pub(super) fn missing_copilot_platform_package(candidate: &Path) -> bool {
+    let Ok(loader) = candidate.canonicalize() else {
+        return false;
+    };
+    if !loader.ends_with("@github/copilot/npm-loader.js") {
+        return false;
+    }
+    let Some(dir) = loader.parent() else {
+        return false;
+    };
+    let platform = if cfg!(target_arch = "aarch64") {
+        "@github/copilot-darwin-arm64"
+    } else {
+        "@github/copilot-darwin-x64"
+    };
+    let Some(package) = fs::read(dir.join("package.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+    else {
+        return false;
+    };
+    package["name"] == "@github/copilot"
+        && package["optionalDependencies"][platform].is_string()
+        && !dir.ancestors().any(|root| {
+            root.join("node_modules")
+                .join(platform)
+                .join("package.json")
+                .is_file()
+        })
+}
+
 fn read_copilot_usage_rate(meta: &Value) -> Option<String> {
     let raw = meta["copilotUsage"].as_str()?.trim();
     let lower = raw.to_ascii_lowercase();
@@ -264,6 +298,17 @@ fn read_copilot_usage_rate(meta: &Value) -> Option<String> {
     } else {
         None
     }
+}
+
+// Some Copilot builds report Auto twice, both in configOptions and in
+// availableModels. Preserve the first label and the provider's ordering.
+fn unique_copilot_models(models: Vec<Value>) -> impl Iterator<Item = Value> {
+    let mut seen = HashSet::new();
+    models.into_iter().filter(move |model| {
+        model["id"]
+            .as_str()
+            .is_some_and(|id| seen.insert(id.to_owned()))
+    })
 }
 
 pub fn probe_copilot(
@@ -332,9 +377,7 @@ pub fn probe_copilot(
         };
         if let Some(acp) = probe_acp_capabilities(exe, &opts) {
             if !acp.models.is_empty() {
-                caps.models = acp
-                    .models
-                    .into_iter()
+                caps.models = unique_copilot_models(acp.models)
                     .map(|mut m| {
                         if let Some(id) = m["id"].as_str()
                             && let Some(meta) = acp.model_metadata.get(id)
@@ -1935,6 +1978,45 @@ pub fn probe_acp_generic_instance(instance: &ConfiguredAgentInstance, timeout: D
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copilot_repeated_auto_is_one_choice() {
+        let models = vec![
+            json!({"id":"auto","label":"Auto"}),
+            json!({"id":"auto"}),
+            json!({"id":"other"}),
+        ];
+        let unique: Vec<_> = unique_copilot_models(models).collect();
+        assert_eq!(
+            unique,
+            vec![json!({"id":"auto","label":"Auto"}), json!({"id":"other"})]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn copilot_loader_requires_its_platform_package() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("node_modules/@github/copilot");
+        fs::create_dir_all(&dir)?;
+        let loader = dir.join("npm-loader.js");
+        fs::write(&loader, "")?;
+        assert!(!missing_copilot_platform_package(&loader));
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"@github/copilot","optionalDependencies":{"@github/copilot-darwin-arm64":"1","@github/copilot-darwin-x64":"1"}}"#,
+        )?;
+        assert!(missing_copilot_platform_package(&loader));
+        for arch in ["arm64", "x64"] {
+            let native = root
+                .path()
+                .join(format!("node_modules/@github/copilot-darwin-{arch}"));
+            fs::create_dir_all(&native)?;
+            fs::write(native.join("package.json"), "{}")?;
+        }
+        assert!(!missing_copilot_platform_package(&loader));
+        Ok(())
+    }
 
     #[test]
     fn unrestricted_policy_labels_preserve_ids_and_other_options() {
