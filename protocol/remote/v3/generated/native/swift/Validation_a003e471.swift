@@ -61,6 +61,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_d60c74a4e67d395a = RemoteSchema(type: "array", items: RemoteSchemas.schema_a39dd0410456fe31, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_d61b01c8cb5f5718 = RemoteSchema(type: "string", literals: [.string("portrait"), .string("landscapeLeft"), .string("upsideDown"), .string("landscapeRight")], unknownPolicy: .strip)
 }
 
@@ -98,6 +102,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_d73ffe960ceccb3f = RemoteSchema(type: "string", literals: [.string("diff_comment")], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_d76cbb22590158b9 = RemoteSchema(type: "object", required: Set(["balance"]), properties: ["additional": RemoteSchemas.schema_d60c74a4e67d395a, "balance": RemoteSchemas.schema_80c415b6e27c6ebd, "capturedAt": RemoteSchemas.schema_56aa0e45cbdce0d0, "currency": RemoteSchemas.schema_bf0b727f7b1c6d07, "label": RemoteSchemas.schema_bf0b727f7b1c6d07, "unlimited": RemoteSchemas.schema_feeb8bb50144d96d], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
