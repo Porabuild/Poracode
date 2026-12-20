@@ -1636,6 +1636,10 @@ mod tests {
             "refreshIntervalMinutes": 10,
             "providerRefreshIntervals": {"muse": 3, "muse:work": 7, "codex": 120}
         }});
+        assert_eq!(
+            provider_refresh_interval_ms(&settings, "gemini"),
+            30 * 60_000
+        );
         assert_eq!(provider_refresh_interval_ms(&settings, "muse"), 3 * 60_000);
         assert_eq!(
             provider_refresh_interval_ms(&settings, "muse:work"),

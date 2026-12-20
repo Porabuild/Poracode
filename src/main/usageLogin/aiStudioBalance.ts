@@ -55,6 +55,8 @@ export async function readAiStudioBalance(
     if (contents.isDestroyed()) return undefined;
     const outer = billingUrl(contents.getURL());
     if (!outer) return undefined;
+    const account = new URL(outer).searchParams.get("billing");
+    if (!account) return undefined;
     const frames = contents.mainFrame.framesInSubtree.filter(paymentFrame);
     if (frames.length !== 1) return undefined;
     const frame = frames[0]!;
@@ -74,6 +76,8 @@ export async function readAiStudioBalance(
       if (titles.length !== 1 || amounts.length !== 1 ||
           titles[0].innerText.trim() !== "Credit balance" ||
           !/(^|\\s)Prepay(\\s|$)/.test(card.innerText)) return null;
+      const ids = [...document.body.innerText.matchAll(/Cloud Prepay\\s+([A-F0-9]{6}-[A-F0-9]{6}-[A-F0-9]{6})/gi)];
+      if (ids.some(match => match[1].toUpperCase() !== ${JSON.stringify(account.toUpperCase())})) return null;
       return amounts[0].innerText.trim();
     })()`);
     if (
@@ -87,8 +91,7 @@ export async function readAiStudioBalance(
     const cents = parseAiStudioCents(value);
     if (cents === undefined || typeof gcp !== "string") return undefined;
     const gcpCents = parseAiStudioGcpCents(gcp);
-    const account = new URL(outer).searchParams.get("billing");
-    if (gcpCents === undefined || !account) return undefined;
+    if (gcpCents === undefined) return undefined;
     return { cents: Number(cents), gcpCents: Number(gcpCents), account };
   } catch {
     return undefined;

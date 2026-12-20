@@ -42,6 +42,7 @@ export const BUILT_IN_USAGE_PROVIDER_DESCRIPTORS = {
     label: "Gemini",
     mechanism: "local-log",
     needsLogin: false,
+    refreshPolicy: { defaultIntervalMinutes: 30, rateLimitBackoffMs: [] },
     // AI Studio balances are confirmed locally and have no quota windows.
     windowIds: [],
   },

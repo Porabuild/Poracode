@@ -84,10 +84,18 @@ export async function createDesktopHostServices(
     },
   );
   desktopApp.browserPanelManager = panelManager;
-  const stopBalances = observeVisibleBalances(panelManager, deps.paths.cacheDir, (id) => {
-    const usage = readSharedSettingsFile(deps.paths.settingsPath).usage;
-    return usage.autoRefresh && !usage.disabledProviders.includes(id);
-  });
+  const stopBalances = observeVisibleBalances(
+    panelManager,
+    deps.paths.cacheDir,
+    (id, defaultMinutes) => {
+      const usage = readSharedSettingsFile(deps.paths.settingsPath).usage;
+      if (!usage.autoRefresh || usage.disabledProviders.includes(id)) return 0;
+      return (
+        usage.providerRefreshIntervals[id] ?? Math.max(usage.refreshIntervalMinutes, defaultMinutes)
+      );
+    },
+    (id) => deps.backendHost.call("refreshProviderUsage", { providerIds: [id], force: true }),
+  );
   const listeners = new NativeShellListeners();
   const browserMcpIngress = new BrowserMcpIngress(listeners);
   const remoteBrowserGateway = new RemoteBrowserGateway(() => desktopApp.browserPanelManager);

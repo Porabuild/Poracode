@@ -131,7 +131,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
     },
     CollectorSpec {
         id: "gemini",
-        default_interval_minutes: 0,
+        default_interval_minutes: 30,
         backoff_ms: &[],
         home_env_key: Some("GEMINI_CLI_HOME"),
         collect: oauth_providers::collect_gemini,

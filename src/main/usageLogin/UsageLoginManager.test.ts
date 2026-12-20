@@ -316,13 +316,20 @@ describe("visible balance updates", () => {
     let notify = () => {};
     const panel = {
       getActiveTab: () => tab,
+      getTab: () => tab,
       addEventListener(listener: (value: typeof event) => void) {
         notify = () => listener(event);
         return () => {};
       },
     };
     const read = vi.spyOn(config, "read").mockResolvedValue({ account, cents: 1, gcpCents: 2 });
-    const stop = observeVisibleBalances(panel as never, cacheDir, () => enabled);
+    const publish = vi.fn<(id: string) => Promise<void>>().mockResolvedValue(undefined);
+    const stop = observeVisibleBalances(
+      panel as never,
+      cacheDir,
+      (_, minutes) => (enabled ? minutes : 0),
+      publish,
+    );
     const update = async () => {
       notify();
       await vi.advanceTimersByTimeAsync(2000);
@@ -356,6 +363,18 @@ describe("visible balance updates", () => {
       gcpCents: 2,
       capturedAt: Date.now() - 500,
     });
+    focused = false;
+    const first = stored();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(stored()).toBe(first);
+    expect(publish).toHaveBeenCalledTimes(1);
+    read.mockResolvedValueOnce({ account, cents: 8, gcpCents: 9 });
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(JSON.parse(stored()!)).toMatchObject({ cents: 8, gcpCents: 9 });
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenLastCalledWith("gemini");
+    focused = true;
     read.mockImplementationOnce(async () => {
       await newManager(makePanel()).clearLogin("gemini");
       return { account, cents: 3, gcpCents: 4 };
