@@ -755,7 +755,10 @@ impl EmbeddedDb {
         shrink_sqlite_memory_locked(&conn, bytes);
         drop(conn);
         trim_allocator_after_large_read(bytes);
-        Ok(Some(json!({ "threadId": thread_id, "items": rows })))
+        Ok(Some(Value::Object(Map::from_iter([
+            ("threadId".to_owned(), Value::from(thread_id)),
+            ("items".to_owned(), Value::Array(rows)),
+        ]))))
     }
 
     /// Completed turns for one thread (`thread_completed_turns`, index order).
@@ -768,13 +771,13 @@ impl EmbeddedDb {
         let (rows, bytes) = thread_turns_locked(&conn, thread_id)?;
         shrink_sqlite_memory_locked(&conn, bytes);
         drop(conn);
-        let turns_copy = rows.clone();
+        let turns = Value::Array(rows);
         trim_allocator_after_large_read(bytes);
-        Ok(Some(json!({
-            "threadId": thread_id,
-            "turns": turns_copy,
-            "completedTurns": rows,
-        })))
+        Ok(Some(Value::Object(Map::from_iter([
+            ("threadId".to_owned(), Value::from(thread_id)),
+            ("turns".to_owned(), turns.clone()),
+            ("completedTurns".to_owned(), turns),
+        ]))))
     }
 
     /// Full thread history: the thread row plus its runtime items and
@@ -791,15 +794,15 @@ impl EmbeddedDb {
         let total_bytes = item_bytes.saturating_add(turn_bytes);
         shrink_sqlite_memory_locked(&conn, total_bytes);
         drop(conn);
-        let turns_copy = turns.clone();
+        let turns = Value::Array(turns);
         trim_allocator_after_large_read(total_bytes);
-        Ok(Some(json!({
-            "threadId": thread_id,
-            "thread": thread,
-            "items": items,
-            "turns": turns_copy,
-            "completedTurns": turns,
-        })))
+        Ok(Some(Value::Object(Map::from_iter([
+            ("threadId".to_owned(), Value::from(thread_id)),
+            ("thread".to_owned(), thread),
+            ("items".to_owned(), Value::Array(items)),
+            ("turns".to_owned(), turns.clone()),
+            ("completedTurns".to_owned(), turns),
+        ]))))
     }
 
     pub fn read_runtime_gap_and_notice(
@@ -2654,12 +2657,12 @@ impl EmbeddedDb {
         } else {
             None
         };
-        Ok(Some(json!({
-            "threadId": thread_id,
-            "items": items,
-            "hasMore": has_more,
-            "nextCursor": next_cursor.unwrap_or(Value::Null),
-        })))
+        Ok(Some(Value::Object(Map::from_iter([
+            ("threadId".to_owned(), Value::from(thread_id)),
+            ("items".to_owned(), Value::Array(items)),
+            ("hasMore".to_owned(), Value::from(has_more)),
+            ("nextCursor".to_owned(), next_cursor.unwrap_or(Value::Null)),
+        ]))))
     }
 
     /// One runtime item by id. Distinguishes a missing thread from a missing
@@ -2766,14 +2769,14 @@ impl EmbeddedDb {
         } else {
             None
         };
-        let turns_copy = turns.clone();
-        Ok(Some(json!({
-            "threadId": thread_id,
-            "turns": turns_copy,
-            "completedTurns": turns,
-            "hasMore": has_more,
-            "nextCursor": next_cursor.unwrap_or(Value::Null),
-        })))
+        let turns = Value::Array(turns);
+        Ok(Some(Value::Object(Map::from_iter([
+            ("threadId".to_owned(), Value::from(thread_id)),
+            ("turns".to_owned(), turns.clone()),
+            ("completedTurns".to_owned(), turns),
+            ("hasMore".to_owned(), Value::from(has_more)),
+            ("nextCursor".to_owned(), next_cursor.unwrap_or(Value::Null)),
+        ]))))
     }
 
     /// Conversation search: thread titles, runtime item payloads, and the
@@ -3490,6 +3493,52 @@ mod tests {
         assert_eq!(prompts.len(), 2000);
         assert_eq!(prompts[0]["itemId"], "p2");
         assert_eq!(prompts[1999]["text"], "shot.png");
+        db.clean_shutdown();
+    }
+
+    #[test]
+    fn history_reads_preserve_items_and_turn_aliases() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open database");
+        {
+            let conn = db.lock();
+            conn.execute_batch(
+                r#"INSERT INTO projects(id,name,location_kind,location_path,created_at)
+                   VALUES ('p','test','posix','/tmp','2026-01-01');
+                   INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+                   VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+                   INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams)
+                   VALUES ('t','i1',1,'user_message','completed','{"text":"hello"}','{}'),
+                          ('t','i2',2,'assistant_message','completed','{"text":"world"}','{}');
+                   INSERT INTO thread_completed_turns(thread_id,idx,started_at,ended_at,anchor_item_id)
+                   VALUES ('t',1,'a','b','i1'),('t',2,'c','d','i2');"#,
+            )
+            .expect("seed history");
+        }
+        let items = db.thread_items("t").expect("items").expect("thread");
+        let turns = db.thread_turns("t").expect("turns").expect("thread");
+        let history = db.thread_history("t").expect("history").expect("thread");
+        let page = db
+            .thread_history_items_page("t", 1, None)
+            .expect("page")
+            .expect("thread");
+        let turn_page = db
+            .thread_history_turns_page("t", 1, None)
+            .expect("turn page")
+            .expect("thread");
+        assert_eq!(items["threadId"], "t");
+        assert_eq!(items["items"].as_array().expect("items").len(), 2);
+        assert_eq!(history["items"], items["items"]);
+        assert_eq!(turns["turns"], turns["completedTurns"]);
+        assert_eq!(history["turns"], turns["turns"]);
+        assert_eq!(history["completedTurns"], turns["turns"]);
+        assert_eq!(page["items"][0]["id"], "i2");
+        assert_eq!(page["hasMore"], true);
+        assert_eq!(page["nextCursor"], 2);
+        assert_eq!(turn_page["turns"], turn_page["completedTurns"]);
+        assert_eq!(turn_page["turns"][0]["turnId"], 2);
+        assert_eq!(turn_page["hasMore"], true);
+        assert_eq!(turn_page["nextCursor"], 2);
         db.clean_shutdown();
     }
 
