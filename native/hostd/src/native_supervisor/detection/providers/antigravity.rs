@@ -844,6 +844,7 @@ pub fn probe_antigravity(
 
     let gui_cap_obj = base_cap_json(&gui_caps);
     if acp_installed {
+        cli_caps.presentation_modes = Some(vec!["terminal".to_owned(), "gui".to_owned()]);
         cli_caps.presentation_capabilities = Some(json!({ "gui": gui_cap_obj }));
     }
 
@@ -929,9 +930,18 @@ mod tests {
         let variants = current.runtime_variants.as_ref().expect("variants");
         assert_eq!(variants["acp"]["installed"], true);
         assert_eq!(variants["acp"]["authState"], "unknown");
+        assert_eq!(
+            current.capabilities.presentation_modes.unwrap(),
+            ["terminal", "gui"]
+        );
+        assert_eq!(
+            variants["cli"]["capabilities"]["presentationModes"],
+            json!(["terminal"])
+        );
         assert!(!current.capabilities.models.is_empty());
         assert!(current.acp_session_established.is_none());
         let old = probe_antigravity(Some(&binary), Some("1.5.3"), None);
+        assert_eq!(old.capabilities.presentation_modes.unwrap(), ["terminal"]);
         assert!(
             old.runtime_variants
                 .as_ref()
