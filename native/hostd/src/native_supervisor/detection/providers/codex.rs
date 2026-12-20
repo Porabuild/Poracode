@@ -147,11 +147,12 @@ fn codex_account_type_label(raw: &str) -> String {
 }
 
 fn codex_model_supports_fast(entry: &Value) -> bool {
-    if let Some(arr) = entry.get("additionalSpeedTiers").and_then(Value::as_array) {
-        return arr
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|t| t == "fast" || t == "priority");
+    if let Some(tiers) = entry.get("additionalSpeedTiers") {
+        return tiers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .any(|t| t == "fast" || t == "priority")
+        });
     }
     entry
         .get("serviceTiers")
@@ -170,10 +171,9 @@ pub fn parse_codex_model_list_response(data: &[Value]) -> ProbedCapabilities {
     }
     visible.sort_by_key(|entry| i32::from(entry["id"].as_str() != Some("gpt-5.5")));
 
-    let reports_tier_data = visible.iter().any(|m| {
-        m.get("additionalSpeedTiers").is_some_and(|v| !v.is_null())
-            || m.get("serviceTiers").is_some_and(|v| !v.is_null())
-    });
+    let reports_tier_data = visible
+        .iter()
+        .any(|m| m.get("additionalSpeedTiers").is_some() || m.get("serviceTiers").is_some());
 
     let mut models = Vec::with_capacity(visible.len());
     let mut model_ids = Vec::with_capacity(visible.len());
@@ -735,6 +735,16 @@ mod tests {
         assert!(!has_codex_voices(&json!({})));
         assert!(!has_codex_voices(&json!([])));
         assert!(!has_codex_voices(&Value::Null));
+    }
+
+    #[test]
+    fn explicit_null_speed_tiers_do_not_fall_back_to_service_tiers() {
+        let parsed = parse_codex_model_list_response(&[json!({
+            "id": "model",
+            "additionalSpeedTiers": null,
+            "serviceTiers": [{ "id": "priority" }]
+        })]);
+        assert!(parsed.fast_models.is_none());
     }
 
     #[test]
