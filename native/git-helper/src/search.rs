@@ -173,6 +173,7 @@ struct CachedSlot {
 
 #[derive(Debug)]
 struct InFlightBuild {
+    root_key: String,
     state: Mutex<Option<Arc<CompactPathIndex>>>,
     ready: Condvar,
 }
@@ -216,7 +217,20 @@ impl NativeSearchCache {
     /// Invalidate cached indexes for `root_path`, or all cached indexes when `None`.
     pub fn invalidate(&self, root_path: Option<&str>) {
         let target_key = root_path.map(normalize_root_key);
-        for cache in [&self.tree_slots, &self.file_slots] {
+        for (cache, flights) in [
+            (&self.tree_slots, &self.in_flight_tree),
+            (&self.file_slots, &self.in_flight_file),
+        ] {
+            // Fence builds that started before invalidation. Existing callers
+            // still receive their result, but it cannot repopulate the cache.
+            let mut flights = match flights.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            flights.retain(|_, flight| match target_key {
+                None => false,
+                Some(ref root) => &flight.root_key != root,
+            });
             let mut guard = match cache.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
@@ -525,6 +539,7 @@ where
             (Arc::clone(existing), false)
         } else {
             let created = Arc::new(InFlightBuild {
+                root_key: root_key.clone(),
                 state: Mutex::new(None),
                 ready: Condvar::new(),
             });
@@ -550,7 +565,17 @@ where
     }
 
     let built = Arc::new(build());
-    insert_lru(slots, cache_key.clone(), root_key, Arc::clone(&built), ttl);
+    let mut map = match in_flight.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    if map
+        .get(&cache_key)
+        .is_some_and(|current| Arc::ptr_eq(current, &flight))
+    {
+        insert_lru(slots, cache_key.clone(), root_key, Arc::clone(&built), ttl);
+        map.remove(&cache_key);
+    }
     {
         let mut guard = match flight.state.lock() {
             Ok(g) => g,
@@ -559,11 +584,6 @@ where
         *guard = Some(Arc::clone(&built));
         flight.ready.notify_all();
     }
-    let mut map = match in_flight.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
-    map.remove(&cache_key);
     built
 }
 
@@ -1215,6 +1235,52 @@ fn match_char_class(pat: &[char], ch: char) -> Option<(bool, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalidation_fences_in_flight_builds() {
+        let cache = NativeSearchCache::new();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+            let cache_ref = &cache;
+            scope.spawn(move || {
+                get_or_build_singleflight(
+                    &cache_ref.file_slots,
+                    &cache_ref.in_flight_file,
+                    build_cache_key("/project", true, &[]),
+                    "/project".to_owned(),
+                    FILES_CACHE_TTL,
+                    || {
+                        assert!(started_tx.send(()).is_ok());
+                        let _ = resume_rx.recv();
+                        CompactPathIndex::from_raw_entries(vec![("old".to_owned(), false)])
+                    },
+                )
+            });
+            assert!(started_rx.recv().is_ok());
+            cache.invalidate(Some("/project"));
+            assert!(cache.in_flight_file.lock().is_ok_and(|map| map.is_empty()));
+            let fresh = get_or_build_singleflight(
+                &cache.file_slots,
+                &cache.in_flight_file,
+                build_cache_key("/project", true, &[]),
+                "/project".to_owned(),
+                FILES_CACHE_TTL,
+                || CompactPathIndex::from_raw_entries(vec![("new".to_owned(), false)]),
+            );
+            assert!(resume_tx.send(()).is_ok());
+            assert_eq!(fresh.path(&fresh.entries[0]), "new");
+        });
+        let cached = lookup_lru(
+            &cache.file_slots,
+            &build_cache_key("/project", true, &[]),
+            FILES_CACHE_TTL,
+        );
+        assert_eq!(
+            cached.as_ref().map(|index| index.path(&index.entries[0])),
+            Some("new")
+        );
+    }
 
     #[test]
     fn folds_diacritics_and_combining_marks_identically_to_ts() {
