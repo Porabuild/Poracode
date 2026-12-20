@@ -466,6 +466,7 @@ fn qwen_curated_label(id: &str) -> Option<&'static str> {
         "qwen3.7-plus" => Some("Qwen3.7 Plus"),
         "qwen3.6-flash" => Some("Qwen3.6 Flash"),
         "glm-5.2" => Some("GLM 5.2"),
+        "deepseek-flash" => Some("DeepSeek Flash"),
         "deepseek-v4-pro" => Some("DeepSeek V4 Pro"),
         "deepseek-v4-flash-0731" => Some("DeepSeek V4 Flash 0731"),
         "qwen3.5-plus" => Some("Qwen3.5 Plus"),

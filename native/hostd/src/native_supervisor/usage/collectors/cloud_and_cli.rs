@@ -1251,9 +1251,105 @@ pub fn collect_factory(ctx: &CollectorContext) -> Value {
 
 // ── Qwen (Alibaba Coding Plan) ─────────────────────────────────────────────
 
+// Qwen Code can route one model to DeepSeek and another to Alibaba.
+// The selected model's binding, not its name, determines the billing account.
+fn qwen_deepseek_key(settings: &Value) -> Option<&str> {
+    if settings["security"]["auth"]["selectedType"] != "openai" {
+        return None;
+    }
+    let selected = settings["model"]["name"].as_str()?;
+    let mut entries = settings["modelProviders"]["openai"]
+        .as_array()?
+        .iter()
+        .filter(|entry| entry["id"] == selected);
+    let entry = entries.next()?;
+    if entries.next().is_some()
+        || entry["envKey"] != "DEEPSEEK_API_KEY"
+        || !matches!(
+            entry["baseUrl"].as_str()?.trim_end_matches('/'),
+            "https://api.deepseek.com" | "https://api.deepseek.com/v1"
+        )
+    {
+        return None;
+    }
+    settings["env"]["DEEPSEEK_API_KEY"]
+        .as_str()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+}
+
+fn qwen_deepseek_balance(ctx: &CollectorContext) -> Option<Value> {
+    if ctx.isolated_home
+        || ctx.provider_id != "qwen"
+        || ["QWEN_HOME", "QWEN_CODE_HOME", "OPENAI_BASE_URL"]
+            .iter()
+            .any(|k| ctx.env_var(k).is_some())
+    {
+        return None;
+    }
+    let path = ctx.home_dir()?.join(".qwen/settings.json");
+    if !fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let settings: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+    let key = qwen_deepseek_key(&settings)?;
+    if ctx
+        .env_var("DEEPSEEK_API_KEY")
+        .is_some_and(|env| env != key)
+    {
+        return None;
+    }
+    let auth = format!("Bearer {key}");
+    let reply = http_request(
+        &ctx.http,
+        "GET",
+        "https://api.deepseek.com/user/balance",
+        &[("Authorization", &auth), ("Accept", "application/json")],
+        None,
+    );
+    let current: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    if qwen_deepseek_key(&current) != Some(key) {
+        return None;
+    }
+    let error = |status: &str| simple_snapshot("qwen", status, ctx.now_ms, None, None);
+    let Ok(reply) = reply else {
+        return Some(error("error"));
+    };
+    match reply.status {
+        401 | 403 => Some(error("auth-missing")),
+        429 => Some(error("rate-limited")),
+        200 => {
+            let body: Value = serde_json::from_str(&reply.body).unwrap_or_default();
+            let balance =
+                body["balance_infos"]
+                    .as_array()
+                    .and_then(|entries| match entries.as_slice() {
+                        [one] if matches!(one["currency"].as_str(), Some("USD" | "CNY")) => {
+                            json_f64(&one["total_balance"])
+                                .filter(|n| n.is_finite())
+                                .map(|n| json!({"currency":one["currency"],"balance":n}))
+                        }
+                        _ => None,
+                    });
+            Some(match balance {
+                Some(credits) => {
+                    json!({"providerId":"qwen","status":"ok","windows":[],"plan":"DeepSeek","credits":credits,"fetchedAt":ctx.now_ms})
+                }
+                None => error("error"),
+            })
+        }
+        _ => Some(error("error")),
+    }
+}
+
 pub fn collect_qwen(ctx: &CollectorContext) -> Value {
     let cookie = ctx.secret("cookie");
     if cookie.is_none() {
+        if ctx.secret("apiKey").is_none()
+            && let Some(balance) = qwen_deepseek_balance(ctx)
+        {
+            return balance;
+        }
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     }
     // Alibaba Coding Plan console relies on browser-captured cookies + region API calls.
@@ -2108,6 +2204,21 @@ fn parse_fx_usage(body: &Value, now: u64) -> Value {
 #[cfg(test)]
 mod cli_usage_tests {
     use super::*;
+
+    #[test]
+    fn qwen_billing_follows_the_selected_endpoint_and_key() {
+        let mut settings = json!({"security":{"auth":{"selectedType":"openai"}},"model":{"name":"deepseek-flash"},
+            "env":{"DEEPSEEK_API_KEY":"dedicated"},"modelProviders":{"openai":[
+            {"id":"deepseek-flash","baseUrl":"https://api.deepseek.com","envKey":"DEEPSEEK_API_KEY"},
+            {"id":"deepseek-v4.1-flash","baseUrl":"https://token-plan.ap-southeast-1.maas.aliyuncs.com","envKey":"BAILIAN_TOKEN_PLAN_API_KEY"}]}});
+        assert_eq!(qwen_deepseek_key(&settings), Some("dedicated"));
+        settings["model"]["name"] = json!("deepseek-v4.1-flash");
+        assert_eq!(qwen_deepseek_key(&settings), None);
+        settings["model"]["name"] = json!("deepseek-flash");
+        settings["modelProviders"]["openai"][0]["baseUrl"] =
+            json!("https://api.deepseek.com.invalid");
+        assert_eq!(qwen_deepseek_key(&settings), None);
+    }
 
     #[test]
     fn zai_migrated_key_requires_matching_legacy_and_native_records()
