@@ -12,13 +12,16 @@ import type {
   RemoteThreadCommand,
   Thread,
 } from "@/shared/contracts";
-import { runRustWriterBatchSync } from "@/shared/host/db/rustWriter";
+import { resolveHostDbWriterBinary, runRustWriterBatchSync } from "@/shared/host/db/rustWriter";
 import { RemoteClientError } from "@/shared/remote/client";
 import { projectLocationKey } from "@/shared/projectIdentity";
 import { useAppStore } from "@/renderer/state/appStore";
 import type { EntityHost } from "@/renderer/state/entityHost";
 import { createMigratedTestDb } from "../../../../tests/fixtures/hostdTestFixture";
 import { importSessions } from "./importSessionsActions";
+
+// Keep a cold Cargo build outside the per-test database setup timeout.
+resolveHostDbWriterBinary();
 
 const supervisor = vi.hoisted(() => ({
   importSessionTranscript: vi.fn<() => Promise<{ messageCount: number }>>(),

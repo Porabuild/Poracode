@@ -8,6 +8,7 @@ import type {
   ToolCallPayload,
 } from "@/shared/contracts";
 import { coalesceRuntimeEvents } from "@/shared/coalesce";
+import { isVisibleRuntimeItem } from "@/shared/runtimeItemVisibility";
 import { isDelegatedAgentTool } from "@/shared/toolCallClassification";
 import { recordRuntimeStructuralChangeHint } from "../runtimeStructuralChanges";
 import { recordRuntimeItemChanges } from "../runtimeItemChanges";
@@ -160,6 +161,10 @@ export function applyRuntimeEventBatchesToState(
           continue;
         }
       }
+      const itemBefore =
+        event.type === "content.delta"
+          ? nextState.runtimeItemsByIdByThread[threadId]?.[event.itemId]
+          : undefined;
       const patch = applyRuntimeEventToRuntimeState(
         nextState,
         threadId,
@@ -180,6 +185,7 @@ export function applyRuntimeEventBatchesToState(
       if (
         eventAffectsStructuralVersion(
           event,
+          itemBefore,
           "itemId" in event
             ? nextState.runtimeItemsByIdByThread[threadId]?.[event.itemId]
             : undefined,
@@ -280,7 +286,7 @@ function applyRuntimeItemEvents(
     const eventChanged = applyRuntimeItemEvent(draft, event);
     if (!eventChanged) continue;
     changed = true;
-    if (eventAffectsStructuralVersion(event, itemBefore)) {
+    if (eventAffectsStructuralVersion(event, itemBefore, draft.items[event.itemId])) {
       if (itemBefore && !draft.items[event.itemId]) {
         structuralItemIds = null;
       } else if (structuralItemIds) {
@@ -618,14 +624,20 @@ function removeCompletedTurnWindow(
  * or request events, so the timeline cache stays valid through pure streaming.
  * Everything else conservatively bumps the version.
  */
-function eventAffectsStructuralVersion(event: RuntimeEvent, item?: RuntimeChatItem): boolean {
+function eventAffectsStructuralVersion(
+  event: RuntimeEvent,
+  before?: RuntimeChatItem,
+  after?: RuntimeChatItem,
+): boolean {
   switch (event.type) {
     case "content.delta":
       // A late delta can make a previously hidden completed message visible.
       return (
         event.stream === "assistant_text" &&
-        item?.type === "assistant_message" &&
-        item.state === "completed"
+        before?.type === "assistant_message" &&
+        before.state === "completed" &&
+        after !== undefined &&
+        isVisibleRuntimeItem(before) !== isVisibleRuntimeItem(after)
       );
     case "item.started":
     case "item.updated":
