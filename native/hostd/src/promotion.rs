@@ -41,6 +41,9 @@ pub fn checkpoint_plain_root_database(data_root: &Path) -> Result<(), String> {
         Err(error) => return Err(format!("Cannot inspect legacy desktop database: {error}")),
     }
 
+    #[cfg(target_os = "macos")]
+    let database_path =
+        crate::ownership::sqlite_system_path(&database_path).map_err(|e| e.to_string())?;
     let database = Connection::open_with_flags(
         &database_path,
         OpenFlags::SQLITE_OPEN_READ_WRITE

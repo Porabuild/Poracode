@@ -331,6 +331,18 @@ fn classify_sqlite(error: rusqlite::Error, label: &str, path: &Path) -> Ownershi
     }
 }
 
+// Resolve only macOS system aliases. SQLite NOFOLLOW must still reject any
+// symlink below them, including the profile, executor state and database.
+#[cfg(target_os = "macos")]
+pub fn sqlite_system_path(path: &Path) -> std::io::Result<PathBuf> {
+    for prefix in [Path::new("/var"), Path::new("/tmp")] {
+        if let Ok(tail) = path.strip_prefix(prefix) {
+            return Ok(prefix.canonicalize()?.join(tail));
+        }
+    }
+    Ok(path.to_owned())
+}
+
 // SQLite NOFOLLOW rejects even system aliases such as /var on macOS.
 // Resolve ancestors only. Never resolve the lease itself or the owned root.
 pub(crate) fn lease_path(path: &Path, inside_root: bool) -> std::io::Result<PathBuf> {
@@ -1270,10 +1282,18 @@ mod tests {
     #[test]
     fn native_root_alias_reopens_the_same_namespace_only() {
         let dir = tempfile::tempdir().unwrap();
-        #[cfg(unix)]
         let canonical_dir = dir.path().canonicalize().unwrap();
-        #[cfg(not(unix))]
-        let canonical_dir = dir.path();
+        #[cfg(windows)]
+        let canonical_dir = {
+            let text = canonical_dir.to_str().unwrap();
+            if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+                PathBuf::from(format!(r"\\{unc}"))
+            } else if let Some(drive) = text.strip_prefix(r"\\?\") {
+                PathBuf::from(drive)
+            } else {
+                canonical_dir
+            }
+        };
         let root = canonical_dir.join("demo.host-v1");
         std::fs::create_dir(&root).unwrap();
         ensure_host_root_manifest(&root, root.to_str()).unwrap();

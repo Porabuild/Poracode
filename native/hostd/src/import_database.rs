@@ -334,7 +334,7 @@ impl ImportSession {
 pub(crate) fn open_exclusive_query_only(path: &Path) -> Result<Connection, String> {
     // Resolve /var without following the backup directory or the database itself.
     #[cfg(target_os = "macos")]
-    let path = crate::ownership::lease_path(path, true).map_err(|error| error.to_string())?;
+    let path = crate::ownership::sqlite_system_path(path).map_err(|error| error.to_string())?;
     let database = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE

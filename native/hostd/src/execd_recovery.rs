@@ -35,6 +35,8 @@ fn regular(path: &Path) -> Result<bool, String> {
 }
 
 fn connect(path: &Path, write: bool) -> Result<Connection, String> {
+    #[cfg(target_os = "macos")]
+    let path = &poracode_hostd::ownership::sqlite_system_path(path).map_err(|e| e.to_string())?;
     if !regular(path)? {
         return Err(CONFLICT.into());
     }
